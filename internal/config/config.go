@@ -110,6 +110,10 @@ type Import struct {
 	// 0 turns the search off; the default is 24. New episodes are searched
 	// on their own schedule as they air (see app.Native.airLoop).
 	MissingSearchHours int `json:"missingSearchHours"`
+	// RSSMinutes is how often roarr reads every indexer's feed of new
+	// releases and gets those that a monitored title misses (native
+	// library only). 0 turns RSS sync off; the default is 15.
+	RSSMinutes int `json:"rssMinutes"`
 	// Standalone means roarr runs the library on its own: in native mode,
 	// Sonarr and Radarr are not used at all, even when configured or
 	// known to Prowlarr. Taking over their library sets it.
@@ -171,7 +175,7 @@ func Defaults() Settings {
 			CacheMinutes:   20,
 		},
 		Transcode: Transcode{Concurrency: 1, Nice: 10, Preset: 8, MinSavings: 15},
-		Import:    Import{MissingSearchHours: 24},
+		Import:    Import{MissingSearchHours: 24, RSSMinutes: 15},
 	}
 }
 
@@ -225,6 +229,7 @@ var envSpec = []struct {
 	{"QBIT_CATEGORY", func(s *Settings, v string) { s.Import.Category = v }},
 	{"QBIT_SAVE_PATH", func(s *Settings, v string) { s.Import.SavePath = v }},
 	{"MISSING_SEARCH_HOURS", func(s *Settings, v string) { s.Import.MissingSearchHours = atoiNonNeg(v, 0) }},
+	{"RSS_SYNC_MINUTES", func(s *Settings, v string) { s.Import.RSSMinutes = atoiNonNeg(v, 0) }},
 	{"IMPORT_STANDALONE", func(s *Settings, v string) { s.Import.Standalone = truthy(v) }},
 }
 

@@ -29,6 +29,7 @@ const (
 	PFocus    Priority = iota // what the user is looking at right now
 	PShow                     // show-wide context (complete packs, broad hits)
 	PPrefetch                 // seasons the user may click next
+	PFeed                     // RSS sync: never ahead of anything a person waits for
 )
 
 // Request describes what to look for.
@@ -474,7 +475,9 @@ func (e *Engine) worker(q *queue) {
 			// Nobody is waiting for it any more (the user moved on): drop it
 			// instead of making the next click wait behind it.
 			if en.waiters == 0 {
-				delete(e.cache, en.j.q.Key())
+				if e.cache[en.j.q.Key()] == en {
+					delete(e.cache, en.j.q.Key())
+				}
 				e.mu.Unlock()
 				continue
 			}
@@ -505,6 +508,67 @@ func (e *Engine) run(en *entry) {
 		slog.Debug("indexer query failed", "indexer", en.j.ix.Name, "query", en.j.q.Term, "err", err)
 	}
 	close(en.done)
+}
+
+// Feed fetches every indexer's newest releases of a kind ("tv" or
+// "movie"): the query without a search term, which Torznab indexers answer
+// with their RSS feed. Feed queries wait behind every other query and are
+// never cached, since each poll must see what is new.
+func (e *Engine) Feed(ctx context.Context, kind string) ([]Batch, error) {
+	indexers, disabled, err := e.Indexers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	lo, cats := 5000, []int{5000}
+	if kind == "movie" {
+		lo, cats = 2000, []int{2000}
+	}
+	var ens []*entry
+	e.mu.Lock()
+	for _, ix := range indexers {
+		if _, off := disabled[ix.ID]; off || !ix.HasCategory(lo, lo+1000) {
+			continue
+		}
+		e.seq++
+		en := &entry{j: job{ix: ix, q: arr.Query{IndexerID: ix.ID, Type: "search", Categories: cats, Limit: limit(ix)}, label: "feed", prio: PFeed},
+			done: make(chan struct{}), queued: true, prio: PFeed, seq: e.seq, waiters: 1}
+		e.enqueue(en)
+		ens = append(ens, en)
+	}
+	e.mu.Unlock()
+	defer func() {
+		e.mu.Lock()
+		for _, en := range ens {
+			en.waiters--
+		}
+		e.mu.Unlock()
+	}()
+	var out []Batch
+	for _, en := range ens {
+		select {
+		case <-en.done:
+		case <-ctx.Done():
+			return out, ctx.Err()
+		}
+		b := Batch{IndexerID: en.j.ix.ID, Indexer: en.j.ix.Name, Label: "feed", MS: en.ms, Results: en.results}
+		if en.err != nil {
+			b.Error = en.err.Error()
+		}
+		out = append(out, b)
+	}
+	return out, nil
+}
+
+// Forget drops the cached answers of one indexer, so the next search asks
+// it again. RSS sync calls it when the indexer published something new.
+func (e *Engine) Forget(indexerID int) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for k, en := range e.cache {
+		if en.j.ix.ID == indexerID && isClosed(en.done) {
+			delete(e.cache, k)
+		}
+	}
 }
 
 // Sweep drops expired cache entries. Call periodically.

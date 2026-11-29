@@ -1,0 +1,283 @@
+package app
+
+import (
+	"context"
+	"log/slog"
+	"slices"
+	"strconv"
+	"time"
+
+	"github.com/noxaur/roarr/internal/arr"
+	"github.com/noxaur/roarr/internal/importer"
+	"github.com/noxaur/roarr/internal/release"
+)
+
+// rssLoop reads every indexer's feed of new releases every RSSMinutes and
+// gets those that a monitored native title misses. A release is noticed
+// minutes after an indexer has it, whatever its air date says, and the
+// cost is one query per indexer per poll however large the library is.
+// The searches by air date (airLoop) and the periodic missing search stay:
+// RSS sees only what is new, so they catch what a feed missed while
+// roarr was down or what an indexer never puts in its feed.
+func (n *Native) rssLoop(ctx context.Context) {
+	start := time.Now()
+	var last time.Time
+	seen := map[string]time.Time{}
+	t := time.NewTicker(time.Minute)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		im := n.app.Settings.Get().Import
+		if im.RSSMinutes <= 0 || !im.Native() || time.Since(start) < 2*time.Minute || time.Since(last) < time.Duration(im.RSSMinutes)*time.Minute {
+			continue
+		}
+		last = time.Now()
+		n.rssSync(ctx, seen)
+	}
+}
+
+// rssSeenFor is how long a feed item is remembered. Feeds hold the last
+// hundred or so releases, which on a busy indexer is a few hours.
+const rssSeenFor = 3 * 24 * time.Hour
+
+// rssSync polls the feeds once and searches for the titles they show new
+// releases of. It searches instead of grabbing the feed item, so the pick
+// is the same one Get makes: scores, blocklist, packs and every indexer's
+// copy of the release. The indexers that published something are asked
+// again, not answered from the cache.
+func (n *Native) rssSync(ctx context.Context, seen map[string]time.Time) {
+	a := n.app
+	eng := a.C().Search
+	if eng == nil {
+		return
+	}
+	now := time.Now()
+	for k, at := range seen {
+		if now.Sub(at) > rssSeenFor {
+			delete(seen, k)
+		}
+	}
+	var fresh []arr.SearchResult
+	for _, kind := range []string{"tv", "movie"} {
+		if !a.nativeLib(kind) {
+			continue
+		}
+		fctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+		batches, err := eng.Feed(fctx, kind)
+		cancel()
+		if err != nil {
+			slog.Warn("rss sync: feeds not read", "kind", kind, "err", err)
+			continue
+		}
+		for _, b := range batches {
+			if b.Error != "" {
+				slog.Debug("rss sync: feed failed", "indexer", b.Indexer, "err", b.Error)
+			}
+			for _, r := range b.Results {
+				key := r.GUID
+				if key == "" {
+					key = r.DownloadURL + "|" + r.Title
+				}
+				if _, ok := seen[key]; ok {
+					continue
+				}
+				seen[key] = now
+				fresh = append(fresh, r)
+			}
+		}
+	}
+	if len(fresh) == 0 {
+		return
+	}
+	found := n.rssMatch(ctx, fresh)
+	slog.Info("rss sync", "new", len(fresh), "titles", len(found))
+	for _, f := range found {
+		if ctx.Err() != nil {
+			return
+		}
+		for _, id := range f.indexers {
+			eng.Forget(id)
+		}
+		if !n.claimSearch(f.title.Key()) {
+			continue
+		}
+		for _, req := range f.reqs {
+			tctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+			a.logAuto(tctx, f.title, req)
+			cancel()
+		}
+		n.releaseSearch(f.title.Key())
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(missingPause):
+		}
+	}
+}
+
+// rssItem is a feed item and what its name says.
+type rssItem struct {
+	r arr.SearchResult
+	i release.Info
+}
+
+// rssFind is a title that new feed items are wanted for: the searches to
+// run and the indexers whose cached answers are stale.
+type rssFind struct {
+	title    importer.Title
+	reqs     []AutoRequest
+	indexers []int
+}
+
+// rssMatch finds the monitored native titles that feed items bring
+// something for: an episode or movie that is missing, or one whose file is
+// below the quality cutoff when the item is at it. A show whose episode
+// list does not know an episode an item names (a new episode TMDB added
+// since the list was loaded) has its list loaded again first.
+func (n *Native) rssMatch(ctx context.Context, items []arr.SearchResult) []rssFind {
+	a := n.app
+	prefs := a.Settings.Get().Prefs
+	ps := make([]rssItem, 0, len(items))
+	for _, r := range items {
+		ps = append(ps, rssItem{r, release.Parse(r.Title)})
+	}
+	var out []rssFind
+	for _, t := range n.store.Titles() {
+		if t.Unmonitored || NativeID(t) == 0 || !a.nativeLib(t.Kind) || ctx.Err() != nil {
+			continue
+		}
+		names := append([]string{t.Title}, t.Aliases...)
+		var hits []rssItem
+		for _, p := range ps {
+			if rssSameTitle(t, p.r, p.i, names) {
+				hits = append(hits, p)
+			}
+		}
+		if len(hits) == 0 {
+			continue
+		}
+		f := rssFind{title: t}
+		if t.Kind == "movie" {
+			miss, _, _ := a.missingRequest(ctx, t, false)
+			up, _ := a.upgradeRequest(t)
+			for _, h := range hits {
+				switch {
+				case miss.Kind != "":
+					f.reqs = []AutoRequest{miss}
+				case up.Kind != "" && prefs.AtCutoff(h.i):
+					f.reqs = []AutoRequest{up}
+				default:
+					continue
+				}
+				f.indexers = addInt(f.indexers, h.r.IndexerID)
+			}
+		} else {
+			missing, upgrade, show, unknown := n.rssWants(t, hits)
+			if at, err := time.Parse(time.RFC3339, t.MetaAt); unknown && (err != nil || time.Since(at) > time.Hour) {
+				if _, err := a.nativeSeriesDetail(ctx, NativeID(t), true); err == nil {
+					if cur, ok := n.store.Title(t.Key()); ok {
+						t = cur
+					}
+					missing, upgrade, show, _ = n.rssWants(t, hits)
+				}
+			}
+			f.title = t
+			var miss, up []int
+			for _, h := range hits {
+				covers := release.Covers(h.i, show)
+				m := slices.DeleteFunc(slices.Clone(covers), func(id int) bool { return !missing[id] })
+				u := slices.DeleteFunc(slices.Clone(covers), func(id int) bool { return !upgrade[id] || !prefs.AtCutoff(h.i) })
+				if len(m)+len(u) == 0 {
+					continue
+				}
+				for _, id := range m {
+					miss = addInt(miss, id)
+				}
+				for _, id := range u {
+					up = addInt(up, id)
+				}
+				f.indexers = addInt(f.indexers, h.r.IndexerID)
+			}
+			req := AutoRequest{Kind: "tv", SeriesID: NativeID(t), TvdbID: t.TvdbID, TmdbID: t.TmdbID}
+			if len(miss) > 0 {
+				req.EpisodeIDs = miss
+				f.reqs = append(f.reqs, req)
+			}
+			if len(up) > 0 {
+				req.EpisodeIDs, req.Upgrade = up, true
+				f.reqs = append(f.reqs, req)
+			}
+		}
+		if len(f.reqs) > 0 {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// rssSameTitle reports whether a feed item is a release of the title: by
+// the ids the indexer sent, else by name (and year, for a movie).
+func rssSameTitle(t importer.Title, r arr.SearchResult, i release.Info, names []string) bool {
+	if t.Kind == "tv" {
+		if len(i.Seasons) == 0 && len(i.Absolute) == 0 && !i.Complete {
+			return false // a movie or something unnumbered
+		}
+		if r.TvdbID != 0 && t.TvdbID != 0 {
+			return r.TvdbID == t.TvdbID
+		}
+		return release.TitleMatches(i.Title, names, t.Year)
+	}
+	if len(i.Seasons) > 0 || len(i.Absolute) > 0 {
+		return false
+	}
+	if r.TmdbID != 0 && t.TmdbID != 0 {
+		return r.TmdbID == t.TmdbID
+	}
+	if r.ImdbID != 0 && t.ImdbID != "" {
+		return "tt"+pad7(r.ImdbID) == t.ImdbID
+	}
+	if i.Year != 0 && t.Year != 0 && i.Year != t.Year {
+		return false
+	}
+	return release.TitleMatches(i.Title, names, t.Year)
+}
+
+func pad7(n int) string {
+	s := strconv.Itoa(n)
+	for len(s) < 7 {
+		s = "0" + s
+	}
+	return s
+}
+
+// rssWants returns a show's episodes that a release can bring: missing
+// (monitored, aired, not on disk, not downloading) and below the cutoff,
+// the show as the coverage logic sees it, and whether a hit names an
+// episode the list does not have.
+func (n *Native) rssWants(t importer.Title, hits []rssItem) (missing, upgrade map[int]bool, show release.Show, unknown bool) {
+	missing, upgrade = map[int]bool{}, map[int]bool{}
+	show = release.Show{Titles: append([]string{t.Title}, t.Aliases...), Year: t.Year, Anime: t.Anime}
+	for _, s := range n.showState(t).seasons {
+		for _, e := range s.Episodes {
+			show.Episodes = append(show.Episodes, release.Episode{ID: e.ID, Season: e.Season, Number: e.Number, Absolute: e.Absolute, HasFile: e.HasFile, Aired: e.Aired})
+			if e.Monitored && e.Aired && !e.HasFile && !e.Queued {
+				missing[e.ID] = true
+			}
+		}
+	}
+	if up, _ := n.app.upgradeRequest(t); up.Kind != "" {
+		for _, id := range up.EpisodeIDs {
+			upgrade[id] = true
+		}
+	}
+	for _, h := range hits {
+		if !h.i.Complete && !h.i.FullSeason && len(release.Covers(h.i, show)) == 0 {
+			unknown = true
+		}
+	}
+	return missing, upgrade, show, unknown
+}

@@ -100,6 +100,9 @@ export function ImportTab({ s, locked, update, onTakeover }: Edit & { onTakeover
           <Field label="Missing search" hint="How often roarr searches for monitored episodes and movies that are not on disk, and gets the best releases. Only for titles roarr keeps itself. New episodes are searched as they air either way. 0 turns the periodic search off.">
             <Num label="Missing search" min={0} unit="hours" value={im.missingSearchHours ?? 0} disabled={locked.MISSING_SEARCH_HOURS} onChange={(v) => set((i) => (i.missingSearchHours = v))} />
           </Field>
+          <Field label="RSS sync" hint="How often roarr reads every indexer's list of new releases and gets those a monitored title is missing, minutes after they appear. Only for titles roarr keeps itself. 0 turns it off.">
+            <Num label="RSS sync" min={0} unit="minutes" value={im.rssMinutes ?? 0} disabled={locked.RSS_SYNC_MINUTES} onChange={(v) => set((i) => (i.rssMinutes = v))} />
+          </Field>
         </>
       )}
       {st && <Takeover st={st} onDone={onTakeover} refresh={() => api.imports().then(setSt)} />}

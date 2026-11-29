@@ -74,6 +74,7 @@ func New(ctx context.Context, store *config.Store, dataDir string) *App {
 	go a.Native.loop(ctx)
 	go a.Native.missingLoop(ctx)
 	go a.Native.airLoop(ctx)
+	go a.Native.rssLoop(ctx)
 	go a.Native.replaceLoop(ctx)
 	go a.sweepLoop(ctx)
 	go a.seerrLoop(ctx)

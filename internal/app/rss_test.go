@@ -1,0 +1,92 @@
+package app
+
+import (
+	"context"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/noxaur/roarr/internal/arr"
+	"github.com/noxaur/roarr/internal/importer"
+	"github.com/noxaur/roarr/internal/release"
+)
+
+func TestRSSMatchFindsWhatMonitoredTitlesMiss(t *testing.T) {
+	a, _, dir := nativeLibraryApp(t)
+	n := a.Native
+	ctx := context.Background()
+	now := time.Now().UTC().Format(time.RFC3339)
+	show := importer.Title{Kind: "tv", Title: "Overgeared", Aliases: []string{"Tensai Kajiya"}, TmdbID: 9, MetaAt: now,
+		Episodes: []importer.Episode{{Season: 1, Number: 9, AirDate: "2020-01-01"}, {Season: 1, Number: 10, AirDate: "2020-01-08"}, {Season: 1, Number: 11, AirDate: "2999-01-01"}}}
+	other := importer.Title{Kind: "tv", Title: "Other Show", TmdbID: 10, MetaAt: now, Episodes: []importer.Episode{{Season: 1, Number: 1, AirDate: "2020-01-01"}}}
+	movie := importer.Title{Kind: "movie", Title: "Perfect Days", Year: 2023, TmdbID: 976893}
+	for _, x := range []importer.Title{show, other, movie} {
+		if err := n.Store().PutTitle(x); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Episode 9 is on disk; 10 is missing; 11 has not aired. Other Show is
+	// not monitored at all.
+	_, _ = n.Store().UpdateTitle(show.Key(), func(x *importer.Title) { x.Monitor = []int{10009, 10010, 10011} })
+	_, _ = n.Store().UpdateTitle(other.Key(), func(x *importer.Title) { x.Unmonitored = true })
+	e9 := filepath.Join(dir, "tv", "Overgeared", "Season 01", "Overgeared - S01E09.mkv")
+	writeLib(t, e9)
+	_ = n.Store().Put(importer.FileRecord{TitleKey: show.Key(), Season: 1, Episodes: []int{9}, Path: e9, Hash: "h9", Release: "Overgeared.S01E09.1080p.WEB-DL-GRP"})
+
+	feed := []arr.SearchResult{
+		{Title: "Overgeared.S01E09.1080p.WEB-DL.x264-GRP", IndexerID: 1},
+		{Title: "[SubsPlease] Tensai Kajiya - S01E10 (1080p)", IndexerID: 2},
+		{Title: "Overgeared.S01E11.1080p.WEB-DL.x264-GRP", IndexerID: 3},
+		{Title: "Other.Show.S01E01.1080p.WEB-DL.x264-GRP", IndexerID: 4},
+		{Title: "Perfect.Days.2019.1080p.BluRay.x264-GRP", IndexerID: 5},
+		{Title: "Perfect.Days.2023.1080p.BluRay.x264-GRP", IndexerID: 6},
+		{Title: "Perfect.Days.S01E01.1080p.WEB-DL.x264-GRP", IndexerID: 7},
+	}
+	got := n.rssMatch(ctx, feed)
+	if len(got) != 2 {
+		t.Fatalf("finds: %+v", got)
+	}
+	byKind := map[string]rssFind{}
+	for _, f := range got {
+		byKind[f.title.Kind] = f
+	}
+	tv := byKind["tv"]
+	if len(tv.reqs) != 1 || tv.reqs[0].Upgrade || len(tv.reqs[0].EpisodeIDs) != 1 || tv.reqs[0].EpisodeIDs[0] != 10010 || len(tv.indexers) != 1 || tv.indexers[0] != 2 {
+		t.Fatalf("show: %+v", tv)
+	}
+	mv := byKind["movie"]
+	if len(mv.reqs) != 1 || mv.reqs[0].Kind != "movie" || mv.reqs[0].MovieTmdb[0] != 976893 || len(mv.indexers) != 1 || mv.indexers[0] != 6 {
+		t.Fatalf("movie: %+v", mv)
+	}
+
+	// An episode that is downloading is not wanted again.
+	n.Track(NativeJob{Hash: "q", Kind: "tv", TitleKey: show.Key(), Wanted: [][2]int{{1, 10}}})
+	for _, f := range n.rssMatch(ctx, feed) {
+		if f.title.Kind == "tv" {
+			t.Fatalf("queued episode wanted: %+v", f)
+		}
+	}
+}
+
+func TestRSSSameTitleTrustsIndexerIDs(t *testing.T) {
+	show := importer.Title{Kind: "tv", Title: "Show", TvdbID: 1}
+	names := []string{"Show"}
+	cases := []struct {
+		r    arr.SearchResult
+		want bool
+	}{
+		{arr.SearchResult{Title: "Show.S01E01.1080p.WEB-DL-GRP", TvdbID: 2}, false},
+		{arr.SearchResult{Title: "Renamed.S01E01.1080p.WEB-DL-GRP", TvdbID: 1}, true},
+		{arr.SearchResult{Title: "Show.S01E01.1080p.WEB-DL-GRP"}, true},
+		{arr.SearchResult{Title: "Show.2020.1080p.WEB-DL-GRP"}, false},
+	}
+	for _, c := range cases {
+		if got := rssSameTitle(show, c.r, release.Parse(c.r.Title), names); got != c.want {
+			t.Errorf("%s (tvdb %d): %v, want %v", c.r.Title, c.r.TvdbID, got, c.want)
+		}
+	}
+	movie := importer.Title{Kind: "movie", Title: "Movie", Year: 2020, ImdbID: "tt0012345"}
+	if !rssSameTitle(movie, arr.SearchResult{Title: "Film.2021.1080p", ImdbID: 12345}, release.Parse("Film.2021.1080p"), []string{"Movie"}) {
+		t.Error("IMDb id match refused")
+	}
+}
