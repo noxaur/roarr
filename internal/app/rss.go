@@ -70,18 +70,14 @@ func (n *Native) rssSync(ctx context.Context, seen map[string]time.Time) {
 		batches, err := eng.Feed(fctx, kind)
 		cancel()
 		if err != nil {
-			slog.Warn("rss sync: feeds not read", "kind", kind, "err", err)
-			continue
+			slog.Warn("rss sync: not every feed was read", "kind", kind, "read", len(batches), "err", err)
 		}
 		for _, b := range batches {
 			if b.Error != "" {
 				slog.Debug("rss sync: feed failed", "indexer", b.Indexer, "err", b.Error)
 			}
 			for _, r := range b.Results {
-				key := r.GUID
-				if key == "" {
-					key = r.DownloadURL + "|" + r.Title
-				}
+				key := rssKey(r)
 				if _, ok := seen[key]; ok {
 					continue
 				}
@@ -93,8 +89,15 @@ func (n *Native) rssSync(ctx context.Context, seen map[string]time.Time) {
 	if len(fresh) == 0 {
 		return
 	}
-	found := n.rssMatch(ctx, fresh)
+	found, retry := n.rssMatch(ctx, fresh)
 	slog.Info("rss sync", "new", len(fresh), "titles", len(found))
+	// An item that could not start its search yet stays new, so the next
+	// poll tries it again.
+	defer func() {
+		for _, r := range retry {
+			delete(seen, rssKey(r))
+		}
+	}()
 	for _, f := range found {
 		if ctx.Err() != nil {
 			return
@@ -103,9 +106,20 @@ func (n *Native) rssSync(ctx context.Context, seen map[string]time.Time) {
 			eng.Forget(id)
 		}
 		if !n.claimSearch(f.title.Key()) {
+			retry = append(retry, f.items...)
 			continue
 		}
-		for _, req := range f.reqs {
+		// The searches before this one took minutes: what the title wants
+		// may have changed (unmonitored, grabbed, deleted).
+		var now rssFind
+		cur, more := n.rssMatch(ctx, f.items)
+		retry = append(retry, more...)
+		for _, c := range cur {
+			if c.title.Key() == f.title.Key() {
+				now = c
+			}
+		}
+		for _, req := range now.reqs {
 			tctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 			a.logAuto(tctx, f.title, req)
 			cancel()
@@ -117,6 +131,13 @@ func (n *Native) rssSync(ctx context.Context, seen map[string]time.Time) {
 		case <-time.After(missingPause):
 		}
 	}
+}
+
+func rssKey(r arr.SearchResult) string {
+	if r.GUID != "" {
+		return r.GUID
+	}
+	return r.DownloadURL + "|" + r.Title
 }
 
 // rssItem is a feed item and what its name says.
@@ -131,21 +152,22 @@ type rssFind struct {
 	title    importer.Title
 	reqs     []AutoRequest
 	indexers []int
+	items    []arr.SearchResult // the feed items behind reqs
 }
 
 // rssMatch finds the monitored native titles that feed items bring
 // something for: an episode or movie that is missing, or one whose file is
 // below the quality cutoff when the item is at it. A show whose episode
 // list does not know an episode an item names (a new episode TMDB added
-// since the list was loaded) has its list loaded again first.
-func (n *Native) rssMatch(ctx context.Context, items []arr.SearchResult) []rssFind {
+// since the list was loaded) has its list loaded again first; an item that
+// still names no known episode is returned in retry, for the next poll.
+func (n *Native) rssMatch(ctx context.Context, items []arr.SearchResult) (out []rssFind, retry []arr.SearchResult) {
 	a := n.app
 	prefs := a.Settings.Get().Prefs
 	ps := make([]rssItem, 0, len(items))
 	for _, r := range items {
 		ps = append(ps, rssItem{r, release.Parse(r.Title)})
 	}
-	var out []rssFind
 	for _, t := range n.store.Titles() {
 		if t.Unmonitored || NativeID(t) == 0 || !a.nativeLib(t.Kind) || ctx.Err() != nil {
 			continue
@@ -174,6 +196,7 @@ func (n *Native) rssMatch(ctx context.Context, items []arr.SearchResult) []rssFi
 					continue
 				}
 				f.indexers = addInt(f.indexers, h.r.IndexerID)
+				f.items = append(f.items, h.r)
 			}
 		} else {
 			missing, upgrade, show, unknown := n.rssWants(t, hits)
@@ -189,6 +212,10 @@ func (n *Native) rssMatch(ctx context.Context, items []arr.SearchResult) []rssFi
 			var miss, up []int
 			for _, h := range hits {
 				covers := release.Covers(h.i, show)
+				if len(covers) == 0 {
+					retry = append(retry, h.r)
+					continue
+				}
 				m := slices.DeleteFunc(slices.Clone(covers), func(id int) bool { return !missing[id] })
 				u := slices.DeleteFunc(slices.Clone(covers), func(id int) bool { return !upgrade[id] || !prefs.AtCutoff(h.i) })
 				if len(m)+len(u) == 0 {
@@ -201,6 +228,7 @@ func (n *Native) rssMatch(ctx context.Context, items []arr.SearchResult) []rssFi
 					up = addInt(up, id)
 				}
 				f.indexers = addInt(f.indexers, h.r.IndexerID)
+				f.items = append(f.items, h.r)
 			}
 			req := AutoRequest{Kind: "tv", SeriesID: NativeID(t), TvdbID: t.TvdbID, TmdbID: t.TmdbID}
 			if len(miss) > 0 {
@@ -216,7 +244,7 @@ func (n *Native) rssMatch(ctx context.Context, items []arr.SearchResult) []rssFi
 			out = append(out, f)
 		}
 	}
-	return out
+	return out, retry
 }
 
 // rssSameTitle reports whether a feed item is a release of the title: by

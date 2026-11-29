@@ -543,12 +543,20 @@ func (e *Engine) Feed(ctx context.Context, kind string) ([]Batch, error) {
 		}
 		e.mu.Unlock()
 	}()
+	// When ctx ends, the feeds that came in are returned with its error: a
+	// stuck indexer does not hide the others.
 	var out []Batch
+	err = nil
 	for _, en := range ens {
-		select {
-		case <-en.done:
-		case <-ctx.Done():
-			return out, ctx.Err()
+		if err == nil {
+			select {
+			case <-en.done:
+			case <-ctx.Done():
+				err = ctx.Err()
+			}
+		}
+		if !isClosed(en.done) {
+			continue
 		}
 		b := Batch{IndexerID: en.j.ix.ID, Indexer: en.j.ix.Name, Label: "feed", MS: en.ms, Results: en.results}
 		if en.err != nil {
@@ -556,16 +564,19 @@ func (e *Engine) Feed(ctx context.Context, kind string) ([]Batch, error) {
 		}
 		out = append(out, b)
 	}
-	return out, nil
+	return out, err
 }
 
 // Forget drops the cached answers of one indexer, so the next search asks
 // it again. RSS sync calls it when the indexer published something new.
+// Queries still queued or running are detached too, since they may have
+// been sent before the new release was there; their waiters still get
+// them.
 func (e *Engine) Forget(indexerID int) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	for k, en := range e.cache {
-		if en.j.ix.ID == indexerID && isClosed(en.done) {
+		if en.j.ix.ID == indexerID {
 			delete(e.cache, k)
 		}
 	}

@@ -520,3 +520,43 @@ func TestForgetDropsOneIndexersAnswers(t *testing.T) {
 		t.Fatalf("after Forget(1): one=%q two=%q", f.ran("1"), f.ran("2"))
 	}
 }
+
+func TestForgetDetachesQueriesInFlight(t *testing.T) {
+	e, f := busyEngine(t)
+	ctx := context.Background()
+	go e.Run(ctx, seasonReq(1), nil, func(Batch) {})
+	waitFor(t, "season 1 to be queued", func() bool { return queuedWaiters(e, s01) == 1 })
+	e.Forget(1)
+	done := make(chan struct{})
+	go func() { e.Run(ctx, seasonReq(1), nil, func(Batch) {}); close(done) }()
+	waitFor(t, "a second season 1 query", func() bool {
+		return queuedWaiters(e, s01) == 1 && func() bool {
+			e.mu.Lock()
+			defer e.mu.Unlock()
+			n := 0
+			for _, en := range e.queues[1].pending {
+				if en.j.q.Term == s01 {
+					n++
+				}
+			}
+			return n == 2
+		}()
+	})
+	for range 3 {
+		f.gate["1"] <- struct{}{}
+	}
+	<-done
+	if got := f.ran("1"); len(got) != 3 {
+		t.Fatalf("indexer 1 calls: %q", got)
+	}
+}
+
+func TestFeedReturnsWhatCameInWhenCut(t *testing.T) {
+	e, _ := busyEngine(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	b, err := e.Feed(ctx, "tv")
+	if err == nil || len(b) != 1 || b[0].IndexerID != 2 {
+		t.Fatalf("feed on cut: %+v %v", b, err)
+	}
+}

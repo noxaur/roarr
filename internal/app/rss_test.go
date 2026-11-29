@@ -44,7 +44,7 @@ func TestRSSMatchFindsWhatMonitoredTitlesMiss(t *testing.T) {
 		{Title: "Perfect.Days.2023.1080p.BluRay.x264-GRP", IndexerID: 6},
 		{Title: "Perfect.Days.S01E01.1080p.WEB-DL.x264-GRP", IndexerID: 7},
 	}
-	got := n.rssMatch(ctx, feed)
+	got, _ := n.rssMatch(ctx, feed)
 	if len(got) != 2 {
 		t.Fatalf("finds: %+v", got)
 	}
@@ -63,7 +63,8 @@ func TestRSSMatchFindsWhatMonitoredTitlesMiss(t *testing.T) {
 
 	// An episode that is downloading is not wanted again.
 	n.Track(NativeJob{Hash: "q", Kind: "tv", TitleKey: show.Key(), Wanted: [][2]int{{1, 10}}})
-	for _, f := range n.rssMatch(ctx, feed) {
+	again, _ := n.rssMatch(ctx, feed)
+	for _, f := range again {
 		if f.title.Kind == "tv" && slices.Contains(f.reqs[0].EpisodeIDs, 10010) {
 			t.Fatalf("queued episode wanted: %+v", f)
 		}
@@ -90,5 +91,18 @@ func TestRSSSameTitleTrustsIndexerIDs(t *testing.T) {
 	movie := importer.Title{Kind: "movie", Title: "Movie", Year: 2020, ImdbID: "tt0012345"}
 	if !rssSameTitle(movie, arr.SearchResult{Title: "Film.2021.1080p", ImdbID: 12345}, release.Parse("Film.2021.1080p"), []string{"Movie"}) {
 		t.Error("IMDb id match refused")
+	}
+}
+
+func TestRSSRetriesItemsOfUnknownEpisodes(t *testing.T) {
+	a, _, _ := nativeLibraryApp(t)
+	n := a.Native
+	show := importer.Title{Kind: "tv", Title: "Show", TmdbID: 5, MetaAt: time.Now().UTC().Format(time.RFC3339),
+		Episodes: []importer.Episode{{Season: 1, Number: 1, AirDate: "2020-01-01"}}}
+	_ = n.Store().PutTitle(show)
+	_, _ = n.Store().UpdateTitle(show.Key(), func(x *importer.Title) { x.Monitor = []int{10001} })
+	got, retry := n.rssMatch(context.Background(), []arr.SearchResult{{Title: "Show.S01E02.1080p.WEB-DL-GRP", GUID: "e2"}})
+	if len(got) != 0 || len(retry) != 1 || retry[0].GUID != "e2" {
+		t.Fatalf("finds %+v retry %+v", got, retry)
 	}
 }
