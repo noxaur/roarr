@@ -106,3 +106,25 @@ func TestRSSRetriesItemsOfUnknownEpisodes(t *testing.T) {
 		t.Fatalf("finds %+v retry %+v", got, retry)
 	}
 }
+
+func TestRSSRetriesMultiEpisodeItemsWithAnUnknownEpisode(t *testing.T) {
+	a, _, _ := nativeLibraryApp(t)
+	n := a.Native
+	show := importer.Title{Kind: "tv", Title: "Show", TmdbID: 5, MetaAt: time.Now().UTC().Format(time.RFC3339),
+		Episodes: []importer.Episode{{Season: 1, Number: 1, AirDate: "2020-01-01"}}}
+	_ = n.Store().PutTitle(show)
+	_, _ = n.Store().UpdateTitle(show.Key(), func(x *importer.Title) { x.Monitor = []int{10001} })
+	got, retry := n.rssMatch(context.Background(), []arr.SearchResult{{Title: "Show.S01E01E02.1080p.WEB-DL-GRP", GUID: "e12"}})
+	if len(got) != 1 || !slices.Equal(got[0].reqs[0].EpisodeIDs, []int{10001}) || len(retry) != 1 {
+		t.Fatalf("finds %+v retry %+v", got, retry)
+	}
+}
+
+func TestRSSKeyIsPerIndexer(t *testing.T) {
+	a := arr.SearchResult{GUID: "magnet:?xt=urn:btih:abc", IndexerID: 1}
+	b := a
+	b.IndexerID = 2
+	if rssKey(a) == rssKey(b) {
+		t.Fatal("two indexers' copies of one release share a key")
+	}
+}

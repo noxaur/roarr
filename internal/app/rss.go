@@ -22,7 +22,7 @@ import (
 func (n *Native) rssLoop(ctx context.Context) {
 	start := time.Now()
 	var last time.Time
-	seen := map[string]time.Time{}
+	st := &rssState{seen: map[string]time.Time{}, tries: map[string]int{}}
 	t := time.NewTicker(time.Minute)
 	defer t.Stop()
 	for {
@@ -36,9 +36,22 @@ func (n *Native) rssLoop(ctx context.Context) {
 			continue
 		}
 		last = time.Now()
-		n.rssSync(ctx, seen)
+		n.rssSync(ctx, st)
 	}
 }
+
+// rssState is what RSS sync remembers between polls: when each feed item
+// was first seen, and how often its search ran without getting what it
+// wanted.
+type rssState struct {
+	seen  map[string]time.Time
+	tries map[string]int
+}
+
+// rssTries is how many polls search again for an item whose search got
+// nothing (an indexer was down, a grab failed). A release that the
+// preferences reject would otherwise be searched for on every poll.
+const rssTries = 3
 
 // rssSeenFor is how long a feed item is remembered. Feeds hold the last
 // hundred or so releases, which on a busy indexer is a few hours.
@@ -49,16 +62,18 @@ const rssSeenFor = 3 * 24 * time.Hour
 // is the same one Get makes: scores, blocklist, packs and every indexer's
 // copy of the release. The indexers that published something are asked
 // again, not answered from the cache.
-func (n *Native) rssSync(ctx context.Context, seen map[string]time.Time) {
+func (n *Native) rssSync(ctx context.Context, st *rssState) {
 	a := n.app
 	eng := a.C().Search
 	if eng == nil {
 		return
 	}
 	now := time.Now()
+	seen := st.seen
 	for k, at := range seen {
 		if now.Sub(at) > rssSeenFor {
 			delete(seen, k)
+			delete(st.tries, k)
 		}
 	}
 	var fresh []arr.SearchResult
@@ -109,20 +124,36 @@ func (n *Native) rssSync(ctx context.Context, seen map[string]time.Time) {
 			retry = append(retry, f.items...)
 			continue
 		}
-		// The searches before this one took minutes: what the title wants
-		// may have changed (unmonitored, grabbed, deleted).
-		var now rssFind
-		cur, more := n.rssMatch(ctx, f.items)
-		retry = append(retry, more...)
-		for _, c := range cur {
-			if c.title.Key() == f.title.Key() {
-				now = c
+		// Searches take minutes: what the title wants is read again before
+		// each one (unmonitored, grabbed, deleted meanwhile), and once more
+		// after the last, to retry what is still wanted.
+		wants := func(upgrade bool) (AutoRequest, bool) {
+			cur, _ := n.rssMatch(ctx, f.items)
+			for _, c := range cur {
+				for _, r := range c.reqs {
+					if c.title.Key() == f.title.Key() && r.Upgrade == upgrade {
+						return r, true
+					}
+				}
+			}
+			return AutoRequest{}, false
+		}
+		for _, upgrade := range []bool{false, true} {
+			if req, ok := wants(upgrade); ok {
+				tctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+				a.logAuto(tctx, f.title, req)
+				cancel()
 			}
 		}
-		for _, req := range now.reqs {
-			tctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-			a.logAuto(tctx, f.title, req)
-			cancel()
+		_, miss := wants(false)
+		_, up := wants(true)
+		if miss || up {
+			for _, r := range f.items {
+				if k := rssKey(r); st.tries[k] < rssTries {
+					st.tries[k]++
+					retry = append(retry, r)
+				}
+			}
 		}
 		n.releaseSearch(f.title.Key())
 		select {
@@ -133,11 +164,14 @@ func (n *Native) rssSync(ctx context.Context, seen map[string]time.Time) {
 	}
 }
 
+// rssKey names a feed item per indexer: two indexers can share a GUID (a
+// magnet link), and each must have its cached answers dropped.
 func rssKey(r arr.SearchResult) string {
-	if r.GUID != "" {
-		return r.GUID
+	id := r.GUID
+	if id == "" {
+		id = r.DownloadURL + "|" + r.Title
 	}
-	return r.DownloadURL + "|" + r.Title
+	return strconv.Itoa(r.IndexerID) + "|" + id
 }
 
 // rssItem is a feed item and what its name says.
@@ -212,9 +246,8 @@ func (n *Native) rssMatch(ctx context.Context, items []arr.SearchResult) (out []
 			var miss, up []int
 			for _, h := range hits {
 				covers := release.Covers(h.i, show)
-				if len(covers) == 0 {
+				if rssUnknown(h.i, covers) {
 					retry = append(retry, h.r)
-					continue
 				}
 				m := slices.DeleteFunc(slices.Clone(covers), func(id int) bool { return !missing[id] })
 				u := slices.DeleteFunc(slices.Clone(covers), func(id int) bool { return !upgrade[id] || !prefs.AtCutoff(h.i) })
@@ -304,11 +337,18 @@ func (n *Native) rssWants(t importer.Title, hits []rssItem) (missing, upgrade ma
 		}
 	}
 	for _, h := range hits {
-		if !h.i.Complete && !h.i.FullSeason && len(release.Covers(h.i, show)) == 0 {
-			unknown = true
-		}
+		unknown = unknown || rssUnknown(h.i, release.Covers(h.i, show))
 	}
 	return missing, upgrade, show, unknown
+}
+
+// rssUnknown reports whether a release names an episode that the show's
+// list does not have (covers is what it covers of the list).
+func rssUnknown(i release.Info, covers []int) bool {
+	if i.Complete || i.FullSeason {
+		return false
+	}
+	return len(covers) == 0 || len(covers) < max(len(i.Episodes), len(i.Absolute))
 }
 
 // rssEarlyDays is how far ahead of its listed air date an episode is
