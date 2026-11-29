@@ -163,6 +163,11 @@ again.
   - Feed queries are never cached and wait behind every other query in the
     indexer's queue (`search.PFeed`), so a poll never delays a search a
     person waits for.
+  - An episode up to a week before its listed air date counts as missing
+    when a feed shows a release of it. TMDB lists the original broadcast
+    in one country; simulcasts and streaming drops come days earlier, and
+    the release itself shows the episode is out. The air-date searches
+    still wait for the date: they have no such proof.
   - An item that names an episode the stored list lacks reloads the list
     from TMDB (at most once an hour per show), so an episode TMDB added
     since the last load is grabbed on the first poll that shows it.

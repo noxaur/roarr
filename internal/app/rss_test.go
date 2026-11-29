@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -17,7 +18,7 @@ func TestRSSMatchFindsWhatMonitoredTitlesMiss(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now().UTC().Format(time.RFC3339)
 	show := importer.Title{Kind: "tv", Title: "Overgeared", Aliases: []string{"Tensai Kajiya"}, TmdbID: 9, MetaAt: now,
-		Episodes: []importer.Episode{{Season: 1, Number: 9, AirDate: "2020-01-01"}, {Season: 1, Number: 10, AirDate: "2020-01-08"}, {Season: 1, Number: 11, AirDate: "2999-01-01"}}}
+		Episodes: []importer.Episode{{Season: 1, Number: 9, AirDate: "2020-01-01"}, {Season: 1, Number: 10, AirDate: "2020-01-08"}, {Season: 1, Number: 11, AirDate: time.Now().AddDate(0, 0, 5).Format(time.DateOnly)}, {Season: 1, Number: 12, AirDate: "2999-01-01"}}}
 	other := importer.Title{Kind: "tv", Title: "Other Show", TmdbID: 10, MetaAt: now, Episodes: []importer.Episode{{Season: 1, Number: 1, AirDate: "2020-01-01"}}}
 	movie := importer.Title{Kind: "movie", Title: "Perfect Days", Year: 2023, TmdbID: 976893}
 	for _, x := range []importer.Title{show, other, movie} {
@@ -25,9 +26,9 @@ func TestRSSMatchFindsWhatMonitoredTitlesMiss(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// Episode 9 is on disk; 10 is missing; 11 has not aired. Other Show is
-	// not monitored at all.
-	_, _ = n.Store().UpdateTitle(show.Key(), func(x *importer.Title) { x.Monitor = []int{10009, 10010, 10011} })
+	// Episode 9 is on disk; 10 is missing; 11 is listed to air in five days
+	// but is out (a simulcast); 12 is far off. Other Show is not monitored.
+	_, _ = n.Store().UpdateTitle(show.Key(), func(x *importer.Title) { x.Monitor = []int{10009, 10010, 10011, 10012} })
 	_, _ = n.Store().UpdateTitle(other.Key(), func(x *importer.Title) { x.Unmonitored = true })
 	e9 := filepath.Join(dir, "tv", "Overgeared", "Season 01", "Overgeared - S01E09.mkv")
 	writeLib(t, e9)
@@ -37,6 +38,7 @@ func TestRSSMatchFindsWhatMonitoredTitlesMiss(t *testing.T) {
 		{Title: "Overgeared.S01E09.1080p.WEB-DL.x264-GRP", IndexerID: 1},
 		{Title: "[SubsPlease] Tensai Kajiya - S01E10 (1080p)", IndexerID: 2},
 		{Title: "Overgeared.S01E11.1080p.WEB-DL.x264-GRP", IndexerID: 3},
+		{Title: "Overgeared.S01E12.1080p.WEB-DL.x264-GRP", IndexerID: 8},
 		{Title: "Other.Show.S01E01.1080p.WEB-DL.x264-GRP", IndexerID: 4},
 		{Title: "Perfect.Days.2019.1080p.BluRay.x264-GRP", IndexerID: 5},
 		{Title: "Perfect.Days.2023.1080p.BluRay.x264-GRP", IndexerID: 6},
@@ -51,7 +53,7 @@ func TestRSSMatchFindsWhatMonitoredTitlesMiss(t *testing.T) {
 		byKind[f.title.Kind] = f
 	}
 	tv := byKind["tv"]
-	if len(tv.reqs) != 1 || tv.reqs[0].Upgrade || len(tv.reqs[0].EpisodeIDs) != 1 || tv.reqs[0].EpisodeIDs[0] != 10010 || len(tv.indexers) != 1 || tv.indexers[0] != 2 {
+	if len(tv.reqs) != 1 || tv.reqs[0].Upgrade || !slices.Equal(tv.reqs[0].EpisodeIDs, []int{10010, 10011}) || !slices.Equal(tv.indexers, []int{2, 3}) {
 		t.Fatalf("show: %+v", tv)
 	}
 	mv := byKind["movie"]
@@ -62,7 +64,7 @@ func TestRSSMatchFindsWhatMonitoredTitlesMiss(t *testing.T) {
 	// An episode that is downloading is not wanted again.
 	n.Track(NativeJob{Hash: "q", Kind: "tv", TitleKey: show.Key(), Wanted: [][2]int{{1, 10}}})
 	for _, f := range n.rssMatch(ctx, feed) {
-		if f.title.Kind == "tv" {
+		if f.title.Kind == "tv" && slices.Contains(f.reqs[0].EpisodeIDs, 10010) {
 			t.Fatalf("queued episode wanted: %+v", f)
 		}
 	}

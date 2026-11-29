@@ -255,7 +255,8 @@ func pad7(n int) string {
 }
 
 // rssWants returns a show's episodes that a release can bring: missing
-// (monitored, aired, not on disk, not downloading) and below the cutoff,
+// (monitored, aired or due within rssEarlyDays, not on disk, not
+// downloading) and below the cutoff,
 // the show as the coverage logic sees it, and whether a hit names an
 // episode the list does not have.
 func (n *Native) rssWants(t importer.Title, hits []rssItem) (missing, upgrade map[int]bool, show release.Show, unknown bool) {
@@ -264,7 +265,7 @@ func (n *Native) rssWants(t importer.Title, hits []rssItem) (missing, upgrade ma
 	for _, s := range n.showState(t).seasons {
 		for _, e := range s.Episodes {
 			show.Episodes = append(show.Episodes, release.Episode{ID: e.ID, Season: e.Season, Number: e.Number, Absolute: e.Absolute, HasFile: e.HasFile, Aired: e.Aired})
-			if e.Monitored && e.Aired && !e.HasFile && !e.Queued {
+			if e.Monitored && !e.HasFile && !e.Queued && (e.Aired || rssEarly(e.AirDate)) {
 				missing[e.ID] = true
 			}
 		}
@@ -280,4 +281,16 @@ func (n *Native) rssWants(t importer.Title, hits []rssItem) (missing, upgrade ma
 		}
 	}
 	return missing, upgrade, show, unknown
+}
+
+// rssEarlyDays is how far ahead of its listed air date an episode is
+// wanted when a feed shows a release of it. TMDB dates are the original
+// broadcast in one country; simulcasts, streaming drops and regional
+// schedules put episodes out days earlier. A release in a feed is the
+// proof that it is out, which an air date can only guess.
+const rssEarlyDays = 7
+
+func rssEarly(airDate string) bool {
+	d, err := time.ParseInLocation(time.DateOnly, airDate, time.Local)
+	return err == nil && time.Until(d) <= rssEarlyDays*24*time.Hour
 }
