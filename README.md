@@ -77,6 +77,7 @@ environment variable is locked there.
 | `QBIT_CATEGORY` | `roarr` | Native mode: qBittorrent category for roarr's torrents. |
 | `QBIT_SAVE_PATH` | qBittorrent default | Native mode: save path for roarr's torrents. |
 | `MISSING_SEARCH_HOURS` | `24` | Native library: every N hours, search for monitored episodes and movies that aired but are not on disk, and get the best releases. `0` turns it off. New episodes are searched as they air either way. |
+| `RSS_SYNC_MINUTES` | `15` | Native library: every N minutes, read each indexer's feed of new releases and get those a monitored episode or movie is missing (or, at the quality cutoff, would upgrade). `0` turns it off. |
 | `IMPORT_STANDALONE` | `false` | Native mode: roarr runs the library and does not use Sonarr or Radarr, even when they are configured. **Take over** under Admin → Import sets it. |
 | `INDEXER_TIMEOUT` | `30` | Seconds before giving up on a slow indexer. |
 | `CACHE_MINUTES` | `20` | How long indexer answers are reused. |

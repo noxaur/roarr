@@ -391,6 +391,8 @@ export interface ImportSettings {
   savePath?: string;
   /** Hours between searches for monitored items that are not on disk (native library only); 0 = off. */
   missingSearchHours?: number;
+  /** Minutes between reads of the indexers' feeds of new releases (native library only); 0 = off. */
+  rssMinutes?: number;
   /** roarr keeps the library itself, without Sonarr or Radarr. */
   standalone?: boolean;
 }

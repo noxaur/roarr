@@ -144,11 +144,42 @@ again.
   searched from its air date on: every hour for the first two days, every
   4 hours until day 6, every 12 hours until day 14. Then the periodic
   search covers it. Air dates are days and releases come hours after the
-  broadcast, so a fixed delay after the air time is not possible. roarr has
-  no RSS sync: Prowlarr searches one title at a time, which is cheap enough
-  for the few shows that air in a week. The schedule is kept in memory;
-  after a restart each recent episode is searched once more, which costs
-  less than a stored schedule per episode.
+  broadcast, so a fixed delay after the air time is not possible. The
+  schedule is kept in memory; after a restart each recent episode is
+  searched once more, which costs less than a stored schedule per episode.
+- **RSS sync:** every `RSS_SYNC_MINUTES` (settings: `import.rssMinutes`,
+  default 15, `0` off) roarr reads each indexer's feed of new releases
+  (the Torznab query without a search term). A new item that names a
+  monitored title, and an episode or movie it misses, starts a search for
+  those items; an item at the quality cutoff does the same for files below
+  it. A release is then grabbed minutes after it appears, whatever the air
+  date says, and the cost is one query per indexer per poll however large
+  the library is. Decisions:
+  - The item starts a search; it is not grabbed as it is. The search makes
+    the pick **Get** makes (scores, blocklist, packs, the same release on a
+    better indexer), and a second way to pick a release would drift from
+    the planner. The indexers whose feed brought the item drop their cached
+    answers first, so the search sees it.
+  - Feed queries are never cached and wait behind every other query in the
+    indexer's queue (`search.PFeed`), so a poll never delays a search a
+    person waits for.
+  - An episode up to a week before its listed air date counts as missing
+    when a feed shows a release of it. TMDB lists the original broadcast
+    in one country; simulcasts and streaming drops come days earlier, and
+    the release itself shows the episode is out. The air-date searches
+    still wait for the date: they have no such proof.
+  - An item that names an episode the stored list lacks reloads the list
+    from TMDB (at most once an hour per show), so an episode TMDB added
+    since the last load is grabbed on the first poll that shows it.
+  - Seen items are remembered in memory for three days. After a restart the
+    first poll looks at every item again; titles that have it already are
+    not missing it, so this costs nothing.
+  - The air-date searches and the periodic missing search stay. A feed
+    shows only what is new: they catch what appeared while roarr was down,
+    and indexers whose feeds are empty or filtered.
+  - With Sonarr and Radarr (`IMPORT_MODE=arr`, or a kind roarr does not
+    keep), their own RSS sync grabs new releases, so roarr does not read
+    the feeds for that kind.
 - **Upgrades:** the periodic pass also searches a title whose monitored
   files are below the quality cutoff, at most once a week per title
   (`Title.UpgradeAt`). The cutoff is the first preferred resolution (or
