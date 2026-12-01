@@ -133,10 +133,8 @@ function MovieView({ d, reload }: { d: MovieDetail; reload: () => void }) {
     const a = await confirm({
       title: `Delete ${d.title} from disk?`,
       body: <p>Frees {bytes(fileSize)}. {roarr ? "Deleted files are gone; there is no recycle bin." : `${app} uses its recycle bin when one is set up; otherwise the file is gone.`}</p>,
-      options: [
-        { id: "unmonitor", label: "Stop monitoring", hint: `so ${app} does not download it again`, checked: true },
-        ...(roarr ? [TORRENT_OPTION] : []),
-      ],
+      // roarr stops monitoring what it deletes by itself.
+      options: roarr ? [TORRENT_OPTION] : [{ id: "unmonitor", label: "Stop monitoring", hint: `so ${app} does not download it again`, checked: true }],
       confirm: "Delete file",
       danger: true,
     });

@@ -588,13 +588,14 @@ function handle(req, res) {
       d.hasFile = false;
       d.file = undefined;
       item.have = d.have = 0;
+      if (keepers().movie === "roarr") d.monitored = item.monitored = false; // roarr stops monitoring what it deletes
       return json(res, { ok: true, message: "Deleted the file.", count: 1 });
     }
     if (op === "POST /episodes" && kind === "tv") {
       readBody(req).then(({ action, episodeIds = [] }) => {
         const eps = d.seasons.flatMap((x) => x.episodes).filter((e) => episodeIds.includes(e.id));
         if (action === "delete") {
-          for (const e of eps) (e.hasFile = false), (e.file = undefined);
+          for (const e of eps) (e.hasFile = false), (e.file = undefined), keepers().tv === "roarr" && (e.monitored = false);
           item.have = d.have = d.seasons.flatMap((x) => x.episodes).filter((e) => e.aired && e.hasFile).length;
         } else if (action === "monitor" || action === "unmonitor") for (const e of eps) e.monitored = action === "monitor";
         else if (action !== "search") return json(res, { error: `unknown action "${action}"` }, 400);

@@ -86,10 +86,10 @@ kind stays in Sonarr or Radarr. Arr mode does not change.
 
 ### Monitoring
 
-A title is monitored until you turn it off. These episodes of a monitored
+A title is monitored until you turn it off or delete its movie file. These episodes of a monitored
 show are monitored:
 
-- The episodes that you got (the grab monitors them).
+- The episodes that you got (the grab monitors them), until you delete them.
 - The episodes that you monitor yourself (episode, season).
 - Episodes that air after roarr started to track the show. Specials
   (season 0) only when you monitor them.
@@ -125,10 +125,14 @@ Safety rules:
   you delete one of its episodes.
 - There is no recycle bin. A deleted file is gone.
 
+A delete also stops monitoring what it deleted: the episodes, or the
+movie. Deleting means you are done with it, and the missing search would
+otherwise download it again. Asking each time, as arr mode does, was
+rejected: keeping a deleted file monitored is the rare case, and **Get** or
+**Replace** monitors it again.
+
 After a delete, Jellyfin refreshes the title. When the title folder is
-gone, Jellyfin scans the whole library. The UI asks to stop monitoring
-deleted episodes; if you keep them monitored, the missing search gets them
-again.
+gone, Jellyfin scans the whole library.
 
 ### Missing search
 
