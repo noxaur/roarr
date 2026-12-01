@@ -133,16 +133,14 @@ function MovieView({ d, reload }: { d: MovieDetail; reload: () => void }) {
     const a = await confirm({
       title: `Delete ${d.title} from disk?`,
       body: <p>Frees {bytes(fileSize)}. {roarr ? "Deleted files are gone; there is no recycle bin." : `${app} uses its recycle bin when one is set up; otherwise the file is gone.`}</p>,
-      options: [
-        { id: "unmonitor", label: "Stop monitoring", hint: `so ${app} does not download it again`, checked: true },
-        ...(roarr ? [TORRENT_OPTION] : []),
-      ],
+      // roarr stops monitoring what it deletes by itself.
+      options: roarr ? [TORRENT_OPTION] : [{ id: "unmonitor", label: "Stop monitoring", hint: `so ${app} does not download it again`, checked: true }],
       confirm: "Delete file",
       danger: true,
     });
     if (!a) return;
     const ok = await run(`Deleting ${d.title}…`, async () => {
-      const res = await api.deleteMovieFile(d.id, a.checked.torrent);
+      const res = await api.deleteMovieFile(d.id, { removeTorrent: a.checked.torrent });
       if (a.checked.unmonitor) await api.patchTitle("movie", d.id, { monitored: false });
       return res;
     });
@@ -159,7 +157,7 @@ function MovieView({ d, reload }: { d: MovieDetail; reload: () => void }) {
       danger: true,
     });
     if (!a) return false;
-    if (!(await run(`Deleting ${d.title}…`, () => api.deleteMovieFile(d.id)))) return false;
+    if (!(await run(`Deleting ${d.title}…`, () => api.deleteMovieFile(d.id, { keepMonitored: true })))) return false;
     setScope("this");
     if (a.checked.pick) {
       setSheet(true);

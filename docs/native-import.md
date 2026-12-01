@@ -86,10 +86,10 @@ kind stays in Sonarr or Radarr. Arr mode does not change.
 
 ### Monitoring
 
-A title is monitored until you turn it off. These episodes of a monitored
+A title is monitored until you turn it off or delete its movie file. These episodes of a monitored
 show are monitored:
 
-- The episodes that you got (the grab monitors them).
+- The episodes that you got (the grab monitors them), until you delete them.
 - The episodes that you monitor yourself (episode, season).
 - Episodes that air after roarr started to track the show. Specials
   (season 0) only when you monitor them.
@@ -102,8 +102,8 @@ missing when it is monitored and not on disk.
 
 | Action | Endpoint | Result |
 |---|---|---|
-| Episodes, season | `POST /api/tv/{id}/episodes` `{"action":"delete","episodeIds":[...],"removeTorrent":false}` | Deletes the videos of these episodes and the subtitles that roarr placed with them. |
-| Movie file | `DELETE /api/movie/{id}/file[?removeTorrent=1]` | Deletes the movie video and its subtitles. |
+| Episodes, season | `POST /api/tv/{id}/episodes` `{"action":"delete","episodeIds":[...],"removeTorrent":false,"keepMonitored":false}` | Deletes the videos of these episodes and the subtitles that roarr placed with them. |
+| Movie file | `DELETE /api/movie/{id}/file[?removeTorrent=1][&keepMonitored=1]` | Deletes the movie video and its subtitles. |
 | Title | `DELETE /api/{kind}/{id}[?deleteFiles=1][&removeTorrent=1]` | Stops tracking the title. Removes its unfinished torrents from qBittorrent, with their data. `deleteFiles=1` deletes all its files. `removeTorrent=1` also removes its finished torrents. |
 
 Safety rules:
@@ -125,10 +125,17 @@ Safety rules:
   you delete one of its episodes.
 - There is no recycle bin. A deleted file is gone.
 
+A delete also stops monitoring what it deleted: the episodes, or the
+movie. Deleting means you are done with it, and the missing search would
+otherwise download it again. Asking each time, as arr mode does, was
+rejected: keeping a deleted file monitored is the rare case, and **Get**
+monitors it again. **Replace** deletes with `keepMonitored`, so a search
+that finds nothing leaves the item to the missing search. The change is
+saved before qBittorrent removes the torrent, so no search sees the file
+gone and still monitored.
+
 After a delete, Jellyfin refreshes the title. When the title folder is
-gone, Jellyfin scans the whole library. The UI asks to stop monitoring
-deleted episodes; if you keep them monitored, the missing search gets them
-again.
+gone, Jellyfin scans the whole library.
 
 ### Missing search
 
@@ -194,7 +201,10 @@ again.
 A search uses the same planner as **Get**: Prowlarr, the release scores,
 the pack/episode plan. It grabs the best plan. It runs in the background,
 one title at a time, with a 5-second pause between titles. One title has at
-most one search at a time. Grabs show in the activity feed. The result is
+most one search at a time. A search roarr starts on its own (periodic, air
+date, RSS, upgrade) checks monitoring again just before each grab, and
+drops what stopped being monitored: a search takes seconds, and a delete or
+an unmonitor in that time must win. A search you ask for does not check. Grabs show in the activity feed. The result is
 in the log.
 
 ## Failed downloads and the blocklist

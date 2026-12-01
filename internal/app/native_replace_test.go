@@ -381,3 +381,19 @@ func TestUnresolvedFailedJobOutlivesTheWeek(t *testing.T) {
 		t.Fatal("pruned before it was replaced")
 	}
 }
+
+// A search roarr started on its own grabs only what is still monitored
+// when it grabs: a delete can land while it searches.
+func TestAutomaticSearchGrabsOnlyWhatIsStillMonitored(t *testing.T) {
+	a, fq, show := replaceApp(t)
+	ctx := context.Background()
+	req := AutoRequest{Kind: "tv", SeriesID: NativeID(show), EpisodeIDs: []int{10001}, Monitored: true}
+	_, _ = a.Native.Store().UpdateTitle(show.Key(), func(x *importer.Title) { monitorEpisodes(x, []int{10001}, false) })
+	if res, err := a.Auto(ctx, req); err != nil || len(res.Grabs) != 0 || fq.has(deadHash) {
+		t.Fatalf("grabbed an episode that is no longer monitored: %+v %v", res, err)
+	}
+	_, _ = a.Native.Store().UpdateTitle(show.Key(), func(x *importer.Title) { monitorEpisodes(x, []int{10001}, true) })
+	if res, err := a.Auto(ctx, req); err != nil || len(res.Grabs) != 1 || !fq.has(deadHash) {
+		t.Fatalf("a monitored episode is not grabbed: %+v %v", res, err)
+	}
+}

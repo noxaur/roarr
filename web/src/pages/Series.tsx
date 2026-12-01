@@ -247,7 +247,7 @@ function SeriesView({ d, reload, prefs }: { d: SeriesDetail; reload: () => void;
         if (res) afterGrab();
         return;
       }
-      if (!(await run(`Deleting ${describe(have)}…`, () => api.episodes(d.id, "delete", have.map((e) => e.id))))) return;
+      if (!(await run(`Deleting ${describe(have)}…`, () => api.episodes(d.id, "delete", have.map((e) => e.id), { keepMonitored: true })))) return;
     }
     setBusy(true);
     try {
@@ -348,16 +348,14 @@ function SeriesView({ d, reload, prefs }: { d: SeriesDetail; reload: () => void;
     const a = await confirm({
       title: `Delete ${describe(eps)} from disk?`,
       body: <p>Frees {bytes(sizeOf(eps))}. {roarr ? "Deleted files are gone; there is no recycle bin." : `${app} uses its recycle bin when one is set up; otherwise the files are gone.`}</p>,
-      options: [
-        { id: "unmonitor", label: "Stop monitoring", hint: `so ${app} does not download them again`, checked: true },
-        ...(roarr ? [TORRENT_OPTION] : []),
-      ],
+      // roarr stops monitoring what it deletes by itself.
+      options: roarr ? [TORRENT_OPTION] : [{ id: "unmonitor", label: "Stop monitoring", hint: `so ${app} does not download them again`, checked: true }],
       confirm: eps.length === 1 ? "Delete file" : `Delete ${eps.length} files`,
       danger: true,
     });
     if (!a) return;
     const ok = await run(`Deleting ${describe(eps)}…`, async () => {
-      const res = await api.episodes(d.id, "delete", eps.map((e) => e.id), a.checked.torrent);
+      const res = await api.episodes(d.id, "delete", eps.map((e) => e.id), { removeTorrent: a.checked.torrent });
       if (a.checked.unmonitor) await api.episodes(d.id, "unmonitor", eps.map((e) => e.id));
       return res;
     });
@@ -380,7 +378,7 @@ function SeriesView({ d, reload, prefs }: { d: SeriesDetail; reload: () => void;
       danger: true,
     });
     if (!a) return;
-    if (!(await run(`Deleting ${describe(eps)}…`, () => api.episodes(d.id, "delete", eps.map((e) => e.id))))) return;
+    if (!(await run(`Deleting ${describe(eps)}…`, () => api.episodes(d.id, "delete", eps.map((e) => e.id), { keepMonitored: true })))) return;
     tickOnly(ids);
     if (a.checked.pick) {
       setSheet(true);

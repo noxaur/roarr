@@ -86,7 +86,7 @@ func (n *Native) Replace(ctx context.Context, hash, reason string, discard bool)
 			}
 		}
 		if len(paths) > 0 {
-			if _, err := n.deleteFiles(ctx, title, paths, false); err != nil {
+			if _, err := n.deleteFiles(ctx, title, paths, false, false); err != nil {
 				return AutoResult{}, fmt.Errorf("the download is removed, but its library files could not be deleted: %w", err)
 			}
 		}

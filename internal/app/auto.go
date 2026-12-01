@@ -25,6 +25,11 @@ type AutoRequest struct {
 	// Upgrade grabs only releases at the quality cutoff (Prefs.AtCutoff):
 	// the episodes or movie have a file, and anything less is no upgrade.
 	Upgrade bool `json:"upgrade,omitempty"`
+	// Monitored marks a search roarr starts on its own (missing, airing,
+	// RSS, upgrade) for a native library title. Just before each grab it
+	// keeps only what is still monitored: a delete or an unmonitor can land
+	// while the search runs.
+	Monitored bool `json:"-"`
 }
 
 // cutoff marks releases below the quality cutoff rejected for an upgrade
@@ -136,6 +141,11 @@ func (a *App) Auto(ctx context.Context, r AutoRequest) (AutoResult, error) {
 		res.Missing = plan.Missing
 		var retry []int
 		for _, p := range plan.Picks {
+			if r.Monitored {
+				if p.Fills = a.Native.stillMonitored("tv", d.ID, p.Fills); len(p.Fills) == 0 {
+					continue
+				}
+			}
 			rel := byKey[p.Key]
 			g := GrabRequest{Kind: "tv", SeriesID: d.ID, TvdbID: d.TvdbID, TmdbID: d.TmdbID, EpisodeIDs: p.Fills, Release: rel}
 			if d.Synthetic {
@@ -202,6 +212,9 @@ func (a *App) autoMovies(ctx context.Context, r AutoRequest, start time.Time) (A
 		key, ok := best[m.TmdbID]
 		if !ok {
 			res.Missing = append(res.Missing, m.TmdbID)
+			continue
+		}
+		if r.Monitored && len(a.Native.stillMonitored("movie", m.ID, []int{m.ID})) == 0 {
 			continue
 		}
 		rel := byKey[key]

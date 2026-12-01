@@ -255,12 +255,13 @@ func (n *Native) grab(ctx context.Context, g GrabRequest) (GrabResult, error) {
 	}
 	// What you get is monitored, as in Sonarr/Radarr: the title, and the
 	// episodes you asked for.
+	ids := make([]int, 0, len(tg.Wanted))
+	for _, w := range tg.Wanted {
+		ids = append(ids, importer.EpisodeID(w[0], w[1]))
+	}
 	if _, err := n.store.UpdateTitle(tg.Title.Key(), func(t *importer.Title) {
-		t.Unmonitored = false
-		for _, w := range tg.Wanted {
-			id := importer.EpisodeID(w[0], w[1])
-			t.Monitor, t.Ignore = addInt(t.Monitor, id), removeInt(t.Ignore, id)
-		}
+		monitorEpisodes(t, ids, true)
+		t.Unmonitored = false // a movie has no episodes
 	}); err != nil {
 		slog.Warn("native import: could not save library.json", "err", err)
 	}

@@ -511,7 +511,7 @@ func (s *Server) titleCommand(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) deleteMovieFile(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.Atoi(r.PathValue("id"))
-	res, err := s.app.DeleteMovieFile(r.Context(), id, r.URL.Query().Get("removeTorrent") == "1")
+	res, err := s.app.DeleteMovieFile(r.Context(), id, r.URL.Query().Get("removeTorrent") == "1", r.URL.Query().Get("keepMonitored") == "1")
 	if err != nil {
 		writeErr(w, statusFor(err), err)
 		return
