@@ -467,7 +467,7 @@ func (a *App) nativeEpisodes(ctx context.Context, id int, act EpisodeAction) (Ac
 			}
 			return ActionResult{OK: true, Message: "Nothing to delete; none of those are on disk."}, nil
 		}
-		res, err := n.deleteFiles(ctx, t, paths, act.RemoveTorrent, true)
+		res, err := n.deleteFiles(ctx, t, paths, act.RemoveTorrent, !act.KeepMonitored)
 		if err != nil {
 			return ActionResult{}, err
 		}
@@ -568,7 +568,7 @@ func (a *App) nativeCommand(ctx context.Context, kind string, id int, name strin
 }
 
 // nativeDeleteMovieFile deletes the movie files roarr imported.
-func (a *App) nativeDeleteMovieFile(ctx context.Context, id int, removeTorrent bool) (ActionResult, error) {
+func (a *App) nativeDeleteMovieFile(ctx context.Context, id int, removeTorrent, keepMonitored bool) (ActionResult, error) {
 	n := a.Native
 	t, err := n.titleByID("movie", id)
 	if err != nil {
@@ -590,7 +590,7 @@ func (a *App) nativeDeleteMovieFile(ctx context.Context, id int, removeTorrent b
 		}
 		return ActionResult{OK: true, Message: "Nothing on disk to delete."}, nil
 	}
-	return n.deleteFiles(ctx, t, paths, removeTorrent, true)
+	return n.deleteFiles(ctx, t, paths, removeTorrent, !keepMonitored)
 }
 
 // nativeRemoveTitle stops tracking a title. Downloads of the title that are
@@ -669,15 +669,6 @@ func (n *Native) deleteFiles(ctx context.Context, t importer.Title, paths []stri
 	if len(res.Refused) > 0 {
 		msg += fmt.Sprintf("; %d not deleted (see the log)", len(res.Refused))
 	}
-	if removeTorrent {
-		removed, kept := n.removeTorrents(ctx, res.Deleted)
-		if removed > 0 {
-			msg += "; " + plural(removed, "torrent") + " removed"
-		}
-		if kept > 0 {
-			msg += "; " + plural(kept, "torrent") + " kept: other library files come from it"
-		}
-	}
 	if unmonitor {
 		var ids []int
 		for _, r := range res.Deleted {
@@ -685,8 +676,9 @@ func (n *Native) deleteFiles(ctx context.Context, t importer.Title, paths []stri
 				ids = append(ids, importer.EpisodeID(r.Season, e))
 			}
 		}
-		// The files are gone either way, so a failed save is reported, not
-		// returned as a failed delete.
+		// Saved before qBittorrent is asked, so no search sees the files gone
+		// and still monitored. The files are gone either way, so a failed
+		// save is reported, not returned as a failed delete.
 		if _, err := n.store.UpdateTitle(t.Key(), func(x *importer.Title) {
 			if t.Kind == "movie" {
 				x.Unmonitored = true
@@ -696,6 +688,15 @@ func (n *Native) deleteFiles(ctx context.Context, t importer.Title, paths []stri
 		}); err != nil {
 			slog.Warn("native library: could not stop monitoring deleted files", "title", t.Title, "err", err)
 			msg += "; could not stop monitoring them, so the missing search may get them again"
+		}
+	}
+	if removeTorrent {
+		removed, kept := n.removeTorrents(ctx, res.Deleted)
+		if removed > 0 {
+			msg += "; " + plural(removed, "torrent") + " removed"
+		}
+		if kept > 0 {
+			msg += "; " + plural(kept, "torrent") + " kept: other library files come from it"
 		}
 	}
 	n.forgetShows()

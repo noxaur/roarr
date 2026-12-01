@@ -102,8 +102,8 @@ missing when it is monitored and not on disk.
 
 | Action | Endpoint | Result |
 |---|---|---|
-| Episodes, season | `POST /api/tv/{id}/episodes` `{"action":"delete","episodeIds":[...],"removeTorrent":false}` | Deletes the videos of these episodes and the subtitles that roarr placed with them. |
-| Movie file | `DELETE /api/movie/{id}/file[?removeTorrent=1]` | Deletes the movie video and its subtitles. |
+| Episodes, season | `POST /api/tv/{id}/episodes` `{"action":"delete","episodeIds":[...],"removeTorrent":false,"keepMonitored":false}` | Deletes the videos of these episodes and the subtitles that roarr placed with them. |
+| Movie file | `DELETE /api/movie/{id}/file[?removeTorrent=1][&keepMonitored=1]` | Deletes the movie video and its subtitles. |
 | Title | `DELETE /api/{kind}/{id}[?deleteFiles=1][&removeTorrent=1]` | Stops tracking the title. Removes its unfinished torrents from qBittorrent, with their data. `deleteFiles=1` deletes all its files. `removeTorrent=1` also removes its finished torrents. |
 
 Safety rules:
@@ -128,8 +128,11 @@ Safety rules:
 A delete also stops monitoring what it deleted: the episodes, or the
 movie. Deleting means you are done with it, and the missing search would
 otherwise download it again. Asking each time, as arr mode does, was
-rejected: keeping a deleted file monitored is the rare case, and **Get** or
-**Replace** monitors it again.
+rejected: keeping a deleted file monitored is the rare case, and **Get**
+monitors it again. **Replace** deletes with `keepMonitored`, so a search
+that finds nothing leaves the item to the missing search. The change is
+saved before qBittorrent removes the torrent, so no search sees the file
+gone and still monitored.
 
 After a delete, Jellyfin refreshes the title. When the title folder is
 gone, Jellyfin scans the whole library.

@@ -61,6 +61,7 @@ export interface ActionResult {
 }
 
 export type EpisodeAction = "delete" | "monitor" | "unmonitor" | "search";
+export type DeleteOptions = { removeTorrent?: boolean; keepMonitored?: boolean };
 
 export interface SeasonDetail {
   number: number;
@@ -675,14 +676,20 @@ export const api = {
     call<{ ok: boolean }>("DELETE", `/api/activity/${encodeURIComponent(id)}${blocklist ? "?blocklist=1" : ""}`),
   requests: (filter: string) => call<{ items: RequestItem[]; configured: boolean }>("GET", `/api/requests?filter=${filter}`),
   requestAction: (id: number, action: "approve" | "decline") => call<{ ok: boolean }>("POST", `/api/requests/${id}/${action}`, {}),
-  episodes: (seriesId: number, action: EpisodeAction, episodeIds: number[], removeTorrent = false) =>
-    call<ActionResult>("POST", `/api/tv/${seriesId}/episodes`, { action, episodeIds, ...(removeTorrent && { removeTorrent }) }),
+  /** keepMonitored: a delete in roarr's library keeps the episodes monitored (Replace). */
+  episodes: (seriesId: number, action: EpisodeAction, episodeIds: number[], o: DeleteOptions = {}) =>
+    call<ActionResult>("POST", `/api/tv/${seriesId}/episodes`, { action, episodeIds, ...o }),
   patchTitle: (kind: Kind, id: number, patch: { monitored?: boolean; qualityProfileId?: number; season?: number }) =>
     call<{ ok: boolean }>("PATCH", `/api/${kind}/${id}`, patch),
   removeTitle: (kind: Kind, id: number, deleteFiles: boolean, removeTorrent = false) =>
     call<{ ok: boolean }>("DELETE", `/api/${kind}/${id}${deleteFiles ? `?deleteFiles=1${removeTorrent ? "&removeTorrent=1" : ""}` : ""}`),
   titleCommand: (kind: Kind, id: number, name: "refresh" | "search") => call<ActionResult>("POST", `/api/${kind}/${id}/command/${name}`, {}),
-  deleteMovieFile: (id: number, removeTorrent = false) => call<ActionResult>("DELETE", `/api/movie/${id}/file${removeTorrent ? "?removeTorrent=1" : ""}`),
+  deleteMovieFile: (id: number, o: DeleteOptions = {}) => {
+    const q = new URLSearchParams();
+    if (o.removeTorrent) q.set("removeTorrent", "1");
+    if (o.keepMonitored) q.set("keepMonitored", "1");
+    return call<ActionResult>("DELETE", `/api/movie/${id}/file${q.size ? `?${q}` : ""}`);
+  },
   profiles: (kind: Kind) => call<{ profiles: { id: number; name: string }[] }>("GET", `/api/profiles/${kind}`),
   settings: () => call<{ settings: Settings; locked: Record<string, boolean> }>("GET", "/api/settings"),
   verify: () => call<VerifyList>("GET", "/api/verify"),

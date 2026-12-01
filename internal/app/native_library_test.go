@@ -23,6 +23,8 @@ import (
 type deleteQBit struct {
 	mu      sync.Mutex
 	deleted []string
+	// onDelete, when set, runs while a torrent delete is in flight.
+	onDelete func()
 }
 
 func (f *deleteQBit) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -33,7 +35,11 @@ func (f *deleteQBit) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/api/v2/torrents/delete":
 		f.mu.Lock()
 		f.deleted = append(f.deleted, r.Form.Get("hashes")+":"+r.Form.Get("deleteFiles"))
+		hook := f.onDelete
 		f.mu.Unlock()
+		if hook != nil {
+			hook()
+		}
 	}
 }
 
@@ -239,6 +245,17 @@ func TestDeleteStopsMonitoringOnlyWhatItDeleted(t *testing.T) {
 	if !slices.Equal(st.Monitor, []int{10002}) || !slices.Equal(st.Ignore, []int{10001}) {
 		t.Fatalf("monitor %v ignore %v: only the deleted episode stops being monitored", st.Monitor, st.Ignore)
 	}
+
+	// Replace deletes with keepMonitored.
+	writeLib(t, inside)
+	_ = n.Store().Put(importer.FileRecord{TitleKey: show.Key(), Season: 1, Episodes: []int{1}, Path: inside})
+	_, _ = n.Store().UpdateTitle(show.Key(), func(x *importer.Title) { monitorEpisodes(x, []int{10001}, true) })
+	if _, err := a.SeriesEpisodes(ctx, 7, EpisodeAction{Action: "delete", EpisodeIDs: []int{10001}, KeepMonitored: true}); err != nil || fileExists(inside) {
+		t.Fatalf("replace delete: %v", err)
+	}
+	if st, _ := n.Store().Title(show.Key()); !slices.Contains(st.Monitor, 10001) {
+		t.Fatalf("an episode deleted by Replace stops being monitored: %+v", st)
+	}
 }
 
 func TestNativeLibraryMovieFlow(t *testing.T) {
@@ -262,9 +279,15 @@ func TestNativeLibraryMovieFlow(t *testing.T) {
 	if _, count, _ := a.missingRequest(ctx, m, false); count != 0 {
 		t.Fatal("a movie on disk counts as missing")
 	}
-	res, err := a.DeleteMovieFile(ctx, 9, true)
+	missingDuringTorrentDelete := -1
+	fq.onDelete = func() { _, missingDuringTorrentDelete, _ = a.missingRequest(ctx, m, false) }
+	res, err := a.DeleteMovieFile(ctx, 9, true, false)
 	if err != nil || res.Count != 1 || fileExists(p) {
 		t.Fatalf("delete %+v %v", res, err)
+	}
+	fq.onDelete = nil
+	if missingDuringTorrentDelete != 0 {
+		t.Fatal("the periodic search sees the deleted movie as missing while its torrent is removed")
 	}
 	if got := fq.got(); !slices.Equal(got, []string{"m1:true"}) {
 		t.Fatalf("torrents removed %v", got)
@@ -282,6 +305,17 @@ func TestNativeLibraryMovieFlow(t *testing.T) {
 	_ = a.PatchMovie(ctx, 9, TitlePatch{Monitored: &on})
 	if _, count, _ := a.missingRequest(ctx, m, false); count != 1 {
 		t.Fatal("a monitored movie that is not on disk is not missing")
+	}
+
+	// Replace deletes with keepMonitored: if its search finds nothing, the
+	// missing search still gets the movie.
+	writeLib(t, p)
+	_ = n.Store().Put(importer.FileRecord{TitleKey: m.Key(), Path: p, Hash: "m2", Size: 5})
+	if _, err := a.DeleteMovieFile(ctx, 9, false, true); err != nil || fileExists(p) {
+		t.Fatalf("replace delete: %v", err)
+	}
+	if _, count, _ := a.missingRequest(ctx, m, false); count != 1 {
+		t.Fatal("a movie deleted by Replace stops being monitored")
 	}
 }
 

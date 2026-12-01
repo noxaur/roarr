@@ -22,6 +22,10 @@ type EpisodeAction struct {
 	// RemoveTorrent, with delete in the native library, also removes the
 	// torrents the deleted files came from.
 	RemoveTorrent bool `json:"removeTorrent,omitempty"`
+	// KeepMonitored, with delete in the native library, keeps the deleted
+	// episodes monitored: Replace deletes before it searches, and a search
+	// that finds nothing must leave them to the missing search.
+	KeepMonitored bool `json:"keepMonitored,omitempty"`
 }
 
 // ActionResult says what an action did, for the toast.
@@ -189,11 +193,12 @@ func (a *App) TitleCommand(ctx context.Context, kind string, id int, name string
 	return ActionResult{}, fmt.Errorf("unknown command %q", name)
 }
 
-// DeleteMovieFile removes a movie's file from disk. removeTorrent (native
-// library only) also removes the torrent the file came from.
-func (a *App) DeleteMovieFile(ctx context.Context, id int, removeTorrent bool) (ActionResult, error) {
+// DeleteMovieFile removes a movie's file from disk. In the native library,
+// removeTorrent also removes the torrent the file came from, and the movie
+// stops being monitored unless keepMonitored (see EpisodeAction).
+func (a *App) DeleteMovieFile(ctx context.Context, id int, removeTorrent, keepMonitored bool) (ActionResult, error) {
 	if a.nativeLib("movie") {
-		return a.nativeDeleteMovieFile(ctx, id, removeTorrent)
+		return a.nativeDeleteMovieFile(ctx, id, removeTorrent, keepMonitored)
 	}
 	c := a.C()
 	if c.Radarr == nil {
