@@ -263,7 +263,7 @@ func (n *Native) rssMatch(ctx context.Context, items []arr.SearchResult) (out []
 				f.indexers = addInt(f.indexers, h.r.IndexerID)
 				f.items = append(f.items, h.r)
 			}
-			req := AutoRequest{Kind: "tv", SeriesID: NativeID(t), TvdbID: t.TvdbID, TmdbID: t.TmdbID}
+			req := AutoRequest{Kind: "tv", SeriesID: NativeID(t), TvdbID: t.TvdbID, TmdbID: t.TmdbID, Monitored: true}
 			if len(miss) > 0 {
 				req.EpisodeIDs = miss
 				f.reqs = append(f.reqs, req)

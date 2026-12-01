@@ -98,6 +98,29 @@ func episodeMonitored(t importer.Title, season, number int, airDate string) bool
 	return season > 0 && t.Added != "" && airDate != "" && airDate > t.Added
 }
 
+// stillMonitored keeps the ids (episode ids, or the movie's own id) that
+// the native library title with this library id monitors now.
+func (n *Native) stillMonitored(kind string, id int, ids []int) []int {
+	t, err := n.titleByID(kind, id)
+	if err != nil || t.Unmonitored {
+		return nil
+	}
+	if kind == "movie" {
+		return ids
+	}
+	airs := map[int]string{}
+	for _, e := range t.Episodes {
+		airs[importer.EpisodeID(e.Season, e.Number)] = e.AirDate
+	}
+	var out []int
+	for _, id := range ids {
+		if episodeMonitored(t, id/10000, id%10000, airs[id]) {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
 // queued returns the episodes (season, number) of a title that a native
 // job is still downloading or importing.
 func (n *Native) queued(key string) map[[2]int]bool {
@@ -783,7 +806,7 @@ func (a *App) missingRequest(ctx context.Context, t importer.Title, all bool) (A
 		if _, ok := a.Native.movieFile(t); ok || a.Native.queued(t.Key())[[2]int{}] {
 			return AutoRequest{}, 0, nil
 		}
-		return AutoRequest{Kind: "movie", MovieTmdb: []int{t.TmdbID}}, 1, nil
+		return AutoRequest{Kind: "movie", MovieTmdb: []int{t.TmdbID}, Monitored: !all}, 1, nil
 	}
 	d, err := a.nativeSeriesDetail(ctx, id, false)
 	if err != nil {
@@ -800,7 +823,7 @@ func (a *App) missingRequest(ctx context.Context, t importer.Title, all bool) (A
 	if len(ids) == 0 {
 		return AutoRequest{}, 0, nil
 	}
-	return AutoRequest{Kind: "tv", SeriesID: id, TvdbID: d.TvdbID, TmdbID: d.TmdbID, EpisodeIDs: ids}, len(ids), nil
+	return AutoRequest{Kind: "tv", SeriesID: id, TvdbID: d.TvdbID, TmdbID: d.TmdbID, EpisodeIDs: ids, Monitored: !all}, len(ids), nil
 }
 
 // SearchMissing starts a search for what a native library title misses
@@ -943,7 +966,7 @@ func (a *App) upgradeRequest(t importer.Title) (AutoRequest, int) {
 	}
 	if t.Kind == "movie" {
 		if f, ok := n.movieFile(t); ok && t.TmdbID != 0 && below(f) && !queued[[2]int{}] {
-			return AutoRequest{Kind: "movie", MovieTmdb: []int{t.TmdbID}, Upgrade: true}, 1
+			return AutoRequest{Kind: "movie", MovieTmdb: []int{t.TmdbID}, Upgrade: true, Monitored: true}, 1
 		}
 		return AutoRequest{}, 0
 	}
@@ -968,7 +991,7 @@ func (a *App) upgradeRequest(t importer.Title) (AutoRequest, int) {
 	}
 	sort.Ints(ids)
 	ids = slices.Compact(ids) // two files can hold one episode
-	return AutoRequest{Kind: "tv", SeriesID: NativeID(t), TvdbID: t.TvdbID, TmdbID: t.TmdbID, EpisodeIDs: ids, Upgrade: true}, len(ids)
+	return AutoRequest{Kind: "tv", SeriesID: NativeID(t), TvdbID: t.TvdbID, TmdbID: t.TmdbID, EpisodeIDs: ids, Upgrade: true, Monitored: true}, len(ids)
 }
 
 // airLoop grabs new episodes soon after they air, and keeps the episode
@@ -1074,7 +1097,7 @@ func (n *Native) searchAired(ctx context.Context, last map[string]time.Time, now
 		}
 		last[key] = now
 		tctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-		a.logAuto(tctx, t, AutoRequest{Kind: "tv", SeriesID: NativeID(t), TvdbID: t.TvdbID, TmdbID: t.TmdbID, EpisodeIDs: ids})
+		a.logAuto(tctx, t, AutoRequest{Kind: "tv", SeriesID: NativeID(t), TvdbID: t.TvdbID, TmdbID: t.TmdbID, EpisodeIDs: ids, Monitored: true})
 		cancel()
 		n.releaseSearch(key)
 		select {

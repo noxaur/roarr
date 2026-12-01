@@ -201,7 +201,10 @@ gone, Jellyfin scans the whole library.
 A search uses the same planner as **Get**: Prowlarr, the release scores,
 the pack/episode plan. It grabs the best plan. It runs in the background,
 one title at a time, with a 5-second pause between titles. One title has at
-most one search at a time. Grabs show in the activity feed. The result is
+most one search at a time. A search roarr starts on its own (periodic, air
+date, RSS, upgrade) checks monitoring again just before each grab, and
+drops what stopped being monitored: a search takes seconds, and a delete or
+an unmonitor in that time must win. A search you ask for does not check. Grabs show in the activity feed. The result is
 in the log.
 
 ## Failed downloads and the blocklist
