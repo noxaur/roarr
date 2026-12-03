@@ -259,3 +259,39 @@ func TestSeerrShowPageUsesAirDatesOfTheAiringSeason(t *testing.T) {
 		t.Fatalf("aired %v", got)
 	}
 }
+
+// TMDB leaves the premiere of some seasons empty, mostly anime (Fool Night,
+// Frieren, Solo Leveling): their episodes still air by their own dates.
+func TestSeerrShowPageAirsUndatedSeasons(t *testing.T) {
+	a, _, _ := nativeLibraryApp(t)
+	future := time.Now().AddDate(0, 0, 7).Format(time.DateOnly)
+	srv := fakeArr(t, map[string]string{
+		"/api/v1/tv/5/season/0": `{"episodes":[{"episodeNumber":1,"airDate":"` + future + `"}]}`,
+		"/api/v1/tv/5/season/1": `{"episodes":[{"episodeNumber":1,"name":"Pilot","airDate":"2024-01-07"},{"episodeNumber":2,"airDate":"2024-01-14"}]}`,
+		"/api/v1/tv/5/season/2": `{"episodes":[{"episodeNumber":1,"airDate":"2025-01-11"},{"episodeNumber":2,"airDate":"` + future + `"}]}`,
+	})
+	a.clients.Seerr = seerr.New(srv, "k")
+	var tv seerr.TV
+	_ = json.Unmarshal([]byte(`{"id":5,"seasons":[{"seasonNumber":0,"episodeCount":1,"airDate":""},{"seasonNumber":1,"episodeCount":2,"airDate":""},{"seasonNumber":2,"episodeCount":2,"airDate":""}],
+		"lastEpisodeToAir":{"seasonNumber":2,"episodeNumber":1}}`), &tv)
+	aired := func() map[int]bool {
+		m := map[int]bool{}
+		for _, s := range a.seriesFromSeerr(context.Background(), &tv, 0).Seasons {
+			for _, e := range s.Episodes {
+				m[e.Season*10+e.Number] = e.Aired
+			}
+		}
+		return m
+	}
+	if m := aired(); !m[11] || !m[12] || !m[21] || m[22] || m[1] {
+		t.Fatalf("aired %v", m)
+	}
+	if e := a.seriesFromSeerr(context.Background(), &tv, 0).Seasons[0].Episodes[0]; e.Title != "Pilot" || e.AirDate != "2024-01-07" {
+		t.Fatalf("episode %+v, want TMDB's title and air date", e)
+	}
+	// Without the episode lists, the newest aired episode decides.
+	a.clients.Seerr = nil
+	if m := aired(); !m[11] || !m[12] || !m[21] || m[22] || m[1] {
+		t.Fatalf("aired without episode lists %v", m)
+	}
+}
