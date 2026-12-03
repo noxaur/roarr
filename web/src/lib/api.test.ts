@@ -40,3 +40,12 @@ describe("api.refreshLibrary", () => {
     expect(onUnauthorized).toHaveBeenCalledOnce();
   });
 });
+
+describe("api feed refreshes", () => {
+  it("nudges activity and verify over POST", async () => {
+    const f = stub(answer(200, { ok: true }));
+    expect(await api.refreshActivity()).toEqual({ ok: true });
+    expect(await api.refreshVerify()).toEqual({ ok: true });
+    expect(f.mock.calls.map((c) => `${c[1]?.method} ${c[0]}`)).toEqual(["POST /api/activity/refresh", "POST /api/verify/refresh"]);
+  });
+});

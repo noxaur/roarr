@@ -102,7 +102,7 @@ const movieByTmdb = (tmdb) => [...movieDetails, ...lookupMovies].find((x) => x.t
 
 const library = { items: [...series, ...movieDetails].map(({ seasons: _s, file: _f, ...rest }) => rest), errors: {} };
 
-// ---- Live library socket (RFC 6455, text frames only) -------------------------
+// ---- Live socket (RFC 6455, text frames only) ---------------------------------
 const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 let etag = "1";
 const liveSockets = new Set();
@@ -234,6 +234,13 @@ const verifyRecs = [
   },
 ];
 const findRec = (h) => verifyRecs.find((r) => r.hash === h.toLowerCase());
+
+// The activity and verify feeds, sent whole on connect and on every change.
+const activityMessage = () => ({ type: "activity", items: activity.items, errors: activity.errors });
+const verifyMessage = () => ({ type: "verify", enabled: true, items: verifyRecs });
+const publishFeed = (message) => {
+  for (const socket of liveSockets) wsSend(socket, message);
+};
 
 // ---- AV1 conversion -----------------------------------------------------------
 
@@ -500,7 +507,7 @@ const server = createServer((req, res) => (LATENCY ? setTimeout(() => handle(req
 server.on("upgrade", (req, socket) => {
   const u = new URL(req.url, "http://x");
   const key = req.headers["sec-websocket-key"];
-  if (u.pathname !== "/api/library/live" || !key || req.headers.upgrade?.toLowerCase() !== "websocket") return socket.destroy();
+  if (u.pathname !== "/api/live" || !key || req.headers.upgrade?.toLowerCase() !== "websocket") return socket.destroy();
   const accept = createHash("sha1").update(key + WS_GUID).digest("base64");
   socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
   liveSockets.add(socket);
@@ -510,6 +517,8 @@ server.on("upgrade", (req, socket) => {
   const since = u.searchParams.get("since");
   if (since && since === etag) wsSend(socket, { type: "current", etag });
   else wsSend(socket, { type: "snapshot", etag, items: library.items, errors: library.errors });
+  wsSend(socket, activityMessage());
+  wsSend(socket, verifyMessage());
 });
 server.listen(PORT, () => console.log(`mock roarr API on http://localhost:${PORT}`));
 
@@ -537,11 +546,15 @@ function handle(req, res) {
   if (route === "GET /api/me") return json(res, { authMode: "none", authenticated: true, version: "mock" });
   if (route === "POST /api/login" || route === "POST /api/logout") return json(res, { ok: true });
   if (route === "POST /api/library/refresh") return nudgeLibrary(res, u.searchParams.get("wait") === "1");
-  if (route === "GET /api/activity") return json(res, activity);
+  if (route === "POST /api/activity/refresh") {
+    publishFeed(activityMessage());
+    return json(res, { ok: true });
+  }
   if ((m = route.match(/^DELETE \/api\/activity\/([^/]+)$/))) {
     const i = activity.items.findIndex((a) => a.id === decodeURIComponent(m[1]));
     if (i < 0) return notFound(res, "not in the queue");
     activity.items.splice(i, 1);
+    publishFeed(activityMessage());
     return json(res, { ok: true });
   }
   if (route === "PUT /api/settings") {
@@ -554,6 +567,10 @@ function handle(req, res) {
   }
   if (route === "GET /api/settings") return json(res, settings);
   if (route === "GET /api/verify") return json(res, { enabled: true, items: verifyRecs, tools: { ffprobe: "/usr/bin/ffprobe", ffmpeg: "/usr/bin/ffmpeg" } });
+  if (route === "POST /api/verify/refresh") {
+    publishFeed(verifyMessage());
+    return json(res, { ok: true });
+  }
   if ((m = route.match(/^(?:GET \/api\/verify\/([^/]+)|POST \/api\/verify\/([^/]+)\/(recheck|regrab|dismiss))$/))) {
     const r = findRec(m[1] ?? m[2]);
     if (!r) return notFound(res, "download not verified");
@@ -561,21 +578,25 @@ function handle(req, res) {
     if (m[3] === "dismiss") {
       r.dismissed = true;
       r.rejected = false;
+      publishFeed(verifyMessage());
       return json(res, r);
     }
     setTimeout(() => {
       if (m[3] === "recheck") {
         if (r.verdict) r.verdict.at = new Date().toISOString();
         r.state = "done";
+        publishFeed(verifyMessage());
         return json(res, r);
       }
       r.rejected = true;
       r.dismissed = false;
       if (r.hash === "d00e0011") {
         r.regrab = { at: new Date().toISOString(), auto: false, message: "", error: "no release left that passes your rules" };
+        publishFeed(verifyMessage());
         return json(res, { error: r.regrab.error }, 424);
       }
       r.regrab = { at: new Date().toISOString(), auto: false, message: "Grabbed 1 release for 1 episode.", note: "Deleted 1 imported file(s)." };
+      publishFeed(verifyMessage());
       json(res, r);
     }, 900);
     return;

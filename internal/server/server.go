@@ -63,7 +63,7 @@ func (s *Server) Handler() http.Handler {
 	open("POST /api/logout", s.logout)
 
 	guarded("GET /api/status", s.statusHandler)
-	guarded("GET /api/library/live", s.libraryLive)
+	guarded("GET /api/live", s.live)
 	guarded("POST /api/library/refresh", s.libraryRefresh)
 	guarded("GET /api/discover", s.discover)
 	guarded("GET /api/tv/{id}", s.series)
@@ -81,7 +81,7 @@ func (s *Server) Handler() http.Handler {
 	guarded("POST /api/plan", s.plan)
 	guarded("POST /api/grab", s.grab)
 	guarded("POST /api/auto", s.auto)
-	guarded("GET /api/activity", s.activity)
+	guarded("POST /api/activity/refresh", s.activityRefresh)
 	guarded("DELETE /api/activity/{id}", s.removeActivity)
 	guarded("GET /api/transcode", s.transcode)
 	guarded("POST /api/transcode/{action}", s.transcodeAction)
@@ -113,7 +113,7 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 		}
 		// JSON answers go out gzipped. Streaming answers are left alone: they
 		// flush small events and the WebSocket needs the raw connection.
-		stream := r.URL.Path == "/api/search" || r.URL.Path == "/api/library/live"
+		stream := r.URL.Path == "/api/search" || r.URL.Path == "/api/live"
 		if strings.HasPrefix(r.URL.Path, "/api/") && !stream {
 			h.Add("Vary", "Accept-Encoding")
 			if accepts(r, "gzip") {
@@ -663,16 +663,6 @@ func (s *Server) auto(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, res)
-}
-
-func (s *Server) activity(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
-	defer cancel()
-	items, errs := s.app.Activity(ctx)
-	if items == nil {
-		items = []app.ActivityItem{}
-	}
-	writeJSON(w, 200, map[string]any{"items": items, "errors": errs})
 }
 
 // imports shows the native import backend's state: its settings, every

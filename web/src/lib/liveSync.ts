@@ -1,4 +1,4 @@
-import type { LibraryItem } from "./api";
+import type { ActivityItem, LibraryItem, VerifyRecord } from "./api";
 
 /** The library as this browser holds it, and the server's version it matches. */
 export interface SyncState {
@@ -11,6 +11,12 @@ export type LibraryMessage =
   | { type: "current"; etag: string }
   | { type: "snapshot"; etag: string; items: LibraryItem[]; errors: Record<string, string> }
   | { type: "patch"; from: string; etag: string; upsert: LibraryItem[]; remove: string[]; errors: Record<string, string> };
+
+export type FeedMessage =
+  | { type: "activity"; items: ActivityItem[]; errors: Record<string, string> }
+  | { type: "verify"; enabled: boolean; items: VerifyRecord[] };
+
+export type LiveMessage = LibraryMessage | FeedMessage;
 
 export type SyncStatus = "connecting" | "live" | "backoff";
 
@@ -58,22 +64,24 @@ export function applyMessage(state: SyncState, msg: LibraryMessage): { state: Sy
 
 function liveUrl(since: string): string {
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
-  return `${proto}//${location.host}/api/library/live?since=${encodeURIComponent(since)}`;
+  return `${proto}//${location.host}/api/live?since=${encodeURIComponent(since)}`;
 }
 
-export interface LibrarySyncOptions {
+export interface LiveSyncOptions {
   initial: SyncState;
   onState: (state: SyncState) => void;
   /** A server answer that confirms or replaces the held copy. */
   onSync?: (state: SyncState) => void;
+  onActivity?: (items: ActivityItem[], errors: Record<string, string>) => void;
+  onVerify?: (items: VerifyRecord[]) => void;
   onStatus?: (status: SyncStatus) => void;
   url?: (since: string) => string;
   createSocket?: (url: string) => SocketLike;
 }
 
-// One socket, one held copy: reconnect with backoff, and resync at once when a
-// patch does not follow the copy we hold.
-export class LibrarySync {
+// One socket: the library as one held copy that resyncs at once when a patch
+// does not follow it, and the activity and verify feeds as they change.
+export class LiveSync {
   state: SyncState;
   status: SyncStatus = "connecting";
   private socket: SocketLike | null = null;
@@ -81,9 +89,9 @@ export class LibrarySync {
   private delay = 1000;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private stopped = false;
-  private readonly opts: LibrarySyncOptions;
+  private readonly opts: LiveSyncOptions;
 
-  constructor(opts: LibrarySyncOptions) {
+  constructor(opts: LiveSyncOptions) {
     this.opts = opts;
     this.state = { ...opts.initial, items: sortLibrary(opts.initial.items) };
   }
@@ -146,13 +154,15 @@ export class LibrarySync {
   }
 
   private receive(data: unknown) {
-    let msg: LibraryMessage;
+    let msg: LiveMessage;
     try {
-      msg = JSON.parse(String(data)) as LibraryMessage;
+      msg = JSON.parse(String(data)) as LiveMessage;
     } catch {
       return;
     }
     if (!msg || typeof msg.type !== "string") return;
+    if (msg.type === "activity") return void this.opts.onActivity?.(msg.items, msg.errors ?? {});
+    if (msg.type === "verify") return void this.opts.onVerify?.(msg.items);
     const result = applyMessage(this.state, msg);
     if (result.resync) {
       this.reconnect();

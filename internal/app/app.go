@@ -39,10 +39,12 @@ type App struct {
 	mu      sync.RWMutex
 	clients *Clients
 
-	Library   *Library
-	Watch     *WatchFirst
-	Verify    *Verification
-	Transcode *transcode.Manager
+	Library      *Library
+	Watch        *WatchFirst
+	Verify       *Verification
+	ActivityLive *Feed
+	VerifyLive   *Feed
+	Transcode    *transcode.Manager
 	// Native is roarr's own download + import backend (IMPORT_MODE=native).
 	Native *Native
 	// Hooks run around every native import; importHooks registers them.
@@ -65,6 +67,8 @@ func New(ctx context.Context, store *config.Store, dataDir string) *App {
 	a.Library = newLibrary(a)
 	a.Watch = newWatchFirst(a, dataDir)
 	a.Verify = newVerification(a, dataDir)
+	a.ActivityLive = newActivityFeed(a)
+	a.VerifyLive = newVerifyFeed(a)
 	a.Native = newNative(a, dataDir)
 	a.startTranscode(ctx)
 	a.importHooks()

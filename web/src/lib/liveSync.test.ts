@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { LibraryItem } from "./api";
-import { LibrarySync, applyMessage, sortLibrary, type SocketLike, type SyncState } from "./librarySync";
+import type { ActivityItem, LibraryItem, VerifyRecord } from "./api";
+import { LiveSync, applyMessage, sortLibrary, type SocketLike, type SyncState } from "./liveSync";
 
 const item = (key: string, title: string, extra: Partial<LibraryItem> = {}): LibraryItem => ({
   key,
@@ -13,6 +13,20 @@ const item = (key: string, title: string, extra: Partial<LibraryItem> = {}): Lib
   ...extra,
 });
 const state = (over: Partial<SyncState> = {}): SyncState => ({ etag: "1", items: [], errors: {}, ...over });
+
+const downloading: ActivityItem = {
+  id: "a1",
+  source: "sonarr",
+  kind: "tv",
+  title: "Severance",
+  subtitle: "S02E07",
+  release: "Severance.S02E07",
+  status: "downloading",
+  progress: 0.5,
+  size: 1,
+  sizeLeft: 1,
+};
+const checked: VerifyRecord = { hash: "c0ffee07", source: "sonarr", kind: "tv", title: "Severance", release: "Severance.S02E07", added: "2026-01-01T00:00:00Z", state: "done" };
 
 describe("sortLibrary", () => {
   it("sorts by sort title, then title, then kind", () => {
@@ -101,7 +115,9 @@ function setup() {
   const states: SyncState[] = [];
   const statuses: string[] = [];
   const synced = vi.fn();
-  const sync = new LibrarySync({
+  const activity = vi.fn();
+  const verify = vi.fn();
+  const sync = new LiveSync({
     initial: state({ items: [item("tv:1", "Severance")] }),
     url: (since) => `/live?since=${since}`,
     createSocket: (url) => {
@@ -111,12 +127,14 @@ function setup() {
     },
     onState: (s) => states.push(s),
     onSync: synced,
+    onActivity: activity,
+    onVerify: verify,
     onStatus: (s) => statuses.push(s),
   });
-  return { sync, sockets, states, statuses, synced };
+  return { sync, sockets, states, statuses, synced, activity, verify };
 }
 
-describe("LibrarySync", () => {
+describe("LiveSync", () => {
   afterEach(() => {
     vi.useRealTimers();
   });
@@ -215,5 +233,35 @@ describe("LibrarySync", () => {
     sockets[0].message({ type: "patch", from: "1", etag: "2", upsert: [item("tv:2", "Andor")], remove: [], errors: {} });
     expect(sockets).toHaveLength(2);
     expect(sockets[1].url).toBe("/live?since=");
+  });
+
+  it("delivers activity and verify without touching the library copy", () => {
+    const { sync, sockets, states, synced, activity, verify } = setup();
+    sync.start();
+    sockets[0].open();
+    sockets[0].message({ type: "snapshot", etag: "1", items: [item("tv:1", "Severance")], errors: {} });
+    const before = sync.state;
+    states.length = 0;
+    synced.mockClear();
+
+    sockets[0].message({ type: "activity", items: [downloading], errors: { sonarr: "down" } });
+    sockets[0].message({ type: "verify", enabled: true, items: [checked] });
+
+    expect(activity).toHaveBeenCalledWith([downloading], { sonarr: "down" });
+    expect(verify).toHaveBeenCalledWith([checked]);
+    expect(sync.state).toBe(before);
+    expect(states).toEqual([]);
+    expect(synced).not.toHaveBeenCalled();
+    expect(sync.status).toBe("live");
+  });
+
+  it("does not go live on a feed message alone", () => {
+    const { sync, sockets, synced, activity } = setup();
+    sync.start();
+    sockets[0].open();
+    sockets[0].message({ type: "activity", items: [downloading], errors: {} });
+    expect(activity).toHaveBeenCalledOnce();
+    expect(sync.status).toBe("connecting");
+    expect(synced).not.toHaveBeenCalled();
   });
 });

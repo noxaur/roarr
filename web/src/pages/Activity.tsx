@@ -1,4 +1,3 @@
-import { useEffect } from "react";
 import { Ban, ExternalLink, ListChecks, MoreHorizontal, RefreshCw, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { api, type ActivityItem, type VerifyRecord, type WatchJob } from "@/lib/api";
@@ -25,13 +24,6 @@ const withPick = (href: string) => `${href}${href.includes("?") ? "&" : "?"}pick
 export function ActivityPage() {
   const { activity, activityErrors, library, reloadActivity, reloadLibrary, verify } = useStore();
   const confirm = useConfirm();
-
-  // Faster refresh while this page is open.
-  useEffect(() => {
-    reloadActivity();
-    const t = setInterval(reloadActivity, 2000);
-    return () => clearInterval(t);
-  }, [reloadActivity]);
 
   const remove = async (item: ActivityItem, blocklist: boolean) => {
     const a = await confirm({

@@ -460,7 +460,7 @@ Rules for a hook:
 | Endpoint | Change |
 |---|---|
 | `POST /api/grab` | The same request. In native mode the result has `"via": "roarr"`. |
-| `GET /api/activity` | Adds rows with `"source": "roarr"` and `id` `roarr:<hash>`. TV rows have a `watch` object for each episode, in the same format as watch-first jobs. |
+| `GET /api/live` (activity message) | Adds rows with `"source": "roarr"` and `id` `roarr:<hash>`. TV rows have a `watch` object for each episode, in the same format as watch-first jobs. |
 | `DELETE /api/activity/roarr:<hash>` | Removes the torrent and its data from qBittorrent and forgets the job. Library files stay, because they are hardlinks or copies. |
 | `GET /api/imports` | New. Shows the native settings, all jobs with the placement and errors of each file, the tracked titles, the imported files, the blocklist and the takeover progress. `?title=tv:tmdb:1399` shows the files of one title. |
 | `GET /api/status` | Adds `importMode`, `standalone`, `seerrAutoFetch` and `library` (`{"tv":"roarr"\|"sonarr","movie":"roarr"\|"radarr"}`: who keeps each kind). |
@@ -468,7 +468,7 @@ Rules for a hook:
 | `GET /api/takeover`, `POST /api/takeover` | New. See [Taking over](#taking-over-from-sonarr-and-radarr). |
 | `GET /api/tv/tvdb/{tvdb}?tmdb=`, `GET /api/movie/tmdb/{tmdb}` | When Sonarr/Radarr are not configured, these use TMDB through Seerr. Before, they returned an error. |
 | `PUT /api/settings` | When the request has no `import` object, the stored import settings stay. |
-| `GET /api/library/live`, `GET /api/tv/{id}`, `GET /api/movie/{id}` | Without Sonarr/Radarr: titles from `library.json` (see [Native library](#native-library-no-sonarrradarr)). An unknown id gives 404. |
+| `GET /api/live`, `GET /api/tv/{id}`, `GET /api/movie/{id}` | Without Sonarr/Radarr: titles from `library.json` (see [Native library](#native-library-no-sonarrradarr)). An unknown id gives 404. |
 | `POST /api/tv/{id}/episodes`, `PATCH /api/{kind}/{id}`, `POST /api/{kind}/{id}/command/{refresh\|search}`, `DELETE /api/movie/{id}/file`, `DELETE /api/{kind}/{id}` | Without Sonarr/Radarr: delete, monitor, search and remove in the native library. New option `removeTorrent`. A quality profile change gives an error. |
 | `POST /api/grab` | In the native library, `seriesId`/`movieId` in the result is the library id of the title. |
 

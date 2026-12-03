@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { api, type ActivityItem, type AppStatus, type Kind, type LibraryItem, type VerifyRecord } from "./api";
-import { LibrarySync } from "./librarySync";
+import { LiveSync } from "./liveSync";
 import { ARR_KEEPERS, appName } from "./keeper";
 import { needsYou } from "./activity";
 import { isBlocking, orphans } from "./verify";
@@ -82,7 +82,7 @@ export function StoreProvider({ children, user }: { children: ReactNode; user?: 
   const [verify, setVerify] = useState<VerifyRecord[]>([]);
   const [pendingRequests, setPending] = useState<number | null>(null);
   const [appStatus, setAppStatus] = useState<AppStatus | null>(null);
-  const sync = useRef<LibrarySync | null>(null);
+  const sync = useRef<LiveSync | null>(null);
 
   const reloadLibrary = useCallback(async (hard = false) => {
     try {
@@ -101,21 +101,13 @@ export function StoreProvider({ children, user }: { children: ReactNode; user?: 
     setLibrary((l) => l.map((it) => (ks.has(it.key) ? { ...it, ...patch } : it)));
   }, []);
 
+  // Nudges the server; the new value arrives over the live socket.
   const reloadActivity = useCallback(() => {
-    api
-      .activity()
-      .then((r) => {
-        setActivity(r.items);
-        setActivityErrors(r.errors ?? {});
-      })
-      .catch(() => {});
+    api.refreshActivity().catch(() => {});
   }, []);
 
   const reloadVerify = useCallback(() => {
-    api
-      .verify()
-      .then((r) => setVerify(r.items ?? []))
-      .catch(() => {});
+    api.refreshVerify().catch(() => {});
   }, []);
 
   const reloadRequests = useCallback(() => {
@@ -133,7 +125,7 @@ export function StoreProvider({ children, user }: { children: ReactNode; user?: 
   }, []);
 
   useEffect(() => {
-    const machine = new LibrarySync({
+    const machine = new LiveSync({
       initial: { etag: snapshot?.etag ?? "", items: snapshot?.items ?? [], errors: snapshot?.errors ?? {} },
       onState: (s) => {
         setLibrary(s.items);
@@ -144,6 +136,11 @@ export function StoreProvider({ children, user }: { children: ReactNode; user?: 
         setLoaded(true);
         setLibraryFailure("");
       },
+      onActivity: (items, errors) => {
+        setActivity(items);
+        setActivityErrors(errors);
+      },
+      onVerify: (items) => setVerify(items),
       onStatus: (status) => {
         if (status === "backoff") {
           setLoaded(true);
@@ -154,14 +151,7 @@ export function StoreProvider({ children, user }: { children: ReactNode; user?: 
     sync.current = machine;
     machine.start();
     reloadStatus();
-    reloadActivity();
-    reloadVerify();
     reloadRequests();
-    const b = setInterval(() => {
-      if (document.hidden) return;
-      reloadActivity();
-      reloadVerify();
-    }, 5_000);
     const c = setInterval(() => {
       if (document.hidden) return;
       reloadRequests();
@@ -170,10 +160,9 @@ export function StoreProvider({ children, user }: { children: ReactNode; user?: 
     return () => {
       machine.destroy();
       sync.current = null;
-      clearInterval(b);
       clearInterval(c);
     };
-  }, [reloadActivity, reloadVerify, reloadRequests, reloadStatus]);
+  }, [reloadRequests, reloadStatus]);
 
   const errors = libraryFailure ? { ...libraryErrors, library: libraryFailure } : libraryErrors;
   return (
