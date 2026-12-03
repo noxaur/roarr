@@ -305,7 +305,11 @@ const VMODES = [
 
 export function ChecksTab({ s, locked, update }: Edit) {
   const v = s.verify ?? {};
-  const [st] = usePoll(api.verify, 5000);
+  const { verify } = useStore();
+  const [st, setSt] = useState<VerifyList | null>(null);
+  useEffect(() => {
+    api.verify().then(setSt).catch(() => {});
+  }, []);
   const tools = st?.tools;
   const set = (f: (x: NonNullable<Settings["verify"]>) => void) =>
     update((x) => {
@@ -337,7 +341,7 @@ export function ChecksTab({ s, locked, update }: Edit) {
       <Field label="Path map" hint="Client path = roarr path">
         <PathMap value={v.pathMap} locked={locked.VERIFY_PATH_MAP} placeholder="/downloads=/data/downloads" onChange={(p) => set((x) => (x.pathMap = p))} />
       </Field>
-      {st && <CheckCounts st={st} />}
+      {st && <CheckCounts st={{ ...st, items: verify }} />}
     </>
   );
 }

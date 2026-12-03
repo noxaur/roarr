@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
@@ -17,9 +18,16 @@ import (
 	"github.com/noxaur/roarr/internal/importer"
 )
 
-// The live socket opens with a snapshot, then sends a patch for the next load
-// that changes the library.
-func TestLibraryLiveSnapshotThenPatch(t *testing.T) {
+type liveMessage struct {
+	Type    string            `json:"type"`
+	Items   json.RawMessage   `json:"items"`
+	Errors  map[string]string `json:"errors"`
+	Enabled bool              `json:"enabled"`
+}
+
+// The live socket opens with a snapshot and the activity and verify feeds,
+// then sends a patch for the next load that changes the library.
+func TestLiveSnapshotThenPatch(t *testing.T) {
 	for _, k := range []string{"SONARR_URL", "RADARR_URL", "SONARR_API_KEY", "RADARR_API_KEY", "PROWLARR_URL", "SEERR_URL", "JELLYFIN_URL", "QBIT_URL", "QBIT_PASSWORD", "AUTH_MODE", "AUTH_PASSWORD", "IMPORT_MODE", "TRANSCODE"} {
 		t.Setenv(k, "")
 	}
@@ -42,7 +50,7 @@ func TestLibraryLiveSnapshotThenPatch(t *testing.T) {
 	roarr := httptest.NewServer(s.Handler())
 	defer roarr.Close()
 
-	wsURL := "ws" + strings.TrimPrefix(roarr.URL, "http") + "/api/library/live"
+	wsURL := "ws" + strings.TrimPrefix(roarr.URL, "http") + "/api/live"
 	conn, _, err := websocket.Dial(ctx, wsURL, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -65,6 +73,24 @@ func TestLibraryLiveSnapshotThenPatch(t *testing.T) {
 	}
 	if snap.Items == nil || snap.Errors == nil {
 		t.Fatalf("snapshot arrays are null: items %v errors %v", snap.Items, snap.Errors)
+	}
+
+	seen := map[string]bool{}
+	for len(seen) < 2 {
+		var m liveMessage
+		read(&m)
+		switch m.Type {
+		case "activity":
+			if string(m.Items) == "null" || m.Errors == nil {
+				t.Fatalf("activity message has null items or errors: items %s errors %v", m.Items, m.Errors)
+			}
+			seen[m.Type] = true
+		case "verify":
+			if string(m.Items) == "null" {
+				t.Fatalf("verify message has null items: %s", m.Items)
+			}
+			seen[m.Type] = true
+		}
 	}
 
 	show := importer.Title{Kind: "tv", Title: "The Show", Year: 2021, TmdbID: 7, TvdbID: 70, MetaAt: time.Now().UTC().Format(time.RFC3339)}

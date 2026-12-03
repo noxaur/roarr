@@ -1,8 +1,9 @@
-# Library sync
+# Live sync
 
 The browser holds one copy of the library and keeps it current over
-`GET /api/library/live` (WebSocket). The server pushes a snapshot on connect
-and a patch for each later change; the client never polls.
+`GET /api/live?since=<etag>` (WebSocket). The server pushes a snapshot on
+connect and a patch for each later change; the client never polls. The
+activity and verify feeds ride the same socket.
 
 ## Etag
 
@@ -42,9 +43,22 @@ real change re-ships the whole library, and a 60 s interval always lags the
 server. WebSocket patches make the common case small and immediate.
 
 SSE would also carry a one-way stream (`/api/search` uses it). WebSocket was
-chosen to leave room for the other polled state (activity, verify, status) to
-move onto the same connection, and its default same-origin check covers the
-handshake.
+chosen because its default same-origin check covers the handshake.
+
+## Feeds
+
+Activity and verification are separate feeds on the same socket. Each is a
+full value, `{"type":"activity",...}` or `{"type":"verify",...}`, sent once
+on connect and then only when it changes.
+
+The server polls each feed once per 2 s while at least one tab is connected,
+and not at all while nobody watches. Per-tab polling would multiply the same
+upstream calls by the number of tabs; one server-side poll serves them all.
+
+A full value is enough here: the lists are small and change rarely, so a
+diff would add state for little gain. Dropping a value when a slow socket
+cannot keep up would lose it, so each subscriber keeps only the newest value
+instead. These are state, not events.
 
 ## Client states
 
@@ -67,3 +81,6 @@ snapshot, so a guessed value can never be saved under a real etag.
 `POST /api/library/refresh` kicks the coalesced reload and answers at once.
 `?wait=1` reloads synchronously and answers after the patch has been queued to
 subscribers, for a caller that wants its own change visible in the UI first.
+`POST /api/activity/refresh` and `POST /api/verify/refresh` make their feed
+poll now and answer at once; the new state arrives over the socket if it
+changed.

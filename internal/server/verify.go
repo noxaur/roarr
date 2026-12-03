@@ -13,6 +13,7 @@ import (
 // verifyRoutes registers the media verification API.
 func (s *Server) verifyRoutes(guarded func(string, http.HandlerFunc)) {
 	guarded("GET /api/verify", s.verifyList)
+	guarded("POST /api/verify/refresh", s.verifyRefresh)
 	guarded("GET /api/verify/{hash}", s.verifyGet)
 	guarded("POST /api/verify/{hash}/recheck", s.verifyRecheck)
 	guarded("POST /api/verify/{hash}/regrab", s.verifyRegrab)
