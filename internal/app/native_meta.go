@@ -209,30 +209,39 @@ func (a *App) seriesFromSeerr(ctx context.Context, tv *seerr.TV, tvdbID int) *Se
 	}
 	// TMDB counts announced episodes too, and nothing may grab a fake of
 	// one that has not aired. Seasons before the latest one that premiered
-	// have aired; that season's episodes go by their own air dates.
+	// have aired; that season's episodes go by their own air dates, and so
+	// do those of a season TMDB left undated (common for anime).
 	current := 0
 	for _, sn := range tv.Seasons {
 		if sn.SeasonNumber > current && aired(sn.AirDate) {
 			current = sn.SeasonNumber
 		}
 	}
-	airDates := map[int]string{}
-	if c := a.C().Seerr; c != nil && current > 0 {
-		if eps, err := c.Season(ctx, tv.ID, current); err == nil {
-			for _, e := range eps {
-				airDates[e.EpisodeNumber] = e.AirDate
-			}
+	var dated []int
+	for _, sn := range tv.Seasons {
+		if sn.EpisodeCount > 0 && (sn.AirDate == "" || sn.SeasonNumber == current) {
+			dated = append(dated, sn.SeasonNumber)
+		}
+	}
+	known := map[[2]int]importer.Episode{}
+	if c := a.C().Seerr; c != nil && len(dated) > 0 {
+		eps, _ := seerrEpisodes(ctx, c, tv.ID, dated)
+		for _, e := range eps {
+			known[[2]int{e.Season, e.Number}] = e
 		}
 	}
 	last := tv.LastEpisodeToAir
 	hasAired := func(season, ep int, premiere string) bool {
+		if e, ok := known[[2]int{season, ep}]; ok {
+			return aired(e.AirDate)
+		}
 		switch {
+		case premiere == "" && season > 0 && last != nil:
+			return season < last.SeasonNumber || season == last.SeasonNumber && ep <= last.EpisodeNumber
 		case season == 0 || season > current:
 			return aired(premiere)
 		case season < current:
 			return true
-		case len(airDates) > 0:
-			return aired(airDates[ep])
 		case last != nil && last.SeasonNumber == current:
 			return ep <= last.EpisodeNumber
 		}
@@ -241,8 +250,15 @@ func (a *App) seriesFromSeerr(ctx context.Context, tv *seerr.TV, tvdbID int) *Se
 	for _, sn := range tv.Seasons {
 		sd := SeasonDetail{Number: sn.SeasonNumber, Episodes: []EpisodeDetail{}}
 		for e := 1; e <= sn.EpisodeCount; e++ {
-			sd.Episodes = append(sd.Episodes, EpisodeDetail{ID: SyntheticID(sn.SeasonNumber, e), Season: sn.SeasonNumber, Number: e, Title: fmt.Sprintf("Episode %d", e),
-				Aired: hasAired(sn.SeasonNumber, e, sn.AirDate)})
+			ep := EpisodeDetail{ID: SyntheticID(sn.SeasonNumber, e), Season: sn.SeasonNumber, Number: e, Title: fmt.Sprintf("Episode %d", e),
+				Aired: hasAired(sn.SeasonNumber, e, sn.AirDate)}
+			if k, ok := known[[2]int{sn.SeasonNumber, e}]; ok {
+				ep.AirDate = k.AirDate
+				if k.Title != "" {
+					ep.Title = k.Title
+				}
+			}
+			sd.Episodes = append(sd.Episodes, ep)
 		}
 		d.Seasons = append(d.Seasons, sd)
 	}
