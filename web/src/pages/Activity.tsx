@@ -23,7 +23,7 @@ const withPick = (href: string) => `${href}${href.includes("?") ? "&" : "?"}pick
  * pick again, remove it, or remove it and blocklist that release.
  */
 export function ActivityPage() {
-  const { activity, activityErrors, reloadActivity, reloadLibrary, verify } = useStore();
+  const { activity, activityErrors, library, reloadActivity, reloadLibrary, verify } = useStore();
   const confirm = useConfirm();
 
   // Faster refresh while this page is open.
@@ -75,8 +75,7 @@ export function ActivityPage() {
       reloadActivity();
       return;
     }
-    const lib = await api.library().catch(() => null);
-    const it = lib?.items.find((x) => x.kind === m[1] && x.id === +m[2]);
+    const it = library.find((x) => x.kind === m[1] && x.id === +m[2]);
     const res = m[1] === "tv" ? await autoGet({ kind: "tv", seriesId: +m[2] }, item.title) : it?.tmdbId ? await autoGet({ kind: "movie", movies: [it.tmdbId] }, item.title) : null;
     reloadActivity();
     if (res) setTimeout(() => reloadLibrary(), 1500);

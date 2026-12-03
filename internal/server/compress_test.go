@@ -43,7 +43,7 @@ func TestMiddlewareGzipsJSON(t *testing.T) {
 		_, _ = io.WriteString(w, body)
 	}))
 
-	r := httptest.NewRequest("GET", "/api/library", nil)
+	r := httptest.NewRequest("GET", "/api/library/refresh", nil)
 	r.Header.Set("Accept-Encoding", "gzip")
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
@@ -59,7 +59,7 @@ func TestMiddlewareGzipsJSON(t *testing.T) {
 		t.Fatalf("body does not round-trip: %d bytes, want %d", len(got), len(body))
 	}
 
-	r = httptest.NewRequest("GET", "/api/library", nil)
+	r = httptest.NewRequest("GET", "/api/library/refresh", nil)
 	r.Header.Set("Accept-Encoding", "gzip")
 	r.Header.Set("If-None-Match", "1")
 	w = httptest.NewRecorder()
@@ -68,7 +68,7 @@ func TestMiddlewareGzipsJSON(t *testing.T) {
 		t.Fatalf("304 got code %d, encoding %q, %d body bytes", w.Code, w.Header().Get("Content-Encoding"), w.Body.Len())
 	}
 
-	r = httptest.NewRequest("GET", "/api/library", nil)
+	r = httptest.NewRequest("GET", "/api/library/refresh", nil)
 	w = httptest.NewRecorder()
 	h.ServeHTTP(w, r)
 	if w.Header().Get("Content-Encoding") != "" || w.Body.String() != body {

@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
-import { ApiError, api, type ActivityItem, type AppStatus, type Kind, type LibraryItem, type VerifyRecord } from "./api";
+import { api, type ActivityItem, type AppStatus, type Kind, type LibraryItem, type VerifyRecord } from "./api";
+import { LibrarySync } from "./librarySync";
 import { ARR_KEEPERS, appName } from "./keeper";
 import { needsYou } from "./activity";
 import { isBlocking, orphans } from "./verify";
@@ -37,7 +38,7 @@ interface Store {
 const Ctx = createContext<Store | null>(null);
 
 // The last library this browser saw. It paints the shelf on the first frame;
-// the request below then checks it against the server with its ETag.
+// the live socket then confirms or replaces it.
 const SNAPSHOT = "roarr.library";
 interface Snapshot {
   etag: string | null;
@@ -70,9 +71,6 @@ export function forgetLocalCopy() {
 }
 
 const snapshot = readSnapshot();
-// Sent while the module loads, in parallel with /api/me, not after it.
-let early: ReturnType<typeof api.library> | null = api.library(snapshot?.etag ?? null);
-early.catch(() => {}); // reloadLibrary reports it
 
 export function StoreProvider({ children, user }: { children: ReactNode; user?: string }) {
   const [library, setLibrary] = useState<LibraryItem[]>(() => snapshot?.items ?? []);
@@ -84,35 +82,21 @@ export function StoreProvider({ children, user }: { children: ReactNode; user?: 
   const [verify, setVerify] = useState<VerifyRecord[]>([]);
   const [pendingRequests, setPending] = useState<number | null>(null);
   const [appStatus, setAppStatus] = useState<AppStatus | null>(null);
-  const etag = useRef<string | null>(snapshot?.etag ?? null);
+  const sync = useRef<LibrarySync | null>(null);
 
   const reloadLibrary = useCallback(async (hard = false) => {
-    const first = hard ? null : early;
-    early = null;
-    let j;
     try {
-      j = await (first ?? api.library(etag.current, hard)).catch((e) => {
-        // The early request can go out before the sign-in that mounted us.
-        if (first && e instanceof ApiError && e.status === 401) return api.library(etag.current);
-        throw e;
-      });
+      await api.refreshLibrary(hard);
     } catch (e) {
       // Not a skeleton forever: the shelf shows what it has, and why it is not fresh.
       setLibraryFailure(e instanceof Error ? e.message : String(e));
       setLoaded(true);
-      return;
     }
-    setLibraryFailure("");
-    if (!j) return;
-    etag.current = j.etag;
-    setLibrary(j.items);
-    setLibraryErrors(j.errors ?? {});
-    setLoaded(true);
-    const save = () => writeSnapshot({ etag: etag.current, items: j.items, errors: j.errors ?? {} });
-    (window.requestIdleCallback ?? setTimeout)(save);
   }, []);
 
   const patchLibrary = useCallback((keys: Iterable<string>, patch: Partial<LibraryItem>) => {
+    const s = sync.current;
+    if (s) return s.patch(keys, patch);
     const ks = new Set(keys);
     setLibrary((l) => l.map((it) => (ks.has(it.key) ? { ...it, ...patch } : it)));
   }, []);
@@ -149,12 +133,30 @@ export function StoreProvider({ children, user }: { children: ReactNode; user?: 
   }, []);
 
   useEffect(() => {
-    reloadLibrary();
+    const machine = new LibrarySync({
+      initial: { etag: snapshot?.etag ?? "", items: snapshot?.items ?? [], errors: snapshot?.errors ?? {} },
+      onState: (s) => {
+        setLibrary(s.items);
+        setLibraryErrors(s.errors);
+        (window.requestIdleCallback ?? setTimeout)(() => writeSnapshot(s));
+      },
+      onSync: () => {
+        setLoaded(true);
+        setLibraryFailure("");
+      },
+      onStatus: (status) => {
+        if (status === "backoff") {
+          setLoaded(true);
+          setLibraryFailure("The live library connection is down; retrying.");
+        } else if (status === "live") setLibraryFailure("");
+      },
+    });
+    sync.current = machine;
+    machine.start();
     reloadStatus();
     reloadActivity();
     reloadVerify();
     reloadRequests();
-    const a = setInterval(() => reloadLibrary(), 60_000);
     const b = setInterval(() => {
       if (document.hidden) return;
       reloadActivity();
@@ -166,11 +168,12 @@ export function StoreProvider({ children, user }: { children: ReactNode; user?: 
       reloadStatus();
     }, 60_000);
     return () => {
-      clearInterval(a);
+      machine.destroy();
+      sync.current = null;
       clearInterval(b);
       clearInterval(c);
     };
-  }, [reloadLibrary, reloadActivity, reloadVerify, reloadRequests, reloadStatus]);
+  }, [reloadActivity, reloadVerify, reloadRequests, reloadStatus]);
 
   const errors = libraryFailure ? { ...libraryErrors, library: libraryFailure } : libraryErrors;
   return (

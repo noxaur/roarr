@@ -63,7 +63,8 @@ func (s *Server) Handler() http.Handler {
 	open("POST /api/logout", s.logout)
 
 	guarded("GET /api/status", s.statusHandler)
-	guarded("GET /api/library", s.library)
+	guarded("GET /api/library/live", s.libraryLive)
+	guarded("POST /api/library/refresh", s.libraryRefresh)
 	guarded("GET /api/discover", s.discover)
 	guarded("GET /api/tv/{id}", s.series)
 	guarded("GET /api/tv/tvdb/{tvdb}", s.seriesByTvdb)
@@ -110,9 +111,10 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 				return
 			}
 		}
-		// JSON answers go out gzipped. The search stream is left alone: it
-		// flushes small events and must not wait on a compressor.
-		if strings.HasPrefix(r.URL.Path, "/api/") && r.URL.Path != "/api/search" {
+		// JSON answers go out gzipped. Streaming answers are left alone: they
+		// flush small events and the WebSocket needs the raw connection.
+		stream := r.URL.Path == "/api/search" || r.URL.Path == "/api/library/live"
+		if strings.HasPrefix(r.URL.Path, "/api/") && !stream {
 			h.Add("Vary", "Accept-Encoding")
 			if accepts(r, "gzip") {
 				gw := &gzipWriter{ResponseWriter: w}
@@ -133,7 +135,7 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 			}
 		}()
 		next.ServeHTTP(w, r)
-		if strings.HasPrefix(r.URL.Path, "/api/") && r.URL.Path != "/api/search" {
+		if strings.HasPrefix(r.URL.Path, "/api/") && !stream {
 			slog.Debug("http", "method", r.Method, "path", r.URL.Path, "ms", time.Since(start).Milliseconds())
 		}
 	})
@@ -313,26 +315,6 @@ func baseOf(ok bool, f func() string) string {
 		return ""
 	}
 	return f()
-}
-
-func (s *Server) library(w http.ResponseWriter, r *http.Request) {
-	items, etag, errs := s.app.Library.Snapshot()
-	if r.URL.Query().Get("refresh") == "1" {
-		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
-		s.app.Library.Load(ctx)
-		cancel()
-		items, etag, errs = s.app.Library.Snapshot()
-	}
-	if etag != "" && r.Header.Get("If-None-Match") == etag {
-		w.WriteHeader(http.StatusNotModified)
-		return
-	}
-	w.Header().Set("ETag", etag)
-	w.Header().Set("Cache-Control", "no-cache")
-	if items == nil {
-		items = []app.LibraryItem{}
-	}
-	writeJSON(w, 200, map[string]any{"items": items, "errors": errs})
 }
 
 func (s *Server) discover(w http.ResponseWriter, r *http.Request) {

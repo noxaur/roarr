@@ -73,6 +73,6 @@ export default defineConfig({
   },
   server: {
     port: 5173,
-    proxy: { "/api": { target: process.env.ROARR_API ?? "http://localhost:3999", changeOrigin: true } },
+    proxy: { "/api": { target: process.env.ROARR_API ?? "http://localhost:3999", changeOrigin: true, ws: true } },
   },
 });
