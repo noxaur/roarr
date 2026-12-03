@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/noxaur/roarr/internal/extract"
 	"github.com/noxaur/roarr/internal/release"
 )
 
@@ -20,11 +21,10 @@ type File struct {
 var (
 	videoExts = map[string]bool{".mkv": true, ".mp4": true, ".m4v": true, ".avi": true, ".ts": true, ".m2ts": true, ".wmv": true, ".mov": true, ".webm": true, ".mpg": true, ".mpeg": true, ".ogv": true, ".flv": true}
 	// Nothing in a TV or movie release needs to run.
-	dangerExts  = map[string]bool{".exe": true, ".scr": true, ".lnk": true, ".bat": true, ".cmd": true, ".pif": true, ".msi": true, ".vbs": true, ".vbe": true, ".js": true, ".jse": true, ".wsf": true, ".wsh": true, ".ps1": true, ".jar": true, ".hta": true, ".cpl": true, ".dll": true, ".apk": true, ".dmg": true, ".sh": true}
-	archiveExts = map[string]bool{".rar": true, ".zip": true, ".7z": true, ".tar": true, ".gz": true, ".tgz": true, ".bz2": true, ".xz": true, ".zst": true}
-	discExts    = map[string]bool{".iso": true, ".img": true, ".bin": true}
-	// split archives: .r00, .r01 ..., .001, .002
-	splitArchive = regexp.MustCompile(`(?i)\.(r\d{2}|\d{3})$`)
+	dangerExts = map[string]bool{".exe": true, ".scr": true, ".lnk": true, ".bat": true, ".cmd": true, ".pif": true, ".msi": true, ".vbs": true, ".vbe": true, ".js": true, ".jse": true, ".wsf": true, ".wsh": true, ".ps1": true, ".jar": true, ".hta": true, ".cpl": true, ".dll": true, ".apk": true, ".dmg": true, ".sh": true}
+	discExts   = map[string]bool{".iso": true, ".img": true, ".bin": true}
+	// split archives that extract does not name: .001, .002 ...
+	splitArchive = regexp.MustCompile(`(?i)\.\d{3}$`)
 	sampleWord   = regexp.MustCompile(`(?i)(^|[^a-z])sample([^a-z]|$)`)
 	trailerEnd   = regexp.MustCompile(`(?i)(^|[^a-z])(trailer|teaser|promo)\d?$`)
 	extraDirs    = map[string]bool{"sample": true, "samples": true, "trailer": true, "trailers": true, "extras": true, "featurettes": true, "behind the scenes": true, "deleted scenes": true, "interviews": true, "shorts": true}
@@ -64,7 +64,7 @@ func CheckPayload(files []File) (Check, []File) {
 			} else {
 				videos = append(videos, f)
 			}
-		case archiveExts[ext] || splitArchive.MatchString(name):
+		case extract.IsArchive(name) || extract.IsVolume(name) || splitArchive.MatchString(name):
 			archives = append(archives, path.Base(name))
 		case discExts[ext]:
 			discs = append(discs, path.Base(name))
