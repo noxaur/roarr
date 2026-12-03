@@ -1,0 +1,219 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { LibraryItem } from "./api";
+import { LibrarySync, applyMessage, sortLibrary, type SocketLike, type SyncState } from "./librarySync";
+
+const item = (key: string, title: string, extra: Partial<LibraryItem> = {}): LibraryItem => ({
+  key,
+  kind: "tv",
+  id: 1,
+  title,
+  monitored: true,
+  have: 0,
+  total: 1,
+  ...extra,
+});
+const state = (over: Partial<SyncState> = {}): SyncState => ({ etag: "1", items: [], errors: {}, ...over });
+
+describe("sortLibrary", () => {
+  it("sorts by sort title, then title, then kind", () => {
+    const a = item("tv:1", "Zeta");
+    const b = item("movie:2", "alpha", { kind: "movie" });
+    const c = item("tv:3", "Alpha", { sortTitle: "beta" });
+    const d = item("tv:4", "Same");
+    const e = item("movie:5", "Same", { kind: "movie" });
+    expect(sortLibrary([a, b, c, d, e]).map((i) => i.key)).toEqual(["movie:5", "tv:4", "tv:1", "movie:2", "tv:3"]);
+  });
+});
+
+describe("applyMessage", () => {
+  it("replaces everything with a snapshot, in server order", () => {
+    const r = applyMessage(state(), {
+      type: "snapshot",
+      etag: "2",
+      items: [item("tv:1", "Zeta"), item("tv:2", "Alpha")],
+      errors: { sonarr: "down" },
+    });
+    expect(r.resync).toBe(false);
+    expect(r.changed).toBe(true);
+    expect(r.state).toEqual({ etag: "2", items: [item("tv:2", "Alpha"), item("tv:1", "Zeta")], errors: { sonarr: "down" } });
+  });
+
+  it("keeps the copy when the server says it is current", () => {
+    const s = state({ items: [item("tv:1", "Severance")] });
+    expect(applyMessage(s, { type: "current", etag: "1" })).toEqual({ state: s, changed: false, resync: false });
+  });
+
+  it("resyncs when current names another etag", () => {
+    const s = state();
+    expect(applyMessage(s, { type: "current", etag: "2" })).toEqual({ state: s, changed: false, resync: true });
+  });
+
+  it("applies a patch on top of the copy it names", () => {
+    const s = state({ items: [item("tv:1", "Severance"), item("tv:2", "The Expanse")] });
+    const r = applyMessage(s, {
+      type: "patch",
+      from: "1",
+      etag: "2",
+      upsert: [item("tv:2", "The Expanse", { monitored: false }), item("tv:3", "Andor")],
+      remove: ["tv:1"],
+      errors: { radarr: "down" },
+    });
+    expect(r.resync).toBe(false);
+    expect(r.state).toEqual({
+      etag: "2",
+      items: [item("tv:3", "Andor"), item("tv:2", "The Expanse", { monitored: false })],
+      errors: { radarr: "down" },
+    });
+  });
+
+  it("resyncs and keeps the copy when a patch names another etag", () => {
+    const s = state({ items: [item("tv:1", "Severance")] });
+    const r = applyMessage(s, { type: "patch", from: "0", etag: "2", upsert: [item("tv:2", "Andor")], remove: [], errors: {} });
+    expect(r).toEqual({ state: s, changed: false, resync: true });
+  });
+});
+
+class FakeSocket implements SocketLike {
+  onopen: (() => void) | null = null;
+  onmessage: ((e: { data: unknown }) => void) | null = null;
+  onclose: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+  closed = false;
+
+  constructor(readonly url: string) {}
+
+  close() {
+    this.closed = true;
+  }
+  open() {
+    this.onopen?.();
+  }
+  message(msg: unknown) {
+    this.onmessage?.({ data: JSON.stringify(msg) });
+  }
+  fail() {
+    this.onclose?.();
+  }
+}
+
+function setup() {
+  const sockets: FakeSocket[] = [];
+  const states: SyncState[] = [];
+  const statuses: string[] = [];
+  const synced = vi.fn();
+  const sync = new LibrarySync({
+    initial: state({ items: [item("tv:1", "Severance")] }),
+    url: (since) => `/live?since=${since}`,
+    createSocket: (url) => {
+      const s = new FakeSocket(url);
+      sockets.push(s);
+      return s;
+    },
+    onState: (s) => states.push(s),
+    onSync: synced,
+    onStatus: (s) => statuses.push(s),
+  });
+  return { sync, sockets, states, statuses, synced };
+}
+
+describe("LibrarySync", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("connects with the held etag, goes live, and applies a snapshot", () => {
+    const { sync, sockets, states, synced } = setup();
+    sync.start();
+    expect(sockets[0].url).toBe("/live?since=1");
+    sockets[0].open();
+    expect(sync.status).toBe("connecting");
+    sockets[0].message({ type: "snapshot", etag: "2", items: [item("tv:2", "Andor")], errors: {} });
+    expect(sync.status).toBe("live");
+    expect(states.at(-1)).toEqual(state({ etag: "2", items: [item("tv:2", "Andor")] }));
+    expect(synced).toHaveBeenCalled();
+  });
+
+  it("counts a current answer as a sync without changing the copy", () => {
+    const { sync, sockets, states, synced } = setup();
+    sync.start();
+    sockets[0].open();
+    sockets[0].message({ type: "current", etag: "1" });
+    expect(states).toEqual([]);
+    expect(synced).toHaveBeenCalledOnce();
+  });
+
+  it("reconnects at once with the held etag when a patch does not follow it", () => {
+    const { sync, sockets } = setup();
+    sync.start();
+    sockets[0].open();
+    sockets[0].message({ type: "patch", from: "0", etag: "2", upsert: [], remove: [], errors: {} });
+    expect(sockets[0].closed).toBe(true);
+    expect(sockets).toHaveLength(2);
+    expect(sockets[1].url).toBe("/live?since=1");
+    expect(sync.status).toBe("connecting");
+  });
+
+  it("backs off and retries with a growing wait", () => {
+    vi.useFakeTimers();
+    const { sync, sockets, statuses } = setup();
+    sync.start();
+    sockets[0].fail();
+    expect(statuses.at(-1)).toBe("backoff");
+    vi.advanceTimersByTime(999);
+    expect(sockets).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    expect(sockets).toHaveLength(2);
+    sockets[1].fail();
+    vi.advanceTimersByTime(1999);
+    expect(sockets).toHaveLength(2);
+    vi.advanceTimersByTime(1);
+    expect(sockets).toHaveLength(3);
+  });
+
+  it("caps the wait at 30 seconds and resets it after a connection", () => {
+    vi.useFakeTimers();
+    const { sync, sockets } = setup();
+    sync.start();
+    for (let i = 0; i < 6; i++) {
+      sockets.at(-1)!.fail();
+      vi.advanceTimersByTime(30_000);
+    }
+    expect(sockets).toHaveLength(7);
+    sockets.at(-1)!.fail();
+    vi.advanceTimersByTime(29_999);
+    expect(sockets).toHaveLength(7);
+    vi.advanceTimersByTime(1);
+    expect(sockets).toHaveLength(8);
+    sockets.at(-1)!.open();
+    sockets.at(-1)!.message({ type: "current", etag: "1" });
+    sockets.at(-1)!.fail();
+    vi.advanceTimersByTime(999);
+    expect(sockets).toHaveLength(8);
+    vi.advanceTimersByTime(1);
+    expect(sockets).toHaveLength(9);
+  });
+
+  it("reconnects now when woken during backoff", () => {
+    vi.useFakeTimers();
+    const { sync, sockets } = setup();
+    sync.start();
+    sockets[0].fail();
+    sync.wake();
+    expect(sockets).toHaveLength(2);
+    vi.advanceTimersByTime(1000);
+    expect(sockets).toHaveLength(2);
+  });
+
+  it("shows a local edit until the server's next change, then resyncs", () => {
+    const { sync, sockets, states } = setup();
+    sync.start();
+    sockets[0].open();
+    sockets[0].message({ type: "snapshot", etag: "1", items: [item("tv:1", "Severance")], errors: {} });
+    sync.patch(["tv:1"], { monitored: false });
+    expect(states.at(-1)?.items[0].monitored).toBe(false);
+    expect(states.at(-1)?.etag).toBe("");
+    sockets[0].message({ type: "patch", from: "1", etag: "2", upsert: [item("tv:2", "Andor")], remove: [], errors: {} });
+    expect(sockets).toHaveLength(2);
+    expect(sockets[1].url).toBe("/live?since=");
+  });
+});

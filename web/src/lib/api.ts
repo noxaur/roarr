@@ -644,12 +644,8 @@ export const api = {
   login: (username: string, password: string) => call<{ ok: boolean }>("POST", "/api/login", { username, password }),
   logout: () => call<{ ok: boolean }>("POST", "/api/logout", {}),
   status: (fresh = false) => call<AppStatus>("GET", `/api/status${fresh ? "?fresh=1" : ""}`),
-  /** The library, or null when the copy with `etag` is still current. A refresh rebuilds it from the upstreams first. */
-  library: async (etag: string | null = null, refresh = false) => {
-    const res = await send("GET", `/api/library${refresh ? "?refresh=1" : ""}`, undefined, etag && !refresh ? { "If-None-Match": etag } : undefined);
-    if (res.status === 304) return null;
-    return { ...((await res.json()) as { items: LibraryItem[]; errors: Record<string, string> }), etag: res.headers.get("ETag") };
-  },
+  /** Nudges a library reload; the result arrives on the live socket. `hard` waits for it. */
+  refreshLibrary: (hard = false) => call<{ ok: boolean }>("POST", `/api/library/refresh${hard ? "?wait=1" : ""}`, {}),
   discover: (q: string) => call<{ results: DiscoverItem[] }>("GET", `/api/discover?q=${encodeURIComponent(q)}`),
   series: (id: number, fresh = false) => call<SeriesDetail>("GET", `/api/tv/${id}${fresh ? "?fresh=1" : ""}`),
   seriesByTvdb: (tvdb: number, tmdb?: number) => call<SeriesDetail>("GET", `/api/tv/tvdb/${tvdb}${tmdb ? `?tmdb=${tmdb}` : ""}`),

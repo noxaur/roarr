@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"log/slog"
+	"reflect"
 	"sort"
 	"strconv"
 	"sync"
@@ -38,6 +39,21 @@ type LibraryItem struct {
 	Anime      bool     `json:"anime,omitempty"`
 }
 
+// Patch is what changed in the library between two etags. Upsert holds new or
+// changed items, Remove the keys that are gone, and Errors the full current
+// error map.
+type Patch struct {
+	From   string            `json:"from"`
+	Etag   string            `json:"etag"`
+	Upsert []LibraryItem     `json:"upsert"`
+	Remove []string          `json:"remove"`
+	Errors map[string]string `json:"errors"`
+}
+
+type subscriber struct {
+	ch chan Patch
+}
+
 // Library caches the Sonarr + Radarr libraries in memory.
 type Library struct {
 	app *App
@@ -49,21 +65,42 @@ type Library struct {
 	at     time.Time
 	errors map[string]string
 	kick   chan struct{}
+	subs   map[*subscriber]struct{}
 }
 
 func newLibrary(a *App) *Library {
-	return &Library{app: a, byKey: map[string]int{}, errors: map[string]string{}, kick: make(chan struct{}, 1)}
+	return &Library{
+		app: a, byKey: map[string]int{}, errors: map[string]string{},
+		kick: make(chan struct{}, 1), subs: map[*subscriber]struct{}{},
+	}
 }
 
-// Snapshot returns all items with an ETag.
-func (l *Library) Snapshot() ([]LibraryItem, string, map[string]string) {
-	l.mu.RLock()
-	defer l.mu.RUnlock()
-	errs := make(map[string]string, len(l.errors))
-	for k, v := range l.errors {
-		errs[k] = v
+// Subscribe returns the current library and every patch after it. Snapshot
+// and registration happen under one lock, so no patch falls between them.
+// cancel may be called more than once; a subscriber that falls behind is
+// dropped (its channel closes) and must resync.
+func (l *Library) Subscribe() ([]LibraryItem, string, map[string]string, <-chan Patch, func()) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	s := &subscriber{ch: make(chan Patch, 8)}
+	l.subs[s] = struct{}{}
+	cancel := func() {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		if _, ok := l.subs[s]; ok {
+			delete(l.subs, s)
+			close(s.ch)
+		}
 	}
-	return l.items, l.etag, errs
+	return l.items, l.etag, cloneErrors(l.errors), s.ch, cancel
+}
+
+func cloneErrors(in map[string]string) map[string]string {
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
 }
 
 // Find returns an item by key ("tv:12").
@@ -163,6 +200,22 @@ func (l *Library) Load(ctx context.Context) {
 			items = append(items, l.app.Native.libraryItems(kind)...)
 		}
 	}
+	l.apply(items, errs)
+	for k, v := range errs {
+		slog.Warn("library refresh failed", "service", k, "err", v)
+	}
+}
+
+// apply installs a freshly loaded library and delivers the change to
+// subscribers. The etag covers items and errors, so an error-only change is
+// a patch too.
+func (l *Library) apply(items []LibraryItem, errs map[string]string) {
+	if items == nil {
+		items = []LibraryItem{}
+	}
+	if errs == nil {
+		errs = map[string]string{}
+	}
 	l.mu.Lock()
 	// Keep the previous side of the library when one service failed.
 	if errs["sonarr"] != "" || errs["radarr"] != "" {
@@ -177,12 +230,58 @@ func (l *Library) Load(ctx context.Context) {
 	for i, it := range items {
 		byKey[it.Key] = i
 	}
-	b, _ := json.Marshal(items)
-	sum := sha1.Sum(b)
-	l.items, l.byKey, l.etag, l.at, l.errors = items, byKey, `"`+hex.EncodeToString(sum[:8])+`"`, time.Now(), errs
+	etag := etagOf(items, errs)
+	if etag == l.etag {
+		l.at = time.Now()
+		l.mu.Unlock()
+		return
+	}
+	p := l.diffLocked(items, errs, etag)
+	l.items, l.byKey, l.etag, l.at, l.errors = items, byKey, etag, time.Now(), errs
+	l.publishLocked(p)
 	l.mu.Unlock()
-	for k, v := range errs {
-		slog.Warn("library refresh failed", "service", k, "err", v)
+}
+
+func etagOf(items []LibraryItem, errs map[string]string) string {
+	h := sha1.New()
+	b, _ := json.Marshal(items)
+	h.Write(b)
+	b, _ = json.Marshal(errs)
+	h.Write(b)
+	return `"` + hex.EncodeToString(h.Sum(nil)[:8]) + `"`
+}
+
+func (l *Library) diffLocked(items []LibraryItem, errs map[string]string, etag string) Patch {
+	p := Patch{From: l.etag, Etag: etag, Upsert: []LibraryItem{}, Remove: []string{}, Errors: cloneErrors(errs)}
+	old := make(map[string]LibraryItem, len(l.items))
+	for _, it := range l.items {
+		old[it.Key] = it
+	}
+	seen := make(map[string]bool, len(items))
+	for _, it := range items {
+		seen[it.Key] = true
+		if o, ok := old[it.Key]; !ok || !reflect.DeepEqual(o, it) {
+			p.Upsert = append(p.Upsert, it)
+		}
+	}
+	for _, it := range l.items {
+		if !seen[it.Key] {
+			p.Remove = append(p.Remove, it.Key)
+		}
+	}
+	return p
+}
+
+// publishLocked drops a subscriber whose buffer is full instead of blocking
+// the load; the client reconnects with its etag and resyncs.
+func (l *Library) publishLocked(p Patch) {
+	for s := range l.subs {
+		select {
+		case s.ch <- p:
+		default:
+			delete(l.subs, s)
+			close(s.ch)
+		}
 	}
 }
 

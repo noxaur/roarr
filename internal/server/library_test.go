@@ -1,0 +1,91 @@
+package server
+
+import (
+	"context"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+	"testing/fstest"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
+
+	"github.com/noxaur/roarr/internal/app"
+	"github.com/noxaur/roarr/internal/config"
+	"github.com/noxaur/roarr/internal/importer"
+)
+
+// The live socket opens with a snapshot, then sends a patch for the next load
+// that changes the library.
+func TestLibraryLiveSnapshotThenPatch(t *testing.T) {
+	for _, k := range []string{"SONARR_URL", "RADARR_URL", "SONARR_API_KEY", "RADARR_API_KEY", "PROWLARR_URL", "SEERR_URL", "JELLYFIN_URL", "QBIT_URL", "QBIT_PASSWORD", "AUTH_MODE", "AUTH_PASSWORD", "IMPORT_MODE", "TRANSCODE"} {
+		t.Setenv(k, "")
+	}
+	dir := t.TempDir()
+	store, err := config.Open(filepath.Join(dir, "config"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Update(func(s *config.Settings) {
+		s.Import = config.Import{Mode: "native", TVRoot: filepath.Join(dir, "tv"), MovieRoot: filepath.Join(dir, "movies")}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	a := app.New(ctx, store, filepath.Join(dir, "config"))
+	a.Library.Load(ctx)
+
+	s := &Server{app: a, ui: fstest.MapFS{}}
+	roarr := httptest.NewServer(s.Handler())
+	defer roarr.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(roarr.URL, "http") + "/api/library/live"
+	conn, _, err := websocket.Dial(ctx, wsURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(websocket.StatusNormalClosure, "")
+
+	read := func(v any) {
+		t.Helper()
+		rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		if err := wsjson.Read(rctx, conn, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var snap librarySnapshot
+	read(&snap)
+	if snap.Type != "snapshot" || snap.Etag == "" {
+		t.Fatalf("first message = %+v, want a snapshot", snap)
+	}
+	if snap.Items == nil || snap.Errors == nil {
+		t.Fatalf("snapshot arrays are null: items %v errors %v", snap.Items, snap.Errors)
+	}
+
+	show := importer.Title{Kind: "tv", Title: "The Show", Year: 2021, TmdbID: 7, TvdbID: 70, MetaAt: time.Now().UTC().Format(time.RFC3339)}
+	if err := a.Native.Store().PutTitle(show); err != nil {
+		t.Fatal(err)
+	}
+	a.Library.Load(ctx)
+
+	for i := 0; i < 5; i++ {
+		var p libraryPatch
+		read(&p)
+		if p.Type != "patch" || p.From != snap.Etag {
+			continue
+		}
+		if p.Etag == p.From || len(p.Upsert) != 1 || p.Upsert[0].Key != "tv:7" {
+			continue
+		}
+		if p.Remove == nil || p.Errors == nil {
+			t.Fatalf("patch arrays are null: remove %v errors %v", p.Remove, p.Errors)
+		}
+		return
+	}
+	t.Fatal("no patch for the new show")
+}

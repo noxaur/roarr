@@ -1,5 +1,6 @@
 // A stand-in for roarr's API so the UI can be developed and screenshotted
 // without a *arr stack:  node mock/server.mjs  then  ROARR_API=http://localhost:3999 npm run dev
+import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 
 const PORT = +(process.env.PORT || 3999);
@@ -100,6 +101,53 @@ const showByTvdb = (tvdb) => [...series, ...lookupShows].find((x) => x.tvdbId ==
 const movieByTmdb = (tmdb) => [...movieDetails, ...lookupMovies].find((x) => x.tmdbId === tmdb);
 
 const library = { items: [...series, ...movieDetails].map(({ seasons: _s, file: _f, ...rest }) => rest), errors: {} };
+
+// ---- Live library socket (RFC 6455, text frames only) -------------------------
+const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+let etag = "1";
+const liveSockets = new Set();
+
+function wsFrame(text) {
+  const body = Buffer.from(text);
+  let head;
+  if (body.length < 126) head = Buffer.from([0x81, body.length]);
+  else if (body.length < 65536) {
+    head = Buffer.alloc(4);
+    head[0] = 0x81;
+    head[1] = 126;
+    head.writeUInt16BE(body.length, 2);
+  } else {
+    head = Buffer.alloc(10);
+    head[0] = 0x81;
+    head[1] = 127;
+    head.writeBigUInt64BE(BigInt(body.length), 2);
+  }
+  return Buffer.concat([head, body]);
+}
+
+function wsSend(socket, message) {
+  if (!socket.destroyed && socket.writable) socket.write(wsFrame(JSON.stringify(message)));
+}
+
+function publish({ upsert = [], remove = [] } = {}) {
+  const from = etag;
+  etag = String(Number(etag) + 1);
+  for (const socket of liveSockets) wsSend(socket, { type: "patch", from, etag, upsert, remove, errors: library.errors });
+}
+
+// A reload from Sonarr/Radarr; several requests in a row share one. Nothing
+// changed upstream here, so it publishes no patch.
+let refreshing = null;
+function nudgeLibrary(res, wait) {
+  refreshing ??= new Promise((resolve) => {
+    setTimeout(() => {
+      refreshing = null;
+      resolve();
+    }, 300);
+  });
+  if (wait) refreshing.then(() => json(res, { ok: true }));
+  else json(res, { ok: true });
+}
 
 const activity = {
   items: [
@@ -448,9 +496,22 @@ function autoResult(body) {
 const LATENCY = +(process.env.MOCK_LATENCY || 0);
 const SEARCH_ERROR = process.env.MOCK_SEARCH_ERROR;
 
-createServer((req, res) => (LATENCY ? setTimeout(() => handle(req, res), LATENCY) : handle(req, res))).listen(PORT, () =>
-  console.log(`mock roarr API on http://localhost:${PORT}`),
-);
+const server = createServer((req, res) => (LATENCY ? setTimeout(() => handle(req, res), LATENCY) : handle(req, res)));
+server.on("upgrade", (req, socket) => {
+  const u = new URL(req.url, "http://x");
+  const key = req.headers["sec-websocket-key"];
+  if (u.pathname !== "/api/library/live" || !key || req.headers.upgrade?.toLowerCase() !== "websocket") return socket.destroy();
+  const accept = createHash("sha1").update(key + WS_GUID).digest("base64");
+  socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+  liveSockets.add(socket);
+  const forget = () => liveSockets.delete(socket);
+  socket.on("close", forget);
+  socket.on("error", forget);
+  const since = u.searchParams.get("since");
+  if (since && since === etag) wsSend(socket, { type: "current", etag });
+  else wsSend(socket, { type: "snapshot", etag, items: library.items, errors: library.errors });
+});
+server.listen(PORT, () => console.log(`mock roarr API on http://localhost:${PORT}`));
 
 const LANGUAGES = ["Arabic", "Chinese", "Czech", "Danish", "Dutch", "English", "Finnish", "French", "German", "Greek", "Hebrew", "Hindi", "Hungarian", "Italian", "Japanese", "Korean", "Norwegian", "Polish", "Portuguese", "Russian", "Spanish", "Swedish", "Tamil", "Telugu", "Turkish", "Ukrainian"];
 // Languages picked per title, "tv:<tvdb>" / "movie:<tmdb>" -> { audio, subtitles }, as in languages.json.
@@ -475,7 +536,7 @@ function handle(req, res) {
   let m;
   if (route === "GET /api/me") return json(res, { authMode: "none", authenticated: true, version: "mock" });
   if (route === "POST /api/login" || route === "POST /api/logout") return json(res, { ok: true });
-  if (route === "GET /api/library") return json(res, library);
+  if (route === "POST /api/library/refresh") return nudgeLibrary(res, u.searchParams.get("wait") === "1");
   if (route === "GET /api/activity") return json(res, activity);
   if ((m = route.match(/^DELETE \/api\/activity\/([^/]+)$/))) {
     const i = activity.items.findIndex((a) => a.id === decodeURIComponent(m[1]));
@@ -571,13 +632,17 @@ function handle(req, res) {
     if (op === "GET ") return json(res, withLanguages(kind, d));
     if (op === "DELETE ") {
       library.items = library.items.filter((x) => x !== item);
+      publish({ remove: [item.key] });
       return json(res, { ok: true });
     }
     if (op === "PATCH ") {
       readBody(req).then(({ monitored, qualityProfileId, season }) => {
         if (qualityProfileId) d.qualityProfileId = qualityProfileId;
         if (monitored !== undefined && season !== undefined) d.seasons.find((x) => x.number === season).monitored = monitored;
-        else if (monitored !== undefined) d.monitored = item.monitored = monitored;
+        else if (monitored !== undefined) {
+          d.monitored = item.monitored = monitored;
+          publish({ upsert: [item] });
+        }
         json(res, { ok: true });
       });
       return;
@@ -589,6 +654,7 @@ function handle(req, res) {
       d.file = undefined;
       item.have = d.have = 0;
       if (keepers().movie === "roarr" && !u.searchParams.has("keepMonitored")) d.monitored = item.monitored = false; // roarr stops monitoring what it deletes
+      publish({ upsert: [item] });
       return json(res, { ok: true, message: "Deleted the file.", count: 1 });
     }
     if (op === "POST /episodes" && kind === "tv") {
@@ -600,6 +666,7 @@ function handle(req, res) {
           item.have = d.have = d.seasons.flatMap((x) => x.episodes).filter((e) => e.aired && e.hasFile).length;
         } else if (action === "monitor" || action === "unmonitor") for (const e of eps) e.monitored = action === "monitor";
         else if (action !== "search") return json(res, { error: `unknown action "${action}"` }, 400);
+        if (action !== "search") publish({ upsert: [item] });
         json(res, { ok: true, message: `mock: ${action} ${eps.length} episode(s)`, count: eps.length });
       });
       return;
