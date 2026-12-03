@@ -305,8 +305,8 @@ removes only files that roarr knows, and only inside `TV_ROOT` and
   and grabs the next best one;
 - grabs Seerr requests once they are approved.
 
-Releases packed in ZIP archives are unpacked before the import. RAR and
-7-Zip archives are not.
+Releases packed in ZIP, RAR, 7-Zip, tar or single-file compressed archives
+are unpacked before the import.
 
 ### Leaving Sonarr and Radarr
 

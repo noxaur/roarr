@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/noxaur/roarr/internal/config"
+	"github.com/noxaur/roarr/internal/extract"
 	"github.com/noxaur/roarr/internal/importer"
 	"github.com/noxaur/roarr/internal/qbit"
 )
@@ -400,7 +401,7 @@ func TestNativeUnpacksZipRelease(t *testing.T) {
 	if j.State != "done" || !j.Unpacked {
 		t.Fatalf("job %+v", j)
 	}
-	unpacked := filepath.Join(dl, "Film.2001.1080p.WEB-DL-GRP", importer.UnpackDir("zzz"))
+	unpacked := filepath.Join(dl, "Film.2001.1080p.WEB-DL-GRP", extract.UnpackDir("zzz"))
 	for i := 0; i < 50; i++ {
 		if _, err := os.Stat(unpacked); err != nil {
 			break
@@ -417,7 +418,7 @@ func TestNativeUnpacksZipRelease(t *testing.T) {
 	}
 }
 
-func TestNativeRarReleaseFailsWithReason(t *testing.T) {
+func TestNativeRarReleasePlanned(t *testing.T) {
 	dir := t.TempDir()
 	fq := &fakeQBit{prio: map[string]string{},
 		torrent: qbit.Torrent{Hash: "rrr", Name: "Film", State: "downloading", Progress: 0.1, SavePath: "/downloads/"},
@@ -436,8 +437,13 @@ func TestNativeRarReleaseFailsWithReason(t *testing.T) {
 	a.Native.Track(NativeJob{Hash: "rrr", Release: "Film.2001.1080p", Kind: "movie", TitleKey: title.Key()})
 	a.Native.tick(context.Background())
 	j := a.Native.Jobs()[0]
-	if j.State != "failed" || !strings.Contains(j.Message, "RAR") {
+	if j.State == "failed" || !slices.Equal(j.Archives, []string{"Film/film.rar"}) {
 		t.Fatalf("job %+v", j)
+	}
+	fq.mu.Lock()
+	defer fq.mu.Unlock()
+	if len(fq.prio) != 0 {
+		t.Errorf("the RAR volumes were skipped: %v", fq.prio)
 	}
 }
 

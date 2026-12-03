@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/noxaur/roarr/internal/extract"
 	"github.com/noxaur/roarr/internal/importer"
 	"github.com/noxaur/roarr/internal/qbit"
 	"github.com/noxaur/roarr/internal/release"
@@ -91,7 +92,7 @@ type NativeJob struct {
 	Size        int64        `json:"size"`
 	Files       []NativeFile `json:"files"`
 	Skipped     []string     `json:"skipped,omitempty"` // files left out, with reasons
-	// Archives are the ZIP files of a release that holds no video. roarr
+	// Archives are the archives of a release that holds no video. roarr
 	// unpacks them into UnpackDirs when the download is complete, then
 	// imports the videos inside.
 	Archives   []string `json:"archives,omitempty"`
@@ -472,7 +473,7 @@ func (n *Native) step(ctx context.Context, c *Clients, j *NativeJob) bool {
 		}
 	}
 	if len(j.Archives) > 0 && !j.Unpacked && t.Progress >= 1 && j.State != "failed" {
-		n.unpack(j, t)
+		n.unpack(ctx, j, t)
 	}
 	n.importReady(ctx, j, t, files)
 
@@ -564,7 +565,7 @@ func (n *Native) since(t time.Time) time.Duration {
 var stallAfter = time.Hour
 
 // plan maps the torrent's files to placements, decides what to skip and
-// sets file priorities accordingly. A release that holds no video but ZIP
+// sets file priorities accordingly. A release that holds no video but
 // archives is unpacked when it is complete (see unpack).
 func (n *Native) plan(ctx context.Context, c *Clients, j *NativeJob, files []qbit.File) {
 	title, ok := n.store.Title(j.TitleKey)
@@ -596,9 +597,13 @@ func (n *Native) plan(ctx context.Context, c *Clients, j *NativeJob, files []qbi
 	var archives []string
 	if len(nf) == 0 {
 		for _, f := range files {
-			if rel := strings.TrimSuffix(f.Name, ".!qB"); importer.IsArchive(rel) {
+			rel := strings.TrimSuffix(f.Name, ".!qB")
+			switch {
+			case extract.IsArchive(rel):
 				archives = append(archives, rel)
 				keep[f.Index] = true
+			case extract.IsVolume(rel):
+				keep[f.Index] = true // every volume of the set, not just the first
 			}
 		}
 	}
@@ -630,15 +635,9 @@ func (n *Native) plan(ctx context.Context, c *Clients, j *NativeJob, files []qbi
 	switch {
 	case len(archives) > 0:
 		j.Archives, j.Watch = archives, false
-		j.Message = "the release is packed in ZIP archives; roarr unpacks them when the download is complete"
+		j.Message = "the release is packed in archives; roarr unpacks them when the download is complete"
 	case len(nf) == 0:
 		j.State, j.Message, j.Bad = "failed", "nothing in this download matches "+title.Title, true
-		for _, f := range files {
-			if importer.IsUnsupportedArchive(f.Name) {
-				j.Message += " (roarr cannot unpack RAR or 7-Zip archives)"
-				break
-			}
-		}
 	}
 }
 
@@ -686,10 +685,10 @@ func (n *Native) placements(j *NativeJob, title importer.Title, src []importer.S
 	return nf, skipped
 }
 
-// unpack unpacks the ZIP archives of a complete download next to them
-// (importer.UnpackDir) and plans the videos inside. The unpacked files have
+// unpack unpacks the archives of a complete download next to them
+// (extract.UnpackDir) and plans the videos inside. The unpacked files have
 // no torrent index (-1) and count as complete.
-func (n *Native) unpack(j *NativeJob, t qbit.Torrent) bool {
+func (n *Native) unpack(ctx context.Context, j *NativeJob, t qbit.Torrent) bool {
 	title, ok := n.store.Title(j.TitleKey)
 	if !ok {
 		return false
@@ -701,18 +700,18 @@ func (n *Native) unpack(j *NativeJob, t qbit.Torrent) bool {
 	var dirs []string
 	for _, rel := range archives {
 		p := n.resolve(t, rel)
-		st, err := os.Stat(p)
+		size, err := extract.SetSize(p)
 		if err != nil {
 			return n.fail(j, "the archive is not readable from roarr (check QBIT_PATH_MAP): "+err.Error())
 		}
-		dir := filepath.Join(filepath.Dir(p), importer.UnpackDir(j.Hash))
+		dir := filepath.Join(filepath.Dir(p), extract.UnpackDir(j.Hash))
 		dirs = append(dirs, dir)
-		names, err := importer.Unzip(p, dir, importer.UnpackLimit(st.Size()))
+		names, err := extract.Unpack(ctx, p, dir, extract.UnpackLimit(size))
 		if err != nil {
 			n.set(j, func() { j.UnpackDirs = dirs })
 			return n.failRelease(j, "could not unpack "+path.Base(rel)+": "+err.Error())
 		}
-		base := path.Join(path.Dir(rel), importer.UnpackDir(j.Hash))
+		base := path.Join(path.Dir(rel), extract.UnpackDir(j.Hash))
 		for _, name := range names {
 			fp := filepath.Join(dir, filepath.FromSlash(name))
 			fi, err := os.Stat(fp)

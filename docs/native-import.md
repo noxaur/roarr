@@ -20,12 +20,12 @@ Get ─► Prowlarr link ─► qBittorrent (category QBIT_CATEGORY)
           4. Jellyfin refresh (and Sonarr/Radarr rescan, if they know the title)
 ```
 
-The code is in two places:
+The code is in three places:
 
 - `internal/importer`: naming, file classes, matching, transfer, path
-  mapping, the `library.json` store, the hooks, the guarded delete
-  (`delete.go`) and ZIP unpacking (`archive.go`). It makes no network
-  calls.
+  mapping, the `library.json` store, the hooks and the guarded delete
+  (`delete.go`). It makes no network calls.
+- `internal/extract`: unpacks release archives. It makes no network calls.
 - `internal/app/native.go`: the backend. It adds torrents, runs the loop,
   connects the activity feed and refreshes Jellyfin. The metadata code is
   in `internal/app/native_meta.go`. The library list, the title pages,
@@ -244,32 +244,42 @@ fail for time roarr was stopped.
 
 ## Archives
 
-A release with no video but with ZIP files is unpacked:
+A release with no video but with archives is unpacked:
 
-1. roarr downloads the ZIP files only. Other files (`.nfo`, `.sfv`) are
-   skipped.
-2. When the torrent is complete, roarr unpacks each ZIP file into
+1. roarr downloads the archive and every volume of its set. Other files
+   (`.nfo`, `.sfv`) are skipped.
+2. When the torrent is complete, roarr unpacks each archive into
    `.roarr-unpacked-<hash>/` next to it.
 3. roarr matches and imports the unpacked files as usual.
 4. When the job is done, roarr removes the unpack folder. The library keeps
    its own hardlink or copy.
+
+roarr unpacks ZIP; RAR (new-style `.part01.rar`/`.part02.rar` and old-style
+`.rar`/`.r00`); 7-Zip (including split `.7z.001`); tar; tar.gz/`.tgz`;
+tar.bz2/`.tbz2`; tar.xz/`.txz`; tar.zst; and single-file .gz, .bz2, .xz and
+.zst, which becomes one file named without the compression extension.
+
+The unpacker is `internal/extract`, built on `github.com/mholt/archives`. It
+is pure Go, so the image stays one binary; it reads RAR through
+`nwaples/rardecode` and 7-Zip through `bodgit/sevenzip`. Shelling out to
+`unrar` or `7z` was rejected: it adds binaries to the image, and unrar's
+licence is not free. Multi-volume RAR is opened by its first volume's name,
+so the decoder follows the rest of the set. Split 7-Zip is the one case read
+with `sevenzip` directly, because the library takes a single stream.
 
 Limits:
 
 - roarr unpacks only videos and subtitles.
 - Entries with absolute names, `..`, drive letters, and links are skipped.
   Every file is written inside the unpack folder.
-- The unpacked size can be at most 2 × the archive size + 64 MiB. A larger
-  archive (for example, a ZIP bomb) fails the job, and roarr removes what
-  it unpacked. roarr counts the bytes it writes; it does not trust the
-  size in the archive.
+- The unpacked size can be at most 2 × the archive size + 64 MiB, counting
+  every volume. A larger archive (for example, an archive bomb) fails the
+  job, and roarr removes what it unpacked. roarr counts the bytes it
+  writes; it does not trust the size in the archive.
 - At most 5000 entries per archive.
 - The unpack runs in the import loop. Other imports wait until it is done.
-- **RAR, 7-Zip and split ZIP (`.z01`) are not supported.** roarr has no
-  dependency outside the Go standard library, which has no RAR reader. Such
-  a job fails with "nothing in this download matches ... (roarr cannot
-  unpack RAR or 7-Zip archives)". Use a release without archives, or arr
-  mode with an unpacker.
+- Split ZIP (`.zip` with `.z01`) is not supported; use a RAR or 7-Zip
+  release instead.
 
 ## Matching rules
 
@@ -490,8 +500,7 @@ Native mode does not do these things yet:
 - **Seeding.** roarr does not remove torrents after seeding. Set ratio
   and time limits in qBittorrent. With `IMPORT_TRANSFER=move`, the torrent
   cannot seed the files that roarr moved.
-- **Archives.** roarr unpacks ZIP only. RAR and 7-Zip releases fail (see
-  [Archives](#archives)).
+- **Split ZIP** (`.z01`): see [Archives](#archives).
 - **Multi-part movies** (`CD1`/`CD2`): roarr imports only the largest
   part.
 - **Numbering differences.** TMDB episode order can be different from
