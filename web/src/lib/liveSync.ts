@@ -1,4 +1,4 @@
-import type { ActivityItem, LibraryItem, VerifyRecord } from "./api";
+import type { ActivityItem, AppStatus, LibraryItem, VerifyRecord } from "./api";
 
 /** The library as this browser holds it, and the server's version it matches. */
 export interface SyncState {
@@ -14,7 +14,9 @@ export type LibraryMessage =
 
 export type FeedMessage =
   | { type: "activity"; items: ActivityItem[]; errors: Record<string, string> }
-  | { type: "verify"; enabled: boolean; items: VerifyRecord[] };
+  | { type: "verify"; enabled: boolean; items: VerifyRecord[] }
+  | ({ type: "status" } & AppStatus)
+  | { type: "requests"; pending: number | null };
 
 export type LiveMessage = LibraryMessage | FeedMessage;
 
@@ -74,13 +76,17 @@ export interface LiveSyncOptions {
   onSync?: (state: SyncState) => void;
   onActivity?: (items: ActivityItem[], errors: Record<string, string>) => void;
   onVerify?: (items: VerifyRecord[]) => void;
+  onAppStatus?: (status: AppStatus) => void;
+  /** Pending Seerr requests; null when Seerr is not set up or not answering. */
+  onRequests?: (pending: number | null) => void;
   onStatus?: (status: SyncStatus) => void;
   url?: (since: string) => string;
   createSocket?: (url: string) => SocketLike;
 }
 
 // One socket: the library as one held copy that resyncs at once when a patch
-// does not follow it, and the activity and verify feeds as they change.
+// does not follow it, and the activity, verify, status and requests feeds as
+// they change.
 export class LiveSync {
   state: SyncState;
   status: SyncStatus = "connecting";
@@ -163,6 +169,11 @@ export class LiveSync {
     if (!msg || typeof msg.type !== "string") return;
     if (msg.type === "activity") return void this.opts.onActivity?.(msg.items, msg.errors ?? {});
     if (msg.type === "verify") return void this.opts.onVerify?.(msg.items);
+    if (msg.type === "status") {
+      const { type: _, ...status } = msg;
+      return void this.opts.onAppStatus?.(status);
+    }
+    if (msg.type === "requests") return void this.opts.onRequests?.(msg.pending);
     const result = applyMessage(this.state, msg);
     if (result.resync) {
       this.reconnect();

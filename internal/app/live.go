@@ -28,7 +28,8 @@ type feedSub struct {
 	ch chan json.RawMessage
 }
 
-func newFeed(load func(context.Context) any, interval time.Duration) *Feed {
+// NewFeed polls load every interval while the feed has subscribers.
+func NewFeed(load func(context.Context) any, interval time.Duration) *Feed {
 	return &Feed{load: load, interval: interval, subs: map[*feedSub]struct{}{}, kick: make(chan struct{}, 1)}
 }
 
@@ -128,7 +129,7 @@ type activityMessage struct {
 }
 
 func newActivityFeed(a *App) *Feed {
-	return newFeed(func(ctx context.Context) any {
+	return NewFeed(func(ctx context.Context) any {
 		items, errs := a.Activity(ctx)
 		if items == nil {
 			items = []ActivityItem{}
@@ -147,11 +148,30 @@ type verifyMessage struct {
 }
 
 func newVerifyFeed(a *App) *Feed {
-	return newFeed(func(context.Context) any {
+	return NewFeed(func(context.Context) any {
 		items := a.Verify.Records(0, 0)
 		if items == nil {
 			items = []VerifyRecord{}
 		}
 		return verifyMessage{Type: "verify", Enabled: a.Verify.Enabled(), Items: items}
 	}, 2*time.Second)
+}
+
+// requestsMessage carries the number of pending Seerr requests, or null when
+// Seerr is not configured or not answering, which hides Requests.
+type requestsMessage struct {
+	Type    string `json:"type"`
+	Pending *int   `json:"pending"`
+}
+
+func newRequestsFeed(a *App) *Feed {
+	return NewFeed(func(ctx context.Context) any {
+		msg := requestsMessage{Type: "requests"}
+		if s := a.C().Seerr; s != nil {
+			if n, err := s.PendingCount(ctx); err == nil {
+				msg.Pending = &n
+			}
+		}
+		return msg
+	}, 10*time.Second)
 }

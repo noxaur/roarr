@@ -235,9 +235,12 @@ const verifyRecs = [
 ];
 const findRec = (h) => verifyRecs.find((r) => r.hash === h.toLowerCase());
 
-// The activity and verify feeds, sent whole on connect and on every change.
+// The activity, verify, status and requests feeds, sent whole on connect and on every change.
 const activityMessage = () => ({ type: "activity", items: activity.items, errors: activity.errors });
 const verifyMessage = () => ({ type: "verify", enabled: true, items: verifyRecs });
+const appStatus = () => ({ version: "mock", importMode: settings.settings.import.mode, standalone: !!settings.settings.import.standalone, library: keepers(), seerrAutoFetch: settings.settings.behaviour.seerrAutoFetch || !!settings.settings.import.standalone, languages: LANGUAGES });
+const statusMessage = () => ({ type: "status", ...appStatus() });
+const requestsMessage = () => ({ type: "requests", pending: null });
 const publishFeed = (message) => {
   for (const socket of liveSockets) wsSend(socket, message);
 };
@@ -331,6 +334,7 @@ function startTakeover() {
   setTimeout(() => {
     Object.assign(takeover, { running: false, finished: ago(0), step: "Done", skipped: ["Unknown Show (no TVDB id)"] });
     Object.assign(settings.settings.import, { mode: "native", standalone: true });
+    publishFeed(statusMessage());
   }, 4000);
 }
 
@@ -519,6 +523,8 @@ server.on("upgrade", (req, socket) => {
   else wsSend(socket, { type: "snapshot", etag, items: library.items, errors: library.errors });
   wsSend(socket, activityMessage());
   wsSend(socket, verifyMessage());
+  wsSend(socket, statusMessage());
+  wsSend(socket, requestsMessage());
 });
 server.listen(PORT, () => console.log(`mock roarr API on http://localhost:${PORT}`));
 
@@ -562,6 +568,7 @@ function handle(req, res) {
     readBody(req).then((next) => {
       settings.settings = next;
       json(res, settings);
+      publishFeed(statusMessage());
     });
     return;
   }
@@ -621,7 +628,7 @@ function handle(req, res) {
     startTakeover();
     return json(res, takeoverPlan(), 202);
   }
-  if (route === "GET /api/status") return json(res, { version: "mock", importMode: settings.settings.import.mode, standalone: !!settings.settings.import.standalone, library: keepers(), seerrAutoFetch: settings.settings.behaviour.seerrAutoFetch || !!settings.settings.import.standalone, languages: LANGUAGES, services: { prowlarr: { configured: true, ok: true, version: "2.0", ms: 12 }, sonarr: { configured: true, ok: true, version: "4.0", ms: 20 }, radarr: { configured: true, ok: true, version: "6.0", ms: 18 }, seerr: { configured: false, ok: false }, jellyfin: { configured: false, ok: false }, qbittorrent: { configured: true, ok: false, error: "connection refused" } } });
+  if (route === "GET /api/status") return json(res, { ...appStatus(), services: { prowlarr: { configured: true, ok: true, version: "2.0", ms: 12 }, sonarr: { configured: true, ok: true, version: "4.0", ms: 20 }, radarr: { configured: true, ok: true, version: "6.0", ms: 18 }, seerr: { configured: false, ok: false }, jellyfin: { configured: false, ok: false }, qbittorrent: { configured: true, ok: false, error: "connection refused" } } });
   if (route === "GET /api/requests") return json(res, { items: [], configured: false });
   if (/^POST \/api\/requests\/\d+\/(approve|decline)$/.test(route)) return json(res, { error: "seerr is not configured" }, 424);
   if ((m = route.match(/^GET \/api\/profiles\/(tv|movie)$/)) && keepers()[m[1]] === "roarr") return json(res, { error: "roarr has no quality profiles" }, 424);

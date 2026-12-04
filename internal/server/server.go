@@ -38,6 +38,9 @@ type Server struct {
 	statusMu sync.Mutex
 	statusAt time.Time
 	status   map[string]serviceStatus
+	// statusLive pushes appStatus over the live socket. It probes no
+	// upstream: service health is only asked for by the Settings page.
+	statusLive *app.Feed
 }
 
 // New builds the server.
@@ -46,7 +49,13 @@ func New(a *app.App, ui fs.FS) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Server{app: a, auth: au, ui: ui}, nil
+	s := &Server{app: a, auth: au, ui: ui}
+	s.statusLive = app.NewFeed(func(context.Context) any {
+		m := s.appStatus()
+		m["type"] = "status"
+		return m
+	}, 2*time.Second)
+	return s, nil
 }
 
 // Handler returns the root handler.
@@ -301,11 +310,18 @@ func (s *Server) statusHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, s.statusBody(out))
 }
 
-// statusBody is the /api/status answer. library says who keeps each kind
-// of title ("roarr", "sonarr", "radarr"), so the UI names the right app.
+// statusBody is the /api/status answer: appStatus and the health of each service.
 func (s *Server) statusBody(services map[string]serviceStatus) map[string]any {
+	m := s.appStatus()
+	m["services"] = services
+	return m
+}
+
+// appStatus is how roarr runs now. library says who keeps each kind of title
+// ("roarr", "sonarr", "radarr"), so the UI names the right app.
+func (s *Server) appStatus() map[string]any {
 	st := s.app.Settings.Get().Import
-	return map[string]any{"services": services, "version": Version, "importMode": st.Mode, "standalone": st.OwnsLibrary(),
+	return map[string]any{"version": Version, "importMode": st.Mode, "standalone": st.OwnsLibrary(),
 		"library":        map[string]string{"tv": s.app.LibraryApp("tv"), "movie": s.app.LibraryApp("movie")},
 		"seerrAutoFetch": s.app.SeerrAutoFetch(), "languages": verify.LanguageNames()}
 }
@@ -734,6 +750,7 @@ func (s *Server) requestAction(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, statusFor(err), err)
 		return
 	}
+	s.app.RequestsLive.Kick()
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 

@@ -25,7 +25,7 @@ function href(r: RequestItem) {
 }
 
 export function RequestsPage() {
-  const { reloadRequests, reloadActivity, reloadLibrary, appStatus } = useStore();
+  const { reloadActivity, reloadLibrary, appStatus } = useStore();
   const [filter, setFilter] = useState<Filter>("pending");
   const [items, setItems] = useState<RequestItem[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -73,7 +73,6 @@ export function RequestsPage() {
         }
       } else toast.success(`${action === "approve" ? "Approved" : "Declined"} ${r.title}`);
       load();
-      reloadRequests();
     } catch (e) {
       toast.error(errText(e));
     } finally {

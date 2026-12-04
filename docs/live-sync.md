@@ -3,7 +3,7 @@
 The browser holds one copy of the library and keeps it current over
 `GET /api/live?since=<etag>` (WebSocket). The server pushes a snapshot on
 connect and a patch for each later change; the client never polls. The
-activity and verify feeds ride the same socket.
+activity, verify, status and requests feeds ride the same socket.
 
 ## Etag
 
@@ -47,13 +47,24 @@ chosen because its default same-origin check covers the handshake.
 
 ## Feeds
 
-Activity and verification are separate feeds on the same socket. Each is a
-full value, `{"type":"activity",...}` or `{"type":"verify",...}`, sent once
-on connect and then only when it changes.
+Activity, verification, status and pending requests are separate feeds on
+the same socket. Each is a full value (`{"type":"activity",...}`, `verify`,
+`status` or `requests`), sent once on connect and then only when it changes.
 
-The server polls each feed once per 2 s while at least one tab is connected,
-and not at all while nobody watches. Per-tab polling would multiply the same
-upstream calls by the number of tabs; one server-side poll serves them all.
+The server polls each feed while at least one tab is connected, and not at
+all while nobody watches. Per-tab polling would multiply the same upstream
+calls by the number of tabs; one server-side poll serves them all. Activity,
+verify and status poll every 2 s. Requests asks Seerr only for its pending
+count, every 10 s, and polls at once after an approve or decline: a badge
+that lags a new request by a few seconds costs nothing, while a 2 s poll
+would load Seerr for it.
+
+`status` is how roarr runs (who keeps the library, import mode, languages),
+read from local settings. It leaves out service health: probing six
+upstreams every poll would cost far more than the one page that shows it,
+so Settings still asks `GET /api/status` when it opens or is told to check.
+`requests` carries `pending: null` when Seerr is not set up or not
+answering, which hides Requests.
 
 A full value is enough here: the lists are small and change rarely, so a
 diff would add state for little gain. Dropping a value when a slow socket
