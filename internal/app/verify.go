@@ -516,8 +516,14 @@ func (v *Verification) beforeImport(ctx context.Context, c importer.Candidate) e
 			return fmt.Errorf("verification was interrupted: %w", importer.ErrRetryLater)
 		}
 	}
-	if r := v.mustRecord(hash); r.Failed() {
-		return importer.BadRelease("failed verification: " + r.Verdict.Summary)
+	rec, ok := v.Record(hash)
+	switch {
+	case !ok || rec.Verdict == nil:
+		// The record went away (pruned or removed) after the check:
+		// nothing vouches for the file yet.
+		return fmt.Errorf("no verification record for this download: %w", importer.ErrRetryLater)
+	case rec.Failed():
+		return importer.BadRelease("failed verification: " + rec.Verdict.Summary)
 	}
 	return nil
 }
