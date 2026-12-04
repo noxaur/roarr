@@ -157,12 +157,10 @@ func newNative(a *App, dir string) *Native {
 		st, _ = importer.OpenStore("")
 	}
 	n.store = st
-	if b, err := os.ReadFile(n.path); err == nil {
-		var jobs []*NativeJob
-		if json.Unmarshal(b, &jobs) == nil {
-			for _, j := range jobs {
-				n.jobs[j.Hash] = j
-			}
+	var jobs []*NativeJob
+	if loadState(n.path, &jobs) {
+		for _, j := range jobs {
+			n.jobs[j.Hash] = j
 		}
 	}
 	return n
@@ -351,14 +349,8 @@ func (n *Native) save() {
 	if err != nil {
 		return
 	}
-	tmp := n.path + ".tmp"
-	if writeJobs(tmp, b, 0o600) == nil {
-		_ = os.Rename(tmp, n.path)
-	}
+	_ = writeState(n.path, b)
 }
-
-// writeJobs is os.WriteFile; tests slow it down to widen race windows.
-var writeJobs = os.WriteFile
 
 func (n *Native) loop(ctx context.Context) {
 	t := time.NewTicker(2 * time.Second)

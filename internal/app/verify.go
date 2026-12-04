@@ -91,15 +91,13 @@ type Verification struct {
 
 func newVerification(a *App, dir string) *Verification {
 	v := &Verification{app: a, path: filepath.Join(dir, "verify.json"), tools: verify.FindTools(), runner: verify.ExecRunner{}, sem: make(chan struct{}, 1), recs: map[string]*VerifyRecord{}}
-	if b, err := os.ReadFile(v.path); err == nil {
-		var recs []*VerifyRecord
-		if json.Unmarshal(b, &recs) == nil {
-			for _, r := range recs {
-				if r.State == "checking" {
-					r.State = "pending"
-				}
-				v.recs[r.Hash] = r
+	var recs []*VerifyRecord
+	if loadState(v.path, &recs) {
+		for _, r := range recs {
+			if r.State == "checking" {
+				r.State = "pending"
 			}
+			v.recs[r.Hash] = r
 		}
 	}
 	if v.tools.FFprobe == "" {
@@ -221,10 +219,7 @@ func (v *Verification) save() {
 	if err != nil {
 		return
 	}
-	tmp := v.path + ".tmp"
-	if os.WriteFile(tmp, b, 0o600) == nil {
-		_ = os.Rename(tmp, v.path)
-	}
+	_ = writeState(v.path, b)
 }
 
 func (v *Verification) loop(ctx context.Context) {

@@ -131,3 +131,26 @@ func TestWatchConcurrentSavesKeepEveryJob(t *testing.T) {
 		t.Fatalf("watch.json holds %d jobs, want 40", got)
 	}
 }
+
+func TestCorruptStateFileIsKeptAside(t *testing.T) {
+	dir := t.TempDir()
+	p := dir + "/watch.json"
+	if err := os.WriteFile(p, []byte(`[{"hash":`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w := newWatchFirst(&App{details: map[string]cachedDetail{}}, dir)
+	w.Track(WatchJob{Hash: "h1", Kind: "tv"})
+	ents, _ := os.ReadDir(dir)
+	var aside string
+	for _, e := range ents {
+		if strings.HasPrefix(e.Name(), "watch.json.corrupt-") {
+			aside = e.Name()
+		}
+	}
+	if aside == "" {
+		t.Fatalf("corrupt watch.json was not kept: %v", ents)
+	}
+	if b, _ := os.ReadFile(dir + "/" + aside); string(b) != `[{"hash":` {
+		t.Fatalf("aside copy = %q", b)
+	}
+}

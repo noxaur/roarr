@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
-	"os"
 	"path"
 	"path/filepath"
 	"slices"
@@ -89,12 +88,10 @@ const (
 
 func newWatchFirst(a *App, dir string) *WatchFirst {
 	w := &WatchFirst{app: a, path: filepath.Join(dir, "watch.json"), jobs: map[string]*WatchJob{}, kick: make(chan struct{}, 1), jfAt: map[int]time.Time{}, jfPending: map[int]bool{}}
-	if b, err := os.ReadFile(w.path); err == nil {
-		var jobs []*WatchJob
-		if json.Unmarshal(b, &jobs) == nil {
-			for _, j := range jobs {
-				w.jobs[jobKey(j)] = j
-			}
+	var jobs []*WatchJob
+	if loadState(w.path, &jobs) {
+		for _, j := range jobs {
+			w.jobs[jobKey(j)] = j
 		}
 	}
 	return w
@@ -165,10 +162,7 @@ func (w *WatchFirst) save() {
 	if err != nil {
 		return
 	}
-	tmp := w.path + ".tmp"
-	if writeJobs(tmp, b, 0o600) == nil {
-		_ = os.Rename(tmp, w.path)
-	}
+	_ = writeState(w.path, b)
 }
 
 func (w *WatchFirst) loop(ctx context.Context) {
