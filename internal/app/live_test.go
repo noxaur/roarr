@@ -38,7 +38,7 @@ func recvFeed(t *testing.T, ch <-chan json.RawMessage) int32 {
 
 func TestFeedPollsOnlyWithSubscribers(t *testing.T) {
 	var calls atomic.Int32
-	f := newFeed(func(context.Context) any {
+	f := NewFeed(func(context.Context) any {
 		calls.Add(1)
 		return struct{}{}
 	}, 5*time.Millisecond)
@@ -63,7 +63,7 @@ func TestFeedPollsOnlyWithSubscribers(t *testing.T) {
 
 func TestFeedSendsOnlyChanges(t *testing.T) {
 	var n atomic.Int32
-	f := newFeed(func(context.Context) any {
+	f := NewFeed(func(context.Context) any {
 		return struct {
 			N int32 `json:"n"`
 		}{n.Load()}
@@ -89,7 +89,7 @@ func TestFeedSendsOnlyChanges(t *testing.T) {
 
 func TestFeedKickPollsNow(t *testing.T) {
 	var n atomic.Int32
-	f := newFeed(func(context.Context) any {
+	f := NewFeed(func(context.Context) any {
 		return struct {
 			N int32 `json:"n"`
 		}{n.Load()}
@@ -110,7 +110,7 @@ func TestFeedKickPollsNow(t *testing.T) {
 
 func TestFeedLatestWins(t *testing.T) {
 	var calls atomic.Int32
-	f := newFeed(func(context.Context) any {
+	f := NewFeed(func(context.Context) any {
 		n := calls.Add(1)
 		return struct {
 			N int32 `json:"n"`

@@ -117,6 +117,8 @@ function setup() {
   const synced = vi.fn();
   const activity = vi.fn();
   const verify = vi.fn();
+  const appStatus = vi.fn();
+  const requests = vi.fn();
   const sync = new LiveSync({
     initial: state({ items: [item("tv:1", "Severance")] }),
     url: (since) => `/live?since=${since}`,
@@ -129,9 +131,11 @@ function setup() {
     onSync: synced,
     onActivity: activity,
     onVerify: verify,
+    onAppStatus: appStatus,
+    onRequests: requests,
     onStatus: (s) => statuses.push(s),
   });
-  return { sync, sockets, states, statuses, synced, activity, verify };
+  return { sync, sockets, states, statuses, synced, activity, verify, appStatus, requests };
 }
 
 describe("LiveSync", () => {
@@ -235,8 +239,8 @@ describe("LiveSync", () => {
     expect(sockets[1].url).toBe("/live?since=");
   });
 
-  it("delivers activity and verify without touching the library copy", () => {
-    const { sync, sockets, states, synced, activity, verify } = setup();
+  it("delivers the feeds without touching the library copy", () => {
+    const { sync, sockets, states, synced, activity, verify, appStatus, requests } = setup();
     sync.start();
     sockets[0].open();
     sockets[0].message({ type: "snapshot", etag: "1", items: [item("tv:1", "Severance")], errors: {} });
@@ -246,9 +250,15 @@ describe("LiveSync", () => {
 
     sockets[0].message({ type: "activity", items: [downloading], errors: { sonarr: "down" } });
     sockets[0].message({ type: "verify", enabled: true, items: [checked] });
+    const status = { version: "1", importMode: "native", standalone: true, library: { tv: "roarr", movie: "roarr" }, seerrAutoFetch: true, languages: ["English"] };
+    sockets[0].message({ type: "status", ...status });
+    sockets[0].message({ type: "requests", pending: 3 });
+    sockets[0].message({ type: "requests", pending: null });
 
     expect(activity).toHaveBeenCalledWith([downloading], { sonarr: "down" });
     expect(verify).toHaveBeenCalledWith([checked]);
+    expect(appStatus).toHaveBeenCalledWith(status);
+    expect(requests.mock.calls).toEqual([[3], [null]]);
     expect(sync.state).toBe(before);
     expect(states).toEqual([]);
     expect(synced).not.toHaveBeenCalled();

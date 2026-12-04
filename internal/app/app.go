@@ -44,6 +44,7 @@ type App struct {
 	Verify       *Verification
 	ActivityLive *Feed
 	VerifyLive   *Feed
+	RequestsLive *Feed
 	Transcode    *transcode.Manager
 	// Native is roarr's own download + import backend (IMPORT_MODE=native).
 	Native *Native
@@ -69,6 +70,7 @@ func New(ctx context.Context, store *config.Store, dataDir string) *App {
 	a.Verify = newVerification(a, dataDir)
 	a.ActivityLive = newActivityFeed(a)
 	a.VerifyLive = newVerifyFeed(a)
+	a.RequestsLive = newRequestsFeed(a)
 	a.Native = newNative(a, dataDir)
 	a.startTranscode(ctx)
 	a.importHooks()

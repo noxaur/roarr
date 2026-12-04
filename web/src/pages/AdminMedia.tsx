@@ -119,7 +119,7 @@ const nTitles = (n: number, w: string) => `${n.toLocaleString("en")} ${w}${n ===
 
 function Takeover({ st, onDone, refresh }: { st: ImportsStatus; onDone: () => void; refresh: () => Promise<unknown> }) {
   const confirm = useConfirm();
-  const { reloadLibrary, reloadStatus } = useStore();
+  const { reloadLibrary } = useStore();
   const [plan, setPlan] = useState<TakeoverPlan | null>(null);
   const t: TakeoverState = st.takeover;
   const standalone = st.standalone;
@@ -135,7 +135,6 @@ function Takeover({ st, onDone, refresh }: { st: ImportsStatus; onDone: () => vo
   useEffect(() => {
     if (wasRunning.current && !running) {
       onDone();
-      reloadStatus();
       reloadLibrary(true);
     }
     wasRunning.current = running;

@@ -582,8 +582,8 @@ export interface LibraryKeepers {
   movie: "roarr" | "radarr";
 }
 
+/** How roarr runs now; it arrives on the live socket. */
 export interface AppStatus {
-  services: Record<string, ServiceStatus>;
   version: string;
   importMode: string;
   standalone: boolean;
@@ -592,6 +592,11 @@ export interface AppStatus {
   seerrAutoFetch: boolean;
   /** Every audio language roarr can tell apart, by name. */
   languages: string[];
+}
+
+/** /api/status: AppStatus and a probe of each service. */
+export interface StatusAnswer extends AppStatus {
+  services: Record<string, ServiceStatus>;
 }
 
 export interface AutoResult {
@@ -643,7 +648,7 @@ export const api = {
   me: () => call<{ authMode: string; authenticated: boolean; user?: string; version: string }>("GET", "/api/me"),
   login: (username: string, password: string) => call<{ ok: boolean }>("POST", "/api/login", { username, password }),
   logout: () => call<{ ok: boolean }>("POST", "/api/logout", {}),
-  status: (fresh = false) => call<AppStatus>("GET", `/api/status${fresh ? "?fresh=1" : ""}`),
+  status: (fresh = false) => call<StatusAnswer>("GET", `/api/status${fresh ? "?fresh=1" : ""}`),
   /** Nudges a library reload; the result arrives on the live socket. `hard` waits for it. */
   refreshLibrary: (hard = false) => call<{ ok: boolean }>("POST", `/api/library/refresh${hard ? "?wait=1" : ""}`, {}),
   discover: (q: string) => call<{ results: DiscoverItem[] }>("GET", `/api/discover?q=${encodeURIComponent(q)}`),

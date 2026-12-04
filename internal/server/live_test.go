@@ -19,14 +19,16 @@ import (
 )
 
 type liveMessage struct {
-	Type    string            `json:"type"`
-	Items   json.RawMessage   `json:"items"`
-	Errors  map[string]string `json:"errors"`
-	Enabled bool              `json:"enabled"`
+	Type       string            `json:"type"`
+	Items      json.RawMessage   `json:"items"`
+	Errors     map[string]string `json:"errors"`
+	Enabled    bool              `json:"enabled"`
+	ImportMode string            `json:"importMode"`
+	Pending    *int              `json:"pending"`
 }
 
-// The live socket opens with a snapshot and the activity and verify feeds,
-// then sends a patch for the next load that changes the library.
+// The live socket opens with a snapshot and the activity, verify, status and
+// requests feeds, then sends a patch for the next load that changes the library.
 func TestLiveSnapshotThenPatch(t *testing.T) {
 	for _, k := range []string{"SONARR_URL", "RADARR_URL", "SONARR_API_KEY", "RADARR_API_KEY", "PROWLARR_URL", "SEERR_URL", "JELLYFIN_URL", "QBIT_URL", "QBIT_PASSWORD", "AUTH_MODE", "AUTH_PASSWORD", "IMPORT_MODE", "TRANSCODE"} {
 		t.Setenv(k, "")
@@ -46,7 +48,10 @@ func TestLiveSnapshotThenPatch(t *testing.T) {
 	a := app.New(ctx, store, filepath.Join(dir, "config"))
 	a.Library.Load(ctx)
 
-	s := &Server{app: a, ui: fstest.MapFS{}}
+	s, err := New(a, fstest.MapFS{})
+	if err != nil {
+		t.Fatal(err)
+	}
 	roarr := httptest.NewServer(s.Handler())
 	defer roarr.Close()
 
@@ -76,7 +81,7 @@ func TestLiveSnapshotThenPatch(t *testing.T) {
 	}
 
 	seen := map[string]bool{}
-	for len(seen) < 2 {
+	for len(seen) < 4 {
 		var m liveMessage
 		read(&m)
 		switch m.Type {
@@ -88,6 +93,17 @@ func TestLiveSnapshotThenPatch(t *testing.T) {
 		case "verify":
 			if string(m.Items) == "null" {
 				t.Fatalf("verify message has null items: %s", m.Items)
+			}
+			seen[m.Type] = true
+		case "status":
+			if m.ImportMode != "native" {
+				t.Fatalf("status importMode = %q, want native", m.ImportMode)
+			}
+			seen[m.Type] = true
+		case "requests":
+			// Seerr is not configured, so Requests stays hidden.
+			if m.Pending != nil {
+				t.Fatalf("requests pending = %d without Seerr, want null", *m.Pending)
 			}
 			seen[m.Type] = true
 		}

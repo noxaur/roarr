@@ -38,8 +38,8 @@ const (
 	liveWriteTime = 10 * time.Second
 )
 
-// live pushes the library and the activity and verify feeds over one
-// WebSocket: a snapshot on connect, then a message per change.
+// live pushes the library and the activity, verify, status and requests feeds
+// over one WebSocket: a snapshot on connect, then a message per change.
 func (s *Server) live(w http.ResponseWriter, r *http.Request) {
 	conn, err := websocket.Accept(w, r, nil)
 	if err != nil {
@@ -53,6 +53,10 @@ func (s *Server) live(w http.ResponseWriter, r *http.Request) {
 	defer cancelActivity()
 	verify, verifyCh, cancelVerify := s.app.VerifyLive.Subscribe()
 	defer cancelVerify()
+	status, statusCh, cancelStatus := s.statusLive.Subscribe()
+	defer cancelStatus()
+	requests, requestsCh, cancelRequests := s.app.RequestsLive.Subscribe()
+	defer cancelRequests()
 
 	// The client sends nothing, but reading handles the close frame and
 	// cancels ctx when the socket goes away.
@@ -63,7 +67,7 @@ func (s *Server) live(w http.ResponseWriter, r *http.Request) {
 	if first := firstLibrary(r, items, etag, errs); first != nil && !writeWS(ctx, conn, first) {
 		return
 	}
-	for _, v := range []json.RawMessage{activity, verify} {
+	for _, v := range []json.RawMessage{activity, verify, status, requests} {
 		if v != nil && !writeWSRaw(ctx, conn, v) {
 			return
 		}
@@ -84,17 +88,19 @@ func (s *Server) live(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case v, ok := <-activityCh:
-			if !ok {
-				return
-			}
-			if !writeWSRaw(ctx, conn, v) {
+			if !ok || !writeWSRaw(ctx, conn, v) {
 				return
 			}
 		case v, ok := <-verifyCh:
-			if !ok {
+			if !ok || !writeWSRaw(ctx, conn, v) {
 				return
 			}
-			if !writeWSRaw(ctx, conn, v) {
+		case v, ok := <-statusCh:
+			if !ok || !writeWSRaw(ctx, conn, v) {
+				return
+			}
+		case v, ok := <-requestsCh:
+			if !ok || !writeWSRaw(ctx, conn, v) {
 				return
 			}
 		case <-ping.C:

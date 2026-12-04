@@ -8,7 +8,8 @@ import { isBlocking, orphans } from "./verify";
 export { isActive, needsYou } from "./activity";
 
 // App-wide data that many pages share: the library (shipped once, then
-// filtered locally), activity for the nav badge, and the request count.
+// filtered locally), activity for the nav badge, the request count and how
+// roarr runs. All of it arrives on the live socket.
 
 interface Store {
   user?: string;
@@ -29,10 +30,8 @@ interface Store {
   reloadVerify: () => void;
   /** Pending Seerr requests; null when Seerr is not set up. */
   pendingRequests: number | null;
-  reloadRequests: () => void;
   /** Who keeps the library, and the settings that follow from it; null until the first answer. */
   appStatus: AppStatus | null;
-  reloadStatus: () => void;
 }
 
 const Ctx = createContext<Store | null>(null);
@@ -110,20 +109,6 @@ export function StoreProvider({ children, user }: { children: ReactNode; user?: 
     api.refreshVerify().catch(() => {});
   }, []);
 
-  const reloadRequests = useCallback(() => {
-    api
-      .requests("pending")
-      .then((r) => setPending(r.configured ? r.items.length : null))
-      .catch(() => setPending(null));
-  }, []);
-
-  const reloadStatus = useCallback(() => {
-    api
-      .status()
-      .then(setAppStatus)
-      .catch(() => {});
-  }, []);
-
   useEffect(() => {
     const machine = new LiveSync({
       initial: { etag: snapshot?.etag ?? "", items: snapshot?.items ?? [], errors: snapshot?.errors ?? {} },
@@ -141,6 +126,8 @@ export function StoreProvider({ children, user }: { children: ReactNode; user?: 
         setActivityErrors(errors);
       },
       onVerify: (items) => setVerify(items),
+      onAppStatus: setAppStatus,
+      onRequests: setPending,
       onStatus: (status) => {
         if (status === "backoff") {
           setLoaded(true);
@@ -150,23 +137,15 @@ export function StoreProvider({ children, user }: { children: ReactNode; user?: 
     });
     sync.current = machine;
     machine.start();
-    reloadStatus();
-    reloadRequests();
-    const c = setInterval(() => {
-      if (document.hidden) return;
-      reloadRequests();
-      reloadStatus();
-    }, 60_000);
     return () => {
       machine.destroy();
       sync.current = null;
-      clearInterval(c);
     };
-  }, [reloadRequests, reloadStatus]);
+  }, []);
 
   const errors = libraryFailure ? { ...libraryErrors, library: libraryFailure } : libraryErrors;
   return (
-    <Ctx.Provider value={{ user, library, libraryErrors: errors, libraryLoaded, reloadLibrary, patchLibrary, activity, activityErrors, reloadActivity, verify, reloadVerify, pendingRequests, reloadRequests, appStatus, reloadStatus }}>
+    <Ctx.Provider value={{ user, library, libraryErrors: errors, libraryLoaded, reloadLibrary, patchLibrary, activity, activityErrors, reloadActivity, verify, reloadVerify, pendingRequests, appStatus }}>
       {children}
     </Ctx.Provider>
   );
