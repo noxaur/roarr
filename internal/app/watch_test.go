@@ -132,6 +132,55 @@ func TestWatchConcurrentSavesKeepEveryJob(t *testing.T) {
 	}
 }
 
+func TestWatchRemoveDuringHashLookupStaysRemoved(t *testing.T) {
+	var w *WatchFirst
+	sonarr := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v3/queue" {
+			http.Error(rw, "unexpected "+r.URL.Path, 404)
+			return
+		}
+		w.Remove("title:Show.S01.1080p-GRP") // the person removes it while Sonarr answers
+		_ = json.NewEncoder(rw).Encode(map[string]any{"totalRecords": 1, "records": []any{
+			map[string]any{"seriesId": 7, "title": "Show.S01.1080p-GRP", "downloadId": "ABC"},
+		}})
+	}))
+	defer sonarr.Close()
+	a := &App{details: map[string]cachedDetail{}}
+	a.clients = &Clients{Sonarr: arr.NewSonarr(sonarr.URL, "k")}
+	w = newWatchFirst(a, t.TempDir())
+	w.Track(WatchJob{Title: "Show.S01.1080p-GRP", Kind: "tv", SeriesID: 7})
+	j := w.jobs["title:Show.S01.1080p-GRP"]
+	w.step(context.Background(), a.clients, j)
+	if got := w.Jobs(); len(got) != 0 {
+		t.Fatalf("removed job came back: %+v", got)
+	}
+}
+
+func TestWatchUnreadableSeriesIsNotDone(t *testing.T) {
+	sonarr := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		http.Error(rw, "down", 500)
+	}))
+	defer sonarr.Close()
+	qb := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v2/torrents/info":
+			_ = json.NewEncoder(rw).Encode([]qbit.Torrent{{Hash: "abc", State: "downloading", Progress: 0.1}})
+		case "/api/v2/torrents/files":
+			_ = json.NewEncoder(rw).Encode([]qbit.File{{Index: 0, Name: "Show.S01/Show.S01E01.mkv", Size: 1}})
+		}
+	}))
+	defer qb.Close()
+	a := &App{details: map[string]cachedDetail{}}
+	a.clients = &Clients{Sonarr: arr.NewSonarr(sonarr.URL, "k"), QBit: qbit.New(qb.URL, "", "")}
+	w := newWatchFirst(a, t.TempDir())
+	w.Track(WatchJob{Hash: "abc", Title: "Show.S01.1080p-GRP", Kind: "tv", SeriesID: 7})
+	w.step(context.Background(), a.clients, w.jobs["abc"])
+	got := w.Jobs()[0]
+	if got.State == "done" || got.Started {
+		t.Fatalf("job with no readable series: state %q started %v, want it waiting to plan again", got.State, got.Started)
+	}
+}
+
 func TestCorruptStateFileIsKeptAside(t *testing.T) {
 	dir := t.TempDir()
 	p := dir + "/watch.json"
