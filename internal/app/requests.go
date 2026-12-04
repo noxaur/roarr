@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"os"
 	"path/filepath"
 	"sync"
 	"time"
@@ -146,8 +145,8 @@ func (a *App) SeerrAutoFetch() bool {
 func (a *App) seerrLoop(ctx context.Context) {
 	path := filepath.Join(a.DataDir, "seerr-handled.json")
 	handled := map[int]time.Time{}
-	if b, err := os.ReadFile(path); err == nil {
-		_ = json.Unmarshal(b, &handled)
+	if !loadState(path, &handled) {
+		handled = map[int]time.Time{}
 	}
 	t := time.NewTicker(90 * time.Second)
 	defer t.Stop()
@@ -166,7 +165,7 @@ func (a *App) seerrLoop(ctx context.Context) {
 		}
 		if a.seerrPass(ctx, c.Seerr, handled) {
 			if b, err := json.Marshal(handled); err == nil {
-				_ = os.WriteFile(path, b, 0o600)
+				_ = writeState(path, b)
 			}
 		}
 	}

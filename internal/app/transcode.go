@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
-	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -66,8 +65,8 @@ func (a *App) afterTranscode(j transcode.Job) {
 func (a *App) transcodeImports(ctx context.Context) {
 	cursorPath := filepath.Join(a.DataDir, "transcode-cursor.json")
 	cursor := map[string]int{}
-	if b, err := os.ReadFile(cursorPath); err == nil {
-		_ = json.Unmarshal(b, &cursor)
+	if !loadState(cursorPath, &cursor) {
+		cursor = map[string]int{}
 	}
 	t := time.NewTicker(time.Minute)
 	defer t.Stop()
@@ -108,7 +107,7 @@ func (a *App) transcodeImports(ctx context.Context) {
 		}
 		if changed {
 			if b, err := json.Marshal(cursor); err == nil {
-				_ = os.WriteFile(cursorPath, b, 0o600)
+				_ = writeState(cursorPath, b)
 			}
 		}
 		select {

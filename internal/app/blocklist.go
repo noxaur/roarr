@@ -3,7 +3,6 @@ package app
 import (
 	"encoding/json"
 	"errors"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -53,13 +52,11 @@ func openBlocklist(dir string) *Blocklist {
 		return b
 	}
 	b.path = filepath.Join(dir, "blocklist.json")
-	if raw, err := os.ReadFile(b.path); err == nil {
-		var list []Blocked
-		if json.Unmarshal(raw, &list) == nil {
-			for _, e := range list {
-				b.list[e.ID] = e
-				b.names[release.Normalize(e.Release)] = e.ID
-			}
+	var list []Blocked
+	if loadState(b.path, &list) {
+		for _, e := range list {
+			b.list[e.ID] = e
+			b.names[release.Normalize(e.Release)] = e.ID
 		}
 	}
 	return b
@@ -152,8 +149,5 @@ func (b *Blocklist) save() {
 	if err != nil {
 		return
 	}
-	tmp := b.path + ".tmp"
-	if os.WriteFile(tmp, raw, 0o600) == nil {
-		_ = os.Rename(tmp, b.path)
-	}
+	_ = writeState(b.path, raw)
 }
