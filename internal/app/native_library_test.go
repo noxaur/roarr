@@ -402,6 +402,7 @@ func TestNativeUnpacksZipRelease(t *testing.T) {
 		t.Fatalf("job %+v", j)
 	}
 	unpacked := filepath.Join(dl, "Film.2001.1080p.WEB-DL-GRP", extract.UnpackDir("zzz"))
+	a.Native.tick(context.Background()) // a finished job lets go of its unpack folder
 	for i := 0; i < 50; i++ {
 		if _, err := os.Stat(unpacked); err != nil {
 			break

@@ -117,7 +117,9 @@ func (n *Native) Replace(ctx context.Context, hash, reason string, discard bool)
 	default:
 		outcome = "Blocklisted. " + res.Message
 	}
-	n.set(j, func() { j.State, j.Replacement = state, outcome })
+	n.mu.Lock() // not set: this job is retired, and that is what set skips
+	j.State, j.Replacement = state, outcome
+	n.mu.Unlock()
 	n.save()
 	n.forgetShows()
 	slog.Info("native: replaced a failed download", "release", job.Release, "reason", reason, "result", outcome)

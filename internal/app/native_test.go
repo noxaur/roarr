@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -325,5 +326,100 @@ func TestNativeVerifyKnowsTheRuntime(t *testing.T) {
 	if _, err := os.Stat(dest); err != nil {
 		r, _ := a.Verify.Record("abc")
 		t.Fatalf("not imported: %v, verdict %+v", err, r.Verdict)
+	}
+}
+
+func TestNativeFileListErrorIsNotADeadRelease(t *testing.T) {
+	qb := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v2/torrents/info":
+			_ = json.NewEncoder(w).Encode([]qbit.Torrent{{Hash: "abc", State: "downloading", Progress: 0.5}})
+		default:
+			http.Error(w, "busy", 500)
+		}
+	}))
+	defer qb.Close()
+	a := &App{details: map[string]cachedDetail{}}
+	a.clients = &Clients{QBit: qbit.New(qb.URL, "", "")}
+	n := newNative(a, t.TempDir())
+	n.started = time.Now().Add(-2 * time.Hour)
+	n.Track(NativeJob{Hash: "abc", Kind: "movie"})
+	n.jobs["abc"].Created = time.Now().Add(-time.Hour)
+	n.step(context.Background(), a.clients, n.jobs["abc"])
+	if j := n.Jobs()[0]; j.State == "failed" || j.Bad {
+		t.Fatalf("one failed file-list call failed the release: %+v", j)
+	}
+}
+
+func TestNativeStepLeavesAReplacedJobAlone(t *testing.T) {
+	var n *Native
+	qb := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Replace finishes while the step waits for qBittorrent, and its
+		// torrent is gone.
+		n.mu.Lock()
+		n.jobs["abc"].State, n.jobs["abc"].Replacement = "replaced", "Blocklisted and replaced by X"
+		n.mu.Unlock()
+		_, _ = w.Write([]byte("[]"))
+	}))
+	defer qb.Close()
+	a := &App{details: map[string]cachedDetail{}}
+	a.clients = &Clients{QBit: qbit.New(qb.URL, "", "")}
+	n = newNative(a, t.TempDir())
+	n.Track(NativeJob{Hash: "abc", Kind: "movie"})
+	n.jobs["abc"].Seen = true
+	n.step(context.Background(), a.clients, n.jobs["abc"])
+	if j := n.Jobs()[0]; j.State != "replaced" {
+		t.Fatalf("the step overwrote a replaced job: state %q, message %q", j.State, j.Message)
+	}
+}
+
+func TestNativeFailedJobDropsItsUnpackFolder(t *testing.T) {
+	dir := t.TempDir()
+	scratch := filepath.Join(dir, ".roarr-unpacked-abc")
+	if err := os.MkdirAll(scratch, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	qb := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("[]")) }))
+	defer qb.Close()
+	a := &App{details: map[string]cachedDetail{}}
+	a.clients = &Clients{QBit: qbit.New(qb.URL, "", "")}
+	n := newNative(a, filepath.Join(dir, "config"))
+	n.Track(NativeJob{Hash: "abc", Kind: "movie"})
+	n.jobs["abc"].State, n.jobs["abc"].UnpackDirs = "failed", []string{scratch}
+	n.tick(context.Background())
+	for i := 0; i < 50; i++ {
+		if _, err := os.Stat(scratch); err != nil {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("a failed job kept its unpack folder")
+}
+
+// pruningRunner probes like probeRunner, but the verification record is
+// pruned while the probe runs.
+type pruningRunner struct {
+	probe probeRunner
+	v     *Verification
+}
+
+func (p pruningRunner) Output(ctx context.Context, name string, args ...string) ([]byte, error) {
+	p.v.mu.Lock()
+	delete(p.v.recs, "abc")
+	p.v.mu.Unlock()
+	return p.probe.Output(ctx, name, args...)
+}
+
+func TestImportGateNeedsAVerificationRecord(t *testing.T) {
+	fake := `{"streams":[{"index":0,"codec_type":"audio","codec_name":"aac"}],"format":{"format_name":"matroska,webm","duration":"6000"}}`
+	a, _ := nativeMovieApp(t, fake)
+	a.Verify.runner = pruningRunner{probe: probeRunner(fake), v: a.Verify}
+	video := filepath.Join(t.TempDir(), "The.Movie.2021.1080p.WEB-DL-GRP.mkv")
+	if err := os.WriteFile(video, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := a.Verify.beforeImport(context.Background(), importer.Candidate{Hash: "abc", Source: video, Release: "The.Movie.2021.1080p.WEB-DL-GRP", Title: importer.Title{Kind: "movie"}})
+	if !errors.Is(err, importer.ErrRetryLater) {
+		t.Fatalf("a file with no verification record was let through: %v", err)
 	}
 }

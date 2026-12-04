@@ -331,9 +331,14 @@ func (n *Native) Jobs() []NativeJob {
 // Remove forgets a job.
 func (n *Native) Remove(hash string) {
 	n.mu.Lock()
+	var dirs []string
+	if j, ok := n.jobs[strings.ToLower(hash)]; ok {
+		dirs, j.UnpackDirs = j.UnpackDirs, nil
+	}
 	delete(n.jobs, strings.ToLower(hash))
 	n.mu.Unlock()
 	n.save()
+	removeUnpacked(dirs)
 }
 
 func (n *Native) save() {
@@ -373,8 +378,15 @@ func (n *Native) tick(ctx context.Context) {
 	}
 	n.mu.Lock()
 	var active []*NativeJob
+	var scratch []string
+	changed := false
 	for _, j := range n.jobs {
 		if j.final() {
+			// A finished job, also a failed or replaced one, needs its
+			// unpacked files no more: the library holds its own copies.
+			if len(j.UnpackDirs) > 0 {
+				scratch, j.UnpackDirs, changed = append(scratch, j.UnpackDirs...), nil, true
+			}
 			unresolved := j.Bad && j.Replacement == "" // its torrent is still there
 			if time.Since(j.Created) > 7*24*time.Hour && !unresolved {
 				delete(n.jobs, j.Hash)
@@ -384,7 +396,9 @@ func (n *Native) tick(ctx context.Context) {
 		active = append(active, j)
 	}
 	n.mu.Unlock()
-	changed := false
+	if len(scratch) > 0 {
+		go removeUnpacked(scratch)
+	}
 	for _, j := range active {
 		if n.step(ctx, c, j) {
 			changed = true
@@ -438,7 +452,13 @@ func (n *Native) step(ctx context.Context, c *Clients, j *NativeJob) bool {
 	if t.Progress < 1 && strings.HasPrefix(t.State, "stalledDL") && n.since(j.ProgressAt) > stallAfter {
 		return n.failRelease(j, fmt.Sprintf("no data arrived for %s: nobody seeds this release", stallAfter))
 	}
-	if err != nil || len(files) == 0 {
+	if err != nil {
+		// qBittorrent did not answer: say so and ask again next tick. Only
+		// an answer with no files means the metadata is missing.
+		n.set(j, func() { j.Message = err.Error() })
+		return false
+	}
+	if len(files) == 0 {
 		// A magnet has no file list until peers send the metadata, and a
 		// stopped torrent never asks for it.
 		if st := strings.ToLower(t.State); j.AddedPaused && !j.Resumed && (strings.Contains(st, "stopped") || strings.Contains(st, "paused")) {
@@ -471,6 +491,9 @@ func (n *Native) step(ctx context.Context, c *Clients, j *NativeJob) bool {
 
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	if n.retiredLocked(j) {
+		return false
+	}
 	if t.Progress >= 1 && j.CompletedAt.IsZero() {
 		j.CompletedAt = time.Now()
 	}
@@ -501,11 +524,6 @@ func (n *Native) step(ctx context.Context, c *Clients, j *NativeJob) bool {
 		j.State = "importing"
 	case pending == 0:
 		j.State, j.Message = "done", ""
-		if len(j.UnpackDirs) > 0 {
-			dirs := j.UnpackDirs
-			j.UnpackDirs = nil
-			go removeUnpacked(dirs)
-		}
 	case !j.CompletedAt.IsZero() && time.Since(j.CompletedAt) > 30*time.Minute:
 		j.State, j.Message = "failed", fmt.Sprintf("%d file(s) were never imported", pending)
 	case t.Progress >= 1:
@@ -516,10 +534,22 @@ func (n *Native) step(ctx context.Context, c *Clients, j *NativeJob) bool {
 	return true
 }
 
+// set changes a job the loop is stepping. It does nothing once the job is
+// retired, so a step that was running when the job was replaced or removed
+// cannot write over it.
 func (n *Native) set(j *NativeJob, fn func()) {
 	n.mu.Lock()
-	fn()
+	if !n.retiredLocked(j) {
+		fn()
+	}
 	n.mu.Unlock()
+}
+
+// retiredLocked reports whether the loop must leave j alone: Replace has
+// claimed it or replaced it, or it is no longer the tracked job. Call with
+// mu held.
+func (n *Native) retiredLocked(j *NativeJob) bool {
+	return j.State == "replaced" || n.replacing[j.Hash] || n.jobs[j.Hash] != j
 }
 
 func (n *Native) fail(j *NativeJob, msg string) bool {
@@ -620,6 +650,9 @@ func (n *Native) plan(ctx context.Context, c *Clients, j *NativeJob, files []qbi
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	if n.retiredLocked(j) {
+		return
+	}
 	j.Files, j.Skipped, j.Planned, j.Message = nf, skips, true, ""
 	if j.Files == nil {
 		j.Files = []NativeFile{}
@@ -720,6 +753,10 @@ func (n *Native) unpack(ctx context.Context, j *NativeJob, t qbit.Torrent) bool 
 	slog.Info("native: unpacked", "release", j.Release, "archives", len(archives), "videos", len(nf))
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	if n.retiredLocked(j) {
+		go removeUnpacked(dirs) // tick already let go of this job
+		return false
+	}
 	j.Unpacked, j.UnpackDirs, j.Files, j.Skipped, j.Message = true, dirs, nf, append(j.Skipped, skips...), ""
 	if j.Files == nil {
 		j.Files = []NativeFile{}
@@ -889,9 +926,9 @@ func (n *Native) importReady(ctx context.Context, j *NativeJob, t qbit.Torrent, 
 	changed := 0
 	for _, i := range ready {
 		n.mu.Lock()
-		f, failed := j.Files[i], j.State == "failed"
+		f, stop := j.Files[i], j.State == "failed" || n.retiredLocked(j)
 		n.mu.Unlock()
-		if failed {
+		if stop {
 			break
 		}
 		p := f.Placement
@@ -904,6 +941,7 @@ func (n *Native) importReady(ctx context.Context, j *NativeJob, t qbit.Torrent, 
 		n.mu.Lock()
 		ff := &j.Files[i]
 		switch {
+		case n.retiredLocked(j):
 		case errors.Is(err, importer.ErrRetryLater):
 			ff.Note = err.Error()
 		case errors.Is(err, importer.ErrBadRelease):
@@ -939,8 +977,11 @@ func (n *Native) importReady(ctx context.Context, j *NativeJob, t qbit.Torrent, 
 	}
 	for _, i := range subsDue {
 		n.mu.Lock()
-		f := j.Files[i]
+		f, stop := j.Files[i], n.retiredLocked(j)
 		n.mu.Unlock()
+		if stop {
+			break
+		}
 		subs := finishedSubs(f)
 		if len(subs) == 0 {
 			continue

@@ -218,7 +218,7 @@ failed row stays with the reason.
 
 | Failure | When |
 |---|---|
-| Dead | No peer sends the metadata for 30 minutes, or the torrent never shows in qBittorrent for 10 minutes. |
+| Dead | No peer sends the metadata for 30 minutes, or the torrent never shows in qBittorrent for 10 minutes. Only qBittorrent's answer of an empty file list counts as missing metadata. A failed call is tried again on the next pass, because a dead verdict deletes the download. |
 | Stalled | qBittorrent reports `stalledDL` and no data arrived for 1 hour. |
 | Fake | Verification fails (see [Hook points](#hook-points)). The download stops at once; the rest of a pack is not downloaded. |
 | Nothing usable | Nothing in the torrent or its archives matches the title. |
@@ -251,8 +251,8 @@ A release with no video but with archives is unpacked:
 2. When the torrent is complete, roarr unpacks each archive into
    `.roarr-unpacked-<hash>/` next to it.
 3. roarr matches and imports the unpacked files as usual.
-4. When the job is done, roarr removes the unpack folder. The library keeps
-   its own hardlink or copy.
+4. When the job ends (done, failed, replaced or removed), roarr removes
+   the unpack folder. The library keeps its own hardlink or copy.
 
 roarr unpacks ZIP; RAR (new-style `.part01.rar`/`.part02.rar` and old-style
 `.rar`/`.r00`); 7-Zip (including split `.7z.001`); tar; tar.gz/`.tgz`;
