@@ -223,13 +223,21 @@ func (w *WatchFirst) step(ctx context.Context, c *Clients, j *WatchJob) bool {
 		}
 		for _, r := range q {
 			if r.SeriesID == j.SeriesID && strings.EqualFold(r.Title, j.Title) && r.DownloadID != "" {
-				w.mu.Lock()
-				delete(w.jobs, jobKey(j))
-				j.Hash = strings.ToLower(r.DownloadID)
-				w.jobs[j.Hash] = j
-				w.mu.Unlock()
-				hash = j.Hash
+				hash = strings.ToLower(r.DownloadID)
 				break
+			}
+		}
+		if hash != "" {
+			w.mu.Lock()
+			live := w.jobs[jobKey(j)] == j // not removed while Sonarr answered
+			if live {
+				delete(w.jobs, jobKey(j))
+				j.Hash = hash
+				w.jobs[hash] = j
+			}
+			w.mu.Unlock()
+			if !live {
+				return false
 			}
 		}
 		if hash == "" {
@@ -263,7 +271,12 @@ func (w *WatchFirst) step(ctx context.Context, c *Clients, j *WatchJob) bool {
 	w.mu.Unlock()
 
 	if first {
-		w.plan(ctx, c, j, files)
+		if err := w.plan(ctx, c, j, files); err != nil {
+			// Without the episode list nothing maps to an episode, and an
+			// empty plan would read as "done": plan again next tick.
+			w.setMsg(j, "cannot read the series from Sonarr yet: "+err.Error())
+			return false
+		}
 	}
 	w.syncProgress(j, files)
 	w.prioritise(ctx, c, j)
@@ -370,10 +383,10 @@ func (w *WatchFirst) setMsg(j *WatchJob, msg string) {
 }
 
 // plan maps torrent files to episodes and decides which to skip.
-func (w *WatchFirst) plan(ctx context.Context, c *Clients, j *WatchJob, files []qbit.File) {
+func (w *WatchFirst) plan(ctx context.Context, c *Clients, j *WatchJob, files []qbit.File) error {
 	d, err := w.app.Series(ctx, j.SeriesID, true)
 	if err != nil {
-		return
+		return err
 	}
 	show := showForMatching(d)
 	have := map[int]bool{}
@@ -438,6 +451,7 @@ func (w *WatchFirst) plan(ctx context.Context, c *Clients, j *WatchJob, files []
 	w.mu.Lock()
 	j.Files = wf
 	w.mu.Unlock()
+	return nil
 }
 
 func (w *WatchFirst) syncProgress(j *WatchJob, files []qbit.File) {
