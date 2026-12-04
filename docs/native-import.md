@@ -384,7 +384,10 @@ roarr path`), then the path relative to the *arr root folder under
 folders, the takeover stops and roarr keeps using them. A title whose folder roarr cannot see is
 skipped with the reason, and so is a folder Seerr cannot identify. A title
 roarr already tracks keeps its monitoring, and files roarr placed keep
-their records, so running it again changes nothing.
+their records, so running it again changes nothing. A new title is stored
+with its monitoring in one save. A tracked title with no monitoring at
+all gets the *arr's, so a rerun repairs a title that an older takeover
+stored before it crashed. Only one takeover runs at a time.
 
 `standalone` makes roarr drop its Sonarr and Radarr clients in native
 mode, and stop finding them through Prowlarr. Every code path that asks

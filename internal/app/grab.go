@@ -75,6 +75,13 @@ func (a *App) Grab(ctx context.Context, g GrabRequest) (GrabResult, error) {
 	}
 	if err == nil && res.OK {
 		a.Library.Refresh(ctx)
+		// A grab that added the title knows its id only from the result.
+		if res.SeriesID != 0 {
+			g.SeriesID = res.SeriesID
+		}
+		if res.MovieID != 0 {
+			g.MovieID = res.MovieID
+		}
 		a.forget(g)
 	}
 	return res, err
@@ -520,9 +527,8 @@ func (a *App) withAnyQuality(ctx context.Context, c *arr.Client, current func(co
 		return nil, "", err
 	}
 	if orig != anyID {
-		if err := set(ctx, anyID); err != nil {
-			return nil, "", fmt.Errorf("switching to the %q profile: %w", arr.BypassProfileName, err)
-		}
+		// The restore is in place before the switch: a switch cut short (the
+		// grab was cancelled, the answer was lost) may still have landed.
 		defer func() {
 			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 			defer cancel()
@@ -539,6 +545,9 @@ func (a *App) withAnyQuality(ctx context.Context, c *arr.Client, current func(co
 				err = fmt.Errorf("%w. %s", err, stuck)
 			}
 		}()
+		if err := set(ctx, anyID); err != nil {
+			return nil, "", fmt.Errorf("switching to the %q profile: %w", arr.BypassProfileName, err)
+		}
 	}
 	decisions, err = push(ctx)
 	return decisions, "", err

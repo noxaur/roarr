@@ -318,6 +318,17 @@ func (n *Native) setTakeover(fn func(*TakeoverState)) {
 	n.mu.Unlock()
 }
 
+// claimTakeover marks a takeover running, unless one already is.
+func (n *Native) claimTakeover() bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.takeover.Running {
+		return false
+	}
+	n.takeover = TakeoverState{Running: true, Started: time.Now(), Step: "Starting"}
+	return true
+}
+
 // StartTakeover runs a takeover in the background. It refuses while one
 // runs or while a needed check fails.
 func (a *App) StartTakeover(ctx context.Context) (TakeoverPlan, error) {
@@ -333,7 +344,9 @@ func (a *App) StartTakeover(ctx context.Context) (TakeoverPlan, error) {
 		}
 	}
 	n := a.Native
-	n.setTakeover(func(st *TakeoverState) { *st = TakeoverState{Running: true, Started: time.Now(), Step: "Starting"} })
+	if !n.claimTakeover() { // the plan took a while: another start may have claimed it since
+		return p, errors.New("a takeover is already running")
+	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
 		defer cancel()
@@ -620,13 +633,16 @@ func adoptedRecord(t importer.Title, f arr.MediaFile, p string, season int, eps 
 
 // adopt stores a title taken over and its file records. A title roarr
 // already tracks keeps its own monitoring, and files roarr placed keep
-// their records.
+// their records. A new title is written with its monitoring in one save. A
+// tracked title with no monitoring of its own (an older takeover stopped
+// between two saves) gets the *arr's, so a rerun repairs it.
 func (n *Native) adopt(t importer.Title, unmonitored bool, monitor, ignore []int, recs []importer.FileRecord) error {
-	_, had := n.store.Title(t.Key())
+	old, had := n.store.Title(t.Key())
+	t.Unmonitored, t.Monitor, t.Ignore = unmonitored, monitor, ignore
 	if err := n.store.PutTitle(t); err != nil {
 		return err
 	}
-	if !had {
+	if had && old.Monitor == nil && old.Ignore == nil && !old.Unmonitored {
 		if _, err := n.store.UpdateTitle(t.Key(), func(x *importer.Title) {
 			x.Unmonitored, x.Monitor, x.Ignore = unmonitored, monitor, ignore
 		}); err != nil {

@@ -62,6 +62,10 @@ func TestTakeoverAdoptsSonarrAndRadarr(t *testing.T) {
 				"quality": map[string]any{"quality": map[string]any{"name": "Bluray-1080p", "resolution": 1080}}}}}),
 	})
 	a.clients.Sonarr, a.clients.Radarr = arr.NewSonarr(son, "k"), arr.NewRadarr(rad, "k")
+	// An older takeover stopped after storing the show, before its monitoring.
+	if err := a.Native.Store().PutTitle(importer.Title{Kind: "tv", Title: "The Show", Year: 2019, TmdbID: 22, TvdbID: 11}); err != nil {
+		t.Fatal(err)
+	}
 
 	if err := a.runTakeover(ctx); err != nil {
 		t.Fatal(err)
@@ -293,5 +297,22 @@ func TestSeerrShowPageAirsUndatedSeasons(t *testing.T) {
 	a.clients.Seerr = nil
 	if m := aired(); !m[11] || !m[12] || !m[21] || m[22] || m[1] {
 		t.Fatalf("aired without episode lists %v", m)
+	}
+}
+
+func TestOnlyOneTakeoverStarts(t *testing.T) {
+	a, _, _ := nativeLibraryApp(t)
+	won := make(chan bool, 8)
+	for range 8 {
+		go func() { won <- a.Native.claimTakeover() }()
+	}
+	n := 0
+	for range 8 {
+		if <-won {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("%d takeovers started at once, want 1", n)
 	}
 }
