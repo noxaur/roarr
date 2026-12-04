@@ -57,6 +57,12 @@ func (f *fakeRadarr) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		send(map[string]any{})
 	case "GET /api/v3/indexer":
 		send([]any{})
+	case "GET /api/v3/rootfolder":
+		send([]any{map[string]any{"id": 1, "path": "/movies"}})
+	case "GET /api/v3/movie/lookup/tmdb":
+		send(map[string]any{"title": "Movie", "tmdbId": 42})
+	case "POST /api/v3/movie":
+		send(map[string]any{"id": 5, "qualityProfileId": f.profile})
 	case "GET /api/v3/qualityprofile":
 		ps := []any{map[string]any{"id": 1, "name": "HD-1080p"}}
 		if f.created != nil {
@@ -348,5 +354,49 @@ func TestGrabAnywayIsBounded(t *testing.T) {
 	}
 	if ctx.Err() != nil {
 		t.Fatal("the caller's deadline was spent")
+	}
+}
+
+func TestBypassIsUndoneWhenTheSwitchIsCutShort(t *testing.T) {
+	son := fakeArr(t, map[string]string{"/api/v3/qualityprofile": `[{"id":1,"name":"HD"},{"id":9,"name":"` + arr.BypassProfileName + `"}]`})
+	c := arr.NewSonarr(son, "k").Client
+	a := &App{}
+	ctx, cancel := context.WithCancel(context.Background())
+	var sets []int
+	set := func(ctx context.Context, id int) error {
+		sets = append(sets, id)
+		if id == 9 {
+			cancel() // the grab is cancelled after Sonarr took the switch
+			return ctx.Err()
+		}
+		return nil
+	}
+	_, _, err := a.withAnyQuality(ctx, c, func(context.Context) (int, error) { return 1, nil }, set,
+		func(context.Context) ([]arr.PushDecision, error) {
+			t.Fatal("pushed after a failed switch")
+			return nil, nil
+		})
+	if err == nil {
+		t.Fatal("no error for a cancelled switch")
+	}
+	if len(sets) < 2 || sets[len(sets)-1] != 1 {
+		t.Fatalf("profile changes %v: the original profile was not put back", sets)
+	}
+}
+
+func TestGrabThatAddsAMovieDropsItsCachedPage(t *testing.T) {
+	f := &fakeRadarr{profile: 1}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	a := testApp(t, &Clients{Radarr: arr.NewRadarr(srv.URL, "k")})
+	a.Library = &Library{kick: make(chan struct{}, 1)}
+	// The page of the new movie was loaded while the grab ran, before the push.
+	a.details["movie:5"] = cachedDetail{at: time.Now(), movie: &MovieDetail{}}
+	res, err := a.Grab(context.Background(), GrabRequest{Kind: "movie", TmdbID: 42, Release: Release{Title: "Movie.2024.2160p.x265", DownloadURL: "http://prowlarr/1/download"}})
+	if err != nil || !res.OK || res.MovieID != 5 {
+		t.Fatalf("grab = %+v, %v", res, err)
+	}
+	if _, ok := a.details["movie:5"]; ok {
+		t.Fatal("the added movie's page stays cached after the grab")
 	}
 }
