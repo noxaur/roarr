@@ -22,7 +22,7 @@ func InfoHash(b []byte) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		end, err := skip(b, next)
+		end, err := skip(b, next, 0)
 		if err != nil {
 			return "", err
 		}
@@ -47,15 +47,19 @@ func readString(b []byte, i int) (string, int, error) {
 		return "", 0, errBad
 	}
 	n, err := strconv.Atoi(string(b[i:j]))
-	if err != nil || n < 0 || j+1+n > len(b) {
+	if err != nil || n < 0 || n > len(b)-j-1 { // j+1+n overflows for a huge n
 		return "", 0, errBad
 	}
 	return string(b[j+1 : j+1+n]), j + 1 + n, nil
 }
 
+// maxDepth bounds nesting: real torrents nest a few levels, and a crafted
+// file of nothing but "l" would otherwise recurse once per byte.
+const maxDepth = 64
+
 // skip returns the index just past the bencoded value starting at i.
-func skip(b []byte, i int) (int, error) {
-	if i >= len(b) {
+func skip(b []byte, i, depth int) (int, error) {
+	if i >= len(b) || depth > maxDepth {
 		return 0, errBad
 	}
 	switch c := b[i]; {
@@ -70,7 +74,7 @@ func skip(b []byte, i int) (int, error) {
 		j := i + 1
 		for j < len(b) && b[j] != 'e' {
 			var err error
-			j, err = skip(b, j)
+			j, err = skip(b, j, depth+1)
 			if err != nil {
 				return 0, err
 			}
