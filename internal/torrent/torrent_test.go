@@ -3,6 +3,7 @@ package torrent
 import (
 	"crypto/sha1"
 	"encoding/hex"
+	"strings"
 	"testing"
 )
 
@@ -19,5 +20,17 @@ func TestInfoHash(t *testing.T) {
 	}
 	if _, err := InfoHash([]byte("not a torrent")); err == nil {
 		t.Fatal("expected error")
+	}
+}
+
+func TestInfoHashRejectsCraftedInput(t *testing.T) {
+	for name, raw := range map[string]string{
+		"huge length":     "d4:info9223372036854775807:x",
+		"length past end": "d4:info5:abe",
+		"deep nesting":    "d4:info" + strings.Repeat("l", 100000),
+	} {
+		if _, err := InfoHash([]byte(raw)); err == nil {
+			t.Errorf("%s: no error", name)
+		}
 	}
 }
