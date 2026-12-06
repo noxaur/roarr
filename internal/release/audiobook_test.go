@@ -98,8 +98,15 @@ func TestScoreAudiobookRejects(t *testing.T) {
 	if v := ScoreAudiobook(Candidate{Title: "x", Size: 8e6, Seeders: 10}, Audiobook{}, p, []int{60, 0}); !v.Rejected {
 		t.Error("8 MB accepted for an hour and a book of unknown length")
 	}
-	if b := ParseAudiobook("Andy_Weir_-_Project_Hail_Mary_EPUB_AZW3"); !b.Ebook {
-		t.Error("an underscored ebook read as an audiobook")
+	for name, ebook := range map[string]bool{
+		"Andy_Weir_-_Project_Hail_Mary_EPUB_AZW3":    true,
+		"Stephen King - The Stand [E-Book]":          true,
+		"Project Hail Mary [Audiobook + EPUB]":       false,
+		"Project Hail Mary by Andy Weir [ENG / MP3]": false,
+	} {
+		if got := ParseAudiobook(name).Ebook; got != ebook {
+			t.Errorf("%s: ebook %v, want %v", name, got, ebook)
+		}
 	}
 	if v := ScoreAudiobook(Candidate{Title: "x", Size: 230e6, Seeders: 10}, Audiobook{}, p, []int{970}); v.Rejected {
 		t.Errorf("230 MB rejected for 16 hours: %v", v.Reasons)

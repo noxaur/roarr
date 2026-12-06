@@ -41,7 +41,8 @@ var (
 	bookFormatRe   = regexp.MustCompile(`(?i)\b(m4b|m4a|aac|mp3|flac|opus|ogg)\b`)
 	bookBitrateRe  = regexp.MustCompile(`(?i)\b(\d{2,3})\s?k(?:bps|bit|bs)?\b`)
 	bookAbridgedRe = regexp.MustCompile(`(?i)\babridged\b`) // not "unabridged"
-	bookEbookRe    = regexp.MustCompile(`(?i)\b(epub|azw3?|mobi|pdf|cbz|cbr|ebook)\b`)
+	bookEbookRe    = regexp.MustCompile(`(?i)\b(epub|azw3?|mobi|pdf|cbz|cbr|e[- ]?book)\b`)
+	bookAudioRe    = regexp.MustCompile(`(?i)\baudio ?books?\b`)
 	bookPartialRe  = regexp.MustCompile(`(?i)[\[(]\s*(?:part|pt\.?|disc|cd)?\s*\d+\s*(?:of|/)\s*\d+\s*[\])]|\bpart \d+ of \d+\b`)
 )
 
@@ -64,7 +65,8 @@ func ParseAudiobook(title string) Audiobook {
 	}
 	b.Abridged = bookAbridgedRe.MatchString(title)
 	b.Partial = bookPartialRe.MatchString(title)
-	b.Ebook = bookEbookRe.MatchString(title) && b.Format == ""
+	// "[Audiobook + EPUB]" is a book to listen to that comes with the text.
+	b.Ebook = bookEbookRe.MatchString(title) && b.Format == "" && !bookAudioRe.MatchString(title)
 	for _, tag := range bookTagRe.FindAllString(title, -1) {
 		for _, tok := range strings.FieldsFunc(tag, func(r rune) bool {
 			return r == ' ' || r == '/' || r == ',' || r == '-' || r == '[' || r == ']' || r == '(' || r == ')'

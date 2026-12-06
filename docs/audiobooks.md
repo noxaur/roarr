@@ -56,7 +56,8 @@ Prowlarr categories 3030 (Audio/Audiobook), 3000 (Audio), 7000 (Books)
 and 8000 (Other), asked of every indexer that carries one of those groups.
 Public trackers file most audiobooks under Other or Books, next to ebooks:
 on a real homelab with LimeTorrents and Nyaa, Audio alone found one of 38
-releases. Ebooks are rejected by name (EPUB, AZW3, MOBI, PDF). Per indexer:
+releases. Ebooks are rejected by name (EPUB, AZW3, MOBI, PDF, E-Book), unless
+the name also says audiobook ("[Audiobook + EPUB]"). Per indexer:
 the author's name, and each selected book (at most three), with
 `{Author:}{Title:}` book search where the indexer has it. When no indexer
 carries any of these, the search says so instead of finding nothing.

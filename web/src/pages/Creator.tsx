@@ -221,7 +221,7 @@ function ArtistView({ kind, d, reload }: { kind: CreatorKind; d: ArtistDetail; r
           <TitleHead
             poster={d.poster}
             title={d.title}
-            meta={[d.overview, d.year && `since ${d.year}`, w.count(albums.filter((a) => a.studio).length), d.sizeOnDisk ? bytes(d.sizeOnDisk) : null]}
+            meta={[d.overview, d.year && `since ${d.year}`, w.count(albums.filter((a) => a.studio).length || albums.length), d.sizeOnDisk ? bytes(d.sizeOnDisk) : null]}
             state={onDisk > 0 ? <State tone="have">{onDisk} on disk</State> : d.inLibrary ? <State tone="miss">Nothing on disk</State> : <State tone="none">Not in the library</State>}
             actions={d.inLibrary && <ManageMenu kind={kind} id={d.id} title={d.title} monitored profileId={d.qualityProfileId} onChanged={changed} />}
           />
