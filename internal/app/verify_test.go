@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/noxaur/roarr/internal/arr"
+	"github.com/noxaur/roarr/internal/media"
 	"github.com/noxaur/roarr/internal/verify"
 )
 
@@ -44,7 +45,7 @@ func TestVerifyLearnAndBlock(t *testing.T) {
 		t.Fatalf("records = %+v", recs)
 	}
 	r := recs[0]
-	if r.Hash != "abcdef0123456789abcdef0123456789abcdef01" || r.Kind != "tv" || r.SeriesID != 7 || !reflect.DeepEqual(r.EpisodeIDs, []int{101, 102}) || r.State != "pending" {
+	if r.Hash != "abcdef0123456789abcdef0123456789abcdef01" || r.Kind != media.TV || r.SeriesID != 7 || !reflect.DeepEqual(r.EpisodeIDs, []int{101, 102}) || r.State != "pending" {
 		t.Fatalf("record = %+v", r)
 	}
 	if len(v.Records(8, 0)) != 0 || len(v.Records(7, 0)) != 1 {

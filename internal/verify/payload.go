@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/noxaur/roarr/internal/extract"
+	"github.com/noxaur/roarr/internal/media"
 	"github.com/noxaur/roarr/internal/release"
 )
 
@@ -106,12 +107,12 @@ func CheckPayload(files []File) (Check, []File) {
 // PickPrimary chooses the file to examine closely: the first episode of a
 // pack (lowest season, then episode; specials last), or the largest file
 // for a movie.
-func PickPrimary(videos []File, kind string) (File, bool) {
+func PickPrimary(videos []File, kind media.Kind) (File, bool) {
 	if len(videos) == 0 {
 		return File{}, false
 	}
 	vs := append([]File(nil), videos...)
-	if kind == "movie" {
+	if kind == media.Movie {
 		sort.SliceStable(vs, func(i, j int) bool { return vs[i].Size > vs[j].Size })
 		return vs[0], true
 	}

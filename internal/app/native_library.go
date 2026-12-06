@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/noxaur/roarr/internal/importer"
+	"github.com/noxaur/roarr/internal/media"
 	"github.com/noxaur/roarr/internal/release"
 	"github.com/noxaur/roarr/internal/seerr"
 )
@@ -40,17 +41,13 @@ const tvdbIDBase = 1 << 30
 // again.
 const metaMaxAge = 6 * time.Hour
 
-// nativeLib reports whether the library of kind ("tv" or "movie") comes from
-// roarr's library.json.
-func (a *App) nativeLib(kind string) bool {
+// nativeLib reports whether the library of a kind comes from roarr's
+// library.json.
+func (a *App) nativeLib(kind media.Kind) bool {
 	if a.Native == nil || a.Settings == nil || !a.Settings.Get().Import.Native() {
 		return false
 	}
-	c := a.C()
-	if kind == "movie" {
-		return c.Radarr == nil
-	}
-	return c.Sonarr == nil
+	return a.C().Arr(kind) == nil
 }
 
 // NativeID is the library id of a title in the native library, 0 when it
@@ -66,7 +63,7 @@ func NativeID(t importer.Title) int {
 }
 
 // titleByID finds a tracked title by its library id.
-func (n *Native) titleByID(kind string, id int) (importer.Title, error) {
+func (n *Native) titleByID(kind media.Kind, id int) (importer.Title, error) {
 	if id > 0 {
 		for _, t := range n.store.Titles() {
 			if t.Kind == kind && NativeID(t) == id {
@@ -100,12 +97,12 @@ func episodeMonitored(t importer.Title, season, number int, airDate string) bool
 
 // stillMonitored keeps the ids (episode ids, or the movie's own id) that
 // the native library title with this library id monitors now.
-func (n *Native) stillMonitored(kind string, id int, ids []int) []int {
+func (n *Native) stillMonitored(kind media.Kind, id int, ids []int) []int {
 	t, err := n.titleByID(kind, id)
 	if err != nil || t.Unmonitored {
 		return nil
 	}
-	if kind == "movie" {
+	if kind == media.Movie {
 		return ids
 	}
 	airs := map[int]string{}
@@ -129,7 +126,7 @@ func (n *Native) queued(key string) map[[2]int]bool {
 		if j.TitleKey != key || j.final() {
 			continue
 		}
-		if j.Kind == "movie" {
+		if j.Kind == media.Movie {
 			out[[2]int{}] = true
 			continue
 		}
@@ -246,9 +243,9 @@ func (n *Native) movieFile(t importer.Title) (importer.LibraryFile, bool) {
 // libraryItem is a native title as a library list entry.
 func (n *Native) libraryItem(t importer.Title) LibraryItem {
 	id := NativeID(t)
-	it := LibraryItem{Key: t.Kind + ":" + strconv.Itoa(id), Kind: t.Kind, ID: id, Title: t.Title, Year: t.Year, Poster: t.Poster,
+	it := LibraryItem{Key: string(t.Kind) + ":" + strconv.Itoa(id), Kind: t.Kind, ID: id, Title: t.Title, Year: t.Year, Poster: t.Poster,
 		Monitored: !t.Unmonitored, TvdbID: t.TvdbID, TmdbID: t.TmdbID, ImdbID: t.ImdbID, Aliases: t.Aliases, Anime: t.Anime}
-	if t.Kind == "movie" {
+	if t.Kind == media.Movie {
 		it.Total = 1
 		if f, ok := n.movieFile(t); ok {
 			it.Have, it.SizeOnDisk = 1, f.Size
@@ -262,11 +259,11 @@ func (n *Native) libraryItem(t importer.Title) LibraryItem {
 
 // LibraryApp is who keeps titles of kind: "roarr" (the native library),
 // "sonarr" or "radarr".
-func (a *App) LibraryApp(kind string) string {
+func (a *App) LibraryApp(kind media.Kind) string {
 	switch {
 	case a.nativeLib(kind):
 		return "roarr"
-	case kind == "movie":
+	case kind == media.Movie:
 		return "radarr"
 	}
 	return "sonarr"
@@ -274,7 +271,7 @@ func (a *App) LibraryApp(kind string) string {
 
 // nativeTitleID is the library id of a title roarr's own library tracks,
 // or 0.
-func (a *App) nativeTitleID(kind string, tvdbID, tmdbID int) int {
+func (a *App) nativeTitleID(kind media.Kind, tvdbID, tmdbID int) int {
 	if !a.nativeLib(kind) || a.Native == nil || (tvdbID == 0 && tmdbID == 0) {
 		return 0
 	}
@@ -287,7 +284,7 @@ func (a *App) nativeTitleID(kind string, tvdbID, tmdbID int) int {
 }
 
 // libraryItems lists the native titles of kind for the library list.
-func (n *Native) libraryItems(kind string) []LibraryItem {
+func (n *Native) libraryItems(kind media.Kind) []LibraryItem {
 	var out []LibraryItem
 	for _, t := range n.store.Titles() {
 		if t.Kind == kind && NativeID(t) != 0 {
@@ -300,7 +297,7 @@ func (n *Native) libraryItems(kind string) []LibraryItem {
 // nativeSeriesDetail is the show page of a native library show.
 func (a *App) nativeSeriesDetail(ctx context.Context, id int, fresh bool) (*SeriesDetail, error) {
 	n := a.Native
-	t, err := n.titleByID("tv", id)
+	t, err := n.titleByID(media.TV, id)
 	if err != nil {
 		return nil, err
 	}
@@ -421,7 +418,7 @@ func (a *App) refreshShowMeta(ctx context.Context, t importer.Title, tv *seerr.T
 // nativeMovieDetail is the movie page of a native library movie.
 func (a *App) nativeMovieDetail(ctx context.Context, id int) (*MovieDetail, error) {
 	n := a.Native
-	t, err := n.titleByID("movie", id)
+	t, err := n.titleByID(media.Movie, id)
 	if err != nil {
 		return nil, err
 	}
@@ -457,7 +454,7 @@ func (a *App) nativeMovieDetail(ctx context.Context, id int) (*MovieDetail, erro
 // nativeEpisodes applies an episode action to a native library show.
 func (a *App) nativeEpisodes(ctx context.Context, id int, act EpisodeAction) (ActionResult, error) {
 	n := a.Native
-	t, err := n.titleByID("tv", id)
+	t, err := n.titleByID(media.TV, id)
 	if err != nil {
 		return ActionResult{}, err
 	}
@@ -465,7 +462,7 @@ func (a *App) nativeEpisodes(ctx context.Context, id int, act EpisodeAction) (Ac
 	if len(ids) == 0 {
 		return ActionResult{}, errors.New("no episodes given")
 	}
-	defer a.touchedNative("tv", id)
+	defer a.touchedNative(media.TV, id)
 	want := set(ids)
 	switch act.Action {
 	case "delete":
@@ -509,7 +506,7 @@ func (a *App) nativeEpisodes(ctx context.Context, id int, act EpisodeAction) (Ac
 		}
 		return ActionResult{OK: true, Count: len(ids), Message: fmt.Sprintf("%s %s", verb, plural(len(ids), "episode"))}, nil
 	case "search":
-		req := AutoRequest{Kind: "tv", SeriesID: id, TvdbID: t.TvdbID, TmdbID: t.TmdbID, EpisodeIDs: ids}
+		req := AutoRequest{Kind: media.TV, SeriesID: id, TvdbID: t.TvdbID, TmdbID: t.TmdbID, EpisodeIDs: ids}
 		if !n.startSearch(t.Key(), func(ctx context.Context) { a.logAuto(ctx, t, req) }) {
 			return ActionResult{OK: true, Message: "roarr is already searching for " + t.Title}, nil
 		}
@@ -519,7 +516,7 @@ func (a *App) nativeEpisodes(ctx context.Context, id int, act EpisodeAction) (Ac
 }
 
 // nativePatch changes the monitoring of a native library title.
-func (a *App) nativePatch(kind string, id int, p TitlePatch) error {
+func (a *App) nativePatch(kind media.Kind, id int, p TitlePatch) error {
 	n := a.Native
 	t, err := n.titleByID(kind, id)
 	if err != nil {
@@ -533,7 +530,7 @@ func (a *App) nativePatch(kind string, id int, p TitlePatch) error {
 	}
 	defer a.touchedNative(kind, id)
 	on := *p.Monitored
-	if p.Season == nil || kind == "movie" {
+	if p.Season == nil || kind == media.Movie {
 		_, err = n.store.UpdateTitle(t.Key(), func(x *importer.Title) { x.Unmonitored = !on })
 		return err
 	}
@@ -568,7 +565,7 @@ func monitorEpisodes(x *importer.Title, ids []int, on bool) {
 
 // nativeCommand runs "refresh" (metadata and a Jellyfin rescan) or
 // "search" (a search for what is missing) for a native library title.
-func (a *App) nativeCommand(ctx context.Context, kind string, id int, name string) (ActionResult, error) {
+func (a *App) nativeCommand(ctx context.Context, kind media.Kind, id int, name string) (ActionResult, error) {
 	n := a.Native
 	t, err := n.titleByID(kind, id)
 	if err != nil {
@@ -577,7 +574,7 @@ func (a *App) nativeCommand(ctx context.Context, kind string, id int, name strin
 	defer a.touchedNative(kind, id)
 	switch name {
 	case "refresh":
-		if kind == "tv" {
+		if kind == media.TV {
 			if _, err := a.nativeSeriesDetail(ctx, id, true); err != nil {
 				return ActionResult{}, err
 			}
@@ -593,11 +590,11 @@ func (a *App) nativeCommand(ctx context.Context, kind string, id int, name strin
 // nativeDeleteMovieFile deletes the movie files roarr imported.
 func (a *App) nativeDeleteMovieFile(ctx context.Context, id int, removeTorrent, keepMonitored bool) (ActionResult, error) {
 	n := a.Native
-	t, err := n.titleByID("movie", id)
+	t, err := n.titleByID(media.Movie, id)
 	if err != nil {
 		return ActionResult{}, err
 	}
-	defer a.touchedNative("movie", id)
+	defer a.touchedNative(media.Movie, id)
 	var paths []string
 	notOurs := 0
 	for _, f := range n.Importer().OnDisk(t) {
@@ -620,7 +617,7 @@ func (a *App) nativeDeleteMovieFile(ctx context.Context, id int, removeTorrent, 
 // not finished are removed from qBittorrent with their data. With
 // deleteFiles, the library files roarr imported are deleted; with
 // removeTorrent, the finished torrents of the title are removed too.
-func (a *App) nativeRemoveTitle(ctx context.Context, kind string, id int, deleteFiles, removeTorrent bool) error {
+func (a *App) nativeRemoveTitle(ctx context.Context, kind media.Kind, id int, deleteFiles, removeTorrent bool) error {
 	n := a.Native
 	t, err := n.titleByID(kind, id)
 	if err != nil {
@@ -703,7 +700,7 @@ func (n *Native) deleteFiles(ctx context.Context, t importer.Title, paths []stri
 		// and still monitored. The files are gone either way, so a failed
 		// save is reported, not returned as a failed delete.
 		if _, err := n.store.UpdateTitle(t.Key(), func(x *importer.Title) {
-			if t.Kind == "movie" {
+			if t.Kind == media.Movie {
 				x.Unmonitored = true
 			} else {
 				monitorEpisodes(x, ids, false)
@@ -778,7 +775,7 @@ func (n *Native) removeTorrents(ctx context.Context, deleted []importer.FileReco
 
 // touchedNative forgets the cached page of a native title and reloads the
 // library list soon.
-func (a *App) touchedNative(kind string, id int) {
+func (a *App) touchedNative(kind media.Kind, id int) {
 	a.detailMu.Lock()
 	delete(a.details, fmt.Sprintf("%s:%d", kind, id))
 	a.detailMu.Unlock()
@@ -799,14 +796,14 @@ func (a *App) missingRequest(ctx context.Context, t importer.Title, all bool) (A
 		t = cur
 	}
 	id := NativeID(t)
-	if t.Kind == "movie" {
+	if t.Kind == media.Movie {
 		if t.Unmonitored && !all {
 			return AutoRequest{}, 0, nil
 		}
 		if _, ok := a.Native.movieFile(t); ok || a.Native.queued(t.Key())[[2]int{}] {
 			return AutoRequest{}, 0, nil
 		}
-		return AutoRequest{Kind: "movie", MovieTmdb: []int{t.TmdbID}, Monitored: !all}, 1, nil
+		return AutoRequest{Kind: media.Movie, MovieTmdb: []int{t.TmdbID}, Monitored: !all}, 1, nil
 	}
 	d, err := a.nativeSeriesDetail(ctx, id, false)
 	if err != nil {
@@ -823,14 +820,14 @@ func (a *App) missingRequest(ctx context.Context, t importer.Title, all bool) (A
 	if len(ids) == 0 {
 		return AutoRequest{}, 0, nil
 	}
-	return AutoRequest{Kind: "tv", SeriesID: id, TvdbID: d.TvdbID, TmdbID: d.TmdbID, EpisodeIDs: ids, Monitored: !all}, len(ids), nil
+	return AutoRequest{Kind: media.TV, SeriesID: id, TvdbID: d.TvdbID, TmdbID: d.TmdbID, EpisodeIDs: ids, Monitored: !all}, len(ids), nil
 }
 
 // SearchMissing starts a search for what a native library title misses
 // and grabs the best releases (the same planner as "Get"). It returns at
 // once; grabs show in the activity feed.
 func (a *App) SearchMissing(ctx context.Context, t importer.Title, manual bool) (ActionResult, error) {
-	if t.Kind == "movie" && t.TmdbID == 0 {
+	if t.Kind == media.Movie && t.TmdbID == 0 {
 		return ActionResult{}, errors.New("this movie has no TMDB id, so roarr cannot search for it")
 	}
 	req, count, err := a.missingRequest(ctx, t, manual)
@@ -844,7 +841,7 @@ func (a *App) SearchMissing(ctx context.Context, t importer.Title, manual bool) 
 		return ActionResult{OK: true, Message: "roarr is already searching for " + t.Title}, nil
 	}
 	what := t.Title
-	if t.Kind == "tv" {
+	if t.Kind == media.TV {
 		what = plural(count, "missing episode") + " of " + t.Title
 	}
 	return ActionResult{OK: true, Count: count, Message: "roarr is searching for " + what}, nil
@@ -964,9 +961,9 @@ func (a *App) upgradeRequest(t importer.Title) (AutoRequest, int) {
 	if t.Unmonitored {
 		return AutoRequest{}, 0
 	}
-	if t.Kind == "movie" {
+	if t.Kind == media.Movie {
 		if f, ok := n.movieFile(t); ok && t.TmdbID != 0 && below(f) && !queued[[2]int{}] {
-			return AutoRequest{Kind: "movie", MovieTmdb: []int{t.TmdbID}, Upgrade: true, Monitored: true}, 1
+			return AutoRequest{Kind: media.Movie, MovieTmdb: []int{t.TmdbID}, Upgrade: true, Monitored: true}, 1
 		}
 		return AutoRequest{}, 0
 	}
@@ -991,7 +988,7 @@ func (a *App) upgradeRequest(t importer.Title) (AutoRequest, int) {
 	}
 	sort.Ints(ids)
 	ids = slices.Compact(ids) // two files can hold one episode
-	return AutoRequest{Kind: "tv", SeriesID: NativeID(t), TvdbID: t.TvdbID, TmdbID: t.TmdbID, EpisodeIDs: ids, Upgrade: true, Monitored: true}, len(ids)
+	return AutoRequest{Kind: media.TV, SeriesID: NativeID(t), TvdbID: t.TvdbID, TmdbID: t.TmdbID, EpisodeIDs: ids, Upgrade: true, Monitored: true}, len(ids)
 }
 
 // airLoop grabs new episodes soon after they air, and keeps the episode
@@ -1013,7 +1010,7 @@ func (n *Native) airLoop(ctx context.Context) {
 			return
 		case <-t.C:
 		}
-		if !n.app.Settings.Get().Import.Native() || !n.app.nativeLib("tv") || time.Since(start) < 2*time.Minute {
+		if !n.app.Settings.Get().Import.Native() || !n.app.nativeLib(media.TV) || time.Since(start) < 2*time.Minute {
 			continue
 		}
 		if time.Since(metaAt) > metaMaxAge {
@@ -1046,7 +1043,7 @@ func airedSearchEvery(days int) time.Duration {
 // list is older than metaMaxAge, one show at a time.
 func (n *Native) refreshShows(ctx context.Context) {
 	for _, t := range n.store.Titles() {
-		if t.Kind != "tv" || t.Unmonitored || NativeID(t) == 0 || !metaStale(t.MetaAt) {
+		if t.Kind != media.TV || t.Unmonitored || NativeID(t) == 0 || !metaStale(t.MetaAt) {
 			continue
 		}
 		if ctx.Err() != nil {
@@ -1072,7 +1069,7 @@ func (n *Native) refreshShows(ctx context.Context) {
 func (n *Native) searchAired(ctx context.Context, last map[string]time.Time, now time.Time) {
 	a := n.app
 	for _, t := range n.store.Titles() {
-		if t.Kind != "tv" || t.Unmonitored || NativeID(t) == 0 {
+		if t.Kind != media.TV || t.Unmonitored || NativeID(t) == 0 {
 			continue
 		}
 		var ids []int
@@ -1097,7 +1094,7 @@ func (n *Native) searchAired(ctx context.Context, last map[string]time.Time, now
 		}
 		last[key] = now
 		tctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-		a.logAuto(tctx, t, AutoRequest{Kind: "tv", SeriesID: NativeID(t), TvdbID: t.TvdbID, TmdbID: t.TmdbID, EpisodeIDs: ids, Monitored: true})
+		a.logAuto(tctx, t, AutoRequest{Kind: media.TV, SeriesID: NativeID(t), TvdbID: t.TvdbID, TmdbID: t.TmdbID, EpisodeIDs: ids, Monitored: true})
 		cancel()
 		n.releaseSearch(key)
 		select {

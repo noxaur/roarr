@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/noxaur/roarr/internal/arr"
+	"github.com/noxaur/roarr/internal/media"
 	"github.com/noxaur/roarr/internal/release"
 	"github.com/noxaur/roarr/internal/seerr"
 )
@@ -158,7 +159,7 @@ func (a *App) Series(ctx context.Context, id int, fresh bool) (*SeriesDetail, er
 			return d.series, nil
 		}
 	}
-	if a.nativeLib("tv") {
+	if a.nativeLib(media.TV) {
 		return a.nativeSeriesDetail(ctx, id, fresh)
 	}
 	c := a.C()
@@ -252,7 +253,7 @@ func (a *App) SeriesByTvdb(ctx context.Context, tvdbID, tmdbID int) (*SeriesDeta
 	if it, ok := a.Library.FindTmdbShow(tmdbID); ok && tmdbID != 0 {
 		return a.Series(ctx, it.ID, false)
 	}
-	if id := a.nativeTitleID("tv", tvdbID, tmdbID); id != 0 {
+	if id := a.nativeTitleID(media.TV, tvdbID, tmdbID); id != 0 {
 		return a.Series(ctx, id, false) // tracked, but not in the library list yet
 	}
 	key := fmt.Sprintf("tvdb:%d:%d", tvdbID, tmdbID)
@@ -334,7 +335,7 @@ func (a *App) SeriesByTvdb(ctx context.Context, tvdbID, tmdbID int) (*SeriesDeta
 
 // Movie loads a library movie with its queue state and collection.
 func (a *App) Movie(ctx context.Context, id int) (*MovieDetail, error) {
-	if a.nativeLib("movie") {
+	if a.nativeLib(media.Movie) {
 		return a.nativeMovieDetail(ctx, id)
 	}
 	key := "movie:" + strconv.Itoa(id)
@@ -409,7 +410,7 @@ func (a *App) MovieByTmdb(ctx context.Context, tmdbID int) (*MovieDetail, error)
 	if it, ok := a.Library.FindTmdbMovie(tmdbID); ok {
 		return a.Movie(ctx, it.ID)
 	}
-	if id := a.nativeTitleID("movie", 0, tmdbID); id != 0 {
+	if id := a.nativeTitleID(media.Movie, 0, tmdbID); id != 0 {
 		return a.Movie(ctx, id) // tracked, but not in the library list yet
 	}
 	c := a.C()
@@ -533,18 +534,18 @@ func (a *App) collection(ctx context.Context, tmdbID int, title string) *Collect
 
 // DiscoverItem is a search hit from outside the library.
 type DiscoverItem struct {
-	Kind      string  `json:"kind"` // tv | movie
-	Title     string  `json:"title"`
-	Year      int     `json:"year,omitempty"`
-	Poster    string  `json:"poster,omitempty"`
-	Overview  string  `json:"overview,omitempty"`
-	TmdbID    int     `json:"tmdbId,omitempty"`
-	TvdbID    int     `json:"tvdbId,omitempty"`
-	ImdbID    string  `json:"imdbId,omitempty"`
-	Rating    float64 `json:"rating,omitempty"`
-	InLibrary bool    `json:"inLibrary"`
-	LibraryID int     `json:"libraryId,omitempty"`
-	Requested bool    `json:"requested,omitempty"`
+	Kind      media.Kind `json:"kind"`
+	Title     string     `json:"title"`
+	Year      int        `json:"year,omitempty"`
+	Poster    string     `json:"poster,omitempty"`
+	Overview  string     `json:"overview,omitempty"`
+	TmdbID    int        `json:"tmdbId,omitempty"`
+	TvdbID    int        `json:"tvdbId,omitempty"`
+	ImdbID    string     `json:"imdbId,omitempty"`
+	Rating    float64    `json:"rating,omitempty"`
+	InLibrary bool       `json:"inLibrary"`
+	LibraryID int        `json:"libraryId,omitempty"`
+	Requested bool       `json:"requested,omitempty"`
 }
 
 // Discover searches for any title that exists. Seerr (TMDB) answers in a
@@ -561,10 +562,11 @@ func (a *App) Discover(ctx context.Context, q string) ([]DiscoverItem, error) {
 		if err == nil {
 			out := make([]DiscoverItem, 0, len(res))
 			for _, r := range res {
-				if r.MediaType != "tv" && r.MediaType != "movie" {
+				kind, ok := media.Parse(r.MediaType) // people are results too
+				if !ok {
 					continue
 				}
-				it := DiscoverItem{Kind: r.MediaType, Title: r.DisplayTitle(), Year: r.Year(), Poster: seerr.Poster(r.PosterPath, "w342"), Overview: r.Overview, TmdbID: r.ID, Rating: r.VoteAverage}
+				it := DiscoverItem{Kind: kind, Title: r.DisplayTitle(), Year: r.Year(), Poster: seerr.Poster(r.PosterPath, "w342"), Overview: r.Overview, TmdbID: r.ID, Rating: r.VoteAverage}
 				if r.MediaInfo != nil {
 					it.TvdbID = r.MediaInfo.TvdbID
 					it.Requested = r.MediaInfo.Status == 2 || r.MediaInfo.Status == 3
@@ -617,13 +619,13 @@ func (a *App) Discover(ctx context.Context, q string) ([]DiscoverItem, error) {
 	for i := 0; i < len(series) || i < len(movies); i++ {
 		if i < len(series) && i < 20 {
 			s := series[i]
-			it := DiscoverItem{Kind: "tv", Title: s.Title, Year: s.Year, Poster: arr.Poster(s.Images), Overview: s.Overview, TvdbID: s.TvdbID, TmdbID: s.TmdbID, ImdbID: s.ImdbID}
+			it := DiscoverItem{Kind: media.TV, Title: s.Title, Year: s.Year, Poster: arr.Poster(s.Images), Overview: s.Overview, TvdbID: s.TvdbID, TmdbID: s.TmdbID, ImdbID: s.ImdbID}
 			a.markLibrary(&it)
 			out = append(out, it)
 		}
 		if i < len(movies) && i < 20 {
 			m := movies[i]
-			it := DiscoverItem{Kind: "movie", Title: m.Title, Year: m.Year, Poster: arr.Poster(m.Images), Overview: m.Overview, TmdbID: m.TmdbID, ImdbID: m.ImdbID}
+			it := DiscoverItem{Kind: media.Movie, Title: m.Title, Year: m.Year, Poster: arr.Poster(m.Images), Overview: m.Overview, TmdbID: m.TmdbID, ImdbID: m.ImdbID}
 			a.markLibrary(&it)
 			out = append(out, it)
 		}
@@ -637,7 +639,7 @@ func (a *App) Discover(ctx context.Context, q string) ([]DiscoverItem, error) {
 func (a *App) markLibrary(it *DiscoverItem) {
 	var li LibraryItem
 	var ok bool
-	if it.Kind == "movie" {
+	if it.Kind == media.Movie {
 		li, ok = a.Library.FindTmdbMovie(it.TmdbID)
 	} else {
 		if it.TvdbID != 0 {

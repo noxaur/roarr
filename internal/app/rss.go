@@ -9,6 +9,7 @@ import (
 
 	"github.com/noxaur/roarr/internal/arr"
 	"github.com/noxaur/roarr/internal/importer"
+	"github.com/noxaur/roarr/internal/media"
 	"github.com/noxaur/roarr/internal/release"
 )
 
@@ -77,7 +78,7 @@ func (n *Native) rssSync(ctx context.Context, st *rssState) {
 		}
 	}
 	var fresh []arr.SearchResult
-	for _, kind := range []string{"tv", "movie"} {
+	for _, kind := range media.Kinds {
 		if !a.nativeLib(kind) {
 			continue
 		}
@@ -217,7 +218,7 @@ func (n *Native) rssMatch(ctx context.Context, items []arr.SearchResult) (out []
 			continue
 		}
 		f := rssFind{title: t}
-		if t.Kind == "movie" {
+		if t.Kind == media.Movie {
 			miss, _, _ := a.missingRequest(ctx, t, false)
 			up, _ := a.upgradeRequest(t)
 			for _, h := range hits {
@@ -263,7 +264,7 @@ func (n *Native) rssMatch(ctx context.Context, items []arr.SearchResult) (out []
 				f.indexers = addInt(f.indexers, h.r.IndexerID)
 				f.items = append(f.items, h.r)
 			}
-			req := AutoRequest{Kind: "tv", SeriesID: NativeID(t), TvdbID: t.TvdbID, TmdbID: t.TmdbID, Monitored: true}
+			req := AutoRequest{Kind: media.TV, SeriesID: NativeID(t), TvdbID: t.TvdbID, TmdbID: t.TmdbID, Monitored: true}
 			if len(miss) > 0 {
 				req.EpisodeIDs = miss
 				f.reqs = append(f.reqs, req)
@@ -283,7 +284,7 @@ func (n *Native) rssMatch(ctx context.Context, items []arr.SearchResult) (out []
 // rssSameTitle reports whether a feed item is a release of the title: by
 // the ids the indexer sent, else by name (and year, for a movie).
 func rssSameTitle(t importer.Title, r arr.SearchResult, i release.Info, names []string) bool {
-	if t.Kind == "tv" {
+	if t.Kind == media.TV {
 		if len(i.Seasons) == 0 && len(i.Absolute) == 0 && !i.Complete {
 			return false // a movie or something unnumbered
 		}

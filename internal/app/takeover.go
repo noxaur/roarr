@@ -16,6 +16,7 @@ import (
 	"github.com/noxaur/roarr/internal/arr"
 	"github.com/noxaur/roarr/internal/config"
 	"github.com/noxaur/roarr/internal/importer"
+	"github.com/noxaur/roarr/internal/media"
 	"github.com/noxaur/roarr/internal/release"
 	"github.com/noxaur/roarr/internal/seerr"
 )
@@ -444,7 +445,7 @@ func (a *App) takeOverShow(ctx context.Context, son *arr.Sonarr, sr arr.Series, 
 	if folder == "" || folder == root || !seen && len(files) > 0 {
 		return 0, fmt.Errorf("roarr cannot see its folder %s inside %s", sr.Path, root)
 	}
-	t := importer.Title{Kind: "tv", Title: sr.Title, Year: sr.Year, TmdbID: sr.TmdbID, TvdbID: sr.TvdbID, ImdbID: sr.ImdbID,
+	t := importer.Title{Kind: media.TV, Title: sr.Title, Year: sr.Year, TmdbID: sr.TmdbID, TvdbID: sr.TvdbID, ImdbID: sr.ImdbID,
 		Anime: sr.SeriesType == "anime", Poster: arr.Poster(sr.Images), MetaAt: time.Now().UTC().Format(time.RFC3339)}
 	t.Folder = folderName(root, folder, t)
 	for _, alt := range sr.AlternateTitles {
@@ -518,7 +519,7 @@ func (a *App) takeOverRadarr(ctx context.Context, rad *arr.Radarr, root string, 
 			skip(m.Title, fmt.Errorf("roarr cannot see its folder %s inside %s", m.Path, root))
 			continue
 		}
-		t := importer.Title{Kind: "movie", Title: m.Title, Year: m.Year, TmdbID: m.TmdbID, ImdbID: m.ImdbID, Poster: arr.Poster(m.Images)}
+		t := importer.Title{Kind: media.Movie, Title: m.Title, Year: m.Year, TmdbID: m.TmdbID, ImdbID: m.ImdbID, Poster: arr.Poster(m.Images)}
 		t.Folder = folderName(root, folder, t)
 		for _, alt := range m.AlternateTitles {
 			t.Aliases = append(t.Aliases, alt.Title)
@@ -679,9 +680,9 @@ func (a *App) takeOverFolders(ctx context.Context, skip func(string, error)) {
 	for _, t := range n.store.Titles() {
 		owned[filepath.Clean(im.TitleFolder(t))] = true
 	}
-	for _, kind := range []string{"tv", "movie"} {
+	for _, kind := range media.Kinds {
 		root := s.TVRoot
-		if kind == "movie" {
+		if kind == media.Movie {
 			root = s.MovieRoot
 		}
 		ents, _ := os.ReadDir(root)
@@ -715,7 +716,7 @@ func (a *App) takeOverFolders(ctx context.Context, skip func(string, error)) {
 						Release: name, Rank: importer.QualityRank(name), Method: "adopted", ImportedAt: time.Now().UTC()})
 				}
 			}
-			if kind == "movie" && len(recs) > 1 {
+			if kind == media.Movie && len(recs) > 1 {
 				sort.Slice(recs, func(i, k int) bool { return recs[i].Size > recs[k].Size })
 				recs = recs[:1] // the largest video is the movie; the rest are extras
 			}
@@ -724,7 +725,7 @@ func (a *App) takeOverFolders(ctx context.Context, skip func(string, error)) {
 				continue
 			}
 			n.setTakeover(func(st *TakeoverState) {
-				if kind == "tv" {
+				if kind == media.TV {
 					st.Shows++
 				} else {
 					st.Movies++
@@ -736,7 +737,7 @@ func (a *App) takeOverFolders(ctx context.Context, skip func(string, error)) {
 }
 
 // identifyFolder finds the TMDB title of a library folder.
-func (a *App) identifyFolder(ctx context.Context, sc *seerr.Client, kind, name string) (importer.Title, error) {
+func (a *App) identifyFolder(ctx context.Context, sc *seerr.Client, kind media.Kind, name string) (importer.Title, error) {
 	tmdbID := 0
 	for _, m := range idTag.FindAllStringSubmatch(name, -1) {
 		if strings.EqualFold(m[1], "tmdb") {
@@ -758,7 +759,7 @@ func (a *App) identifyFolder(ctx context.Context, sc *seerr.Client, kind, name s
 		// unambiguous: "The Office" is two shows.
 		var hits []int
 		for _, r := range res {
-			if r.MediaType == kind && release.Normalize(r.DisplayTitle()) == release.Normalize(title) && (year == 0 || r.Year() == year) {
+			if r.MediaType == string(kind) && release.Normalize(r.DisplayTitle()) == release.Normalize(title) && (year == 0 || r.Year() == year) {
 				hits = append(hits, r.ID)
 			}
 		}
@@ -770,7 +771,7 @@ func (a *App) identifyFolder(ctx context.Context, sc *seerr.Client, kind, name s
 		}
 		tmdbID = hits[0]
 	}
-	if kind == "movie" {
+	if kind == media.Movie {
 		m, err := sc.Movie(ctx, tmdbID)
 		if err != nil {
 			return importer.Title{}, err
@@ -779,7 +780,7 @@ func (a *App) identifyFolder(ctx context.Context, sc *seerr.Client, kind, name s
 		if imdb == "" {
 			imdb = m.ExternalIDs.ImdbID
 		}
-		return importer.Title{Kind: "movie", Title: m.Title, Year: m.Year(), TmdbID: m.ID, ImdbID: imdb, Poster: seerr.Poster(m.PosterPath, "w342")}, nil
+		return importer.Title{Kind: media.Movie, Title: m.Title, Year: m.Year(), TmdbID: m.ID, ImdbID: imdb, Poster: seerr.Poster(m.PosterPath, "w342")}, nil
 	}
 	tv, err := sc.TV(ctx, tmdbID)
 	if err != nil {
@@ -790,7 +791,7 @@ func (a *App) identifyFolder(ctx context.Context, sc *seerr.Client, kind, name s
 		seasons = append(seasons, s.SeasonNumber)
 	}
 	eps, err := seerrEpisodes(ctx, sc, tv.ID, seasons)
-	t := importer.Title{Kind: "tv", Title: tv.Name, Year: tv.Year(), TmdbID: tv.ID, TvdbID: tv.ExternalIDs.TvdbID, ImdbID: tv.ExternalIDs.ImdbID,
+	t := importer.Title{Kind: media.TV, Title: tv.Name, Year: tv.Year(), TmdbID: tv.ID, TvdbID: tv.ExternalIDs.TvdbID, ImdbID: tv.ExternalIDs.ImdbID,
 		Anime: tv.IsAnime(), Episodes: eps, Partial: err != nil, Poster: seerr.Poster(tv.PosterPath, "w342")}
 	if err == nil {
 		t.MetaAt = time.Now().UTC().Format(time.RFC3339)

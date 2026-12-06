@@ -13,30 +13,31 @@ import (
 	"time"
 
 	"github.com/noxaur/roarr/internal/arr"
+	"github.com/noxaur/roarr/internal/media"
 )
 
 // LibraryItem is the compact, list-friendly view of a show or movie that is
 // already in Sonarr/Radarr. The whole library is shipped to the browser once
 // so typing in the search box filters it with zero network round-trips.
 type LibraryItem struct {
-	Key        string   `json:"key"` // "tv:12" | "movie:4"
-	Kind       string   `json:"kind"`
-	ID         int      `json:"id"`
-	Title      string   `json:"title"`
-	SortTitle  string   `json:"sortTitle,omitempty"`
-	Year       int      `json:"year,omitempty"`
-	Poster     string   `json:"poster,omitempty"`
-	Status     string   `json:"status,omitempty"`
-	Network    string   `json:"network,omitempty"`
-	Monitored  bool     `json:"monitored"`
-	Have       int      `json:"have"`
-	Total      int      `json:"total"`
-	SizeOnDisk int64    `json:"sizeOnDisk,omitempty"`
-	TvdbID     int      `json:"tvdbId,omitempty"`
-	TmdbID     int      `json:"tmdbId,omitempty"`
-	ImdbID     string   `json:"imdbId,omitempty"`
-	Aliases    []string `json:"aliases,omitempty"`
-	Anime      bool     `json:"anime,omitempty"`
+	Key        string     `json:"key"` // "tv:12" | "movie:4"
+	Kind       media.Kind `json:"kind"`
+	ID         int        `json:"id"`
+	Title      string     `json:"title"`
+	SortTitle  string     `json:"sortTitle,omitempty"`
+	Year       int        `json:"year,omitempty"`
+	Poster     string     `json:"poster,omitempty"`
+	Status     string     `json:"status,omitempty"`
+	Network    string     `json:"network,omitempty"`
+	Monitored  bool       `json:"monitored"`
+	Have       int        `json:"have"`
+	Total      int        `json:"total"`
+	SizeOnDisk int64      `json:"sizeOnDisk,omitempty"`
+	TvdbID     int        `json:"tvdbId,omitempty"`
+	TmdbID     int        `json:"tmdbId,omitempty"`
+	ImdbID     string     `json:"imdbId,omitempty"`
+	Aliases    []string   `json:"aliases,omitempty"`
+	Anime      bool       `json:"anime,omitempty"`
 }
 
 // Patch is what changed in the library between two etags. Upsert holds new or
@@ -115,17 +116,17 @@ func (l *Library) Find(key string) (LibraryItem, bool) {
 
 // FindTvdb returns the library series with this TVDB id.
 func (l *Library) FindTvdb(id int) (LibraryItem, bool) {
-	return l.findBy(func(it LibraryItem) bool { return it.Kind == "tv" && it.TvdbID == id })
+	return l.findBy(func(it LibraryItem) bool { return it.Kind == media.TV && it.TvdbID == id })
 }
 
 // FindTmdbMovie returns the library movie with this TMDB id.
 func (l *Library) FindTmdbMovie(id int) (LibraryItem, bool) {
-	return l.findBy(func(it LibraryItem) bool { return it.Kind == "movie" && it.TmdbID == id })
+	return l.findBy(func(it LibraryItem) bool { return it.Kind == media.Movie && it.TmdbID == id })
 }
 
 // FindTmdbShow returns the library series with this TMDB id.
 func (l *Library) FindTmdbShow(id int) (LibraryItem, bool) {
-	return l.findBy(func(it LibraryItem) bool { return it.Kind == "tv" && it.TmdbID == id })
+	return l.findBy(func(it LibraryItem) bool { return it.Kind == media.TV && it.TmdbID == id })
 }
 
 func (l *Library) findBy(f func(LibraryItem) bool) (LibraryItem, bool) {
@@ -195,7 +196,7 @@ func (l *Library) Load(ctx context.Context) {
 		items = append(items, movieItem(m))
 	}
 	// Native mode without Sonarr/Radarr: roarr's own library.json.
-	for _, kind := range []string{"tv", "movie"} {
+	for _, kind := range media.Kinds {
 		if l.app.nativeLib(kind) {
 			items = append(items, l.app.Native.libraryItems(kind)...)
 		}
@@ -220,7 +221,7 @@ func (l *Library) apply(items []LibraryItem, errs map[string]string) {
 	// Keep the previous side of the library when one service failed.
 	if errs["sonarr"] != "" || errs["radarr"] != "" {
 		for _, old := range l.items {
-			if (old.Kind == "tv" && errs["sonarr"] != "") || (old.Kind == "movie" && errs["radarr"] != "") {
+			if (old.Kind == media.TV && errs["sonarr"] != "") || (old.Kind == media.Movie && errs["radarr"] != "") {
 				items = append(items, old)
 			}
 		}
@@ -290,7 +291,7 @@ func sortKey(it LibraryItem) string {
 	if t == "" {
 		t = it.Title
 	}
-	return t + "\x00" + it.Kind
+	return t + "\x00" + string(it.Kind)
 }
 
 func (l *Library) loop(ctx context.Context) {
@@ -314,7 +315,7 @@ func (l *Library) loop(ctx context.Context) {
 
 func seriesItem(s arr.Series) LibraryItem {
 	it := LibraryItem{
-		Key: "tv:" + strconv.Itoa(s.ID), Kind: "tv", ID: s.ID, Title: s.Title, SortTitle: s.SortTitle, Year: s.Year,
+		Key: "tv:" + strconv.Itoa(s.ID), Kind: media.TV, ID: s.ID, Title: s.Title, SortTitle: s.SortTitle, Year: s.Year,
 		Poster: arr.Poster(s.Images), Status: s.Status, Network: s.Network, Monitored: s.Monitored,
 		TvdbID: s.TvdbID, TmdbID: s.TmdbID, ImdbID: s.ImdbID, Anime: s.SeriesType == "anime",
 	}
@@ -335,7 +336,7 @@ func seriesItem(s arr.Series) LibraryItem {
 
 func movieItem(m arr.Movie) LibraryItem {
 	it := LibraryItem{
-		Key: "movie:" + strconv.Itoa(m.ID), Kind: "movie", ID: m.ID, Title: m.Title, Year: m.Year,
+		Key: "movie:" + strconv.Itoa(m.ID), Kind: media.Movie, ID: m.ID, Title: m.Title, Year: m.Year,
 		Poster: arr.Poster(m.Images), Status: m.Status, Network: m.Studio, Monitored: m.Monitored,
 		TmdbID: m.TmdbID, ImdbID: m.ImdbID, Total: 1, SizeOnDisk: m.SizeOnDisk,
 	}

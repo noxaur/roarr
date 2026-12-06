@@ -15,6 +15,7 @@ import (
 
 	"github.com/noxaur/roarr/internal/arr"
 	"github.com/noxaur/roarr/internal/config"
+	"github.com/noxaur/roarr/internal/media"
 	"github.com/noxaur/roarr/internal/qbit"
 )
 
@@ -132,7 +133,7 @@ func TestGrabMovieBypassesQualityProfile(t *testing.T) {
 	srv := httptest.NewServer(f)
 	defer srv.Close()
 	a := testApp(t, &Clients{Radarr: arr.NewRadarr(srv.URL, "k")})
-	g := GrabRequest{Kind: "movie", MovieID: 5, TmdbID: 42, Release: Release{Title: "Movie.2024.2160p.x265", DownloadURL: "http://prowlarr/1/download"}}
+	g := GrabRequest{Kind: media.Movie, MovieID: 5, TmdbID: 42, Release: Release{Title: "Movie.2024.2160p.x265", DownloadURL: "http://prowlarr/1/download"}}
 
 	res, err := a.grabMovie(context.Background(), g)
 	if err != nil {
@@ -166,7 +167,7 @@ func TestGrabMovieReportsFailedProfileRestore(t *testing.T) {
 	srv := httptest.NewServer(f)
 	defer srv.Close()
 	a := testApp(t, &Clients{Radarr: arr.NewRadarr(srv.URL, "k")})
-	res, err := a.grabMovie(context.Background(), GrabRequest{Kind: "movie", MovieID: 5, Release: Release{Title: "Movie.2024.2160p.x265", DownloadURL: "http://prowlarr/1/download"}})
+	res, err := a.grabMovie(context.Background(), GrabRequest{Kind: media.Movie, MovieID: 5, Release: Release{Title: "Movie.2024.2160p.x265", DownloadURL: "http://prowlarr/1/download"}})
 	if err != nil || !res.OK || f.profile != 99 {
 		t.Fatalf("res=%+v err=%v profile=%d", res, err, f.profile)
 	}
@@ -182,7 +183,7 @@ func TestGrabMovieSkipsAllChecks(t *testing.T) {
 	srv := httptest.NewServer(f)
 	defer srv.Close()
 	a := testApp(t, &Clients{Radarr: arr.NewRadarr(srv.URL, "k")})
-	res, err := a.grabMovie(context.Background(), GrabRequest{Kind: "movie", MovieID: 5, Release: Release{Title: "Movie.2024.2160p.x265", Size: 1001}})
+	res, err := a.grabMovie(context.Background(), GrabRequest{Kind: media.Movie, MovieID: 5, Release: Release{Title: "Movie.2024.2160p.x265", Size: 1001}})
 	if err != nil || !res.OK || !strings.Contains(res.Message, "all Radarr checks skipped") {
 		t.Fatalf("res=%+v err=%v", res, err)
 	}
@@ -199,7 +200,7 @@ func TestGrabMovieSkipsAllChecks(t *testing.T) {
 func TestGrabConfirmsThroughNewHistoryRow(t *testing.T) {
 	defer func(w, p time.Duration) { grabConfirmWait, grabConfirmPoll = w, p }(grabConfirmWait, grabConfirmPoll)
 	grabConfirmWait, grabConfirmPoll = 50*time.Millisecond, time.Millisecond
-	g := GrabRequest{Kind: "movie", MovieID: 5, Release: Release{Title: "Movie.2024.2160p.x265", DownloadURL: "http://prowlarr/1/download"}}
+	g := GrabRequest{Kind: media.Movie, MovieID: 5, Release: Release{Title: "Movie.2024.2160p.x265", DownloadURL: "http://prowlarr/1/download"}}
 	earlier := map[string]any{"id": 7, "sourceTitle": g.Release.Title, "eventType": "grabbed", "date": time.Now().UTC().Add(-10 * time.Second)}
 
 	for name, tc := range map[string]struct {
@@ -392,7 +393,7 @@ func TestGrabThatAddsAMovieDropsItsCachedPage(t *testing.T) {
 	a.Library = &Library{kick: make(chan struct{}, 1)}
 	// The page of the new movie was loaded while the grab ran, before the push.
 	a.details["movie:5"] = cachedDetail{at: time.Now(), movie: &MovieDetail{}}
-	res, err := a.Grab(context.Background(), GrabRequest{Kind: "movie", TmdbID: 42, Release: Release{Title: "Movie.2024.2160p.x265", DownloadURL: "http://prowlarr/1/download"}})
+	res, err := a.Grab(context.Background(), GrabRequest{Kind: media.Movie, TmdbID: 42, Release: Release{Title: "Movie.2024.2160p.x265", DownloadURL: "http://prowlarr/1/download"}})
 	if err != nil || !res.OK || res.MovieID != 5 {
 		t.Fatalf("grab = %+v, %v", res, err)
 	}

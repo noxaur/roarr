@@ -14,6 +14,7 @@ import (
 	"github.com/noxaur/roarr/internal/config"
 	"github.com/noxaur/roarr/internal/importer"
 	"github.com/noxaur/roarr/internal/jellyfin"
+	"github.com/noxaur/roarr/internal/media"
 	"github.com/noxaur/roarr/internal/qbit"
 	"github.com/noxaur/roarr/internal/search"
 	"github.com/noxaur/roarr/internal/seerr"
@@ -29,6 +30,29 @@ type Clients struct {
 	Jellyfin *jellyfin.Client
 	QBit     *qbit.Client
 	Search   *search.Engine
+}
+
+// Arr is the *arr app that keeps titles of a kind (Sonarr for shows,
+// Radarr for movies), nil when it is not there.
+func (c *Clients) Arr(k media.Kind) *arr.Client {
+	switch {
+	case k == media.TV && c.Sonarr != nil:
+		return c.Sonarr.Client
+	case k == media.Movie && c.Radarr != nil:
+		return c.Radarr.Client
+	}
+	return nil
+}
+
+// rescan asks the *arr app that keeps a title to read its folder again.
+func (c *Clients) rescan(ctx context.Context, k media.Kind, id int) error {
+	switch {
+	case k == media.TV && c.Sonarr != nil:
+		return c.Sonarr.RescanSeries(ctx, id)
+	case k == media.Movie && c.Radarr != nil:
+		return c.Radarr.RefreshMovie(ctx, id)
+	}
+	return nil
 }
 
 // App is the running application.

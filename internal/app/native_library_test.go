@@ -17,6 +17,7 @@ import (
 	"github.com/noxaur/roarr/internal/config"
 	"github.com/noxaur/roarr/internal/extract"
 	"github.com/noxaur/roarr/internal/importer"
+	"github.com/noxaur/roarr/internal/media"
 	"github.com/noxaur/roarr/internal/qbit"
 )
 
@@ -97,7 +98,7 @@ func TestNativeLibraryShowFlow(t *testing.T) {
 	a, fq, dir := nativeLibraryApp(t)
 	ctx := context.Background()
 	n := a.Native
-	show := importer.Title{Kind: "tv", Title: "The Show", Year: 2021, TmdbID: 7, TvdbID: 70, Poster: "/p.jpg", MetaAt: time.Now().UTC().Format(time.RFC3339),
+	show := importer.Title{Kind: media.TV, Title: "The Show", Year: 2021, TmdbID: 7, TvdbID: 70, Poster: "/p.jpg", MetaAt: time.Now().UTC().Format(time.RFC3339),
 		Episodes: []importer.Episode{
 			{Season: 1, Number: 1, AirDate: "2020-01-01"},
 			{Season: 1, Number: 2, AirDate: "2020-01-08"},
@@ -201,9 +202,9 @@ func TestNativeLibraryShowFlow(t *testing.T) {
 	}
 
 	// Removing the show stops its unfinished downloads.
-	n.Track(NativeJob{Hash: "active", Kind: "tv", TitleKey: show.Key(), TitleName: show.Title})
-	n.Track(NativeJob{Hash: "other", Kind: "tv", TitleKey: "tv:tmdb:99"})
-	if err := a.RemoveTitle(ctx, "tv", 7, true, false); err != nil {
+	n.Track(NativeJob{Hash: "active", Kind: media.TV, TitleKey: show.Key(), TitleName: show.Title})
+	n.Track(NativeJob{Hash: "other", Kind: media.TV, TitleKey: "tv:tmdb:99"})
+	if err := a.RemoveTitle(ctx, media.TV, 7, true, false); err != nil {
 		t.Fatal(err)
 	}
 	if got := fq.got(); !slices.Contains(got, "active:true") || slices.Contains(got, "other:true") {
@@ -227,7 +228,7 @@ func TestDeleteStopsMonitoringOnlyWhatItDeleted(t *testing.T) {
 	a, _, dir := nativeLibraryApp(t)
 	ctx := context.Background()
 	n := a.Native
-	show := importer.Title{Kind: "tv", Title: "The Show", Year: 2021, TmdbID: 7, MetaAt: time.Now().UTC().Format(time.RFC3339),
+	show := importer.Title{Kind: media.TV, Title: "The Show", Year: 2021, TmdbID: 7, MetaAt: time.Now().UTC().Format(time.RFC3339),
 		Episodes: []importer.Episode{{Season: 1, Number: 1, AirDate: "2020-01-01"}, {Season: 1, Number: 2, AirDate: "2020-01-08"}}}
 	_ = n.Store().PutTitle(show)
 	_, _ = n.Store().UpdateTitle(show.Key(), func(x *importer.Title) { x.Monitor = []int{10001, 10002} })
@@ -263,7 +264,7 @@ func TestNativeLibraryMovieFlow(t *testing.T) {
 	a, fq, dir := nativeLibraryApp(t)
 	ctx := context.Background()
 	n := a.Native
-	m := importer.Title{Kind: "movie", Title: "Film", Year: 2001, TmdbID: 9}
+	m := importer.Title{Kind: media.Movie, Title: "Film", Year: 2001, TmdbID: 9}
 	_ = n.Store().PutTitle(m)
 	p := filepath.Join(dir, "movies", "Film (2001)", "Film (2001).mkv")
 	writeLib(t, p)
@@ -322,11 +323,11 @@ func TestNativeLibraryMovieFlow(t *testing.T) {
 
 func TestNativeLibraryOnlyWithoutArr(t *testing.T) {
 	a, _, _ := nativeLibraryApp(t)
-	if !a.nativeLib("tv") || !a.nativeLib("movie") {
+	if !a.nativeLib(media.TV) || !a.nativeLib(media.Movie) {
 		t.Fatal("native mode without Sonarr/Radarr must use the native library")
 	}
 	_, _ = a.Settings.Update(func(s *config.Settings) { s.Import.Mode = "arr" })
-	if a.nativeLib("tv") || a.nativeLib("movie") {
+	if a.nativeLib(media.TV) || a.nativeLib(media.Movie) {
 		t.Fatal("arr mode must not use the native library")
 	}
 }
@@ -382,9 +383,9 @@ func TestNativeUnpacksZipRelease(t *testing.T) {
 	a := &App{Settings: store, DataDir: filepath.Join(dir, "config"), details: map[string]cachedDetail{}, Hooks: &importer.Hooks{}}
 	a.clients = &Clients{QBit: qbit.New(srv.URL, "admin", "x")}
 	a.Native = newNative(a, filepath.Join(dir, "config"))
-	title := importer.Title{Kind: "movie", Title: "Film", Year: 2001, TmdbID: 9}
+	title := importer.Title{Kind: media.Movie, Title: "Film", Year: 2001, TmdbID: 9}
 	_ = a.Native.Store().PutTitle(title)
-	a.Native.Track(NativeJob{Hash: "zzz", Release: "Film.2001.1080p.WEB-DL-GRP", Kind: "movie", TitleKey: title.Key(), TitleName: "Film"})
+	a.Native.Track(NativeJob{Hash: "zzz", Release: "Film.2001.1080p.WEB-DL-GRP", Kind: media.Movie, TitleKey: title.Key(), TitleName: "Film"})
 
 	a.Native.tick(context.Background())
 	movie := filepath.Join(dir, "movies", "Film (2001)")
@@ -433,9 +434,9 @@ func TestNativeRarReleasePlanned(t *testing.T) {
 	a := &App{Settings: store, DataDir: filepath.Join(dir, "config"), details: map[string]cachedDetail{}, Hooks: &importer.Hooks{}}
 	a.clients = &Clients{QBit: qbit.New(srv.URL, "admin", "x")}
 	a.Native = newNative(a, filepath.Join(dir, "config"))
-	title := importer.Title{Kind: "movie", Title: "Film", Year: 2001, TmdbID: 9}
+	title := importer.Title{Kind: media.Movie, Title: "Film", Year: 2001, TmdbID: 9}
 	_ = a.Native.Store().PutTitle(title)
-	a.Native.Track(NativeJob{Hash: "rrr", Release: "Film.2001.1080p", Kind: "movie", TitleKey: title.Key()})
+	a.Native.Track(NativeJob{Hash: "rrr", Release: "Film.2001.1080p", Kind: media.Movie, TitleKey: title.Key()})
 	a.Native.tick(context.Background())
 	j := a.Native.Jobs()[0]
 	if j.State == "failed" || !slices.Equal(j.Archives, []string{"Film/film.rar"}) {
@@ -452,11 +453,11 @@ func TestSearchMissing(t *testing.T) {
 	a, _, _ := nativeLibraryApp(t)
 	ctx := context.Background()
 	n := a.Native
-	show := importer.Title{Kind: "tv", Title: "Show", TmdbID: 5, MetaAt: time.Now().UTC().Format(time.RFC3339),
+	show := importer.Title{Kind: media.TV, Title: "Show", TmdbID: 5, MetaAt: time.Now().UTC().Format(time.RFC3339),
 		Episodes: []importer.Episode{{Season: 1, Number: 1, AirDate: "2020-01-01"}, {Season: 1, Number: 2, AirDate: "2020-01-08"}}}
 	_ = n.Store().PutTitle(show)
 	_, _ = n.Store().UpdateTitle(show.Key(), func(x *importer.Title) { x.Monitor = []int{10002} })
-	res, err := a.TitleCommand(ctx, "tv", 5, "search")
+	res, err := a.TitleCommand(ctx, media.TV, 5, "search")
 	if err != nil || res.Count != 1 || !strings.Contains(res.Message, "1 missing episode") {
 		t.Fatalf("%+v %v", res, err)
 	}
@@ -464,11 +465,11 @@ func TestSearchMissing(t *testing.T) {
 	for i := 0; i < 100 && func() bool { n.searchMu.Lock(); defer n.searchMu.Unlock(); return n.searching[show.Key()] }(); i++ {
 		time.Sleep(10 * time.Millisecond) // the search fails at once: no Prowlarr
 	}
-	n.Track(NativeJob{Hash: "q", Kind: "tv", TitleKey: show.Key(), Wanted: [][2]int{{1, 2}}})
+	n.Track(NativeJob{Hash: "q", Kind: media.TV, TitleKey: show.Key(), Wanted: [][2]int{{1, 2}}})
 	a.detailMu.Lock()
 	a.details = map[string]cachedDetail{}
 	a.detailMu.Unlock()
-	if res, err := a.TitleCommand(ctx, "tv", 5, "search"); err != nil || res.Count != 0 {
+	if res, err := a.TitleCommand(ctx, media.TV, 5, "search"); err != nil || res.Count != 0 {
 		t.Fatalf("queued episode searched: %+v %v", res, err)
 	}
 	// The periodic pass skips titles that are not monitored and returns.
@@ -482,7 +483,7 @@ func TestRefreshKeepsNumberingOfFilesTMDBDoesNotList(t *testing.T) {
 	a, _, _ := nativeLibraryApp(t)
 	n := a.Native
 	// TVDB: one season of 4. TMDB: two seasons of 2, plus a new episode.
-	show := importer.Title{Kind: "tv", Title: "Split", TmdbID: 9, Episodes: []importer.Episode{
+	show := importer.Title{Kind: media.TV, Title: "Split", TmdbID: 9, Episodes: []importer.Episode{
 		{Season: 1, Number: 1, AirDate: "2020-01-01"}, {Season: 1, Number: 2, AirDate: "2020-01-08"},
 		{Season: 1, Number: 3, AirDate: "2020-01-15"}, {Season: 1, Number: 4, AirDate: "2020-01-22"}}}
 	_ = n.Store().PutTitle(show)
@@ -503,7 +504,7 @@ func TestRefreshKeepsNumberingOfFilesTMDBDoesNotList(t *testing.T) {
 func TestKeepNumberingIgnoresSpecialsDatedAhead(t *testing.T) {
 	a, _, _ := nativeLibraryApp(t)
 	n := a.Native
-	show := importer.Title{Kind: "tv", Title: "Spec", TmdbID: 8, Episodes: []importer.Episode{
+	show := importer.Title{Kind: media.TV, Title: "Spec", TmdbID: 8, Episodes: []importer.Episode{
 		{Season: 1, Number: 1, AirDate: "2020-01-01"}, {Season: 0, Number: 1, AirDate: "2099-12-25"}}}
 	_ = n.Store().PutTitle(show)
 	_ = n.Store().Put(importer.FileRecord{TitleKey: show.Key(), Season: 1, Episodes: []int{1}, Path: "/tv/Spec/a.mkv"})

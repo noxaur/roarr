@@ -16,6 +16,7 @@ import (
 
 	"github.com/noxaur/roarr/internal/config"
 	"github.com/noxaur/roarr/internal/importer"
+	"github.com/noxaur/roarr/internal/media"
 	"github.com/noxaur/roarr/internal/qbit"
 	"github.com/noxaur/roarr/internal/seerr"
 	"github.com/noxaur/roarr/internal/transcode"
@@ -96,11 +97,11 @@ func TestNativeImportsSeasonPackEpisodeByEpisode(t *testing.T) {
 	var events []importer.Event
 	a.Hooks.AfterImport(func(_ context.Context, e importer.Event) { events = append(events, e) })
 
-	title := importer.Title{Kind: "tv", Title: "The Show", Year: 2021, TmdbID: 7, Episodes: []importer.Episode{{Season: 1, Number: 1}, {Season: 1, Number: 2}}}
+	title := importer.Title{Kind: media.TV, Title: "The Show", Year: 2021, TmdbID: 7, Episodes: []importer.Episode{{Season: 1, Number: 1}, {Season: 1, Number: 2}}}
 	if err := a.Native.Store().PutTitle(title); err != nil {
 		t.Fatal(err)
 	}
-	a.Native.Track(NativeJob{Hash: "ABC", Release: pack, Kind: "tv", TitleKey: title.Key(), TitleName: title.Title, Watch: true, Wanted: [][2]int{{1, 1}, {1, 2}}})
+	a.Native.Track(NativeJob{Hash: "ABC", Release: pack, Kind: media.TV, TitleKey: title.Key(), TitleName: title.Title, Watch: true, Wanted: [][2]int{{1, 1}, {1, 2}}})
 
 	ctx := context.Background()
 	a.Native.tick(ctx)
@@ -186,7 +187,7 @@ func TestNativeConcurrentSavesKeepEveryJob(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			n.Track(NativeJob{Hash: fmt.Sprintf("h%02d", i), Kind: "movie"})
+			n.Track(NativeJob{Hash: fmt.Sprintf("h%02d", i), Kind: media.Movie})
 		}(i)
 	}
 	wg.Wait()
@@ -258,11 +259,11 @@ func nativeMovieApp(t *testing.T, probe string) (*App, string) {
 	a.Transcode.SetOptions(transcodeOptions(store.Get()))
 	a.importHooks()
 
-	title := importer.Title{Kind: "movie", Title: "The Movie", Year: 2021, TmdbID: 9}
+	title := importer.Title{Kind: media.Movie, Title: "The Movie", Year: 2021, TmdbID: 9}
 	if err := a.Native.Store().PutTitle(title); err != nil {
 		t.Fatal(err)
 	}
-	a.Native.Track(NativeJob{Hash: "abc", Release: rel, Kind: "movie", TitleKey: title.Key(), TitleName: title.Title})
+	a.Native.Track(NativeJob{Hash: "abc", Release: rel, Kind: media.Movie, TitleKey: title.Key(), TitleName: title.Title})
 	return a, filepath.Join(dir, "movies", "The Movie (2021)", "The Movie (2021).mkv")
 }
 
@@ -305,7 +306,7 @@ func TestNativeImportIsQueuedForTranscode(t *testing.T) {
 		t.Fatalf("verdict %+v, want a skip", r.Verdict)
 	}
 	jobs := a.Transcode.Status().Jobs
-	if len(jobs) != 1 || jobs[0].Path != dest || jobs[0].Kind != "movie" || jobs[0].Title != "The Movie" {
+	if len(jobs) != 1 || jobs[0].Path != dest || jobs[0].Kind != media.Movie || jobs[0].Title != "The Movie" {
 		t.Fatalf("transcode queue %+v, want the library file", jobs)
 	}
 }
@@ -343,7 +344,7 @@ func TestNativeFileListErrorIsNotADeadRelease(t *testing.T) {
 	a.clients = &Clients{QBit: qbit.New(qb.URL, "", "")}
 	n := newNative(a, t.TempDir())
 	n.started = time.Now().Add(-2 * time.Hour)
-	n.Track(NativeJob{Hash: "abc", Kind: "movie"})
+	n.Track(NativeJob{Hash: "abc", Kind: media.Movie})
 	n.jobs["abc"].Created = time.Now().Add(-time.Hour)
 	n.step(context.Background(), a.clients, n.jobs["abc"])
 	if j := n.Jobs()[0]; j.State == "failed" || j.Bad {
@@ -365,7 +366,7 @@ func TestNativeStepLeavesAReplacedJobAlone(t *testing.T) {
 	a := &App{details: map[string]cachedDetail{}}
 	a.clients = &Clients{QBit: qbit.New(qb.URL, "", "")}
 	n = newNative(a, t.TempDir())
-	n.Track(NativeJob{Hash: "abc", Kind: "movie"})
+	n.Track(NativeJob{Hash: "abc", Kind: media.Movie})
 	n.jobs["abc"].Seen = true
 	n.step(context.Background(), a.clients, n.jobs["abc"])
 	if j := n.Jobs()[0]; j.State != "replaced" {
@@ -384,7 +385,7 @@ func TestNativeFailedJobDropsItsUnpackFolder(t *testing.T) {
 	a := &App{details: map[string]cachedDetail{}}
 	a.clients = &Clients{QBit: qbit.New(qb.URL, "", "")}
 	n := newNative(a, filepath.Join(dir, "config"))
-	n.Track(NativeJob{Hash: "abc", Kind: "movie"})
+	n.Track(NativeJob{Hash: "abc", Kind: media.Movie})
 	n.jobs["abc"].State, n.jobs["abc"].UnpackDirs = "failed", []string{scratch}
 	n.tick(context.Background())
 	for i := 0; i < 50; i++ {
@@ -418,7 +419,7 @@ func TestImportGateNeedsAVerificationRecord(t *testing.T) {
 	if err := os.WriteFile(video, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	err := a.Verify.beforeImport(context.Background(), importer.Candidate{Hash: "abc", Source: video, Release: "The.Movie.2021.1080p.WEB-DL-GRP", Title: importer.Title{Kind: "movie"}})
+	err := a.Verify.beforeImport(context.Background(), importer.Candidate{Hash: "abc", Source: video, Release: "The.Movie.2021.1080p.WEB-DL-GRP", Title: importer.Title{Kind: media.Movie}})
 	if !errors.Is(err, importer.ErrRetryLater) {
 		t.Fatalf("a file with no verification record was let through: %v", err)
 	}

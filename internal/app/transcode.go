@@ -11,6 +11,7 @@ import (
 
 	"github.com/noxaur/roarr/internal/arr"
 	"github.com/noxaur/roarr/internal/config"
+	"github.com/noxaur/roarr/internal/media"
 	"github.com/noxaur/roarr/internal/transcode"
 )
 
@@ -49,11 +50,8 @@ func (a *App) afterTranscode(j transcode.Job) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	c := a.C()
-	switch {
-	case j.Kind == "tv" && c.Sonarr != nil && j.TitleID > 0:
-		_ = c.Sonarr.RescanSeries(ctx, j.TitleID)
-	case j.Kind == "movie" && c.Radarr != nil && j.TitleID > 0:
-		_ = c.Radarr.RefreshMovie(ctx, j.TitleID)
+	if j.TitleID > 0 {
+		_ = c.rescan(ctx, j.Kind, j.TitleID)
 	}
 	if c.Jellyfin != nil {
 		_ = c.Jellyfin.RefreshLibrary(ctx)
@@ -91,11 +89,11 @@ func (a *App) transcodeImports(ctx context.Context) {
 			}
 			pm := pathMap("TRANSCODE_PATH_MAP", a.Settings.Get().Transcode.PathMap)
 			for _, im := range fresh {
-				it := transcode.Item{Path: pm.Map(im.Path), Kind: "tv", TitleID: im.SeriesID}
+				it := transcode.Item{Path: pm.Map(im.Path), Kind: media.TV, TitleID: im.SeriesID}
 				if src.name == "radarr" {
-					it.Kind, it.TitleID = "movie", im.MovieID
+					it.Kind, it.TitleID = media.Movie, im.MovieID
 				}
-				if l, ok := a.Library.Find(it.Kind + ":" + strconv.Itoa(it.TitleID)); ok {
+				if l, ok := a.Library.Find(string(it.Kind) + ":" + strconv.Itoa(it.TitleID)); ok {
 					it.Title = l.Title
 				}
 				a.queueTranscode(it)

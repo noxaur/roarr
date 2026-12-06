@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/noxaur/roarr/internal/media"
 )
 
 // ErrOutsideLibrary means a path is not inside the library folder of its
@@ -49,10 +51,9 @@ func below(dir, p string) bool {
 
 // rootOf is the library folder of a title key ("tv:..." or "movie:...").
 func (im *Importer) rootOf(titleKey string) string {
-	if strings.HasPrefix(titleKey, "movie:") {
-		return im.cfg.MovieRoot
-	}
-	return im.cfg.TVRoot
+	k, _, _ := strings.Cut(titleKey, ":")
+	dir, _ := im.cfg.Root(media.Kind(k))
+	return dir
 }
 
 // DeleteResult says what Delete removed.
@@ -147,10 +148,7 @@ func pruneEmpty(dir, root string) {
 // TitleFolder is the library folder of a title: root/Title (Year), or
 // root/Folder for a folder roarr took over.
 func (im *Importer) TitleFolder(t Title) string {
-	root := im.cfg.TVRoot
-	if t.Kind == "movie" {
-		root = im.cfg.MovieRoot
-	}
+	root, _ := im.cfg.Root(t.Kind)
 	if root == "" {
 		return ""
 	}

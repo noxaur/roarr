@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/noxaur/roarr/internal/arr"
+	"github.com/noxaur/roarr/internal/media"
 	"github.com/noxaur/roarr/internal/qbit"
 	"github.com/noxaur/roarr/internal/verify"
 )
@@ -136,7 +137,7 @@ func newRegrabApp(t *testing.T, f *fakeStack) (*Verification, *Clients) {
 	a.Watch = newWatchFirst(a, dir)
 	v := &Verification{app: a, path: filepath.Join(dir, "verify.json"), sem: make(chan struct{}, 1), recs: map[string]*VerifyRecord{}}
 	a.Verify = v
-	v.recs[badHash] = &VerifyRecord{Hash: badHash, Source: "sonarr", Kind: "tv", SeriesID: 7, EpisodeIDs: []int{101, 102, 103, 104}, Release: "Show.S01-FAKE", State: "done",
+	v.recs[badHash] = &VerifyRecord{Hash: badHash, Source: "sonarr", Kind: media.TV, SeriesID: 7, EpisodeIDs: []int{101, 102, 103, 104}, Release: "Show.S01-FAKE", State: "done",
 		Verdict: &verify.Verdict{Level: verify.Fail, Summary: "fake"}}
 	return v, a.clients
 }
@@ -208,7 +209,7 @@ func TestRegrabMovieNeedsSameFileID(t *testing.T) {
 				history:   []arr.HistoryRecord{{MovieID: 9, EventType: "downloadFolderImported", DownloadID: badHash, Date: time.Now(), Data: map[string]string{"importedPath": "/movies/M (2020)/M.mkv", "FileId": "31"}}},
 			}
 			v, cl := newRegrabApp(t, f)
-			v.update(badHash, func(rec *VerifyRecord) { rec.Source, rec.Kind, rec.SeriesID, rec.MovieID = "radarr", "movie", 0, 9 })
+			v.update(badHash, func(rec *VerifyRecord) { rec.Source, rec.Kind, rec.SeriesID, rec.MovieID = "radarr", media.Movie, 0, 9 })
 			r, _ := v.Record(badHash)
 			deleted, kept, err := v.deleteImported(context.Background(), cl, r)
 			if err != nil || !reflect.DeepEqual(f.deleted, c.want) || deleted+kept != 1 {

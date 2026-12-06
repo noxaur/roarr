@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"github.com/noxaur/roarr/internal/importer"
+	"github.com/noxaur/roarr/internal/media"
 	"github.com/noxaur/roarr/internal/seerr"
 )
 
@@ -33,7 +34,7 @@ type nativeTarget struct {
 }
 
 func (a *App) nativeTarget(ctx context.Context, g GrabRequest) (*nativeTarget, error) {
-	if g.Kind == "movie" {
+	if g.Kind == media.Movie {
 		return a.nativeMovie(ctx, g)
 	}
 	return a.nativeShow(ctx, g)
@@ -43,7 +44,7 @@ func (a *App) nativeShow(ctx context.Context, g GrabRequest) (*nativeTarget, err
 	c := a.C()
 	var d *SeriesDetail
 	var err error
-	if g.SeriesID > 0 && (c.Sonarr != nil || a.nativeLib("tv")) {
+	if g.SeriesID > 0 && (c.Sonarr != nil || a.nativeLib(media.TV)) {
 		// A show in a library: no TMDB round trip, so a grab works while
 		// Seerr is down.
 		d, err = a.Series(ctx, g.SeriesID, false)
@@ -53,7 +54,7 @@ func (a *App) nativeShow(ctx context.Context, g GrabRequest) (*nativeTarget, err
 	if err != nil {
 		return nil, fmt.Errorf("looking up the show: %w", err)
 	}
-	t := importer.Title{Kind: "tv", Title: d.Title, Year: d.Year, TmdbID: d.TmdbID, TvdbID: d.TvdbID, ImdbID: d.ImdbID, Aliases: d.Aliases, Anime: d.Anime}
+	t := importer.Title{Kind: media.TV, Title: d.Title, Year: d.Year, TmdbID: d.TmdbID, TvdbID: d.TvdbID, ImdbID: d.ImdbID, Aliases: d.Aliases, Anime: d.Anime}
 	if t.TmdbID == 0 {
 		t.TmdbID = g.TmdbID
 	}
@@ -62,7 +63,7 @@ func (a *App) nativeShow(ctx context.Context, g GrabRequest) (*nativeTarget, err
 	}
 	if !d.Synthetic {
 		t.Episodes = episodesOf(d)
-		if old, ok := a.Native.store.Title(t.Key()); ok && a.nativeLib("tv") {
+		if old, ok := a.Native.store.Title(t.Key()); ok && a.nativeLib(media.TV) {
 			t.Partial = old.Partial // the native page lists the stored episodes
 		}
 	} else if c.Seerr != nil && t.TmdbID != 0 {
@@ -90,7 +91,7 @@ func (a *App) nativeShow(ctx context.Context, g GrabRequest) (*nativeTarget, err
 
 	tg := &nativeTarget{Title: t, Poster: d.Poster}
 	switch {
-	case a.nativeLib("tv") && NativeID(t) != 0:
+	case a.nativeLib(media.TV) && NativeID(t) != 0:
 		tg.Href = fmt.Sprintf("/tv/%d", NativeID(t))
 	case d.InLibrary:
 		tg.ArrID, tg.Href = d.ID, fmt.Sprintf("/tv/%d", d.ID)
@@ -169,7 +170,7 @@ func (a *App) nativeMovie(ctx context.Context, g GrabRequest) (*nativeTarget, er
 	c := a.C()
 	var d *MovieDetail
 	var err error
-	if g.MovieID > 0 && (c.Radarr != nil || a.nativeLib("movie")) {
+	if g.MovieID > 0 && (c.Radarr != nil || a.nativeLib(media.Movie)) {
 		d, err = a.Movie(ctx, g.MovieID)
 	} else {
 		d, err = a.MovieByTmdb(ctx, g.TmdbID)
@@ -177,14 +178,14 @@ func (a *App) nativeMovie(ctx context.Context, g GrabRequest) (*nativeTarget, er
 	if err != nil {
 		return nil, fmt.Errorf("looking up the movie: %w", err)
 	}
-	t := importer.Title{Kind: "movie", Title: d.Title, Year: d.Year, TmdbID: d.TmdbID, ImdbID: d.ImdbID, Aliases: d.Aliases}
+	t := importer.Title{Kind: media.Movie, Title: d.Title, Year: d.Year, TmdbID: d.TmdbID, ImdbID: d.ImdbID, Aliases: d.Aliases}
 	if t.TmdbID == 0 {
 		t.TmdbID = g.TmdbID
 	}
 	a.Native.keepName(&t)
 	tg := &nativeTarget{Title: t, Poster: d.Poster}
 	switch {
-	case a.nativeLib("movie") && NativeID(t) != 0:
+	case a.nativeLib(media.Movie) && NativeID(t) != 0:
 		tg.Href = fmt.Sprintf("/movie/%d", NativeID(t))
 	case d.InLibrary:
 		tg.ArrID, tg.Href = d.ID, fmt.Sprintf("/movie/%d", d.ID)
@@ -198,7 +199,7 @@ func (a *App) nativeMovie(ctx context.Context, g GrabRequest) (*nativeTarget, er
 // configured (native mode). Episode ids are synthetic, as for any show
 // that is not in Sonarr; episodes roarr imported count as on disk.
 func (a *App) seriesFromSeerr(ctx context.Context, tv *seerr.TV, tvdbID int) *SeriesDetail {
-	it := LibraryItem{Key: fmt.Sprintf("tvdb:%d", tvdbID), Kind: "tv", Title: tv.Name, Year: tv.Year(), Poster: seerr.Poster(tv.PosterPath, "w342"),
+	it := LibraryItem{Key: fmt.Sprintf("tvdb:%d", tvdbID), Kind: media.TV, Title: tv.Name, Year: tv.Year(), Poster: seerr.Poster(tv.PosterPath, "w342"),
 		Status: tv.Status, TvdbID: tvdbID, TmdbID: tv.ID, ImdbID: tv.ExternalIDs.ImdbID, Anime: tv.IsAnime()}
 	if tv.OriginalName != "" && tv.OriginalName != tv.Name {
 		it.Aliases = []string{tv.OriginalName}
@@ -274,7 +275,7 @@ func (a *App) movieFromSeerr(ctx context.Context, m seerr.Movie) *MovieDetail {
 	if imdb == "" {
 		imdb = m.ExternalIDs.ImdbID
 	}
-	it := LibraryItem{Key: fmt.Sprintf("tmdb:%d", m.ID), Kind: "movie", Title: m.Title, Year: m.Year(), Poster: seerr.Poster(m.PosterPath, "w342"),
+	it := LibraryItem{Key: fmt.Sprintf("tmdb:%d", m.ID), Kind: media.Movie, Title: m.Title, Year: m.Year(), Poster: seerr.Poster(m.PosterPath, "w342"),
 		Status: m.Status, TmdbID: m.ID, ImdbID: imdb, Total: 1}
 	if m.OriginalTitle != "" && m.OriginalTitle != m.Title {
 		it.Aliases = []string{m.OriginalTitle}

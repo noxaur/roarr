@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"reflect"
 	"testing"
+
+	"github.com/noxaur/roarr/internal/media"
 )
 
 // Subscribe captures a snapshot and registration together, so the next load
@@ -11,8 +13,8 @@ import (
 func TestLibrarySubscribePatchesChanges(t *testing.T) {
 	l := newLibrary(&App{})
 	l.apply([]LibraryItem{
-		{Key: "tv:1", Kind: "tv", ID: 1, Title: "A"},
-		{Key: "movie:2", Kind: "movie", ID: 2, Title: "B"},
+		{Key: "tv:1", Kind: media.TV, ID: 1, Title: "A"},
+		{Key: "movie:2", Kind: media.Movie, ID: 2, Title: "B"},
 	}, nil)
 	items, etag, errs, ch, cancel := l.Subscribe()
 	defer cancel()
@@ -21,8 +23,8 @@ func TestLibrarySubscribePatchesChanges(t *testing.T) {
 	}
 
 	l.apply([]LibraryItem{
-		{Key: "tv:1", Kind: "tv", ID: 1, Title: "A2"},
-		{Key: "movie:3", Kind: "movie", ID: 3, Title: "C"},
+		{Key: "tv:1", Kind: media.TV, ID: 1, Title: "A2"},
+		{Key: "movie:3", Kind: media.Movie, ID: 3, Title: "C"},
 	}, nil)
 	p := <-ch
 	if p.From != etag || p.Etag == etag || p.Etag == "" {
@@ -40,8 +42,8 @@ func TestLibrarySubscribePatchesChanges(t *testing.T) {
 
 	// A load that changes nothing sends nothing.
 	l.apply([]LibraryItem{
-		{Key: "tv:1", Kind: "tv", ID: 1, Title: "A2"},
-		{Key: "movie:3", Kind: "movie", ID: 3, Title: "C"},
+		{Key: "tv:1", Kind: media.TV, ID: 1, Title: "A2"},
+		{Key: "movie:3", Kind: media.Movie, ID: 3, Title: "C"},
 	}, nil)
 	select {
 	case p := <-ch:
@@ -51,13 +53,13 @@ func TestLibrarySubscribePatchesChanges(t *testing.T) {
 
 	cancel()
 	cancel() // idempotent
-	l.apply([]LibraryItem{{Key: "tv:9", Kind: "tv", ID: 9, Title: "Z"}}, nil)
+	l.apply([]LibraryItem{{Key: "tv:9", Kind: media.TV, ID: 9, Title: "Z"}}, nil)
 }
 
 // An error-only change still moves the etag and reaches subscribers.
 func TestLibraryEtagCoversErrors(t *testing.T) {
 	l := newLibrary(&App{})
-	l.apply([]LibraryItem{{Key: "tv:1", Kind: "tv", ID: 1, Title: "A"}}, nil)
+	l.apply([]LibraryItem{{Key: "tv:1", Kind: media.TV, ID: 1, Title: "A"}}, nil)
 	_, etag, _, ch, cancel := l.Subscribe()
 	defer cancel()
 
@@ -86,13 +88,13 @@ func TestLibraryEtagCoversErrors(t *testing.T) {
 // the load, and its channel closes so the client reconnects and resyncs.
 func TestLibraryDropsSlowSubscriber(t *testing.T) {
 	l := newLibrary(&App{})
-	l.apply([]LibraryItem{{Key: "tv:1", Kind: "tv", ID: 1, Title: "0"}}, nil)
+	l.apply([]LibraryItem{{Key: "tv:1", Kind: media.TV, ID: 1, Title: "0"}}, nil)
 	_, _, _, ch, cancel := l.Subscribe()
 	defer cancel()
 	buf := cap(ch)
 
 	for i := 0; i < buf+2; i++ {
-		l.apply([]LibraryItem{{Key: "tv:1", Kind: "tv", ID: 1, Title: fmt.Sprint(i)}}, nil)
+		l.apply([]LibraryItem{{Key: "tv:1", Kind: media.TV, ID: 1, Title: fmt.Sprint(i)}}, nil)
 	}
 
 	n := 0

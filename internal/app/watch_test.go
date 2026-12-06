@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/noxaur/roarr/internal/arr"
+	"github.com/noxaur/roarr/internal/media"
 	"github.com/noxaur/roarr/internal/qbit"
 )
 
@@ -123,7 +124,7 @@ func TestWatchConcurrentSavesKeepEveryJob(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			w.Track(WatchJob{Hash: fmt.Sprintf("h%02d", i), Kind: "tv"})
+			w.Track(WatchJob{Hash: fmt.Sprintf("h%02d", i), Kind: media.TV})
 		}(i)
 	}
 	wg.Wait()
@@ -148,7 +149,7 @@ func TestWatchRemoveDuringHashLookupStaysRemoved(t *testing.T) {
 	a := &App{details: map[string]cachedDetail{}}
 	a.clients = &Clients{Sonarr: arr.NewSonarr(sonarr.URL, "k")}
 	w = newWatchFirst(a, t.TempDir())
-	w.Track(WatchJob{Title: "Show.S01.1080p-GRP", Kind: "tv", SeriesID: 7})
+	w.Track(WatchJob{Title: "Show.S01.1080p-GRP", Kind: media.TV, SeriesID: 7})
 	j := w.jobs["title:Show.S01.1080p-GRP"]
 	w.step(context.Background(), a.clients, j)
 	if got := w.Jobs(); len(got) != 0 {
@@ -173,7 +174,7 @@ func TestWatchUnreadableSeriesIsNotDone(t *testing.T) {
 	a := &App{details: map[string]cachedDetail{}}
 	a.clients = &Clients{Sonarr: arr.NewSonarr(sonarr.URL, "k"), QBit: qbit.New(qb.URL, "", "")}
 	w := newWatchFirst(a, t.TempDir())
-	w.Track(WatchJob{Hash: "abc", Title: "Show.S01.1080p-GRP", Kind: "tv", SeriesID: 7})
+	w.Track(WatchJob{Hash: "abc", Title: "Show.S01.1080p-GRP", Kind: media.TV, SeriesID: 7})
 	w.step(context.Background(), a.clients, w.jobs["abc"])
 	got := w.Jobs()[0]
 	if got.State == "done" || got.Started {
@@ -188,7 +189,7 @@ func TestCorruptStateFileIsKeptAside(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := newWatchFirst(&App{details: map[string]cachedDetail{}}, dir)
-	w.Track(WatchJob{Hash: "h1", Kind: "tv"})
+	w.Track(WatchJob{Hash: "h1", Kind: media.TV})
 	ents, _ := os.ReadDir(dir)
 	var aside string
 	for _, e := range ents {

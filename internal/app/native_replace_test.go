@@ -14,6 +14,7 @@ import (
 	"github.com/noxaur/roarr/internal/arr"
 	"github.com/noxaur/roarr/internal/config"
 	"github.com/noxaur/roarr/internal/importer"
+	"github.com/noxaur/roarr/internal/media"
 	"github.com/noxaur/roarr/internal/qbit"
 	"github.com/noxaur/roarr/internal/release"
 	"github.com/noxaur/roarr/internal/search"
@@ -123,7 +124,7 @@ func replaceApp(t *testing.T) (*App, *swarmQBit, importer.Title) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	go a.Native.replaceLoop(ctx)
-	show := importer.Title{Kind: "tv", Title: "Show", Year: 2020, TmdbID: 5, MetaAt: time.Now().UTC().Format(time.RFC3339),
+	show := importer.Title{Kind: media.TV, Title: "Show", Year: 2020, TmdbID: 5, MetaAt: time.Now().UTC().Format(time.RFC3339),
 		Episodes: []importer.Episode{{Season: 1, Number: 1, AirDate: "2020-01-01"}}}
 	if err := a.Native.Store().PutTitle(show); err != nil {
 		t.Fatal(err)
@@ -138,7 +139,7 @@ func TestStalledDownloadIsReplaced(t *testing.T) {
 	ctx := context.Background()
 	n := a.Native
 
-	res, err := a.Auto(ctx, AutoRequest{Kind: "tv", SeriesID: NativeID(show), EpisodeIDs: []int{10001}})
+	res, err := a.Auto(ctx, AutoRequest{Kind: media.TV, SeriesID: NativeID(show), EpisodeIDs: []int{10001}})
 	if err != nil || len(res.Grabs) != 1 || res.Grabs[0].Release != "Show.S01E01.1080p.WEB-DL-DEAD" {
 		t.Fatalf("first pick: %+v %v", res, err)
 	}
@@ -196,7 +197,7 @@ func TestBadReleaseFailsTheWholeDownload(t *testing.T) {
 	a.Hooks.BeforeImport(func(context.Context, importer.Candidate) error {
 		return importer.BadRelease("failed verification: the video is a slideshow")
 	})
-	if _, err := a.Auto(ctx, AutoRequest{Kind: "tv", SeriesID: NativeID(show), EpisodeIDs: []int{10001}}); err != nil {
+	if _, err := a.Auto(ctx, AutoRequest{Kind: media.TV, SeriesID: NativeID(show), EpisodeIDs: []int{10001}}); err != nil {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
@@ -321,7 +322,7 @@ func TestReplaceWaitsForARunningSearch(t *testing.T) {
 	fq.mu.Lock()
 	fq.torrents[deadHash] = qbit.Torrent{Hash: deadHash}
 	fq.mu.Unlock()
-	n.Track(NativeJob{Hash: deadHash, Release: "Show.S01E01.1080p.WEB-DL-DEAD", Kind: "tv", TitleKey: show.Key(), TitleName: show.Title, Wanted: [][2]int{{1, 1}}})
+	n.Track(NativeJob{Hash: deadHash, Release: "Show.S01E01.1080p.WEB-DL-DEAD", Kind: media.TV, TitleKey: show.Key(), TitleName: show.Title, Wanted: [][2]int{{1, 1}}})
 	n.failRelease(n.jobs[deadHash], "stalled")
 	n.claimSearch(show.Key())
 	if _, err := n.Replace(context.Background(), deadHash, "", false); err == nil {
@@ -368,7 +369,7 @@ func TestRemoveTitleRemovesForgottenTorrents(t *testing.T) {
 func TestUnresolvedFailedJobOutlivesTheWeek(t *testing.T) {
 	a, _, _ := nativeLibraryApp(t) // no replaceLoop: the job stays queued
 	n := a.Native
-	n.Track(NativeJob{Hash: deadHash, Kind: "tv", TitleKey: "tv:tmdb:5"})
+	n.Track(NativeJob{Hash: deadHash, Kind: media.TV, TitleKey: "tv:tmdb:5"})
 	n.set(n.jobs[deadHash], func() {
 		j := n.jobs[deadHash]
 		j.State, j.Bad, j.Created = "failed", true, time.Now().AddDate(0, 0, -8)
@@ -387,7 +388,7 @@ func TestUnresolvedFailedJobOutlivesTheWeek(t *testing.T) {
 func TestAutomaticSearchGrabsOnlyWhatIsStillMonitored(t *testing.T) {
 	a, fq, show := replaceApp(t)
 	ctx := context.Background()
-	req := AutoRequest{Kind: "tv", SeriesID: NativeID(show), EpisodeIDs: []int{10001}, Monitored: true}
+	req := AutoRequest{Kind: media.TV, SeriesID: NativeID(show), EpisodeIDs: []int{10001}, Monitored: true}
 	_, _ = a.Native.Store().UpdateTitle(show.Key(), func(x *importer.Title) { monitorEpisodes(x, []int{10001}, false) })
 	if res, err := a.Auto(ctx, req); err != nil || len(res.Grabs) != 0 || fq.has(deadHash) {
 		t.Fatalf("grabbed an episode that is no longer monitored: %+v %v", res, err)

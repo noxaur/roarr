@@ -18,6 +18,7 @@ import (
 
 	"github.com/noxaur/roarr/internal/arr"
 	"github.com/noxaur/roarr/internal/importer"
+	"github.com/noxaur/roarr/internal/media"
 	"github.com/noxaur/roarr/internal/qbit"
 	"github.com/noxaur/roarr/internal/release"
 )
@@ -32,7 +33,7 @@ import (
 type WatchJob struct {
 	Hash        string      `json:"hash"`
 	Title       string      `json:"title"`
-	Kind        string      `json:"kind"`
+	Kind        media.Kind  `json:"kind"`
 	SeriesID    int         `json:"seriesId"`
 	TvdbID      int         `json:"tvdbId"`
 	SeriesTitle string      `json:"seriesTitle"`

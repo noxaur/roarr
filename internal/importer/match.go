@@ -7,21 +7,22 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/noxaur/roarr/internal/media"
 	"github.com/noxaur/roarr/internal/release"
 )
 
 // Title is what the importer knows about a show or movie. It comes from
 // TMDB (through Seerr) or from Sonarr/Radarr when they are still around.
 type Title struct {
-	Kind     string    `json:"kind"` // tv | movie
-	Title    string    `json:"title"`
-	Year     int       `json:"year,omitempty"`
-	TmdbID   int       `json:"tmdbId,omitempty"`
-	TvdbID   int       `json:"tvdbId,omitempty"`
-	ImdbID   string    `json:"imdbId,omitempty"`
-	Aliases  []string  `json:"aliases,omitempty"`
-	Anime    bool      `json:"anime,omitempty"`
-	Episodes []Episode `json:"episodes,omitempty"`
+	Kind     media.Kind `json:"kind"`
+	Title    string     `json:"title"`
+	Year     int        `json:"year,omitempty"`
+	TmdbID   int        `json:"tmdbId,omitempty"`
+	TvdbID   int        `json:"tvdbId,omitempty"`
+	ImdbID   string     `json:"imdbId,omitempty"`
+	Aliases  []string   `json:"aliases,omitempty"`
+	Anime    bool       `json:"anime,omitempty"`
+	Episodes []Episode  `json:"episodes,omitempty"`
 	// Partial means the episode list may miss whole seasons (a metadata
 	// lookup failed). Absolute numbers are then not derived from it, and
 	// files named only by an absolute number match nothing.
@@ -64,11 +65,11 @@ type Episode struct {
 func (t Title) Key() string {
 	switch {
 	case t.TmdbID != 0:
-		return t.Kind + ":tmdb:" + strconv.Itoa(t.TmdbID)
+		return string(t.Kind) + ":tmdb:" + strconv.Itoa(t.TmdbID)
 	case t.TvdbID != 0:
-		return t.Kind + ":tvdb:" + strconv.Itoa(t.TvdbID)
+		return string(t.Kind) + ":tvdb:" + strconv.Itoa(t.TvdbID)
 	case t.ImdbID != "":
-		return t.Kind + ":imdb:" + t.ImdbID
+		return string(t.Kind) + ":imdb:" + t.ImdbID
 	}
 	return fmt.Sprintf("%s:name:%s:%d", t.Kind, release.Normalize(t.Title), t.Year)
 }

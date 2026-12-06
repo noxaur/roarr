@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/noxaur/roarr/internal/importer"
+	"github.com/noxaur/roarr/internal/media"
 )
 
 // errSearchBusy: another search holds the title; the tick offers the job
@@ -129,11 +130,11 @@ func (n *Native) Replace(ctx context.Context, hash, reason string, discard bool)
 // replaceRequest is the auto-grab request for what a failed job was meant
 // to fill and the library still misses. An empty Kind means nothing.
 func (a *App) replaceRequest(ctx context.Context, j NativeJob, t importer.Title) (AutoRequest, error) {
-	if j.Kind == "movie" {
+	if j.Kind == media.Movie {
 		if t.TmdbID == 0 {
 			return AutoRequest{}, errors.New("the movie has no TMDB id")
 		}
-		return AutoRequest{Kind: "movie", MovieTmdb: []int{t.TmdbID}}, nil
+		return AutoRequest{Kind: media.Movie, MovieTmdb: []int{t.TmdbID}}, nil
 	}
 	want := map[[2]int]bool{}
 	for _, w := range j.Wanted {
@@ -147,7 +148,7 @@ func (a *App) replaceRequest(ctx context.Context, j NativeJob, t importer.Title)
 		}
 	}
 	id := j.ArrID
-	if a.nativeLib("tv") {
+	if a.nativeLib(media.TV) {
 		id = NativeID(t)
 	}
 	if id == 0 || len(want) == 0 {
@@ -168,5 +169,5 @@ func (a *App) replaceRequest(ctx context.Context, j NativeJob, t importer.Title)
 	if len(ids) == 0 {
 		return AutoRequest{}, nil
 	}
-	return AutoRequest{Kind: "tv", SeriesID: id, TvdbID: d.TvdbID, TmdbID: d.TmdbID, EpisodeIDs: ids}, nil
+	return AutoRequest{Kind: media.TV, SeriesID: id, TvdbID: d.TvdbID, TmdbID: d.TmdbID, EpisodeIDs: ids}, nil
 }
