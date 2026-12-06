@@ -1,6 +1,7 @@
 # Audiobooks
 
-roarr gets audiobooks with `AUDIOBOOK_ROOT` set: search an author or a book,
+roarr gets audiobooks with `AUDIOBOOK_ROOT` set (roarr chooses one, see
+[music.md](music.md#library-folders)): search an author or a book,
 pick books, **Get**. They are roarr's own library in either `IMPORT_MODE`:
 Readarr, the *arr for books, is retired, so nothing else could keep them.
 Audiobooks reuse music's model and code (see [music.md](music.md)); this doc
