@@ -131,6 +131,8 @@ export interface DiscoverItem {
   imdbId?: string;
   /** MusicBrainz artist id (music), or the author's name (audiobook). */
   mbid?: string;
+  /** An author's book the search found, preselected on the author's page. */
+  work?: string;
   rating?: number;
   inLibrary: boolean;
   libraryId?: number;

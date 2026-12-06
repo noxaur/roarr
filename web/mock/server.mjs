@@ -748,7 +748,7 @@ function handle(req, res) {
       .flat()
       .filter((a) => a.title.toLowerCase().includes(q) || (kind === "audiobook" && a.albums.some((b) => b.title.toLowerCase().includes(q))));
     const about = (a) => (kind === "audiobook" ? a.albums.filter((b) => b.title.toLowerCase().includes(q)).slice(0, 3).map((b) => b.title).join(", ") || a.albums[0]?.title : a.overview);
-    return setTimeout(() => json(res, { results: hits.map((a) => ({ kind, title: a.title, year: a.year, overview: about(a), mbid: a.mbid, inLibrary: a.inLibrary, libraryId: a.inLibrary ? a.id : undefined })) }), 400);
+    return setTimeout(() => json(res, { results: hits.map((a) => ({ kind, title: a.title, year: a.year, overview: about(a), mbid: a.mbid, work: kind === "audiobook" ? a.albums.find((b) => b.title.toLowerCase().includes(q))?.title : undefined, inLibrary: a.inLibrary, libraryId: a.inLibrary ? a.id : undefined })) }), 400);
   }
   if ((m = route.match(/^GET \/api\/(music|audiobook)\/mbid\/([^/]+)$/))) {
     const a = creatorByMbid(m[1], decodeURIComponent(m[2]));

@@ -110,6 +110,19 @@ func (a *App) reloadArtist(ctx context.Context, t importer.Title) error {
 		return err
 	}
 	a.Native.keepName(&fresh)
+	// A work that left the metadata stays while files of it are on disk,
+	// placed by roarr or not; the store keeps those roarr placed or that
+	// were asked for.
+	for _, f := range a.Native.Importer().OnDisk(t) {
+		if len(f.Episodes) != 1 {
+			continue
+		}
+		if _, ok := fresh.Album(f.Episodes[0]); !ok {
+			if al, ok := t.Album(f.Episodes[0]); ok {
+				fresh.Albums = append(fresh.Albums, al)
+			}
+		}
+	}
 	return a.Native.store.PutTitle(fresh)
 }
 

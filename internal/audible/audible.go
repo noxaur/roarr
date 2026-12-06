@@ -163,10 +163,7 @@ func (p Product) Cover() string { return p.Images["500"] }
 // InLanguage reports whether p is in one of langs ("English"); English
 // when langs is empty.
 func (p Product) InLanguage(langs []string) bool {
-	if len(langs) == 0 {
-		langs = []string{"English"}
-	}
-	return slices.ContainsFunc(langs, func(l string) bool { return strings.EqualFold(l, p.Language) })
+	return slices.ContainsFunc(release.BookLanguages(langs), func(l string) bool { return strings.EqualFold(l, p.Language) })
 }
 
 var boxSet = regexp.MustCompile(`(?i)\b(box(ed)? set|books \d|collection|omnibus)\b`)

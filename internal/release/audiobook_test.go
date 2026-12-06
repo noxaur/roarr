@@ -42,7 +42,10 @@ func TestBooksIn(t *testing.T) {
 		{dune, "Dune 02 - Dune Messiah", []int{2}},        // a folder name
 		{dune, "Frank Herbert - Dune (1965)", []int{1}},
 		{stormlight, "The Stormlight Archive 3.5 - Dawnshard", []int{4}}, // a novella, not books 3 to 5
-		{king, "Stephen King - The Shining - read it again", []int{11}},  // "it" inside a name is not It
+		{stormlight, "Brandon Sanderson - Stormlight Archive 3.5 [M4B]", []int{4}},
+		{stormlight, "Brandon Sanderson - Stormlight Archive 3-4 [M4B]", []int{3, 5}},
+		{king, "King, Stephen - It [M4B]", []int{10}},
+		{king, "Stephen King - The Shining - read it again", []int{11}}, // "it" inside a name is not It
 	} {
 		if got := c.a.BooksIn(c.name); !slices.Equal(got, c.books) {
 			t.Errorf("BooksIn(%q) = %v, want %v", c.name, got, c.books)
@@ -89,8 +92,19 @@ func TestScoreAudiobookRejects(t *testing.T) {
 	if v := ScoreAudiobook(Candidate{Title: "x", Size: 500e6, Seeders: 10}, Audiobook{Abridged: true}, p, 1); !v.Rejected {
 		t.Error("an abridged book accepted")
 	}
-	if b := ParseAudiobook("Frank Herbert - Dune [German M4B]"); !ScoreAudiobook(Candidate{Title: "x", Size: 500e6, Seeders: 10}, b, p, 1).Rejected {
-		t.Error("a German recording accepted for English")
+	for _, name := range []string{"Frank Herbert - Dune [German M4B]", "Frank Herbert - Dune [German-M4B]"} {
+		if b := ParseAudiobook(name); !ScoreAudiobook(Candidate{Title: "x", Size: 500e6, Seeders: 10}, b, p, 1).Rejected {
+			t.Errorf("%s accepted for English", name)
+		}
+		// No languages set means English, as the catalog lists.
+		if b := ParseAudiobook(name); !ScoreAudiobook(Candidate{Title: "x", Size: 500e6, Seeders: 10}, b, Prefs{}, 1).Rejected {
+			t.Errorf("%s accepted with no languages set", name)
+		}
+	}
+	for _, name := range []string{"Brandon Sanderson - The Way of Kings (1 of 5) [M4B]", "The Way of Kings [Part 2/3]", "The Way of Kings Part 1 of 2"} {
+		if b := ParseAudiobook(name); !b.Partial || !ScoreAudiobook(Candidate{Title: "x", Size: 300e6, Seeders: 10}, b, p, 1).Rejected {
+			t.Errorf("%s accepted as a whole book", name)
+		}
 	}
 	if b := ParseAudiobook("John Fowles - The French Lieutenant's Woman [M4B]"); len(b.Languages) > 0 {
 		t.Errorf("a language read from the title: %v", b.Languages)

@@ -41,6 +41,8 @@ list would be books with no audiobook, and it has no narrators or series.
   files or was asked for.
 - A book is in several series at once ("Wax and Wayne" 1 is "The Mistborn
   Saga" 4), so every series is kept.
+- A search by a book's title opens its author with that book ticked:
+  authors are the page, books what is ticked on it.
 - "Every book" is the author's own books: written alone, unabridged, not a
   box set.
 
@@ -65,9 +67,10 @@ fields. `Artist.BooksIn` looks for the author's books in it instead:
 
 Scoring (`release.ScoreAudiobook`): one M4B with chapters first, then
 MP3/AAC by bitrate, FLAC below (the same voice at many times the size).
-Abridged releases, books under 10 MB (an hour at 32 kbps is 14 MB) and
+Abridged releases, one part of a book ("(1 of 5)", "[Part 2/3]": it would
+fill or replace the whole book), books under 10 MB (an hour at 32 kbps is 14 MB) and
 releases tagged in brackets with only other languages ("[German M4B]") are
-rejected. Only bracketed tags count: words of a title ("The French
+rejected; with no languages set, English, as in the catalog. Only bracketed tags count: words of a title ("The French
 Lieutenant's Woman") are no language tag. Usenet is rejected, as for music.
 
 ## Import
@@ -83,5 +86,8 @@ Audible anyway.
 
 ## Not yet
 
+- **Authors with very many editions.** Only the first 500 editions are
+  read; an author like Agatha Christie, with hundreds of recordings, may
+  miss books past them.
 - **Monitoring.** As for music: nothing watches an author for new books.
 - **Ebooks.** Only audio.

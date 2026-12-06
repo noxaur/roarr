@@ -113,7 +113,7 @@ func TestAudiobookSeriesFromSearchToLibrary(t *testing.T) {
 	ctx := context.Background()
 
 	found, err := a.DiscoverAudiobooks(ctx, "way of kings")
-	if err != nil || len(found) != 1 || found[0].MBID != "Brandon Sanderson" || found[0].Overview != "The Way of Kings" {
+	if err != nil || len(found) != 1 || found[0].MBID != "Brandon Sanderson" || found[0].Overview != "The Way of Kings" || found[0].Work != "The Way of Kings" {
 		t.Fatalf("discover: %+v, %v", found, err)
 	}
 	d, err := a.ArtistByMBID(ctx, media.Audiobook, "Brandon Sanderson")
@@ -192,5 +192,30 @@ func TestAudiobookSeriesFromSearchToLibrary(t *testing.T) {
 	}
 	if items := a.Native.libraryItems(media.Audiobook); len(items) != 1 || items[0].Have != 3 || items[0].Total != 3 {
 		t.Fatalf("library: %+v", items)
+	}
+
+	// Books Audible no longer lists: one with files the user put there
+	// stays, one with nothing goes.
+	key := importer.Title{Kind: media.Audiobook, MBID: d.MBID}.Key()
+	if _, err := a.Native.store.UpdateTitle(key, func(t *importer.Title) {
+		t.Albums = append(t.Albums, importer.Album{ID: 999, Title: "Elantris", Year: 2005}, importer.Album{ID: 998, Title: "Warbreaker", Year: 2009})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	manual := filepath.Join(author, "Elantris (2005)", "Elantris.mp3")
+	_ = os.MkdirAll(filepath.Dir(manual), 0o755)
+	if err := os.WriteFile(manual, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stored, _ := a.Native.store.Title(key)
+	if err := a.reloadArtist(ctx, stored); err != nil {
+		t.Fatal(err)
+	}
+	stored, _ = a.Native.store.Title(key)
+	if _, ok := stored.Album(999); !ok {
+		t.Error("a book with files on disk left the library")
+	}
+	if _, ok := stored.Album(998); ok {
+		t.Error("a book nobody has stayed")
 	}
 }

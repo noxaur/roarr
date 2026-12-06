@@ -61,7 +61,7 @@ func (a *App) DiscoverAudiobooks(ctx context.Context, q string) ([]DiscoverItem,
 			}
 			k := release.Normalize(au.Name)
 			if _, ok := books[k]; !ok {
-				it := DiscoverItem{Kind: media.Audiobook, Title: au.Name, MBID: au.Name, Poster: p.Cover()}
+				it := DiscoverItem{Kind: media.Audiobook, Title: au.Name, MBID: au.Name, Poster: p.Cover(), Work: p.Title}
 				t := importer.Title{Kind: media.Audiobook, MBID: au.Name}
 				if _, ok := a.Native.store.Title(t.Key()); ok {
 					it.InLibrary, it.LibraryID = true, NativeID(t)

@@ -20,12 +20,25 @@ type Audiobook struct {
 	// Languages are those tagged in brackets ("[ENG / M4B]", "[German]").
 	// Only brackets count: "The French Lieutenant's Woman" is English.
 	Languages []string `json:"languages,omitempty"`
+	// Partial is one part of a book ("(1 of 5)", "[Part 2/3]"): never the
+	// book, so it neither fills nor replaces one.
+	Partial bool `json:"partial,omitempty"`
+}
+
+// BookLanguages are the languages audiobooks are wanted in: the user's,
+// English when none are set. The catalog and scoring use the same ones.
+func BookLanguages(langs []string) []string {
+	if len(langs) == 0 {
+		return []string{"English"}
+	}
+	return langs
 }
 
 var (
 	bookFormatRe   = regexp.MustCompile(`(?i)\b(m4b|m4a|aac|mp3|flac|opus|ogg)\b`)
 	bookBitrateRe  = regexp.MustCompile(`(?i)\b(\d{2,3})\s?k(?:bps|bit|bs)?\b`)
 	bookAbridgedRe = regexp.MustCompile(`(?i)\babridged\b`) // not "unabridged"
+	bookPartialRe  = regexp.MustCompile(`(?i)[\[(]\s*(?:part|pt\.?|disc|cd)?\s*\d+\s*(?:of|/)\s*\d+\s*[\])]|\bpart \d+ of \d+\b`)
 )
 
 // ParseAudiobook reads the format of an audiobook release.
@@ -44,9 +57,10 @@ func ParseAudiobook(title string) Audiobook {
 		b.Bitrate, _ = strconv.Atoi(m[1])
 	}
 	b.Abridged = bookAbridgedRe.MatchString(title)
+	b.Partial = bookPartialRe.MatchString(title)
 	for _, tag := range bookTagRe.FindAllString(title, -1) {
 		for _, tok := range strings.FieldsFunc(tag, func(r rune) bool {
-			return r == ' ' || r == '/' || r == ',' || r == '[' || r == ']' || r == '(' || r == ')'
+			return r == ' ' || r == '/' || r == ',' || r == '-' || r == '[' || r == ']' || r == '(' || r == ')'
 		}) {
 			if lang, ok := languageTokens[strings.ToLower(tok)]; ok && !contains(b.Languages, lang) {
 				b.Languages = append(b.Languages, lang)
@@ -78,7 +92,7 @@ func (a Artist) AuthorIn(name string) bool {
 
 var (
 	// After a series' name: "1-3", "Books 1 to 4", "Vol. 01".
-	bookSeqRe = regexp.MustCompile(`^(?:book |books |bk |vol |volume |volumes |no )?(\d{1,2})(?: (?:to |thru |through |and )?(\d{1,2}))?\b`)
+	bookSeqRe = regexp.MustCompile(`^(?:book |books |bk |vol |volume |volumes |no )?(\d{1,2}(?:p\d)?)(?: (?:to |thru |through |and )?(\d{1,2}))?\b`)
 	// A series named with one of these, and no numbers, is all of it.
 	bookWholeRe   = regexp.MustCompile(`\b(complete|collection|box set|boxed set|omnibus|trilogy)\b`)
 	bookDecimalRe = regexp.MustCompile(`(\d)\.(\d)`)
@@ -121,7 +135,7 @@ func seriesRange(n, series string) (from, to float64) {
 			rest := n[i+len(s)+2:]
 			at = i + 1
 			if m := bookSeqRe.FindStringSubmatch(rest); m != nil {
-				from, _ = strconv.ParseFloat(m[1], 64)
+				from, _ = strconv.ParseFloat(strings.Replace(m[1], "p", ".", 1), 64)
 				to = from
 				if m[2] != "" {
 					to, _ = strconv.ParseFloat(m[2], 64)
@@ -158,7 +172,12 @@ func (a Artist) BooksIn(name string) []int {
 	n := " " + Normalize(name) + " "
 	short := " " + Normalize(head) + " "
 	for _, au := range a.Names {
-		if an := Normalize(au); an != "" {
+		w := strings.Fields(Normalize(au))
+		if len(w) == 0 {
+			continue
+		}
+		// "Stephen King" and "King, Stephen".
+		for _, an := range []string{strings.Join(w, " "), strings.Join(append([]string{w[len(w)-1]}, w[:len(w)-1]...), " ")} {
 			n = strings.ReplaceAll(n, " "+an+" ", " | ")
 			short = strings.ReplaceAll(short, " "+an+" ", " | ")
 		}
@@ -234,8 +253,15 @@ func (a Artist) BooksIn(name string) []int {
 	for _, b := range a.Albums {
 		for _, s := range b.Series {
 			r := ranges[s.Name]
-			// Only whole numbers: "Mistborn 1-3" leaves out the novella 2.5.
-			if seq, err := strconv.Atoi(s.Seq); err == nil && float64(seq) >= r[0] && float64(seq) <= r[1] {
+			seq, err := strconv.ParseFloat(s.Seq, 64)
+			switch {
+			case err != nil:
+			case r[0] == r[1] && r[0] != math.Trunc(r[0]): // "3.5" is the novella 3.5
+				if seq == r[0] {
+					add(b.ID)
+				}
+			// Else only whole numbers: "Mistborn 1-3" leaves out the novella 2.5.
+			case seq == math.Trunc(seq) && seq >= r[0] && seq <= r[1]:
 				add(b.ID)
 			}
 		}
@@ -280,7 +306,11 @@ func ScoreAudiobook(c Candidate, b Audiobook, p Prefs, books int) Verdict {
 		v.Rejected = true
 		v.Reasons = append(v.Reasons, "abridged")
 	}
-	if len(p.Languages) > 0 && len(b.Languages) > 0 && !containsAny(b.Languages, p.Languages) {
+	if b.Partial {
+		v.Rejected = true
+		v.Reasons = append(v.Reasons, "part of a book")
+	}
+	if len(b.Languages) > 0 && !containsAny(b.Languages, BookLanguages(p.Languages)) {
 		v.Rejected = true
 		v.Reasons = append(v.Reasons, strings.Join(b.Languages, "/")+" audio")
 	}

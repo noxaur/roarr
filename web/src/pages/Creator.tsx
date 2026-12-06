@@ -94,9 +94,15 @@ function ArtistView({ kind, d, reload }: { kind: CreatorKind; d: ArtistDetail; r
   const missing = albums.filter((a) => a.wanted && !a.hasFile && !a.queued).map((a) => a.id);
   const studio = albums.filter((a) => a.studio && !a.hasFile).map((a) => a.id);
 
-  // What a returning visitor most likely wants first: what is missing, else the newest album or book.
-  const [scope, setScope] = useState<Scope>(() => (missing.length ? "missing" : "latest"));
-  const [ticked, setTicked] = useState<Set<number>>(new Set());
+  // The book a search found, when the page was opened from it.
+  const found = useMemo(() => {
+    const w = params.get("work")?.toLowerCase();
+    return w ? albums.find((a) => a.title.toLowerCase() === w) : undefined;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  // What a returning visitor most likely wants first: the book searched for, what is missing, else the newest album or book.
+  const [scope, setScope] = useState<Scope>(() => (found ? "custom" : missing.length ? "missing" : "latest"));
+  const [ticked, setTicked] = useState<Set<number>>(() => new Set(found ? [found.id] : []));
   const [sheet, setSheet] = useState(params.get("pick") === "1");
   const [busy, setBusy] = useState(false);
   // The button confirms the grab for 2 s: "Got OK Computer".
