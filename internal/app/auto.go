@@ -255,7 +255,9 @@ func (a *App) autoMusic(ctx context.Context, r AutoRequest) (AutoResult, error) 
 	if len(r.Albums) > 0 {
 		wanted = nil
 		for _, al := range d.Albums {
-			if slices.Contains(r.Albums, al.ID) && !al.HasFile && !al.Queued {
+			// An album named on disk is one to get again: the page offers it
+			// only when ticked.
+			if slices.Contains(r.Albums, al.ID) && !al.Queued {
 				wanted = append(wanted, al.ID)
 			}
 		}

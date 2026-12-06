@@ -88,6 +88,13 @@ func TestPlanMusicSelfTitledAlbum(t *testing.T) {
 	if len(ps) != 1 || ps[0].Episodes[0] != 2 || len(skips) != 1 {
 		t.Fatalf("got %+v, skipped %v", ps, skips)
 	}
+	// The year before the name picks between two self-titled albums.
+	art.Albums = append(art.Albums, Album{ID: 3, Title: "Weezer", Year: 2001, Studio: true})
+	ps, _ = PlanMusic([]SourceFile{{Rel: "Weezer - Discography [FLAC]/2001 - Weezer/01 - Don't Let Go.flac"}}, "Weezer - Discography [FLAC]", art)
+	if len(ps) != 1 || ps[0].Episodes[0] != 3 {
+		t.Fatalf("2001 folder: %+v", ps)
+	}
+	art.Albums = art.Albums[:2]
 	// A folder that is only the album's name still is that album.
 	ps, _ = PlanMusic([]SourceFile{{Rel: "Weezer (1994)/01 - My Name Is Jonas.flac"}}, "Weezer - Discography [FLAC]", art)
 	if len(ps) != 1 || ps[0].Episodes[0] != 1 {

@@ -5,6 +5,7 @@ import (
 	"path"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/noxaur/roarr/internal/release"
@@ -107,6 +108,11 @@ func PlanMusic(files []SourceFile, releaseTitle string, t Title) ([]Placement, [
 // albumOfFolder is the album a folder name gives, 0 when none.
 func albumOfFolder(a release.Artist, name string) int {
 	m := release.ParseMusic(name)
+	// "2001 - Weezer": the year before the album tells two self-titled
+	// albums apart.
+	if y, err := strconv.Atoi(m.Artist); err == nil && m.Year == 0 && m.Album != "" && y > 1900 && y < 2100 {
+		m.Year = y
+	}
 	// A discography folder names no one album. In "Artist - Album" the
 	// album is the album: the whole name would match a self-titled album
 	// by its start. A folder with no "Artist - " part parses as an artist
