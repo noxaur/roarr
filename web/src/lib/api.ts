@@ -1,6 +1,6 @@
 // Typed client for roarr's API. Types mirror the Go structs in internal/app.
 
-export type Kind = "tv" | "movie";
+export type Kind = "tv" | "movie" | "music";
 
 export interface LibraryItem {
   key: string;
@@ -19,6 +19,8 @@ export interface LibraryItem {
   tvdbId?: number;
   tmdbId?: number;
   imdbId?: string;
+  /** MusicBrainz artist id (music). */
+  mbid?: string;
   aliases?: string[];
   anime?: boolean;
 }
@@ -125,6 +127,8 @@ export interface DiscoverItem {
   tmdbId?: number;
   tvdbId?: number;
   imdbId?: string;
+  /** MusicBrainz artist id (music). */
+  mbid?: string;
   rating?: number;
   inLibrary: boolean;
   libraryId?: number;
@@ -163,6 +167,45 @@ export interface ReleaseInfo {
   extended?: boolean;
 }
 
+export interface MusicInfo {
+  artist: string;
+  album?: string;
+  year?: number;
+  discography?: boolean;
+  yearFrom?: number;
+  yearTo?: number;
+  format?: string;
+  bitrate?: string;
+  hiRes?: boolean;
+  source?: string;
+  group?: string;
+}
+
+/** An artist page (app.ArtistDetail). */
+export interface ArtistDetail extends LibraryItem {
+  inLibrary: boolean;
+  overview?: string;
+  albums: AlbumDetail[];
+}
+
+export interface AlbumDetail {
+  id: number;
+  mbid: string;
+  title: string;
+  year?: number;
+  /** Album, EP, Live, Compilation, ... */
+  type?: string;
+  /** Not a compilation, live album, soundtrack or remix. */
+  studio: boolean;
+  /** Asked for once: missing while not on disk. */
+  wanted?: boolean;
+  cover?: string;
+  hasFile: boolean;
+  tracks?: number;
+  size?: number;
+  queued?: boolean;
+}
+
 export interface Release {
   key: string;
   title: string;
@@ -181,7 +224,10 @@ export interface Release {
   infoUrl?: string;
   infoHash?: string;
   info: ReleaseInfo;
+  /** What an audio release holds. */
+  music?: MusicInfo;
   kind: string;
+  /** Episode ids (tv) or album ids (music). */
   covers?: number[];
   movieTmdb?: number;
   match: boolean;
@@ -225,6 +271,7 @@ export interface GrabResult {
   canForce?: boolean;
   seriesId?: number;
   movieId?: number;
+  artistId?: number;
   hash?: string;
   watchFirst?: boolean;
 }
@@ -386,6 +433,8 @@ export interface ImportSettings {
   mode?: "arr" | "native" | string;
   tvRoot?: string;
   movieRoot?: string;
+  /** roarr gets music into it when set, in either mode. */
+  musicRoot?: string;
   transfer?: "hardlink" | "copy" | "move" | string;
   pathMap?: string;
   category?: string;
@@ -516,6 +565,7 @@ export interface ImportsStatus {
   mode: string;
   tvRoot: string;
   movieRoot: string;
+  musicRoot?: string;
   transfer: string;
   pathMap: string;
   category: string;
@@ -580,6 +630,7 @@ export interface TakeoverPlan {
 export interface LibraryKeepers {
   tv: "roarr" | "sonarr";
   movie: "roarr" | "radarr";
+  music?: "roarr";
 }
 
 /** How roarr runs now; it arrives on the live socket. */
@@ -592,6 +643,8 @@ export interface AppStatus {
   seerrAutoFetch: boolean;
   /** Every audio language roarr can tell apart, by name. */
   languages: string[];
+  /** roarr gets music: MUSIC_ROOT is set. */
+  music?: boolean;
 }
 
 /** /api/status: AppStatus and a probe of each service. */
@@ -656,6 +709,9 @@ export const api = {
   seriesByTvdb: (tvdb: number, tmdb?: number) => call<SeriesDetail>("GET", `/api/tv/tvdb/${tvdb}${tmdb ? `?tmdb=${tmdb}` : ""}`),
   movie: (id: number) => call<MovieDetail>("GET", `/api/movie/${id}`),
   movieByTmdb: (tmdb: number) => call<MovieDetail>("GET", `/api/movie/tmdb/${tmdb}`),
+  artist: (id: number) => call<ArtistDetail>("GET", `/api/music/${id}`),
+  artistByMbid: (mbid: string) => call<ArtistDetail>("GET", `/api/music/mbid/${encodeURIComponent(mbid)}`),
+  discoverMusic: (q: string) => call<{ results: DiscoverItem[] }>("GET", `/api/discover/music?q=${encodeURIComponent(q)}`),
   grab: (body: {
     kind: Kind;
     seriesId?: number;
@@ -663,11 +719,14 @@ export const api = {
     movieId?: number;
     tmdbId?: number;
     episodeIds?: number[];
+    artistId?: number;
+    mbid?: string;
+    albumIds?: number[];
     release: Release;
     force?: boolean;
     watchFirst?: boolean;
   }) => call<GrabResult>("POST", "/api/grab", body),
-  auto: (body: { kind: Kind; seriesId?: number; tvdbId?: number; tmdbId?: number; episodeIds?: number[]; seasons?: number[]; movies?: number[] }) =>
+  auto: (body: { kind: Kind; seriesId?: number; tvdbId?: number; tmdbId?: number; episodeIds?: number[]; seasons?: number[]; movies?: number[]; artistId?: number; mbid?: string; albums?: number[] }) =>
     call<AutoResult>("POST", "/api/auto", body),
   /** Picks the audio or subtitle languages of a show (TVDB id) or movie (TMDB id); null goes back to the default. */
   setLanguages: (kind: Kind, id: number, which: "audio" | "subtitles", languages: string[] | null) =>

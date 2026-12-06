@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -36,11 +37,12 @@ type Release struct {
 	InfoURL     string    `json:"infoUrl,omitempty"`
 	InfoHash    string    `json:"infoHash,omitempty"`
 
-	Info    release.Info `json:"info"`
-	Kind    string       `json:"kind"`
-	Covers  []int        `json:"covers,omitempty"`    // episode IDs (tv)
-	MovieID int          `json:"movieTmdb,omitempty"` // which movie (movie searches)
-	Match   bool         `json:"match"`
+	Info    release.Info   `json:"info"`
+	Music   *release.Music `json:"music,omitempty"` // what an audio release holds
+	Kind    string         `json:"kind"`
+	Covers  []int          `json:"covers,omitempty"`    // episode IDs (tv), album IDs (music)
+	MovieID int            `json:"movieTmdb,omitempty"` // which movie (movie searches)
+	Match   bool           `json:"match"`
 
 	Score    float64  `json:"score"`
 	Rejected bool     `json:"rejected"`
@@ -53,19 +55,38 @@ type Target struct {
 	Kind   media.Kind
 	Series *SeriesDetail
 	Movies []*MovieDetail
+	Artist *ArtistDetail
 }
 
-// Scope narrows a TV search: which seasons/episodes to query explicitly.
+// Scope narrows a search: which seasons/episodes (TV) or albums (music) to
+// query explicitly.
 type Scope struct {
 	Seasons  []int
 	Episodes []int // episode IDs
 	Show     bool
+	Albums   []int // album IDs
 }
+
+// maxAlbumQueries is how many albums get a query of their own; the
+// artist's query brings the rest.
+const maxAlbumQueries = 3
 
 // buildRequest turns a target + scope into the indexer request. The exact
 // scope runs first on every indexer; the rest of the show is prefetched
 // behind it so switching scope later is instant.
 func buildRequest(t Target, sc Scope, movie *MovieDetail) search.Request {
+	if t.Kind == media.Music {
+		d := t.Artist
+		req := search.Request{Kind: media.Music, Title: d.Title, Aliases: d.Aliases, Broad: true}
+		if len(sc.Albums) <= maxAlbumQueries {
+			for _, al := range d.Albums {
+				if slices.Contains(sc.Albums, al.ID) {
+					req.Albums = append(req.Albums, al.Title)
+				}
+			}
+		}
+		return req
+	}
 	if t.Kind == media.Movie {
 		m := movie
 		return search.Request{Kind: media.Movie, Title: m.Title, Aliases: m.Aliases, Year: m.Year, TmdbID: m.TmdbID, ImdbID: m.ImdbID, Broad: true}
@@ -153,12 +174,15 @@ func hasAired(s SeasonDetail) bool {
 
 // annotator scores raw results for one target.
 type annotator struct {
-	t          Target
-	show       release.Show
-	prefs      release.Prefs
-	runtime    float64 // minutes per episode
-	movies     map[int]*MovieDetail
-	movieLangs map[int]Languages // per movie (TMDB id)
+	t      Target
+	show   release.Show
+	artist release.Artist
+	// torrentsOnly: roarr downloads this title itself, through qBittorrent.
+	torrentsOnly bool
+	prefs        release.Prefs
+	runtime      float64 // minutes per episode
+	movies       map[int]*MovieDetail
+	movieLangs   map[int]Languages // per movie (TMDB id)
 }
 
 // newAnnotator scores with prefs, and with the languages langs returns for
@@ -175,6 +199,9 @@ func newAnnotator(t Target, prefs release.Prefs, langs func(kind media.Kind, id 
 				a.runtime = 24
 			}
 		}
+	}
+	if t.Artist != nil {
+		a.artist = artistForMatching(t.Artist)
 	}
 	for _, m := range t.Movies {
 		a.movies[m.TmdbID] = m
@@ -208,6 +235,9 @@ func (an *annotator) annotate(r arr.SearchResult, movie *MovieDetail) Release {
 		rel.AgeHours = math.Round(time.Since(r.PublishDate).Hours()*10) / 10
 	}
 	rel.Key = releaseKey(rel)
+	if an.t.Kind == media.Music {
+		return an.annotateMusic(rel)
+	}
 	rel.Info = release.Parse(r.Title)
 	cand := release.Candidate{Title: r.Title, Size: r.Size, Seeders: rel.Seeders, Protocol: r.Protocol, AgeHours: rel.AgeHours, Info: rel.Info}
 
@@ -259,6 +289,36 @@ func (an *annotator) annotate(r arr.SearchResult, movie *MovieDetail) Release {
 	case len(rel.Covers) == 0 && !an.t.Series.Synthetic:
 		rel.Rejected = true
 		rel.Reasons = append(rel.Reasons, "episodes not recognised")
+	}
+	return rel
+}
+
+// annotateMusic scores an audio release: which of the artist's albums it
+// holds, and how good it is.
+func (an *annotator) annotateMusic(rel Release) Release {
+	m := release.ParseMusic(rel.Title)
+	rel.Music, rel.Kind = &m, "album"
+	if m.Discography {
+		rel.Kind = "discography"
+	}
+	rel.Match = an.artist.ArtistMatches(m)
+	if rel.Match {
+		rel.Covers = an.artist.AlbumsOf(m)
+	}
+	cand := release.Candidate{Title: rel.Title, Size: rel.Size, Seeders: rel.Seeders, Protocol: rel.Protocol, AgeHours: rel.AgeHours}
+	v := release.ScoreMusic(cand, m, an.prefs, len(rel.Covers))
+	rel.Score, rel.Rejected, rel.Reasons, rel.Notes = v.Score, v.Rejected, v.Reasons, v.Notes
+	switch {
+	case !rel.Match:
+		rel.Rejected = true
+		rel.Reasons = append(rel.Reasons, "different artist")
+	case len(rel.Covers) == 0:
+		rel.Rejected = true
+		rel.Reasons = append(rel.Reasons, "album not recognised")
+	}
+	if an.torrentsOnly && rel.Protocol == "usenet" {
+		rel.Rejected = true
+		rel.Reasons = append(rel.Reasons, "usenet: roarr downloads music through qBittorrent")
 	}
 	return rel
 }
@@ -380,6 +440,7 @@ func (a *App) Search(ctx context.Context, t Target, sc Scope, emit func(SearchEv
 		return nil, fmt.Errorf("prowlarr %w", ErrNotConfigured)
 	}
 	an := newAnnotator(t, a.Settings.Get().Prefs, a.Languages)
+	an.torrentsOnly = t.Kind == media.Music && a.Backend(t.Kind) == Backend(a.Native)
 	sess := newSession()
 	start := time.Now()
 	var emitMu sync.Mutex

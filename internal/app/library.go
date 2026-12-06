@@ -36,6 +36,7 @@ type LibraryItem struct {
 	TvdbID     int        `json:"tvdbId,omitempty"`
 	TmdbID     int        `json:"tmdbId,omitempty"`
 	ImdbID     string     `json:"imdbId,omitempty"`
+	MBID       string     `json:"mbid,omitempty"` // MusicBrainz artist
 	Aliases    []string   `json:"aliases,omitempty"`
 	Anime      bool       `json:"anime,omitempty"`
 }

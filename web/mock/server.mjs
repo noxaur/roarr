@@ -100,7 +100,55 @@ const lookupMovies = [{ key: "movie:0", kind: "movie", id: 0, title: "Dune", yea
 const showByTvdb = (tvdb) => [...series, ...lookupShows].find((x) => x.tvdbId === tvdb);
 const movieByTmdb = (tmdb) => [...movieDetails, ...lookupMovies].find((x) => x.tmdbId === tmdb);
 
-const library = { items: [...series, ...movieDetails].map(({ seasons: _s, file: _f, ...rest }) => rest), errors: {} };
+// ---- Music: roarr's own library (app.ArtistDetail) ----------------------------
+const cover = (rg) => `https://coverartarchive.org/release-group/${rg}/front-250`;
+const album = (id, title, year, extra = {}) => ({ id, mbid: `rg-${id}`, title, year, type: "Album", studio: true, hasFile: false, ...extra });
+const okc = "b1392450-e666-3926-a536-22c65f834433";
+const artists = [
+  {
+    key: "music:4294967301", kind: "music", id: 4294967301, title: "Radiohead", year: 1985, mbid: "a74b1b7f-71a5-4011-9441-d0b5e4122711", monitored: true, have: 2, total: 4, sizeOnDisk: 1.1e9,
+    poster: cover(okc), inLibrary: true, overview: "English rock band",
+    albums: [
+      album(11, "Pablo Honey", 1993, { hasFile: true, tracks: 12, size: 4.1e8, wanted: true }),
+      album(12, "The Bends", 1995),
+      album(13, "OK Computer", 1997, { hasFile: true, tracks: 12, size: 6.9e8, wanted: true, mbid: okc, cover: cover(okc) }),
+      album(14, "Kid A", 2000, { wanted: true }),
+      album(15, "I Might Be Wrong: Live Recordings", 2001, { type: "Live", studio: false }),
+      album(16, "In Rainbows", 2007, { queued: true, wanted: true }),
+      album(17, "A Moon Shaped Pool", 2016),
+    ],
+  },
+];
+const lookupArtists = [
+  {
+    key: "music:0", kind: "music", id: 0, title: "Portishead", year: 1991, mbid: "8f6bd1e4-fbe1-4f50-aa9b-94c450ec0f11", monitored: false, have: 0, total: 0, inLibrary: false, overview: "UK trip hop group",
+    albums: [album(21, "Dummy", 1994), album(22, "Portishead", 1997), album(23, "Roseland NYC Live", 1998, { type: "Live", studio: false }), album(24, "Third", 2008)],
+  },
+];
+const artistByMbid = (mbid) => [...artists, ...lookupArtists].find((a) => a.mbid === mbid);
+
+function musicReleases(a) {
+  const studio = a.albums.filter((x) => x.studio).map((x) => x.id);
+  const first = a.albums[0];
+  const rows = [
+    ...a.albums.slice(0, 4).flatMap((x, i) => [
+      [`${a.title} - ${x.title} (${x.year}) [FLAC]`, 3.6e8, 40 + i * 7, { format: "FLAC", source: "CD" }, [x.id], 52],
+      [`${a.title} - ${x.title} (${x.year}) [MP3 320]`, 1.2e8, 120, { format: "MP3", bitrate: "320", source: "WEB" }, [x.id], 37],
+    ]),
+    [`${a.title} - Discography (${first.year}-${a.albums[a.albums.length - 1].year}) [FLAC]`, 4.2e9, 25, { format: "FLAC", discography: true }, studio, 46],
+    [`${a.title} - ${first.title} (${first.year}) [FLAC 24-96]`, 1.1e9, 9, { format: "FLAC", hiRes: true, source: "Vinyl" }, [first.id], 44],
+    [`${a.title} Tribute Band - Covers [MP3 V0]`, 9e7, 3, { format: "MP3", bitrate: "V0" }, [], 0],
+  ];
+  const names = ["AlphaRatio", "1337x", "YGG", "TorrentLeech"];
+  return rows.map(([title, size, seeders, m, covers, score], i) => ({
+    key: `mu-${a.mbid}-${i}`, title, indexer: names[i % 4], indexerId: 1 + (i % 4), indexers: [names[i % 4]], size, seeders, leechers: 2, ageHours: 100 + i * 50,
+    publishDate: new Date().toISOString(), protocol: "torrent", guid: `mu-${i}`, info: { title: a.title }, music: { artist: a.title, ...m },
+    kind: m.discography ? "discography" : "album", covers, match: covers.length > 0, score, rejected: score === 0,
+    reasons: score === 0 ? ["different artist"] : undefined, notes: [`+${Math.round(score * 0.6)} ${m.format}${m.bitrate ? " " + m.bitrate : ""}`],
+  }));
+}
+
+const library = { items: [...series, ...movieDetails, ...artists].map(({ seasons: _s, file: _f, albums: _a, ...rest }) => rest), errors: {} };
 
 // ---- Live socket (RFC 6455, text frames only) ---------------------------------
 const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
@@ -175,7 +223,7 @@ const settings = {
     behaviour: { watchFirst: true, prefetch: true, indexerTimeout: 30, cacheMinutes: 20, seerrAutoFetch: false },
     transcode: { enabled: true, concurrency: 1, nice: 10, crf: 0, preset: 8, filmGrain: 0, minSavings: 15, pathMap: "/tv=/media/tv,/movies=/media/movies", schedule: [{ days: [1, 2, 3, 4, 5], from: "22:00", to: "07:00" }, { days: [6, 0], from: "00:00", to: "24:00" }] },
     verify: { pathMap: "/downloads=/data/downloads" },
-    import: { mode: "arr", transfer: "hardlink", category: "roarr", missingSearchHours: 24, rssMinutes: 15 },
+    import: { mode: "arr", musicRoot: "/media/music", transfer: "hardlink", category: "roarr", missingSearchHours: 24, rssMinutes: 15 },
   },
   locked: { PROWLARR_URL: true, PROWLARR_API_KEY: true, TRANSCODE_NICE: true },
 };
@@ -238,7 +286,7 @@ const findRec = (h) => verifyRecs.find((r) => r.hash === h.toLowerCase());
 // The activity, verify, status and requests feeds, sent whole on connect and on every change.
 const activityMessage = () => ({ type: "activity", items: activity.items, errors: activity.errors });
 const verifyMessage = () => ({ type: "verify", enabled: true, items: verifyRecs });
-const appStatus = () => ({ version: "mock", importMode: settings.settings.import.mode, standalone: !!settings.settings.import.standalone, library: keepers(), seerrAutoFetch: settings.settings.behaviour.seerrAutoFetch || !!settings.settings.import.standalone, languages: LANGUAGES });
+const appStatus = () => ({ version: "mock", importMode: settings.settings.import.mode, standalone: !!settings.settings.import.standalone, library: keepers(), seerrAutoFetch: settings.settings.behaviour.seerrAutoFetch || !!settings.settings.import.standalone, languages: LANGUAGES, music: !!settings.settings.import.musicRoot });
 const statusMessage = () => ({ type: "status", ...appStatus() });
 const requestsMessage = () => ({ type: "requests", pending: null });
 const publishFeed = (message) => {
@@ -286,7 +334,7 @@ function transcodeStatus() {
 function importsStatus() {
   const im = settings.settings.import;
   return {
-    mode: im.mode || "arr", tvRoot: im.tvRoot || "", movieRoot: im.movieRoot || "", transfer: im.transfer || "hardlink", pathMap: im.pathMap || "", category: im.category || "roarr",
+    mode: im.mode || "arr", tvRoot: im.tvRoot || "", movieRoot: im.movieRoot || "", musicRoot: im.musicRoot || "", transfer: im.transfer || "hardlink", pathMap: im.pathMap || "", category: im.category || "roarr",
     jobs: [
       { hash: "aa01", release: "Severance.S02E07.1080p.ATVP.WEB-DL.DDP5.1.Atmos.H.264-FLUX", kind: "tv", titleKey: "tv:tvdb:70001", titleName: "Severance", href: "/tv/1", created: ago(20), state: "downloading", progress: 0.62, size: 2.9e9, files: [] },
       { hash: "aa02", release: "Pluribus.S01E04.1080p.WEB.H264-SYNCOPY", kind: "tv", titleKey: "tv:tvdb:70004", titleName: "Pluribus", href: "/tv/4", created: ago(200), state: "done", progress: 1, size: 1.2e9, files: [] },
@@ -304,7 +352,7 @@ function importsStatus() {
 function keepers() {
   const c = settings.settings;
   const native = c.import.mode === "native";
-  return { tv: native && (c.import.standalone || !c.sonarr.url) ? "roarr" : "sonarr", movie: native && (c.import.standalone || !c.radarr.url) ? "roarr" : "radarr" };
+  return { tv: native && (c.import.standalone || !c.sonarr.url) ? "roarr" : "sonarr", movie: native && (c.import.standalone || !c.radarr.url) ? "roarr" : "radarr", music: "roarr" };
 }
 
 const blocklist = [
@@ -491,6 +539,13 @@ const ints = (v) => (v ?? "").split(",").map(Number).filter(Boolean);
 
 // What Get does on the server: the best release that passes the rules, as an app.AutoResult.
 function autoResult(body) {
+  if (body.kind === "music") {
+    const a = body.artistId ? artists.find((x) => x.id === body.artistId) : artistByMbid(body.mbid);
+    if (!a) return null;
+    const best = musicReleases(a).filter((r) => !r.rejected && r.covers.some((c) => (body.albums ?? []).includes(c))).sort((x, y) => y.score - x.score)[0];
+    if (!best) return { grabs: [], missing: body.albums, waitedMs: 900, message: "Nothing grabbed." };
+    return { grabs: [{ release: best.title, fills: 1, result: { ok: true, via: "roarr", message: "mock: grabbed", artistId: a.id || undefined } }], waitedMs: 900, message: "Grabbed 1 of 1 planned release(s)." };
+  }
   const targets = body.kind === "movie" ? (body.movies ?? []).map(movieByTmdb) : [series.find((x) => x.id === body.seriesId) ?? showByTvdb(body.tvdbId)];
   if (targets.some((t) => !t)) return null;
   const grabs = targets.map((t) => {
@@ -633,6 +688,26 @@ function handle(req, res) {
   if (/^POST \/api\/requests\/\d+\/(approve|decline)$/.test(route)) return json(res, { error: "seerr is not configured" }, 424);
   if ((m = route.match(/^GET \/api\/profiles\/(tv|movie)$/)) && keepers()[m[1]] === "roarr") return json(res, { error: "roarr has no quality profiles" }, 424);
   if (/^GET \/api\/profiles\/(tv|movie)$/.test(route)) return json(res, { profiles: [{ id: 1, name: "HD-1080p" }, { id: 2, name: "Ultra-HD" }] });
+  if (route === "GET /api/discover/music") {
+    const q = (u.searchParams.get("q") ?? "").toLowerCase();
+    const hits = [...artists, ...lookupArtists].filter((a) => a.title.toLowerCase().includes(q));
+    return setTimeout(() => json(res, { results: hits.map((a) => ({ kind: "music", title: a.title, year: a.year, overview: a.overview, mbid: a.mbid, inLibrary: a.inLibrary, libraryId: a.inLibrary ? a.id : undefined })) }), 400);
+  }
+  if ((m = route.match(/^GET \/api\/music\/mbid\/([^/]+)$/))) {
+    const a = artistByMbid(decodeURIComponent(m[1]));
+    return a ? json(res, a) : notFound(res, "artist not found");
+  }
+  if ((m = route.match(/^(GET|DELETE|POST) \/api\/music\/(\d+)(\/command\/(?:refresh|search))?$/))) {
+    const a = artists.find((x) => x.id === +m[2]);
+    if (!a) return notFound(res, "not found");
+    if (m[1] === "GET") return json(res, a);
+    if (m[1] === "DELETE") {
+      library.items = library.items.filter((x) => x.key !== a.key);
+      publish({ remove: [a.key] });
+      return json(res, { ok: true });
+    }
+    return json(res, { ok: true, message: `mock: ${m[3].split("/").pop()} ${a.title}` });
+  }
   if (route === "GET /api/discover") return json(res, { results: [{ kind: "movie", title: "Dune", year: 2021, tmdbId: 438631, inLibrary: false }, { kind: "tv", title: "Severance", year: 2022, tmdbId: 95396, tvdbId: 70001, inLibrary: true, libraryId: 1 }, { kind: "tv", title: "Andor", year: 2022, tmdbId: 83867, tvdbId: 393189, inLibrary: false }] });
 
   if ((m = route.match(/^GET \/api\/tv\/tvdb\/(\d+)$/))) {
@@ -702,7 +777,14 @@ function handle(req, res) {
   }
 
   if (route === "POST /api/grab") {
-    readBody(req).then((g) => json(res, { ok: true, via: g.kind === "movie" ? "radarr" : "sonarr", message: "mock: grabbed", seriesId: g.seriesId || undefined, movieId: g.movieId || undefined }));
+    readBody(req).then((g) =>
+      json(
+        res,
+        g.kind === "music"
+          ? { ok: true, via: "roarr", message: "Sent to qBittorrent; roarr imports it into the library when it finishes.", artistId: g.artistId || artistByMbid(g.mbid)?.id || undefined }
+          : { ok: true, via: g.kind === "movie" ? "radarr" : "sonarr", message: "mock: grabbed", seriesId: g.seriesId || undefined, movieId: g.movieId || undefined },
+      ),
+    );
     return;
   }
   if (route === "POST /api/auto") {
@@ -722,7 +804,11 @@ function handle(req, res) {
     };
     const q = u.searchParams;
     let all;
-    if (q.get("kind") === "movie") {
+    if (q.get("kind") === "music") {
+      const a = +q.get("id") ? artists.find((x) => x.id === +q.get("id")) : artistByMbid(q.get("mbid"));
+      if (!a) return fail("artist not found");
+      all = musicReleases(a);
+    } else if (q.get("kind") === "movie") {
       const ms = ints(q.get("tmdb")).map(movieByTmdb);
       if (!ms.length || ms.some((x) => !x)) return fail(ms.length ? "movie not found" : "tmdb ids required");
       all = ms.flatMap(movieReleases);

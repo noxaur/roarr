@@ -176,7 +176,7 @@ func (n *Native) Store() *importer.Store { return n.store }
 // Importer returns an importer for the current settings.
 func (n *Native) Importer() *importer.Importer {
 	s := n.app.Settings.Get().Import
-	return importer.New(importer.Config{TVRoot: s.TVRoot, MovieRoot: s.MovieRoot, Mode: importer.ParseMode(s.Transfer)}, n.store, n.app.Hooks)
+	return importer.New(importer.Config{TVRoot: s.TVRoot, MovieRoot: s.MovieRoot, MusicRoot: s.MusicRoot, Mode: importer.ParseMode(s.Transfer)}, n.store, n.app.Hooks)
 }
 
 // keepName reuses the name and year a title was first imported under, so
@@ -227,6 +227,11 @@ func (n *Native) GrabEpisodes(ctx context.Context, g GrabRequest) (GrabResult, e
 	return n.grab(ctx, g)
 }
 
+// GrabAlbums implements Backend.
+func (n *Native) GrabAlbums(ctx context.Context, g GrabRequest) (GrabResult, error) {
+	return n.grab(ctx, g)
+}
+
 // GrabMovie implements Backend.
 func (n *Native) GrabMovie(ctx context.Context, g GrabRequest) (GrabResult, error) {
 	if n.app.Settings.Get().Import.MovieRoot == "" {
@@ -254,14 +259,16 @@ func (n *Native) grab(ctx context.Context, g GrabRequest) (GrabResult, error) {
 		slog.Warn("native import: could not save library.json", "err", err)
 	}
 	// What you get is monitored, as in Sonarr/Radarr: the title, and the
-	// episodes you asked for.
+	// episodes you asked for. Music has no monitoring yet, so nothing
+	// searches for an artist on its own; Monitor only remembers the albums
+	// asked for.
 	ids := make([]int, 0, len(tg.Wanted))
 	for _, w := range tg.Wanted {
 		ids = append(ids, importer.EpisodeID(w[0], w[1]))
 	}
 	if _, err := n.store.UpdateTitle(tg.Title.Key(), func(t *importer.Title) {
 		monitorEpisodes(t, ids, true)
-		t.Unmonitored = false // a movie has no episodes
+		t.Unmonitored = t.Kind == media.Music
 	}); err != nil {
 		slog.Warn("native import: could not save library.json", "err", err)
 	}
@@ -271,7 +278,7 @@ func (n *Native) grab(ctx context.Context, g GrabRequest) (GrabResult, error) {
 		watch = *g.WatchFirst
 	}
 	info := release.Parse(g.Release.Title)
-	watch = watch && g.Kind != media.Movie && info.IsPack()
+	watch = watch && g.Kind == media.TV && info.IsPack()
 	hash, err := a.addToQBit(ctx, qbit.Add{Category: st.Import.Category, SavePath: st.Import.SavePath, Paused: watch}, g.Release)
 	if err != nil {
 		return GrabResult{}, err
@@ -287,9 +294,12 @@ func (n *Native) grab(ctx context.Context, g GrabRequest) (GrabResult, error) {
 	if a.nativeLib(tg.Title.Kind) {
 		libID = NativeID(tg.Title) // the title is in roarr's library now
 	}
-	if g.Kind == media.Movie {
+	switch g.Kind {
+	case media.Movie:
 		res.MovieID = libID
-	} else {
+	case media.Music:
+		res.ArtistID = libID
+	default:
 		res.SeriesID = libID
 	}
 	if watch {
@@ -679,9 +689,12 @@ func (n *Native) placements(j *NativeJob, title importer.Title, src []importer.S
 	}
 	var ps []importer.Placement
 	var skips []importer.Skip
-	if j.Kind == media.Movie {
+	switch j.Kind {
+	case media.Movie:
 		ps, skips = importer.PlanMovie(src, j.Release, title)
-	} else {
+	case media.Music:
+		ps, skips = importer.PlanMusic(src, j.Release, title)
+	default:
 		ps, skips = importer.PlanTV(src, j.Release, title)
 	}
 	im := n.Importer()
@@ -691,7 +704,7 @@ func (n *Native) placements(j *NativeJob, title importer.Title, src []importer.S
 		for _, s := range p.Subtitles {
 			f.SubIndexes = append(f.SubIndexes, idx(s.File.Rel))
 		}
-		if j.Kind == media.TV && !n.wanted(j, p) {
+		if j.Kind != media.Movie && !n.wanted(j, p) {
 			need := false
 			for _, e := range p.Episodes {
 				if len(im.Existing(title, p.Season, []int{e})) == 0 {
@@ -882,9 +895,21 @@ func (n *Native) importReady(ctx context.Context, j *NativeJob, t qbit.Torrent, 
 		progress[f.Index] = f.Progress
 	}
 	n.mu.Lock()
+	// An album is imported once all of it is here: its first track
+	// replaces every file of the album on disk, so a download that stalls
+	// halfway would otherwise leave half an album.
+	unfinished := map[int]bool{}
+	if j.Kind == media.Music {
+		for _, f := range j.Files {
+			if !f.Skipped && f.Error == "" && f.Progress < 1 {
+				unfinished[f.Placement.Episodes[0]] = true
+			}
+		}
+	}
 	var ready, subsDue []int
 	for i, f := range j.Files {
 		switch {
+		case j.Kind == media.Music && unfinished[f.Placement.Episodes[0]]:
 		case !f.Skipped && !f.Imported && f.Error == "" && f.Progress >= 1:
 			ready = append(ready, i)
 		case f.waitingForSubs():

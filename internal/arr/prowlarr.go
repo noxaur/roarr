@@ -29,6 +29,7 @@ type Indexer struct {
 		SearchParams      []string `json:"searchParams"`
 		TvSearchParams    []string `json:"tvSearchParams"`
 		MovieSearchParams []string `json:"movieSearchParams"`
+		MusicSearchParams []string `json:"musicSearchParams"`
 		LimitsDefault     int      `json:"limitsDefault"`
 		LimitsMax         int      `json:"limitsMax"`
 		Categories        []struct {
@@ -58,6 +59,9 @@ func (i Indexer) TVParam(p string) bool { return hasFold(i.Capabilities.TvSearch
 
 // MovieParam reports whether a movie-search parameter is supported.
 func (i Indexer) MovieParam(p string) bool { return hasFold(i.Capabilities.MovieSearchParams, p) }
+
+// MusicParam reports whether a music-search parameter is supported.
+func (i Indexer) MusicParam(p string) bool { return hasFold(i.Capabilities.MusicSearchParams, p) }
 
 func hasFold(list []string, s string) bool {
 	for _, x := range list {

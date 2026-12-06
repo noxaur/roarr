@@ -15,6 +15,7 @@ import (
 	"github.com/noxaur/roarr/internal/importer"
 	"github.com/noxaur/roarr/internal/jellyfin"
 	"github.com/noxaur/roarr/internal/media"
+	"github.com/noxaur/roarr/internal/musicbrainz"
 	"github.com/noxaur/roarr/internal/qbit"
 	"github.com/noxaur/roarr/internal/search"
 	"github.com/noxaur/roarr/internal/seerr"
@@ -72,6 +73,8 @@ type App struct {
 	Transcode    *transcode.Manager
 	// Native is roarr's own download + import backend (IMPORT_MODE=native).
 	Native *Native
+	// MusicBrainz is shared by every request, as its rate limit is.
+	MusicBrainz *musicbrainz.Client
 	// Hooks run around every native import; importHooks registers them.
 	Hooks *importer.Hooks
 	langs *titleLanguages
@@ -96,6 +99,7 @@ func New(ctx context.Context, store *config.Store, dataDir string) *App {
 	a.VerifyLive = newVerifyFeed(a)
 	a.RequestsLive = newRequestsFeed(a)
 	a.Native = newNative(a, dataDir)
+	a.MusicBrainz = musicbrainz.New(musicbrainz.Base)
 	a.startTranscode(ctx)
 	a.importHooks()
 	go a.Library.loop(ctx)
@@ -117,7 +121,9 @@ func New(ctx context.Context, store *config.Store, dataDir string) *App {
 func (a *App) importHooks() {
 	a.Hooks.BeforeImport(a.Verify.beforeImport)
 	a.Hooks.AfterImport(func(_ context.Context, e importer.Event) {
-		a.queueTranscode(transcode.Item{Path: e.Path, Title: e.Title.Title, Kind: e.Title.Kind})
+		if e.Title.Kind != media.Music { // AV1 is a video codec
+			a.queueTranscode(transcode.Item{Path: e.Path, Title: e.Title.Title, Kind: e.Title.Kind})
+		}
 	})
 }
 

@@ -489,7 +489,8 @@ func (v *Verification) run(ctx context.Context, hash string, files []verify.File
 // whole download; a failing verdict keeps every file of it out of the
 // library until someone dismisses it.
 func (v *Verification) beforeImport(ctx context.Context, c importer.Candidate) error {
-	if !v.Enabled() || c.Hash == "" {
+	// Verification reads video: runtime, frames, audio and subtitle languages.
+	if !v.Enabled() || c.Hash == "" || c.Title.Kind == media.Music {
 		return nil
 	}
 	hash := strings.ToLower(c.Hash)

@@ -1,4 +1,4 @@
-import { api, type SeriesDetail } from "./api";
+import { api, type ArtistDetail, type SeriesDetail } from "./api";
 import { cached, put } from "./cache";
 import { match } from "./router";
 
@@ -27,6 +27,7 @@ function chunk<M>(load: () => Promise<M>): Chunk<M> {
 export const pages = {
   series: chunk(() => import("../pages/Series")),
   movie: chunk(() => import("../pages/Movie")),
+  music: chunk(() => import("../pages/Music")),
   activity: chunk(() => import("../pages/Activity")),
   requests: chunk(() => import("../pages/Requests")),
   settings: chunk(() => import("../pages/Settings")),
@@ -48,6 +49,8 @@ export const keys = {
   seriesTvdb: (tvdb: number, tmdb?: number) => `tvdb:${tvdb}:${tmdb ?? 0}`,
   movie: (id: number) => `movie:${id}`,
   movieTmdb: (tmdb: number) => `tmdb:${tmdb}`,
+  artist: (id: number) => `music:${id}`,
+  artistMbid: (mbid: string) => `mbid:${mbid}`,
 };
 
 // A forced read skips both caches (here and in roarr) and stores the answer.
@@ -60,6 +63,9 @@ export const loadSeriesByTvdb = (tvdb: number, tmdb?: number, fresh = false) =>
   read(keys.seriesTvdb(tvdb, tmdb), () => api.seriesByTvdb(tvdb, tmdb).then(normSeries), fresh);
 export const loadMovie = (id: number, fresh = false) => read(keys.movie(id), () => api.movie(id), fresh);
 export const loadMovieByTmdb = (tmdb: number, fresh = false) => read(keys.movieTmdb(tmdb), () => api.movieByTmdb(tmdb), fresh);
+const normArtist = (x: ArtistDetail): ArtistDetail => ({ ...x, albums: x.albums ?? [] });
+export const loadArtist = (id: number, fresh = false) => read(keys.artist(id), () => api.artist(id).then(normArtist), fresh);
+export const loadArtistByMbid = (mbid: string, fresh = false) => read(keys.artistMbid(mbid), () => api.artistByMbid(mbid).then(normArtist), fresh);
 
 /** Settings change rarely; a minute-old copy is fine for reading preferences. */
 export const loadSettings = () => cached("settings", api.settings, 60_000);
@@ -82,6 +88,12 @@ export function prefetch(to: string) {
   } else if ((m = match("/movie/:id", path))) {
     quiet(pages.movie());
     quiet(loadMovie(+m.id));
+  } else if ((m = match("/music/mbid/:mbid", path))) {
+    quiet(pages.music());
+    quiet(loadArtistByMbid(m.mbid));
+  } else if ((m = match("/music/:id", path))) {
+    quiet(pages.music());
+    quiet(loadArtist(+m.id));
   } else if (path === "/downloads" || path === "/activity") quiet(pages.activity());
   else if (path === "/requests") quiet(pages.requests());
   else if (path === "/admin" || path === "/settings") {

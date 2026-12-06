@@ -51,6 +51,15 @@ func (im *Importer) OnDisk(t Title) []LibraryFile {
 		seen[p] = true
 		out = append(out, LibraryFile{Path: p, Size: st.Size(), Season: season, Episodes: eps})
 	}
+	if t.Kind == media.Music {
+		for _, al := range t.Albums {
+			for _, p := range im.albumFiles(t, al) {
+				add(p, 0, []int{al.ID})
+			}
+		}
+		sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
+		return out
+	}
 	if t.Kind == media.Movie {
 		for _, p := range videosIn(dir) {
 			if Classify(filepath.Base(p)) == ClassVideo {

@@ -24,7 +24,8 @@ export function Wordmark({ className, markClassName }: { className?: string; mar
 export const isDownloadsPath = (p: string) => p === "/downloads" || p === "/activity";
 export const isAdminPath = (p: string) => p === "/admin" || p === "/settings";
 export const isShowsPath = (p: string) => p === "/shows" || p.startsWith("/tv");
-export const isMoviesPath = (p: string) => p === "/movies" || p.startsWith("/movie");
+export const isMoviesPath = (p: string) => p === "/movies" || p.startsWith("/movie/");
+export const isMusicPath = (p: string) => p === "/music" || p.startsWith("/music/");
 
 /**
  * One section: icon at 12 px, label at 40 px from the item's left edge. The
@@ -56,7 +57,8 @@ const Count = ({ n, tone }: { n: number; tone: "bad" | "miss" }) =>
 
 export function Nav({ authMode }: { authMode: string }) {
   const { path } = useRouter();
-  const { activity, verify, pendingRequests, user } = useStore();
+  const { activity, verify, pendingRequests, user, appStatus } = useStore();
+  const music = !!appStatus?.music;
   const { openSearch, toggleDownloads, openShortcuts } = useShell();
   const active = activity.filter(isActive);
   const problems = problemCount(activity, verify);
@@ -76,7 +78,7 @@ export function Nav({ authMode }: { authMode: string }) {
           className="flex h-9 cursor-pointer items-center gap-2 rounded-[2px] bg-background px-3 pr-2 text-[13px] text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60"
         >
           <Search className="size-4" />
-          <span className="flex-1 text-left">Find a show or movie</span>
+          <span className="flex-1 text-left">{music ? "Find anything" : "Find a show or movie"}</span>
           <Kbd>⌘K</Kbd>
         </button>
 
@@ -90,6 +92,11 @@ export function Nav({ authMode }: { authMode: string }) {
           <Item to="/movies" active={isMoviesPath(path)} sub>
             Movies
           </Item>
+          {music && (
+            <Item to="/music" active={isMusicPath(path)} sub>
+              Music
+            </Item>
+          )}
           <Item to="/downloads" active={isDownloadsPath(path)} icon={<ArrowDownToLine />} count={<Count n={problems} tone="bad" />}>
             Downloads
           </Item>
@@ -158,7 +165,7 @@ export function Nav({ authMode }: { authMode: string }) {
 
 function MobileTabs({ path, problems, pendingRequests }: { path: string; problems: number; pendingRequests: number | null }) {
   const item = "relative flex flex-1 flex-col items-center gap-1 py-2 text-[11px] text-muted-foreground aria-[current=page]:text-foreground";
-  const onLibrary = path === "/" || isShowsPath(path) || isMoviesPath(path);
+  const onLibrary = path === "/" || isShowsPath(path) || isMoviesPath(path) || isMusicPath(path);
   const mark = (on: boolean) => on && <i aria-hidden className="absolute inset-x-6 top-0 h-1 bg-paper" />;
   return (
     <nav className="fixed inset-x-0 bottom-0 z-40 flex bg-sidebar pb-[env(safe-area-inset-bottom)] md:hidden">

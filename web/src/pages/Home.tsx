@@ -60,6 +60,10 @@ const MIN: Record<Size, number> = { s: 124, m: 164, l: 224 };
 
 const missingOf = (it: LibraryItem) => Math.max(0, it.total - it.have);
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
+const KIND_NAME: Record<Kind, string> = { tv: "Show", movie: "Movie", music: "Artist" };
+const PAGE_NAME: Record<Kind, string> = { tv: "Shows", movie: "Movies", music: "Music" };
+/** What a title's items are called: "episode", "album"; a movie is its own item. */
+const UNIT: Record<Kind, string> = { tv: "episode", movie: "", music: "album" };
 
 /** A setting remembered in this browser. */
 function useStored<T extends string>(key: string, initial: T, allowed: readonly string[]): [T, (v: T) => void] {
@@ -212,6 +216,7 @@ export function Home({ kind }: { kind?: Kind }) {
     if (!todo.length) return toast("Nothing missing there");
     for (const it of todo) {
       if (it.kind === "tv") await autoGet({ kind: "tv", seriesId: it.id }, `the missing episodes of ${it.title}`);
+      else if (it.kind === "music") await autoGet({ kind: "music", artistId: it.id }, `the missing albums of ${it.title}`);
       else if (it.tmdbId) await autoGet({ kind: "movie", movies: [it.tmdbId] }, it.title);
     }
     reloadActivity();
@@ -232,7 +237,8 @@ export function Home({ kind }: { kind?: Kind }) {
     if (failed.length) toast.error(`${failed.length} of ${xs.length} could not be changed`);
     reloadLibrary(true);
   };
-  const toggleMonitor = (xs: LibraryItem[]) => {
+  const toggleMonitor = (all: LibraryItem[]) => {
+    const xs = all.filter((it) => it.kind !== "music"); // nothing monitors music yet
     if (!xs.length) return;
     setMonitored(xs, !xs.every((i) => i.monitored));
   };
@@ -432,7 +438,7 @@ export function Home({ kind }: { kind?: Kind }) {
       <ContextMenuSeparator />
       {menuTargets.some((i) => missingOf(i) > 0) && (
         <ContextMenuItem onSelect={() => getMissing(menuTargets)}>
-          <Download /> {menuOne ? (menuOne.kind === "movie" ? "Get it" : `Get ${plural(missingOf(menuOne), "missing episode")}`) : "Get everything missing"}
+          <Download /> {menuOne ? (menuOne.kind === "movie" ? "Get it" : `Get ${plural(missingOf(menuOne), `missing ${UNIT[menuOne.kind]}`)}`) : "Get everything missing"}
           <ContextMenuShortcut>G</ContextMenuShortcut>
         </ContextMenuItem>
       )}
@@ -448,9 +454,11 @@ export function Home({ kind }: { kind?: Kind }) {
         <FolderSync /> Rescan disk
       </ContextMenuItem>
       <ContextMenuSeparator />
-      <ContextMenuItem onSelect={() => toggleMonitor(menuTargets)}>
-        <Eye /> {menuTargets.every((i) => i.monitored) ? "Stop monitoring" : "Monitor"} <ContextMenuShortcut>M</ContextMenuShortcut>
-      </ContextMenuItem>
+      {menuTargets.some((i) => i.kind !== "music") && (
+        <ContextMenuItem onSelect={() => toggleMonitor(menuTargets)}>
+          <Eye /> {menuTargets.every((i) => i.monitored) ? "Stop monitoring" : "Monitor"} <ContextMenuShortcut>M</ContextMenuShortcut>
+        </ContextMenuItem>
+      )}
       <ContextMenuItem onSelect={() => togglePin(menuTargets)}>
         <Pin /> {menuTargets.every((i) => pinned.has(i.key)) ? "Unpin" : "Pin to top"} <ContextMenuShortcut>P</ContextMenuShortcut>
       </ContextMenuItem>
@@ -547,7 +555,7 @@ export function Home({ kind }: { kind?: Kind }) {
   return (
     <div className="flex flex-col gap-6">
       <header className="flex flex-wrap items-center justify-between gap-x-8 gap-y-4">
-        <h1 className="text-[24px] leading-8 font-semibold">{kind === "tv" ? "Shows" : kind === "movie" ? "Movies" : "Library"}</h1>
+        <h1 className="text-[24px] leading-8 font-semibold">{kind ? PAGE_NAME[kind] : "Library"}</h1>
         <div className="flex flex-wrap items-center gap-2">
           <label className="relative flex items-center">
             <Search className="pointer-events-none absolute left-3 size-4 text-muted-foreground" />
@@ -759,7 +767,7 @@ export function Home({ kind }: { kind?: Kind }) {
                         <span className="truncate text-sm font-medium">{it.title}</span>
                         {pinned.has(it.key) && <Pin className="size-3 shrink-0 text-muted-foreground" fill="currentColor" />}
                       </span>
-                      <span className="hidden text-[13px] text-muted-foreground sm:block">{it.kind === "tv" ? "Show" : "Movie"}</span>
+                      <span className="hidden text-[13px] text-muted-foreground sm:block">{KIND_NAME[it.kind]}</span>
                       <span className="hidden font-mono text-xs text-muted-foreground sm:block">{it.year ?? ""}</span>
                       <CellStrip cells={libraryCells(it, isDownloading(it), 16)} className="hidden sm:flex" />
                       <span className="hidden font-mono text-xs text-muted-foreground tabular sm:block">{bytes(it.sizeOnDisk ?? 0)}</span>
@@ -856,7 +864,7 @@ function QuickLook({
               <div>
                 <DialogTitle className="text-[22px] leading-tight font-medium">{item.title}</DialogTitle>
                 <div className="meta mt-1 flex gap-x-2">
-                  <span>{item.kind === "tv" ? "Show" : "Movie"}</span>
+                  <span>{KIND_NAME[item.kind]}</span>
                   {item.year ? <span>{item.year}</span> : null}
                   {item.network ? <span>{item.network}</span> : null}
                 </div>
@@ -872,16 +880,18 @@ function QuickLook({
                 </div>
                 <div>
                   <dt className="meta">On disk</dt>
-                  <dd className="mt-1 font-mono tabular">{item.kind === "tv" ? `${item.have} of ${item.total} episodes` : item.have ? "Yes" : "No"}</dd>
+                  <dd className="mt-1 font-mono tabular">{item.kind === "movie" ? (item.have ? "Yes" : "No") : `${item.have} of ${item.total} ${UNIT[item.kind]}s`}</dd>
                 </div>
                 <div>
                   <dt className="meta">Size</dt>
                   <dd className="mt-1 font-mono tabular">{bytes(item.sizeOnDisk ?? 0)}</dd>
                 </div>
-                <div>
-                  <dt className="meta">Monitored</dt>
-                  <dd className="mt-1">{item.monitored ? "Yes" : "No"}</dd>
-                </div>
+                {item.kind !== "music" && (
+                  <div>
+                    <dt className="meta">Monitored</dt>
+                    <dd className="mt-1">{item.monitored ? "Yes" : "No"}</dd>
+                  </div>
+                )}
               </dl>
               <div className="mt-auto flex flex-wrap gap-2">
                 <Button

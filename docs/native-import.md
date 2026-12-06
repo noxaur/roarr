@@ -476,7 +476,7 @@ Rules for a hook:
 | `GET /api/live` (activity message) | Adds rows with `"source": "roarr"` and `id` `roarr:<hash>`. TV rows have a `watch` object for each episode, in the same format as watch-first jobs. |
 | `DELETE /api/activity/roarr:<hash>` | Removes the torrent and its data from qBittorrent and forgets the job. Library files stay, because they are hardlinks or copies. |
 | `GET /api/imports` | New. Shows the native settings, all jobs with the placement and errors of each file, the tracked titles, the imported files, the blocklist and the takeover progress. `?title=tv:tmdb:1399` shows the files of one title. |
-| `GET /api/status` | Adds `importMode`, `standalone`, `seerrAutoFetch` and `library` (`{"tv":"roarr"\|"sonarr","movie":"roarr"\|"radarr"}`: who keeps each kind). |
+| `GET /api/status` | Adds `importMode`, `standalone`, `seerrAutoFetch`, `music` (`MUSIC_ROOT` is set) and `library` (`{"tv":"roarr"\|"sonarr","movie":"roarr"\|"radarr","music":"roarr"}`: who keeps each kind). |
 | `GET /api/blocklist`, `DELETE /api/blocklist/{id}` | New. The blocklist. |
 | `GET /api/takeover`, `POST /api/takeover` | New. See [Taking over](#taking-over-from-sonarr-and-radarr). |
 | `GET /api/tv/tvdb/{tvdb}?tmdb=`, `GET /api/movie/tmdb/{tmdb}` | When Sonarr/Radarr are not configured, these use TMDB through Seerr. Before, they returned an error. |

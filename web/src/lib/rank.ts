@@ -25,11 +25,12 @@ export function rankLibrary(items: LibraryItem[], q: string): LibraryItem[] {
 }
 
 export function libraryHref(it: Pick<LibraryItem, "kind" | "id">): string {
-  return it.kind === "tv" ? `/tv/${it.id}` : `/movie/${it.id}`;
+  return `/${it.kind}/${it.id}`;
 }
 
 export function discoverHref(r: DiscoverItem): string {
-  if (r.inLibrary && r.libraryId) return r.kind === "tv" ? `/tv/${r.libraryId}` : `/movie/${r.libraryId}`;
+  if (r.inLibrary && r.libraryId) return `/${r.kind}/${r.libraryId}`;
+  if (r.kind === "music") return `/music/mbid/${r.mbid}`;
   if (r.kind === "movie") return `/movie/tmdb/${r.tmdbId}`;
   return `/tv/tvdb/${r.tvdbId ?? 0}${r.tmdbId ? `?tmdb=${r.tmdbId}` : ""}`;
 }
