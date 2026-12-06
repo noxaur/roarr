@@ -9,6 +9,7 @@ import { peek } from "@/lib/cache";
 import { keys, loadArtist, loadArtistByMbid } from "@/lib/prefetch";
 import { useSearch } from "@/lib/useSearch";
 import { cn } from "@/lib/utils";
+import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Dot, Notice, SectionHead, Spec, State, type Tone } from "@/components/kit";
 import { ManageMenu } from "@/components/Manage";
@@ -26,6 +27,7 @@ const WORDS = {
     every: "Every studio album",
     list: "Albums",
     none: "No albums or EPs are listed for this artist.",
+    others: "live albums, compilations, remixes",
     count: (n: number) => `${n} albums and EPs`,
   },
   audiobook: {
@@ -35,6 +37,7 @@ const WORDS = {
     every: "Every book",
     list: "Books",
     none: "Audible lists no books by this author in your languages.",
+    others: "written with others, abridged, collections",
     count: (n: number) => `${n} books`,
   },
 } as const;
@@ -194,6 +197,13 @@ function ArtistView({ kind, d, reload }: { kind: CreatorKind; d: ArtistDetail; r
     { value: "studio", label: w.every, disabled: studio.length === 0 },
     { value: "custom", label: `Selected ${w.many}` },
   ];
+  // The artist's own albums and the author's own books; live albums,
+  // compilations and co-written books only once asked for, unless one is
+  // on disk, asked for or ticked. Radiohead has 27 of 418.
+  const [all, setAll] = useState(false);
+  const own = albums.filter((a) => a.studio || a.hasFile || a.wanted || a.queued || a.tracks || sel.has(a.id));
+  const shown = all || own.length === 0 ? albums : own;
+  const hidden = albums.length - shown.length;
   const cta = got?.key === selKey ? got.label : n === 0 ? `Select ${w.many}` : `Get ${what}`;
   const onDisk = albums.filter((a) => a.hasFile).length;
   const changed = () => {
@@ -209,7 +219,7 @@ function ArtistView({ kind, d, reload }: { kind: CreatorKind; d: ArtistDetail; r
           <TitleHead
             poster={d.poster}
             title={d.title}
-            meta={[d.overview, d.year && `since ${d.year}`, w.count(albums.length), d.sizeOnDisk ? bytes(d.sizeOnDisk) : null]}
+            meta={[d.overview, d.year && `since ${d.year}`, w.count(albums.filter((a) => a.studio).length), d.sizeOnDisk ? bytes(d.sizeOnDisk) : null]}
             state={onDisk > 0 ? <State tone="have">{onDisk} on disk</State> : d.inLibrary ? <State tone="miss">Nothing on disk</State> : <State tone="none">Not in the library</State>}
             actions={d.inLibrary && <ManageMenu kind={kind} id={d.id} title={d.title} monitored profileId={d.qualityProfileId} onChanged={changed} />}
           />
@@ -236,7 +246,7 @@ function ArtistView({ kind, d, reload }: { kind: CreatorKind; d: ArtistDetail; r
           <section className="border-t pt-4">
             <SectionHead title={w.list} className="mb-2" />
             {albums.length === 0 && <p className="py-6 text-[13px] text-muted-foreground">{w.none}</p>}
-            {albums.map((a) => {
+            {shown.map((a) => {
               const on = sel.has(a.id);
               const tone = albumTone(a);
               const tag = albumTag(a);
@@ -266,6 +276,11 @@ function ArtistView({ kind, d, reload }: { kind: CreatorKind; d: ArtistDetail; r
                 </label>
               );
             })}
+            {hidden > 0 && (
+              <Button variant="ghost" size="sm" className="mt-2 text-muted-foreground" onClick={() => setAll(true)}>
+                Show {hidden} more: {w.others}
+              </Button>
+            )}
           </section>
         }
       />

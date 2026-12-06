@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/noxaur/roarr/internal/httpx"
 	"github.com/noxaur/roarr/internal/release"
@@ -174,8 +175,10 @@ var boxSet = regexp.MustCompile(`(?i)\b(box(ed)? set|books \d|collection|omnibus
 func Books(ps []Product, author string, langs []string) []Book {
 	byTitle := map[string]int{}
 	var best []Product
+	// A pre-order is out later: nothing to download yet.
+	today := time.Now().Format("2006-01-02")
 	for _, p := range ps {
-		if p.ContentType != "Product" || !p.Author(author) || !p.InLanguage(langs) || p.Title == "" {
+		if p.ContentType != "Product" || !p.Author(author) || !p.InLanguage(langs) || p.Title == "" || p.ReleaseDate > today {
 			continue
 		}
 		key := release.Normalize(p.Title)

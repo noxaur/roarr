@@ -16,11 +16,10 @@ func NewProwlarr(base, key string) *Prowlarr {
 	return &Prowlarr{newClient("prowlarr", base, key, "/api/v1")}
 }
 
-// Category is a Newznab category; Prowlarr nests subcategories
-// (Audio/Audiobook 3030 under Audio 3000).
+// Category is a top-level Newznab category an indexer carries. Prowlarr
+// nests subcategories (Audio/Audiobook 3030) under it.
 type Category struct {
-	ID            int        `json:"id"`
-	SubCategories []Category `json:"subCategories"`
+	ID int `json:"id"`
 }
 
 // Indexer is a Prowlarr indexer with the search capabilities roarr needs to
@@ -48,18 +47,15 @@ type Indexer struct {
 // SupportsTV reports tv-search support.
 func (i Indexer) SupportsTV() bool { return len(i.Capabilities.TvSearchParams) > 0 }
 
-// HasCategory reports whether the indexer carries any category in [lo, hi).
-func (i Indexer) HasCategory(lo, hi int) bool {
+// Carries reports whether the indexer has the group (Audio, Books, ...) of
+// any of cats: Audio/Audiobook (3030) is in Audio (3000).
+func (i Indexer) Carries(cats []int) bool {
 	if len(i.Capabilities.Categories) == 0 {
 		return true
 	}
 	for _, c := range i.Capabilities.Categories {
-		if c.ID >= lo && c.ID < hi {
-			return true
-		}
-		// Prowlarr nests subcategories: Audio/Audiobook (3030) under Audio.
-		for _, s := range c.SubCategories {
-			if s.ID >= lo && s.ID < hi {
+		for _, q := range cats {
+			if c.ID/1000 == q/1000 {
 				return true
 			}
 		}

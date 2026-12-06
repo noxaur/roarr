@@ -33,18 +33,22 @@ func Parse(s string) (Kind, bool) {
 	return "", false
 }
 
-// Categories returns the Newznab category range [lo, hi) an indexer must
-// carry to be asked for this kind, and the categories a query names.
-func (k Kind) Categories() (lo, hi int, query []int) {
+// Categories are the Newznab categories a query for this kind names. An
+// indexer is asked when it carries any of their top-level groups (Carries).
+func (k Kind) Categories() []int {
 	switch k {
 	case Movie:
-		return 2000, 3000, []int{2000}
+		return []int{2000}
 	case TV:
-		return 5000, 6000, []int{5000}
+		return []int{5000}
 	case Music:
-		return 3000, 4000, []int{3000}
+		return []int{3000}
 	case Audiobook:
-		return 3030, 3031, []int{3030}
+		// Audio/Audiobook first, then Audio, Books and Other: public
+		// trackers file most audiobooks under Other or Books, next to
+		// ebooks. The matcher tells books from music, and ebooks are
+		// rejected by name.
+		return []int{3030, 3000, 7000, 8000}
 	}
-	return 0, 0, nil
+	return nil
 }

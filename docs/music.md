@@ -40,7 +40,12 @@ use, so names match.
   no aliases, so an artist with albums is matched by its name alone.
 - The client (`internal/musicbrainz`) takes turns, a second apart, and
   lives on `App`, not in the rebuilt `Clients`, so the limit holds across
-  settings changes.
+  settings changes. A 503 ("busy") is tried twice more, 2 and 4 seconds
+  later: MusicBrainz sends it to everyone at peak hours, not only to
+  clients over the limit, and a page that fails on it looks broken.
+- The page lists studio albums and EPs, and the rest (live, compilations,
+  remixes) behind one "Show N more" line, unless one is on disk or asked
+  for: Radiohead has 27 of 418, 319 of them live bootlegs.
 - Artist search is its own endpoint (`GET /api/discover/music`), and the
   palette shows it as its own group. One endpoint for everything would make
   every show and movie search wait for MusicBrainz.

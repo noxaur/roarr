@@ -213,9 +213,9 @@ type job struct {
 // plan builds the per-indexer queries for a request.
 func (e *Engine) plan(req Request, indexers []arr.Indexer) []job {
 	var jobs []job
-	lo, hi, cats := req.Kind.Categories()
+	cats := req.Kind.Categories()
 	for _, ix := range indexers {
-		if !ix.HasCategory(lo, hi) {
+		if !ix.Carries(cats) {
 			continue
 		}
 		switch req.Kind {
@@ -363,6 +363,9 @@ func (e *Engine) Run(ctx context.Context, req Request, onPlan func([]IndexerPlan
 		return err
 	}
 	jobs := e.plan(req, indexers)
+	if len(jobs) == 0 {
+		return fmt.Errorf("no Prowlarr indexer carries %s releases (Newznab categories %v)", req.Kind, req.Kind.Categories())
+	}
 	counts := map[int]int{}
 	for _, j := range jobs {
 		if _, off := disabled[j.ix.ID]; !off {
@@ -558,11 +561,11 @@ func (e *Engine) Feed(ctx context.Context, kind media.Kind) ([]Batch, error) {
 	if err != nil {
 		return nil, err
 	}
-	lo, hi, cats := kind.Categories()
+	cats := kind.Categories()
 	var ens []*entry
 	e.mu.Lock()
 	for _, ix := range indexers {
-		if _, off := disabled[ix.ID]; off || !ix.HasCategory(lo, hi) {
+		if _, off := disabled[ix.ID]; off || !ix.Carries(cats) {
 			continue
 		}
 		e.seq++
