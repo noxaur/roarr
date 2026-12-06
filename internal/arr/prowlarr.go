@@ -16,8 +16,16 @@ func NewProwlarr(base, key string) *Prowlarr {
 	return &Prowlarr{newClient("prowlarr", base, key, "/api/v1")}
 }
 
+// Category is a Newznab category; Prowlarr nests subcategories
+// (Audio/Audiobook 3030 under Audio 3000).
+type Category struct {
+	ID            int        `json:"id"`
+	SubCategories []Category `json:"subCategories"`
+}
+
 // Indexer is a Prowlarr indexer with the search capabilities roarr needs to
 // build the right query for it.
+
 type Indexer struct {
 	ID           int    `json:"id"`
 	Name         string `json:"name"`
@@ -26,16 +34,14 @@ type Indexer struct {
 	Privacy      string `json:"privacy"`
 	Priority     int    `json:"priority"`
 	Capabilities struct {
-		SearchParams      []string `json:"searchParams"`
-		TvSearchParams    []string `json:"tvSearchParams"`
-		MovieSearchParams []string `json:"movieSearchParams"`
-		MusicSearchParams []string `json:"musicSearchParams"`
-		BookSearchParams  []string `json:"bookSearchParams"`
-		LimitsDefault     int      `json:"limitsDefault"`
-		LimitsMax         int      `json:"limitsMax"`
-		Categories        []struct {
-			ID int `json:"id"`
-		} `json:"categories"`
+		SearchParams      []string   `json:"searchParams"`
+		TvSearchParams    []string   `json:"tvSearchParams"`
+		MovieSearchParams []string   `json:"movieSearchParams"`
+		MusicSearchParams []string   `json:"musicSearchParams"`
+		BookSearchParams  []string   `json:"bookSearchParams"`
+		LimitsDefault     int        `json:"limitsDefault"`
+		LimitsMax         int        `json:"limitsMax"`
+		Categories        []Category `json:"categories"`
 	} `json:"capabilities"`
 }
 
@@ -50,6 +56,12 @@ func (i Indexer) HasCategory(lo, hi int) bool {
 	for _, c := range i.Capabilities.Categories {
 		if c.ID >= lo && c.ID < hi {
 			return true
+		}
+		// Prowlarr nests subcategories: Audio/Audiobook (3030) under Audio.
+		for _, s := range c.SubCategories {
+			if s.ID >= lo && s.ID < hi {
+				return true
+			}
 		}
 	}
 	return false

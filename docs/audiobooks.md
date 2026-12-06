@@ -36,7 +36,9 @@ list would be books with no audiobook, and it has no narrators or series.
   (about a second for 200 editions).
 - Editions fold into one book by title: the unabridged and earliest stands
   for it. Only editions in the user's languages (`Prefs.Languages`, English
-  when empty) are kept; otherwise translations bury the list.
+  when empty) are kept; otherwise translations bury the list. After a
+  language change, a book of the old languages stays only while it has
+  files or was asked for.
 - A book is in several series at once ("Wax and Wayne" 1 is "The Mistborn
   Saga" 4), so every series is kept.
 - "Every book" is the author's own books: written alone, unabridged, not a
@@ -58,12 +60,15 @@ fields. `Artist.BooksIn` looks for the author's books in it instead:
 | A title of one short word ("It") counts only when it is the whole name besides the author. | "it" is in many names. |
 | A series name followed by numbers covers those books ("Mistborn 1-3", "Books 2 to 3"); with "complete", "collection", "omnibus" or "box set" all of it; "trilogy" 1-3. Only whole numbers: a novella 2.5 is not in "1-3". | How packs are named. |
 | A series is also found without "The" and a trailing "Saga", "Series", "Chronicles". | Audible's "The Mistborn Saga" is "Mistborn" in release names. |
+| A series name followed by a number is that book, even when a book has the series' name ("Dune 02" is Dune Messiah, not Dune). A decimal is one number ("3.5", not 3 to 5). | Audible names some series after their first book. |
 | The author must be named (`AuthorIn`), as "First Last", "Last, First" or with initials joined ("JRR"). | Book titles are not unique. |
 
 Scoring (`release.ScoreAudiobook`): one M4B with chapters first, then
 MP3/AAC by bitrate, FLAC below (the same voice at many times the size).
-Abridged releases and books under 10 MB (an hour at 32 kbps is 14 MB) are
-rejected. Usenet is rejected, as for music.
+Abridged releases, books under 10 MB (an hour at 32 kbps is 14 MB) and
+releases tagged in brackets with only other languages ("[German M4B]") are
+rejected. Only bracketed tags count: words of a title ("The French
+Lieutenant's Woman") are no language tag. Usenet is rejected, as for music.
 
 ## Import
 

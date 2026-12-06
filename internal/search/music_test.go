@@ -13,14 +13,10 @@ import (
 func TestMusicQueries(t *testing.T) {
 	fields := arr.Indexer{ID: 1}
 	fields.Capabilities.MusicSearchParams = []string{"q", "artist", "album"}
-	fields.Capabilities.Categories = []struct {
-		ID int `json:"id"`
-	}{{ID: 3010}}
+	fields.Capabilities.Categories = []arr.Category{{ID: 3010}}
 	text := arr.Indexer{ID: 2}
 	video := arr.Indexer{ID: 3}
-	video.Capabilities.Categories = []struct {
-		ID int `json:"id"`
-	}{{ID: 5000}}
+	video.Capabilities.Categories = []arr.Category{{ID: 5000}}
 
 	jobs := (&Engine{}).plan(Request{Kind: media.Music, Title: "Sigur Rós", Albums: []string{"Ágætis byrjun", "( )"}, Broad: true}, []arr.Indexer{fields, text, video})
 	type q struct {
@@ -43,5 +39,17 @@ func TestMusicQueries(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("\n got %v\nwant %v", got, want)
+	}
+}
+
+// Prowlarr lists Audio/Audiobook under Audio: an indexer with only that
+// subcategory is asked for audiobooks, by author and title fields.
+func TestAudiobookQueriesReadSubcategories(t *testing.T) {
+	ix := arr.Indexer{ID: 1}
+	ix.Capabilities.BookSearchParams = []string{"q", "author", "title"}
+	ix.Capabilities.Categories = []arr.Category{{ID: 3000, SubCategories: []arr.Category{{ID: 3030}}}}
+	jobs := (&Engine{}).plan(Request{Kind: media.Audiobook, Title: "Andy Weir", Albums: []string{"Artemis"}}, []arr.Indexer{ix})
+	if len(jobs) != 2 || jobs[0].q.Type != "book" || jobs[0].q.Term != "{Author:Andy Weir}{Title:Artemis}" || jobs[1].q.Term != "{Author:Andy Weir}" {
+		t.Fatalf("jobs = %+v", jobs)
 	}
 }

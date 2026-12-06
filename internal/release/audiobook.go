@@ -17,6 +17,9 @@ type Audiobook struct {
 	Format   string `json:"format,omitempty"`  // M4B, MP3, AAC, FLAC, Opus
 	Bitrate  int    `json:"bitrate,omitempty"` // kbps
 	Abridged bool   `json:"abridged,omitempty"`
+	// Languages are those tagged in brackets ("[ENG / M4B]", "[German]").
+	// Only brackets count: "The French Lieutenant's Woman" is English.
+	Languages []string `json:"languages,omitempty"`
 }
 
 var (
@@ -41,8 +44,19 @@ func ParseAudiobook(title string) Audiobook {
 		b.Bitrate, _ = strconv.Atoi(m[1])
 	}
 	b.Abridged = bookAbridgedRe.MatchString(title)
+	for _, tag := range bookTagRe.FindAllString(title, -1) {
+		for _, tok := range strings.FieldsFunc(tag, func(r rune) bool {
+			return r == ' ' || r == '/' || r == ',' || r == '[' || r == ']' || r == '(' || r == ')'
+		}) {
+			if lang, ok := languageTokens[strings.ToLower(tok)]; ok && !contains(b.Languages, lang) {
+				b.Languages = append(b.Languages, lang)
+			}
+		}
+	}
 	return b
 }
+
+var bookTagRe = regexp.MustCompile(`[\[(][^\])]*[\])]`)
 
 // AuthorIn reports whether a release name credits the author, by any of
 // its names: "Brandon Sanderson", "Sanderson, Brandon", "JRR Tolkien" for
@@ -66,11 +80,20 @@ var (
 	// After a series' name: "1-3", "Books 1 to 4", "Vol. 01".
 	bookSeqRe = regexp.MustCompile(`^(?:book |books |bk |vol |volume |volumes |no )?(\d{1,2})(?: (?:to |thru |through |and )?(\d{1,2}))?\b`)
 	// A series named with one of these, and no numbers, is all of it.
-	bookWholeRe = regexp.MustCompile(`\b(complete|collection|box set|boxed set|omnibus|trilogy)\b`)
+	bookWholeRe   = regexp.MustCompile(`\b(complete|collection|box set|boxed set|omnibus|trilogy)\b`)
+	bookDecimalRe = regexp.MustCompile(`(\d)\.(\d)`)
+	// Words around a title that are not part of it: "It by Stephen King [M4B]".
+	bookNoiseRe = regexp.MustCompile(`\b(by|read by|unabridged|audiobook|m4b|m4a|mp3|aac|flac|\d{2,3} ?kbps|\d{2,3}k)\b`)
 	// What a series' name may end in that release names leave out: "The
 	// Mistborn Saga" is "Mistborn".
 	seriesWordRe = regexp.MustCompile(` (saga|series|sequence|chronicles|cycle|trilogy|books|novels)$`)
 )
+
+// shortTitle is what a normalized name holds besides its author ("|") and
+// tags: "it" for "Stephen King - It M4B".
+func shortTitle(short string) string {
+	return strings.Join(strings.Fields(strings.ReplaceAll(bookNoiseRe.ReplaceAllString(short, " "), "|", " ")), " ")
+}
 
 // seriesNames are the ways a release names a series: "The Mistborn Saga"
 // as "mistborn saga" and "mistborn".
@@ -126,6 +149,8 @@ func seriesRange(n, series string) (from, to float64) {
 // names counts once ("Dune" in "Dune Messiah"). The author's name is not
 // required here; the annotator checks it with AuthorIn.
 func (a Artist) BooksIn(name string) []int {
+	// "3.5" stays one number ("3p5"), not the range 3 to 5.
+	name = bookDecimalRe.ReplaceAllString(name, "${1}p$2")
 	head := name
 	if i := strings.IndexAny(head, "([{"); i > 0 {
 		head = head[:i]
@@ -148,7 +173,7 @@ func (a Artist) BooksIn(name string) []int {
 		// A title of one short word ("It") is a book only when it is all
 		// the name holds besides the author.
 		if len(t) < 4 && !strings.Contains(t, " ") {
-			if strings.Trim(short, " |") == t {
+			if shortTitle(short) == t {
 				spans = append(spans, span{b.ID, 0, len(n)})
 			}
 			continue
@@ -157,7 +182,10 @@ func (a Artist) BooksIn(name string) []int {
 			spans = append(spans, span{b.ID, i, i + len(t) + 2})
 		}
 	}
-	// A series' name holds no book: "Dune" in "Dune Chronicles 1-3".
+	// A series' name holds no book: "Dune" in "Dune Chronicles 1-3". Named
+	// with a number, not even a book of the same name: "Dune 02" is book 2
+	// of the series Dune, not the book Dune.
+	numbered := map[[2]int]bool{}
 	for _, b := range a.Albums {
 		for _, sr := range b.Series {
 			for _, name := range seriesNames(sr.Name) {
@@ -166,7 +194,11 @@ func (a Artist) BooksIn(name string) []int {
 					if i < 0 {
 						break
 					}
-					spans = append(spans, span{0, at + i, at + i + len(name) + 2})
+					sp := span{0, at + i, at + i + len(name) + 2}
+					spans = append(spans, sp)
+					if bookSeqRe.MatchString(n[sp.to:]) {
+						numbered[[2]int{sp.from, sp.to}] = true
+					}
 					at += i + 1
 				}
 			}
@@ -186,7 +218,7 @@ func (a Artist) BooksIn(name string) []int {
 		for _, o := range spans {
 			inside = inside || o.id != s.id && o.from <= s.from && s.to <= o.to && o.to-o.from > s.to-s.from
 		}
-		if !inside && s.id != 0 {
+		if !inside && s.id != 0 && !numbered[[2]int{s.from, s.to}] {
 			add(s.id)
 		}
 	}
@@ -247,6 +279,10 @@ func ScoreAudiobook(c Candidate, b Audiobook, p Prefs, books int) Verdict {
 	if b.Abridged {
 		v.Rejected = true
 		v.Reasons = append(v.Reasons, "abridged")
+	}
+	if len(p.Languages) > 0 && len(b.Languages) > 0 && !containsAny(b.Languages, p.Languages) {
+		v.Rejected = true
+		v.Reasons = append(v.Reasons, strings.Join(b.Languages, "/")+" audio")
 	}
 	// An hour at 32 kbps is 14 MB: a book in less is a sample or a fake.
 	if books > 0 && c.Size > 0 {

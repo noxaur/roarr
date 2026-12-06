@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/noxaur/roarr/internal/media"
@@ -147,5 +148,33 @@ func TestImportMusicReplacesAWorseRelease(t *testing.T) {
 	}
 	if got := im.Existing(art, 0, []int{2}); len(got) != 2 {
 		t.Fatalf("existing: %v", got)
+	}
+}
+
+// A work that leaves the metadata stays while it has files or was asked
+// for; the rest go, as when the user changes their languages.
+func TestPutTitleDropsWorksNobodyHas(t *testing.T) {
+	s, err := OpenStore(filepath.Join(t.TempDir(), "library.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := Title{Kind: media.Audiobook, Title: "Brandon Sanderson", MBID: "Brandon Sanderson", Monitor: []int{2},
+		Albums: []Album{{ID: 1, Title: "The Final Empire"}, {ID: 2, Title: "The Well of Ascension"}, {ID: 3, Title: "The Hero of Ages"}}}
+	if err := s.PutTitle(old); err != nil {
+		t.Fatal(err)
+	}
+	_ = s.Put(FileRecord{TitleKey: old.Key(), Episodes: []int{1}, Path: "/books/a.m4b"})
+	fresh := old
+	fresh.Albums = []Album{{ID: 4, Title: "El imperio final"}}
+	if err := s.PutTitle(fresh); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := s.Title(old.Key())
+	var ids []int
+	for _, a := range got.Albums {
+		ids = append(ids, a.ID)
+	}
+	if !slices.Equal(ids, []int{4, 1, 2}) {
+		t.Fatalf("works %v, want the new one, the one with files and the one asked for", ids)
 	}
 }

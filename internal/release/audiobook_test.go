@@ -1,6 +1,7 @@
 package release
 
 import (
+	"reflect"
 	"slices"
 	"testing"
 )
@@ -13,6 +14,16 @@ func TestBooksIn(t *testing.T) {
 		{ID: 4, Title: "The Road to Dune", Series: []InSeries{{Name: "Dune Chronicles", Seq: "3.5"}}},
 	}}
 	king := Artist{Names: []string{"Stephen King"}, Albums: []Album{{ID: 10, Title: "It"}, {ID: 11, Title: "The Shining"}}}
+	// Audible names Herbert's first series after its first book.
+	dune := Artist{Names: []string{"Frank Herbert"}, Albums: []Album{
+		{ID: 1, Title: "Dune", Series: []InSeries{{Name: "Dune", Seq: "1"}}},
+		{ID: 2, Title: "Dune Messiah", Series: []InSeries{{Name: "Dune", Seq: "2"}}},
+	}}
+	stormlight := Artist{Names: []string{"Brandon Sanderson"}, Albums: []Album{
+		{ID: 3, Title: "Oathbringer", Series: []InSeries{{Name: "The Stormlight Archive", Seq: "3"}}},
+		{ID: 4, Title: "Dawnshard", Series: []InSeries{{Name: "The Stormlight Archive", Seq: "3.5"}}},
+		{ID: 5, Title: "Rhythm of War", Series: []InSeries{{Name: "The Stormlight Archive", Seq: "4"}}},
+	}}
 	for _, c := range []struct {
 		a     Artist
 		name  string
@@ -25,7 +36,13 @@ func TestBooksIn(t *testing.T) {
 		{herbert, "Frank Herbert - Dune Chronicles Complete", []int{1, 2, 3}},  // the whole series
 		{herbert, "Frank Herbert - Dune Chronicles 02", []int{2}},              // a number alone
 		{king, "Stephen King - It (1986)", []int{10}},
-		{king, "Stephen King - The Shining - read it again", []int{11}}, // "it" inside a name is not It
+		{king, "It by Stephen King [M4B]", []int{10}},
+		{king, "Stephen King - It M4B", []int{10}},
+		{dune, "Frank Herbert - Dune 02 [M4B]", []int{2}}, // book 2 of the series Dune, not the book Dune
+		{dune, "Dune 02 - Dune Messiah", []int{2}},        // a folder name
+		{dune, "Frank Herbert - Dune (1965)", []int{1}},
+		{stormlight, "The Stormlight Archive 3.5 - Dawnshard", []int{4}}, // a novella, not books 3 to 5
+		{king, "Stephen King - The Shining - read it again", []int{11}},  // "it" inside a name is not It
 	} {
 		if got := c.a.BooksIn(c.name); !slices.Equal(got, c.books) {
 			t.Errorf("BooksIn(%q) = %v, want %v", c.name, got, c.books)
@@ -52,9 +69,9 @@ func TestParseAudiobook(t *testing.T) {
 		"Andy Weir - Project Hail Mary [M4B 64kbps]": {Format: "M4B", Bitrate: 64},
 		"Project Hail Mary (Unabridged) MP3 128k":    {Format: "MP3", Bitrate: 128},
 		"Project Hail Mary [Abridged]":               {Abridged: true},
-		"Andy Weir - Project Hail Mary [ENG / M4A]":  {Format: "AAC"},
+		"Andy Weir - Project Hail Mary [ENG / M4A]":  {Format: "AAC", Languages: []string{"English"}},
 	} {
-		if got := ParseAudiobook(name); got != want {
+		if got := ParseAudiobook(name); !reflect.DeepEqual(got, want) {
 			t.Errorf("ParseAudiobook(%q) = %+v, want %+v", name, got, want)
 		}
 	}
@@ -71,6 +88,12 @@ func TestScoreAudiobookRejects(t *testing.T) {
 	}
 	if v := ScoreAudiobook(Candidate{Title: "x", Size: 500e6, Seeders: 10}, Audiobook{Abridged: true}, p, 1); !v.Rejected {
 		t.Error("an abridged book accepted")
+	}
+	if b := ParseAudiobook("Frank Herbert - Dune [German M4B]"); !ScoreAudiobook(Candidate{Title: "x", Size: 500e6, Seeders: 10}, b, p, 1).Rejected {
+		t.Error("a German recording accepted for English")
+	}
+	if b := ParseAudiobook("John Fowles - The French Lieutenant's Woman [M4B]"); len(b.Languages) > 0 {
+		t.Errorf("a language read from the title: %v", b.Languages)
 	}
 	if v := ScoreAudiobook(Candidate{Title: "x", Size: 500e6, Seeders: 10}, Audiobook{Format: "M4B"}, p, 1); v.Rejected {
 		t.Errorf("a good book rejected: %v", v.Reasons)

@@ -15,6 +15,10 @@ import { CellStrip, Spinner, State, libraryCells } from "./kit";
 
 type Row = { key: string; href: string; lib?: LibraryItem; remote?: DiscoverItem };
 
+// Loaders keep one identity, so a lookup that fails is not tried again on every render.
+const findArtists = (q: string) => api.discoverCreators("music", q);
+const findAuthors = (q: string) => api.discoverCreators("audiobook", q);
+
 const KIND_LABEL = { tv: "show", movie: "film", music: "artist", audiobook: "author" } as const;
 
 /** A debounced, cached lookup of a term; null results while there is no answer. */
@@ -81,8 +85,8 @@ export function SearchPalette({ open, onOpenChange, commands = [] }: { open: boo
   // up the others.
   const term = q.trim();
   const video = useLookup(term, "discover", api.discover);
-  const music = useLookup(term, "discover-music", appStatus?.music ? (q) => api.discoverCreators("music", q) : null);
-  const books = useLookup(term, "discover-audiobook", appStatus?.audiobooks ? (q) => api.discoverCreators("audiobook", q) : null);
+  const music = useLookup(term, "discover-music", appStatus?.music ? findArtists : null);
+  const books = useLookup(term, "discover-audiobook", appStatus?.audiobooks ? findAuthors : null);
   const remote = video.results;
   const loading = video.loading || music.loading || books.loading;
   const error = video.error ?? music.error ?? books.error;
