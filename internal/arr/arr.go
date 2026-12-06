@@ -276,6 +276,7 @@ func decodeDecisions(raw json.RawMessage) ([]PushDecision, error) {
 		Rejected        bool              `json:"rejected"`
 		Rejections      []json.RawMessage `json:"rejections"`
 		DownloadAllowed bool              `json:"downloadAllowed"`
+		Temporarily     bool              `json:"temporarilyRejected"`
 	}
 	var list []wire
 	if len(raw) > 0 && raw[0] == '{' {
@@ -289,7 +290,7 @@ func decodeDecisions(raw json.RawMessage) ([]PushDecision, error) {
 	}
 	out := make([]PushDecision, 0, len(list))
 	for _, w := range list {
-		d := PushDecision{GUID: w.GUID, Title: w.Title, Approved: w.Approved, Rejected: w.Rejected, DownloadAllowed: w.DownloadAllowed}
+		d := PushDecision{GUID: w.GUID, Title: w.Title, Approved: w.Approved, Rejected: w.Rejected, DownloadAllowed: w.DownloadAllowed, TemporarilyRejected: w.Temporarily}
 		for _, r := range w.Rejections {
 			var s string
 			if json.Unmarshal(r, &s) == nil {

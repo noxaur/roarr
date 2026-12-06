@@ -74,10 +74,12 @@ func (a *App) lidarrArtist(ctx context.Context, id int) (*ArtistDetail, error) {
 // albumComplete reports whether every track of an album is on disk. Lidarr counts
 // an album with some tracks missing as missing, and so does roarr.
 func albumComplete(al arr.Album) bool {
-	if al.Statistics.TrackCount == 0 {
-		return al.Statistics.TrackFileCount > 0
+	st := al.Statistics
+	total := max(st.TotalTrackCount, st.TrackCount)
+	if total == 0 {
+		return st.TrackFileCount > 0
 	}
-	return al.Statistics.TrackFileCount >= al.Statistics.TrackCount
+	return st.TrackFileCount >= total
 }
 
 // grabAlbums sends a release to Lidarr, adding the artist first when it is

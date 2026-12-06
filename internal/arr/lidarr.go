@@ -47,9 +47,10 @@ type Album struct {
 	Monitored      bool      `json:"monitored"`
 	Images         []Image   `json:"images"`
 	Statistics     struct {
-		TrackFileCount int   `json:"trackFileCount"`
-		TrackCount     int   `json:"trackCount"`
-		SizeOnDisk     int64 `json:"sizeOnDisk"`
+		TrackFileCount  int   `json:"trackFileCount"`
+		TrackCount      int   `json:"trackCount"`      // of the monitored tracks
+		TotalTrackCount int   `json:"totalTrackCount"` // of every track
+		SizeOnDisk      int64 `json:"sizeOnDisk"`
 	} `json:"statistics"`
 }
 

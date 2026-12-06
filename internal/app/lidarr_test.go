@@ -35,7 +35,7 @@ var lidarrAlbums = []map[string]any{
 	{"id": 70, "artistId": 7, "title": "OK Computer", "foreignAlbumId": "rg-okc", "albumType": "Album", "secondaryTypes": []any{}, "releaseDate": "1997-05-21T00:00:00Z", "monitored": true,
 		"statistics": map[string]any{"trackFileCount": 12, "trackCount": 12, "sizeOnDisk": 400e6}},
 	{"id": 71, "artistId": 7, "title": "Kid A", "foreignAlbumId": "rg-kida", "albumType": "Album", "secondaryTypes": []any{}, "releaseDate": "2000-10-02T00:00:00Z", "monitored": false,
-		"statistics": map[string]any{"trackFileCount": 3, "trackCount": 10, "sizeOnDisk": 90e6}},
+		"statistics": map[string]any{"trackFileCount": 3, "trackCount": 3, "totalTrackCount": 10, "sizeOnDisk": 90e6}},
 	{"id": 72, "artistId": 7, "title": "I Might Be Wrong", "foreignAlbumId": "rg-live", "albumType": "Album", "secondaryTypes": []any{map[string]any{"id": 6, "name": "Live"}}, "releaseDate": "2001-11-12T00:00:00Z", "monitored": true},
 	{"id": 73, "artistId": 7, "title": "Creep", "foreignAlbumId": "rg-creep", "albumType": "Single", "secondaryTypes": []any{}, "releaseDate": "1992-09-21T00:00:00Z", "monitored": false},
 }

@@ -399,11 +399,11 @@ func (a *App) pushGrab(ctx context.Context, p arrPush, g GrabRequest, res GrabRe
 	a.pushTarget(ctx, p.cl, p.app, g.Release, &p.push)
 	grabbed := confirmGrab(ctx, p.cl, g.Release.Title)
 	decisions, err := p.cl.Push(ctx, p.push)
-	// An app that cannot parse the release name answers 400. Its own
-	// search can still match the release to the title, so that is where
+	// Lidarr answers 400 to a release name it cannot parse. Its own
+	// search can still match the release to the album, so that is where
 	// it goes; another profile would not help.
 	var he *httpx.Error
-	unparsed := errors.As(err, &he) && he.Status == http.StatusBadRequest
+	unparsed := p.cl.Service == "lidarr" && errors.As(err, &he) && he.Status == http.StatusBadRequest
 	if unparsed {
 		decisions = []arr.PushDecision{{Rejected: true, Rejections: []string{he.Message}}}
 	} else if err != nil {
