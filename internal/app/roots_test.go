@@ -15,8 +15,9 @@ import (
 	"github.com/noxaur/roarr/internal/jellyfin"
 )
 
-// fakeJellyfin serves libs and records the libraries roarr adds.
-func fakeJellyfin(t *testing.T, libs []jellyfin.Library) (*httptest.Server, func() []string) {
+// fakeJellyfin serves libs and records the libraries roarr adds. The first
+// failAdds adds fail, as a busy Jellyfin does.
+func fakeJellyfin(t *testing.T, libs []jellyfin.Library, failAdds int) (*httptest.Server, func() []string) {
 	var mu sync.Mutex
 	var added []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -24,11 +25,23 @@ func fakeJellyfin(t *testing.T, libs []jellyfin.Library) (*httptest.Server, func
 			http.NotFound(w, r)
 			return
 		}
+		mu.Lock()
+		defer mu.Unlock()
 		if r.Method == http.MethodPost {
+			if failAdds > 0 {
+				failAdds--
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			var body struct {
+				LibraryOptions struct{ PathInfos []struct{ Path string } }
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
 			q := r.URL.Query()
-			mu.Lock()
-			added = append(added, q.Get("name")+" "+q.Get("collectionType")+" "+q.Get("paths"))
-			mu.Unlock()
+			for _, p := range body.LibraryOptions.PathInfos {
+				added = append(added, q.Get("name")+" "+q.Get("collectionType")+" "+p.Path)
+				libs = append(libs, jellyfin.Library{Name: q.Get("name"), CollectionType: q.Get("collectionType"), Locations: []string{p.Path}})
+			}
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
@@ -59,19 +72,23 @@ func TestAutoRootsNextToTheLibrary(t *testing.T) {
 	tv := filepath.Join(media, "tv")
 	_ = os.MkdirAll(tv, 0o755)
 	_ = os.MkdirAll(filepath.Join(media, "Books"), 0o755) // an existing folder is taken
-	jf, added := fakeJellyfin(t, []jellyfin.Library{{Name: "Shows", CollectionType: "tvshows", Locations: []string{tv}}})
+	jf, added := fakeJellyfin(t, []jellyfin.Library{{Name: "Shows", CollectionType: "tvshows", Locations: []string{tv}}}, 1)
 	a := rootsApp(t, config.Import{Mode: "native", TVRoot: tv}, jf.URL)
 	ctx := context.Background()
 
+	// The first library add fails: that kind waits for the next try.
+	if a.chooseRoots(ctx) || a.Settings.Get().Import.MusicRoot != "" {
+		t.Fatalf("music chosen without its Jellyfin library: %+v", a.Settings.Get().Import)
+	}
 	a.autoRoots(ctx)
 	imp := a.Settings.Get().Import
-	if imp.MusicRoot != filepath.Join(media, "music") || imp.AudiobookRoot != filepath.Join(media, "Books") || !imp.RootsChosen {
+	if imp.MusicRoot != filepath.Join(media, "music") || imp.AudiobookRoot != filepath.Join(media, "Books") || len(imp.RootsChosen) != 2 {
 		t.Fatalf("roots: %+v", imp)
 	}
 	if !dirExists(imp.MusicRoot) {
 		t.Fatal("the music folder was not made")
 	}
-	want := []string{"Music music " + imp.MusicRoot, "Audiobooks books " + imp.AudiobookRoot}
+	want := []string{"Audiobooks books " + imp.AudiobookRoot, "Music music " + imp.MusicRoot}
 	if got := added(); !slices.Equal(got, want) {
 		t.Fatalf("jellyfin libraries added: %q", got)
 	}
@@ -94,15 +111,63 @@ func TestAutoRootsFromJellyfin(t *testing.T) {
 	_ = os.MkdirAll(tv, 0o755)
 	jf, added := fakeJellyfin(t, []jellyfin.Library{
 		{Name: "Shows", CollectionType: "tvshows", Locations: []string{"/data/tv"}},
-		{Name: "Music", CollectionType: "music", Locations: []string{elsewhere}},
-	})
-	a := rootsApp(t, config.Import{TVRoot: tv}, jf.URL)
-	a.autoRoots(context.Background())
+		{Name: "Music", CollectionType: "music", Locations: []string{"/unmounted", elsewhere}},
+	}, 0)
+	a := rootsApp(t, config.Import{}, jf.URL)
+	ctx := context.Background()
+	// With no TV or movie folder yet, only music has a place.
+	a.autoRoots(ctx)
+	if imp := a.Settings.Get().Import; imp.MusicRoot != elsewhere || imp.AudiobookRoot != "" {
+		t.Fatalf("roots: %+v", imp)
+	}
+	if _, err := a.Settings.Update(func(s *config.Settings) { s.Import.TVRoot = tv }); err != nil {
+		t.Fatal(err)
+	}
+	a.autoRoots(ctx)
 	imp := a.Settings.Get().Import
 	if imp.MusicRoot != elsewhere || imp.AudiobookRoot != filepath.Join(media, "audiobooks") {
 		t.Fatalf("roots: %+v", imp)
 	}
 	if got := added(); len(got) != 0 {
 		t.Fatalf("a library added at a path Jellyfin does not see: %q", got)
+	}
+}
+
+// A root the user set is theirs: clearing it turns that kind off.
+func TestAutoRootsKeepsAClearedUserRoot(t *testing.T) {
+	media := t.TempDir()
+	tv, music := filepath.Join(media, "tv"), filepath.Join(media, "Songs")
+	_ = os.MkdirAll(tv, 0o755)
+	_ = os.MkdirAll(music, 0o755)
+	a := rootsApp(t, config.Import{TVRoot: tv, MusicRoot: music, AudiobookRoot: filepath.Join(media, "audiobooks")}, "")
+	a.clients = &Clients{}
+	ctx := context.Background()
+	a.autoRoots(ctx)
+	if _, err := a.Settings.Update(func(s *config.Settings) { s.Import.MusicRoot = "" }); err != nil {
+		t.Fatal(err)
+	}
+	a.autoRoots(ctx)
+	if imp := a.Settings.Get().Import; imp.MusicRoot != "" {
+		t.Fatalf("a cleared root came back: %+v", imp)
+	}
+}
+
+// Saving a root must not cut off a running search: a settings change that
+// leaves Prowlarr and search as they were keeps the engine.
+func TestRebuildKeepsTheSearchEngine(t *testing.T) {
+	a := rootsApp(t, config.Import{}, "")
+	s := a.Settings.Get()
+	s.Prowlarr = config.Service{URL: "http://prowlarr", APIKey: "k"}
+	a.rebuild(s)
+	before := a.C().Search
+	s.Import.MusicRoot = "/media/music"
+	a.rebuild(s)
+	if a.C().Search != before {
+		t.Fatal("a root change replaced the search engine")
+	}
+	s.Behaviour.IndexerTimeout++
+	a.rebuild(s)
+	if a.C().Search == before {
+		t.Fatal("a new indexer timeout kept the old engine")
 	}
 }

@@ -5,6 +5,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
@@ -99,8 +100,10 @@ type App struct {
 
 	bypassMu sync.Mutex // serializes temporary quality profile swaps
 	rootsMu  sync.Mutex // one autoRoots at a time
-	detailMu sync.Mutex
-	details  map[string]cachedDetail
+	// searchKey is the settings the current search engine was built from.
+	searchKey string
+	detailMu  sync.Mutex
+	details   map[string]cachedDetail
 }
 
 // New builds the app and starts background loops.
@@ -160,6 +163,9 @@ func (a *App) rebuild(s config.Settings) {
 	if s.Lidarr.URL != "" && !s.Import.OwnsLibrary() {
 		c.Lidarr = arr.NewLidarr(s.Lidarr.URL, s.Lidarr.APIKey)
 	}
+	// A change that leaves Prowlarr and search as they were keeps the
+	// engine, so a running search and its cache live through it.
+	searchKey := fmt.Sprint(s.Prowlarr, s.Behaviour.IndexerTimeout, s.Behaviour.CacheMinutes)
 	if s.Prowlarr.URL != "" {
 		c.Prowlarr = arr.NewProwlarr(s.Prowlarr.URL, s.Prowlarr.APIKey)
 		c.Search = search.NewEngine(c.Prowlarr)
@@ -177,9 +183,13 @@ func (a *App) rebuild(s config.Settings) {
 	}
 	a.mu.Lock()
 	old := a.clients
-	a.clients = c
+	if old != nil && old.Search != nil && c.Search != nil && a.searchKey == searchKey {
+		c.Search.Close()
+		c.Prowlarr, c.Search = old.Prowlarr, old.Search
+	}
+	a.clients, a.searchKey = c, searchKey
 	a.mu.Unlock()
-	if old != nil && old.Search != nil {
+	if old != nil && old.Search != nil && old.Search != c.Search {
 		old.Search.Close()
 	}
 	go a.discover(c, s)

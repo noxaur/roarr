@@ -116,8 +116,9 @@ looks for.
 
 Music and audiobooks need a folder of their own, and a user who never set
 one would not know the features exist. So `app.autoRoots` chooses each
-missing one, once (`Import.RootsChosen`, so a folder the user clears stays
-cleared):
+missing one, once per kind: `Import.RootsChosen` lists the kinds whose
+folder was ever set, by the user or by roarr, so one the user clears
+stays cleared:
 
 1. Jellyfin's music or books library, when roarr can write its folder:
    that is where the user already keeps them.
@@ -130,7 +131,10 @@ cleared):
 
 It waits for Jellyfin to answer before choosing (up to a minute and a
 half after a start; otherwise at the next settings change), since without
-its list roarr could add a second music library. Asking the user instead
+its list roarr could add a second music library, and a folder whose
+Jellyfin library could not be added waits for the next try. Saving the
+folders keeps the search engine (`rebuild` replaces it only when Prowlarr
+or search settings change), so it never cuts off a running search. Asking the user instead
 was rejected: one more question at setup for a folder almost every
 homelab has the same answer to.
 

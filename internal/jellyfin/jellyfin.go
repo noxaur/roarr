@@ -156,6 +156,8 @@ func (c *Client) Libraries(ctx context.Context) ([]Library, error) {
 
 // AddLibrary adds a library of kind that reads folder, and scans it.
 func (c *Client) AddLibrary(ctx context.Context, name, kind, folder string) error {
-	q := url.Values{"name": {name}, "collectionType": {kind}, "paths": {folder}, "refreshLibrary": {"true"}}
-	return c.Do(ctx, http.MethodPost, "/Library/VirtualFolders", q, map[string]any{}, nil)
+	// The folder goes in the body: Jellyfin splits a "paths" query at commas.
+	q := url.Values{"name": {name}, "collectionType": {kind}, "refreshLibrary": {"true"}}
+	body := map[string]any{"LibraryOptions": map[string]any{"PathInfos": []map[string]string{{"Path": folder}}}}
+	return c.Do(ctx, http.MethodPost, "/Library/VirtualFolders", q, body, nil)
 }

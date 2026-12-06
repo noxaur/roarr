@@ -25,18 +25,16 @@ var rootKinds = []struct {
 	{"books", "Audiobooks", []string{"audiobooks", "books"}, func(i *config.Import) *string { return &i.AudiobookRoot }},
 }
 
-// autoRoots gives music and audiobooks a library folder, once, so they work
-// without setup: the folder of Jellyfin's music or books library when roarr
-// can write it, else a folder next to the TV or movie library ("/media/tv"
-// gives "/media/music"), which Jellyfin then gets as a library too. A
-// folder next to the others shares their disk, so imports still hardlink.
-// It retries while Jellyfin is unreachable: in a compose stack roarr often
-// starts first, and a library added without asking Jellyfin could be a
-// second one.
+// autoRoots gives music and audiobooks a library folder, once each, so they
+// work without setup: the folder of Jellyfin's music or books library when
+// roarr can write it, else a folder next to the TV or movie library
+// ("/media/tv" gives "/media/music"), which Jellyfin then gets as a library
+// too. A folder next to the others shares their disk, so imports still
+// hardlink. It retries while Jellyfin is unreachable: in a compose stack
+// roarr often starts first, and a library added without asking Jellyfin
+// could be a second one.
 func (a *App) autoRoots(ctx context.Context) {
-	if !a.rootsMu.TryLock() {
-		return // one is running; it reads the settings it needs
-	}
+	a.rootsMu.Lock() // a run waiting here reads the settings that woke it
 	defer a.rootsMu.Unlock()
 	for wait := 3 * time.Second; ; wait = min(wait*2, time.Minute) {
 		if a.chooseRoots(ctx) || wait == time.Minute {
@@ -50,77 +48,98 @@ func (a *App) autoRoots(ctx context.Context) {
 	}
 }
 
-// chooseRoots sets the missing roots and reports whether it is done: it
-// chose, or there is nothing to choose.
+// chooseRoots sets the roots of the kinds not yet chosen and reports whether
+// it is done, rather than waiting for Jellyfin.
 func (a *App) chooseRoots(ctx context.Context) bool {
 	s := a.Settings.Get()
 	imp := s.Import
-	if imp.RootsChosen || (imp.MusicRoot != "" && imp.AudiobookRoot != "") {
-		return true
-	}
-	var libs []jellyfin.Library
-	jf := a.C().Jellyfin
-	if jf != nil && s.Jellyfin.APIKey != "" {
-		var err error
-		if libs, err = jf.Libraries(ctx); err != nil {
-			slog.Debug("library folders: jellyfin libraries", "err", err)
-			return false
-		}
-	}
-	parent := libraryParent(imp, libs)
-	chosen := false
+	chosen := map[string]string{} // kind: the root roarr chose ("" when the user's)
+	var todo []string
 	for _, k := range rootKinds {
-		if *k.root(&imp) != "" {
-			continue
+		switch {
+		case slices.Contains(imp.RootsChosen, k.jellyfin):
+		case *k.root(&imp) != "":
+			chosen[k.jellyfin] = ""
+		default:
+			todo = append(todo, k.jellyfin)
 		}
-		dir, own := "", false
-		for _, l := range libs {
-			if l.CollectionType == k.jellyfin && len(l.Locations) > 0 && writableDir(l.Locations[0]) {
-				dir, own = l.Locations[0], true
-				break
+	}
+	done := true
+	if len(todo) > 0 {
+		var libs []jellyfin.Library
+		jf := a.C().Jellyfin
+		if jf != nil && s.Jellyfin.APIKey != "" {
+			var err error
+			if libs, err = jf.Libraries(ctx); err != nil {
+				slog.Debug("library folders: jellyfin libraries", "err", err)
+				return false
 			}
 		}
-		if dir == "" && parent != "" {
-			dir = filepath.Join(parent, k.folders[0])
-			if ents, err := os.ReadDir(parent); err == nil {
-				for _, e := range ents {
-					if e.IsDir() && slices.Contains(k.folders, strings.ToLower(e.Name())) {
-						dir = filepath.Join(parent, e.Name())
-						break
+		parent := libraryParent(imp, libs)
+		for _, k := range rootKinds {
+			if !slices.Contains(todo, k.jellyfin) {
+				continue
+			}
+			dir, own := "", false
+			for _, l := range libs {
+				for _, loc := range l.Locations {
+					if dir == "" && l.CollectionType == k.jellyfin && writableDir(loc) {
+						dir, own = loc, true
 					}
 				}
 			}
-		}
-		if dir == "" {
-			continue
-		}
-		if err := os.MkdirAll(dir, 0o755); err != nil || !writableDir(dir) {
-			slog.Warn("library folders: cannot use "+dir, "err", err)
-			continue
-		}
-		*k.root(&imp) = dir
-		chosen = true
-		slog.Info("library folders: chose " + dir + " for " + k.jellyfin)
-		if !own && sameView(libs, parent) && !slices.ContainsFunc(libs, func(l jellyfin.Library) bool { return l.CollectionType == k.jellyfin }) {
-			if err := jf.AddLibrary(ctx, k.name, k.jellyfin, dir); err != nil {
-				slog.Warn("library folders: adding the Jellyfin library", "folder", dir, "err", err)
+			if dir == "" && parent != "" {
+				dir = filepath.Join(parent, k.folders[0])
+				if ents, err := os.ReadDir(parent); err == nil {
+					for _, e := range ents {
+						if e.IsDir() && slices.Contains(k.folders, strings.ToLower(e.Name())) {
+							dir = filepath.Join(parent, e.Name())
+							break
+						}
+					}
+				}
 			}
+			if dir == "" {
+				continue // nothing to go next to yet: try again at the next settings change
+			}
+			if err := os.MkdirAll(dir, 0o755); err != nil || !writableDir(dir) {
+				slog.Warn("library folders: cannot use "+dir, "err", err)
+				continue
+			}
+			if !own && sameView(libs, parent) && !slices.ContainsFunc(libs, func(l jellyfin.Library) bool { return l.CollectionType == k.jellyfin }) {
+				if err := jf.AddLibrary(ctx, k.name, k.jellyfin, dir); err != nil {
+					slog.Warn("library folders: adding the Jellyfin library", "folder", dir, "err", err)
+					done = false // chosen at the next try, which lists Jellyfin again
+					continue
+				}
+			}
+			chosen[k.jellyfin] = dir
+			slog.Info("library folders: chose " + dir + " for " + k.jellyfin)
 		}
 	}
-	if !chosen {
-		return parent != "" // nothing to go next to yet: try again at the next settings change
+	if len(chosen) == 0 {
+		return done
+	}
+	// The folders were chosen next to the libraries read above; if those
+	// changed meanwhile, choose again.
+	if now := a.Settings.Get().Import; now.TVRoot != imp.TVRoot || now.MovieRoot != imp.MovieRoot {
+		return false
 	}
 	if _, err := a.Settings.Update(func(cur *config.Settings) {
 		for _, k := range rootKinds {
-			if p := k.root(&cur.Import); *p == "" {
-				*p = *k.root(&imp)
+			dir, ok := chosen[k.jellyfin]
+			if !ok || slices.Contains(cur.Import.RootsChosen, k.jellyfin) {
+				continue
 			}
+			if p := k.root(&cur.Import); *p == "" {
+				*p = dir // never the user's root, which may be only in the environment
+			}
+			cur.Import.RootsChosen = append(cur.Import.RootsChosen, k.jellyfin)
 		}
-		cur.Import.RootsChosen = true
 	}); err != nil {
 		slog.Warn("library folders: saving", "err", err)
 	}
-	return true
+	return done
 }
 
 // libraryParent is the folder that holds the TV or movie library, when
