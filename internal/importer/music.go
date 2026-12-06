@@ -107,7 +107,20 @@ func PlanMusic(files []SourceFile, releaseTitle string, t Title) ([]Placement, [
 // albumOfFolder is the album a folder name gives, 0 when none.
 func albumOfFolder(a release.Artist, name string) int {
 	m := release.ParseMusic(name)
-	for _, cand := range []string{m.Album, m.Artist, name} {
+	// A discography folder names no one album. In "Artist - Album" the
+	// album is the album: the whole name would match a self-titled album
+	// by its start. A folder with no "Artist - " part parses as an artist
+	// ("OK Computer (1997)").
+	var cands []string
+	switch {
+	case m.Discography:
+		return 0
+	case m.Album != "":
+		cands = []string{m.Album}
+	default:
+		cands = []string{m.Artist, name}
+	}
+	for _, cand := range cands {
 		if id := a.AlbumNamed(cand, m.Year); id != 0 {
 			return id
 		}

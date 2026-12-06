@@ -79,6 +79,22 @@ func TestPlanMusic(t *testing.T) {
 	}
 }
 
+// A discography folder names the artist, not a self-titled album, so a
+// folder inside it that names nothing is not that album.
+func TestPlanMusicSelfTitledAlbum(t *testing.T) {
+	art := Title{Kind: media.Music, Title: "Weezer", MBID: "w", Albums: []Album{{ID: 1, Title: "Weezer", Year: 1994, Studio: true}, {ID: 2, Title: "Pinkerton", Year: 1996, Studio: true}}}
+	src := []SourceFile{{Rel: "Weezer - Discography [FLAC]/Unknown Folder/01.flac"}, {Rel: "Weezer - Discography [FLAC]/1996 - Pinkerton/01 - Tired of Sex.flac"}}
+	ps, skips := PlanMusic(src, "Weezer - Discography [FLAC]", art)
+	if len(ps) != 1 || ps[0].Episodes[0] != 2 || len(skips) != 1 {
+		t.Fatalf("got %+v, skipped %v", ps, skips)
+	}
+	// A folder that is only the album's name still is that album.
+	ps, _ = PlanMusic([]SourceFile{{Rel: "Weezer (1994)/01 - My Name Is Jonas.flac"}}, "Weezer - Discography [FLAC]", art)
+	if len(ps) != 1 || ps[0].Episodes[0] != 1 {
+		t.Fatalf("self-titled folder: %+v", ps)
+	}
+}
+
 func TestImportMusicReplacesAWorseRelease(t *testing.T) {
 	im, dir, _ := newImporter(t)
 	im.cfg.MusicRoot = filepath.Join(dir, "music")

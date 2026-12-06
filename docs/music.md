@@ -36,7 +36,8 @@ use, so names match.
 - One request loads an artist page: the release-group browse with
   `inc=artist-credits` returns the albums and the artist's name. Looking
   up the artist first would add a second request, and MusicBrainz serves
-  one request per second per client.
+  one request per second per client. The cost: the release groups carry
+  no aliases, so an artist with albums is matched by its name alone.
 - The client (`internal/musicbrainz`) takes turns, a second apart, and
   lives on `App`, not in the rebuilt `Clients`, so the limit holds across
   settings changes.
@@ -71,7 +72,8 @@ by `-`, words by `_`). It costs about a fifth of the video parser.
 Scoring (`release.ScoreMusic`): lossless first, and CD-quality FLAC above
 24-bit, which is the same music at three times the size; then lossy by
 bitrate (320/V0, 256, V2/192). Seeders, preferred groups and blocked terms
-count as for video. A release under 60 MB per album (lossless) or 15 MB
+count as for video. Usenet releases are rejected: roarr downloads music
+through qBittorrent. A release under 60 MB per album (lossless) or 15 MB
 (lossy) is rejected as a single, a sample or a fake. Music has no
 preferences of its own yet: adding format preferences was left until
 someone needs other than lossless.
@@ -82,10 +84,15 @@ someone needs other than lossless.
 folder has no year: an artist's year is when it began, which no player
 looks for.
 
+- An album is imported when all of its files have finished: its first
+  track replaces the album on disk, so a download that stalls halfway
+  would leave half an album.
 - A file belongs to the album its nearest folder names (`Radiohead - OK
   Computer (1997)`, `1997 - OK Computer`, `OK Computer`) and keeps its path
-  below that folder, so `CD1/` and `CD2/` stay. When no folder names an
-  album and the release is one album, every file is that album's.
+  below that folder, so `CD1/` and `CD2/` stay. A discography folder
+  names no album: its name would match a self-titled album. When no
+  folder names an album and the release is one album, every file is that
+  album's.
 - Track names are kept. Players read the tags; renaming would need tag
   reading in roarr, and a cue sheet names the tracks as they are.
 - Audio, cover art (`.jpg`, `.png`), lyrics (`.lrc`) and cue sheets are

@@ -96,14 +96,29 @@ func TestMusicAlbumFromSearchToLibrary(t *testing.T) {
 	if other := an.annotate(arr.SearchResult{Title: "Muse - OK Computer (1997) [FLAC]", Size: 400e6, Seeders: &seeders}, nil); !other.Rejected {
 		t.Fatalf("another artist accepted: %+v", other)
 	}
+	an.torrentsOnly = true
+	if nzb := an.annotate(arr.SearchResult{Title: pack, Size: 400e6, Protocol: "usenet"}, nil); !nzb.Rejected {
+		t.Fatalf("usenet release accepted for music roarr downloads: %+v", nzb)
+	}
 
 	res, err := a.Grab(ctx, GrabRequest{Kind: media.Music, MBID: rhMBID, AlbumIDs: rel.Covers, Release: rel})
 	if err != nil || !res.OK || res.Via != "roarr" || res.ArtistID == 0 {
 		t.Fatalf("grab: %+v, %v", res, err)
 	}
+	album := filepath.Join(dir, "music", "Radiohead", "OK Computer (1997)")
+	// One track still downloading holds the whole album back.
+	fq.mu.Lock()
+	fq.files[1].Progress = 0.5
+	fq.mu.Unlock()
+	a.Native.tick(ctx)
+	if _, err := os.Stat(album); err == nil {
+		t.Fatal("album imported before all of it finished")
+	}
+	fq.mu.Lock()
+	fq.files[1].Progress = 1
+	fq.mu.Unlock()
 	a.Native.tick(ctx)
 
-	album := filepath.Join(dir, "music", "Radiohead", "OK Computer (1997)")
 	for _, n := range []string{"01 - Airbag.flac", "02 - Paranoid Android.flac", "cover.jpg"} {
 		if _, err := os.Stat(filepath.Join(album, n)); err != nil {
 			t.Errorf("%s not imported: %v", n, err)

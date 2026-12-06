@@ -174,13 +174,15 @@ func hasAired(s SeasonDetail) bool {
 
 // annotator scores raw results for one target.
 type annotator struct {
-	t          Target
-	show       release.Show
-	artist     release.Artist
-	prefs      release.Prefs
-	runtime    float64 // minutes per episode
-	movies     map[int]*MovieDetail
-	movieLangs map[int]Languages // per movie (TMDB id)
+	t      Target
+	show   release.Show
+	artist release.Artist
+	// torrentsOnly: roarr downloads this title itself, through qBittorrent.
+	torrentsOnly bool
+	prefs        release.Prefs
+	runtime      float64 // minutes per episode
+	movies       map[int]*MovieDetail
+	movieLangs   map[int]Languages // per movie (TMDB id)
 }
 
 // newAnnotator scores with prefs, and with the languages langs returns for
@@ -314,6 +316,10 @@ func (an *annotator) annotateMusic(rel Release) Release {
 		rel.Rejected = true
 		rel.Reasons = append(rel.Reasons, "album not recognised")
 	}
+	if an.torrentsOnly && rel.Protocol == "usenet" {
+		rel.Rejected = true
+		rel.Reasons = append(rel.Reasons, "usenet: roarr downloads music through qBittorrent")
+	}
 	return rel
 }
 
@@ -434,6 +440,7 @@ func (a *App) Search(ctx context.Context, t Target, sc Scope, emit func(SearchEv
 		return nil, fmt.Errorf("prowlarr %w", ErrNotConfigured)
 	}
 	an := newAnnotator(t, a.Settings.Get().Prefs, a.Languages)
+	an.torrentsOnly = t.Kind == media.Music && a.Backend(t.Kind) == Backend(a.Native)
 	sess := newSession()
 	start := time.Now()
 	var emitMu sync.Mutex

@@ -124,8 +124,10 @@ func (a Album) Kind() string {
 // soundtrack, remix or demo: what "the discography" means.
 func (a Album) Studio() bool { return len(a.SecondaryTypes) == 0 }
 
-// maxAlbumPages bounds the albums read for one artist (100 per page).
-const maxAlbumPages = 3
+// maxAlbumPages bounds the albums read for one artist (100 per page, a
+// second each). The list is not sorted by date, so a lower bound would
+// drop studio albums of an artist with many live releases.
+const maxAlbumPages = 10
 
 // Discography is an artist and its albums and EPs, oldest first. One
 // request answers both: each album names its artists.

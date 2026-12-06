@@ -895,9 +895,21 @@ func (n *Native) importReady(ctx context.Context, j *NativeJob, t qbit.Torrent, 
 		progress[f.Index] = f.Progress
 	}
 	n.mu.Lock()
+	// An album is imported once all of it is here: its first track
+	// replaces every file of the album on disk, so a download that stalls
+	// halfway would otherwise leave half an album.
+	unfinished := map[int]bool{}
+	if j.Kind == media.Music {
+		for _, f := range j.Files {
+			if !f.Skipped && f.Error == "" && f.Progress < 1 {
+				unfinished[f.Placement.Episodes[0]] = true
+			}
+		}
+	}
 	var ready, subsDue []int
 	for i, f := range j.Files {
 		switch {
+		case j.Kind == media.Music && unfinished[f.Placement.Episodes[0]]:
 		case !f.Skipped && !f.Imported && f.Error == "" && f.Progress >= 1:
 			ready = append(ready, i)
 		case f.waitingForSubs():
