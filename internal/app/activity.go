@@ -91,10 +91,8 @@ func (a *App) Activity(ctx context.Context) ([]ActivityItem, map[string]string) 
 					g.Subtitle = fmt.Sprint(r.Movie.Year)
 				}
 			} else {
-				g.Title = r.Title
-				if g.Kind = media.TV; source == "radarr" {
-					g.Kind = media.Movie
-				}
+				// Not a kind: the app's name, as the feed has always sent it.
+				g.Kind, g.Title = media.Kind(source), r.Title
 			}
 			g.Size, g.SizeLeft, g.ETA = int64(r.Size), int64(r.SizeLeft), r.TimeLeft
 			for _, m := range r.StatusMessages {

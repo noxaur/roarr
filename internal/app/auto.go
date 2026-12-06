@@ -83,7 +83,7 @@ func (a *App) Auto(ctx context.Context, r AutoRequest) (AutoResult, error) {
 		return a.autoMovies(ctx, r, start)
 	case media.TV:
 	default:
-		return AutoResult{}, fmt.Errorf("cannot get a %q title", r.Kind)
+		return AutoResult{}, fmt.Errorf("%w %q", ErrUnknownKind, r.Kind)
 	}
 	var d *SeriesDetail
 	var err error

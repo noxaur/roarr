@@ -67,7 +67,7 @@ func (a *App) Grab(ctx context.Context, g GrabRequest) (GrabResult, error) {
 	case media.TV:
 		res, err = b.GrabEpisodes(ctx, g)
 	default:
-		err = fmt.Errorf("cannot grab a %q title", g.Kind)
+		err = fmt.Errorf("%w %q", ErrUnknownKind, g.Kind)
 	}
 	switch {
 	case err != nil:

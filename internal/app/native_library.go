@@ -34,6 +34,9 @@ import (
 // ErrNotFound means a title or file is not known.
 var ErrNotFound = errors.New("not found")
 
+// ErrUnknownKind is a request for a kind of title roarr does not get.
+var ErrUnknownKind = errors.New("unknown kind")
+
 // tvdbIDBase offsets the library id of a title that has no TMDB id.
 const tvdbIDBase = 1 << 30
 

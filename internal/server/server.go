@@ -914,6 +914,8 @@ func statusFor(err error) int {
 		return http.StatusFailedDependency
 	case errors.Is(err, app.ErrNotFound):
 		return http.StatusNotFound
+	case errors.Is(err, app.ErrUnknownKind):
+		return http.StatusBadRequest
 	case errors.As(err, &he):
 		if he.Status == 404 {
 			return 404
