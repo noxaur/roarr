@@ -45,7 +45,8 @@ export function MusicPage({ id, mbid }: { id?: number; mbid?: string }) {
 type Scope = "latest" | "missing" | "studio" | "custom";
 
 const albumTone = (a: AlbumDetail): Tone => (a.hasFile ? "have" : a.queued ? "live" : a.wanted ? "miss" : "none");
-const albumState = (a: AlbumDetail) => (a.hasFile ? `${a.tracks} tracks · ${bytes(a.size ?? 0)}` : a.queued ? "downloading" : a.wanted ? "missing" : "");
+const albumState = (a: AlbumDetail) =>
+  a.hasFile ? `${a.tracks} tracks · ${bytes(a.size ?? 0)}` : a.queued ? "downloading" : a.tracks ? `${a.tracks} tracks, incomplete` : a.wanted ? "missing" : "";
 const albumKind = (a: AlbumDetail) => (a.type && a.type !== "Album" ? a.type : "");
 
 function ArtistView({ d, reload }: { d: ArtistDetail; reload: () => void }) {
@@ -167,7 +168,7 @@ function ArtistView({ d, reload }: { d: ArtistDetail; reload: () => void }) {
             title={d.title}
             meta={[d.overview, d.year && `since ${d.year}`, `${albums.length} albums and EPs`, d.sizeOnDisk ? bytes(d.sizeOnDisk) : null]}
             state={onDisk > 0 ? <State tone="have">{onDisk} on disk</State> : d.inLibrary ? <State tone="miss">Nothing on disk</State> : <State tone="none">Not in the library</State>}
-            actions={d.inLibrary && <ManageMenu kind="music" id={d.id} title={d.title} monitored onChanged={changed} />}
+            actions={d.inLibrary && <ManageMenu kind="music" id={d.id} title={d.title} monitored profileId={d.qualityProfileId} onChanged={changed} />}
           />
         }
         aside={
@@ -191,7 +192,7 @@ function ArtistView({ d, reload }: { d: ArtistDetail; reload: () => void }) {
         body={
           <section className="border-t pt-4">
             <SectionHead title="Albums" className="mb-2" />
-            {albums.length === 0 && <p className="py-6 text-[13px] text-muted-foreground">MusicBrainz lists no albums or EPs for this artist.</p>}
+            {albums.length === 0 && <p className="py-6 text-[13px] text-muted-foreground">No albums or EPs are listed for this artist.</p>}
             {albums.map((a) => {
               const on = sel.has(a.id);
               const tone = albumTone(a);

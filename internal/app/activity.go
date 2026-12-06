@@ -45,34 +45,43 @@ type ActivityItem struct {
 func (a *App) Activity(ctx context.Context) ([]ActivityItem, map[string]string) {
 	c := a.C()
 	var (
-		wg          sync.WaitGroup
-		tvQ, movieQ []arr.QueueRecord
-		errs        = map[string]string{}
-		mu          sync.Mutex
+		wg   sync.WaitGroup
+		errs = map[string]string{}
+		mu   sync.Mutex
 	)
-	fetch := func(name string, cl *arr.Client, include string, out *[]arr.QueueRecord) {
-		defer wg.Done()
-		q, err := cl.Queue(ctx, include)
-		mu.Lock()
-		defer mu.Unlock()
-		if err != nil {
-			errs[name] = err.Error()
-			return
+	// Each app's queue, with what its rows are about.
+	queues := []struct {
+		cl      *arr.Client
+		include string
+		rows    []arr.QueueRecord
+	}{
+		{c.Arr(media.TV), "includeSeries,includeEpisode", nil},
+		{c.Arr(media.Movie), "includeMovie", nil},
+		{c.Arr(media.Music), "includeArtist,includeAlbum", nil},
+	}
+	for i := range queues {
+		q := &queues[i]
+		if q.cl == nil {
+			continue
 		}
-		*out = q
-	}
-	if c.Sonarr != nil {
 		wg.Add(1)
-		go fetch("sonarr", c.Sonarr.Client, "includeSeries,includeEpisode", &tvQ)
-	}
-	if c.Radarr != nil {
-		wg.Add(1)
-		go fetch("radarr", c.Radarr.Client, "includeMovie", &movieQ)
+		go func() {
+			defer wg.Done()
+			rows, err := q.cl.Queue(ctx, q.include)
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				errs[q.cl.Service] = err.Error()
+				return
+			}
+			q.rows = rows
+		}()
 	}
 	wg.Wait()
 
 	groups := map[string]*ActivityItem{}
 	episodes := map[string][][2]int{}
+	albums := map[string][]string{}
 	var order []string
 	add := func(source string, r arr.QueueRecord) {
 		id := r.DownloadID
@@ -90,6 +99,8 @@ func (a *App) Activity(ctx context.Context) ([]ActivityItem, map[string]string) 
 				if r.Movie.Year > 0 {
 					g.Subtitle = fmt.Sprint(r.Movie.Year)
 				}
+			} else if r.Artist != nil {
+				g.Kind, g.Title, g.Poster, g.Href = media.Music, r.Artist.ArtistName, arr.Poster(r.Artist.Images), fmt.Sprintf("/music/%d", r.Artist.ID)
 			} else {
 				// Not a kind: the app's name, as the feed has always sent it.
 				g.Kind, g.Title = media.Kind(source), r.Title
@@ -108,12 +119,14 @@ func (a *App) Activity(ctx context.Context) ([]ActivityItem, map[string]string) 
 		if r.Episode != nil {
 			episodes[key] = append(episodes[key], [2]int{r.Episode.SeasonNumber, r.Episode.EpisodeNumber})
 		}
+		if r.Album != nil {
+			albums[key] = append(albums[key], r.Album.Title)
+		}
 	}
-	for _, r := range tvQ {
-		add("sonarr", r)
-	}
-	for _, r := range movieQ {
-		add("radarr", r)
+	for _, q := range queues {
+		for _, r := range q.rows {
+			add(q.cl.Service, r)
+		}
 	}
 
 	// Live speed + exact progress from qBittorrent when we can see it.
@@ -160,6 +173,12 @@ func (a *App) Activity(ctx context.Context) ([]ActivityItem, map[string]string) 
 			default:
 				g.Subtitle = describeEpisodes(episodes[k], g.Release)
 			}
+		}
+		switch al := albums[k]; {
+		case len(al) == 1:
+			g.Subtitle = al[0]
+		case len(al) > 1:
+			g.Subtitle = plural(len(al), "album")
 		}
 		if g.Size == 0 && g.Watch != nil {
 			for _, f := range g.Watch.Files {
@@ -292,17 +311,7 @@ func (a *App) RemoveActivity(ctx context.Context, id string, blocklist bool) err
 			continue
 		}
 		if len(it.QueueIDs) > 0 {
-			var cl *arr.Client
-			switch it.Source {
-			case "sonarr":
-				if c.Sonarr != nil {
-					cl = c.Sonarr.Client
-				}
-			case "radarr":
-				if c.Radarr != nil {
-					cl = c.Radarr.Client
-				}
-			}
+			cl := c.App(it.Source)
 			if cl == nil {
 				return fmt.Errorf("%s %w", it.Source, ErrNotConfigured)
 			}

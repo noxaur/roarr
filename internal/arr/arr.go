@@ -243,6 +243,7 @@ type PushRelease struct {
 	TmdbID     int    `json:"tmdbId,omitempty"`
 	ImdbID     string `json:"imdbId,omitempty"`
 	EpisodeIDs []int  `json:"episodeIds,omitempty"`
+	ArtistID   int    `json:"artistId,omitempty"`
 }
 
 // PushDecision is one decision returned by /release/push.
@@ -253,6 +254,8 @@ type PushDecision struct {
 	Rejected        bool     `json:"rejected"`
 	Rejections      []string `json:"rejections"`
 	DownloadAllowed bool     `json:"downloadAllowed"`
+	// TemporarilyRejected is a release a delay profile holds back.
+	TemporarilyRejected bool `json:"temporarilyRejected"`
 }
 
 // Push sends a release to the decision engine. If accepted, the *arr sends it
@@ -273,6 +276,7 @@ func decodeDecisions(raw json.RawMessage) ([]PushDecision, error) {
 		Rejected        bool              `json:"rejected"`
 		Rejections      []json.RawMessage `json:"rejections"`
 		DownloadAllowed bool              `json:"downloadAllowed"`
+		Temporarily     bool              `json:"temporarilyRejected"`
 	}
 	var list []wire
 	if len(raw) > 0 && raw[0] == '{' {
@@ -286,7 +290,7 @@ func decodeDecisions(raw json.RawMessage) ([]PushDecision, error) {
 	}
 	out := make([]PushDecision, 0, len(list))
 	for _, w := range list {
-		d := PushDecision{GUID: w.GUID, Title: w.Title, Approved: w.Approved, Rejected: w.Rejected, DownloadAllowed: w.DownloadAllowed}
+		d := PushDecision{GUID: w.GUID, Title: w.Title, Approved: w.Approved, Rejected: w.Rejected, DownloadAllowed: w.DownloadAllowed, TemporarilyRejected: w.Temporarily}
 		for _, r := range w.Rejections {
 			var s string
 			if json.Unmarshal(r, &s) == nil {
@@ -359,13 +363,26 @@ type QueueRecord struct {
 		Year   int     `json:"year"`
 		Images []Image `json:"images"`
 	} `json:"movie"`
+	// Lidarr
+	ArtistID int `json:"artistId"`
+	AlbumID  int `json:"albumId"`
+	Artist   *struct {
+		ID         int     `json:"id"`
+		ArtistName string  `json:"artistName"`
+		Images     []Image `json:"images"`
+	} `json:"artist"`
+	Album *struct {
+		ID     int     `json:"id"`
+		Title  string  `json:"title"`
+		Images []Image `json:"images"`
+	} `json:"album"`
 }
 
 // Queue returns all queue records (pages are merged).
 func (c *Client) Queue(ctx context.Context, include string) ([]QueueRecord, error) {
 	var all []QueueRecord
 	for page := 1; page <= 20; page++ {
-		q := url.Values{"page": {strconv.Itoa(page)}, "pageSize": {"250"}, "includeUnknownSeriesItems": {"true"}, "includeUnknownMovieItems": {"true"}}
+		q := url.Values{"page": {strconv.Itoa(page)}, "pageSize": {"250"}, "includeUnknownSeriesItems": {"true"}, "includeUnknownMovieItems": {"true"}, "includeUnknownArtistItems": {"true"}}
 		for _, inc := range strings.Split(include, ",") {
 			if inc != "" {
 				q.Set(inc, "true")

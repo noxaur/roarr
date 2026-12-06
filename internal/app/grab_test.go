@@ -306,25 +306,25 @@ func TestMagnetHash(t *testing.T) {
 }
 
 func TestAwaitEpisodesWaitsForSonarrRefresh(t *testing.T) {
-	defer func(w, p time.Duration) { episodeWait, episodePoll = w, p }(episodeWait, episodePoll)
-	episodeWait, episodePoll = time.Second, time.Millisecond
+	defer func(w, p time.Duration) { refreshWait, refreshPoll = w, p }(refreshWait, refreshPoll)
+	refreshWait, refreshPoll = time.Second, time.Millisecond
 
 	calls := 0
-	d, err := awaitEpisodes(context.Background(), func(context.Context) (*SeriesDetail, error) {
+	d, err := await(context.Background(), func(context.Context) (*SeriesDetail, error) {
 		calls++
 		if calls < 3 {
 			return &SeriesDetail{}, nil // just added: no episodes yet
 		}
 		return &SeriesDetail{Seasons: []SeasonDetail{{Number: 1, Episodes: []EpisodeDetail{{ID: 7, Season: 1, Number: 1}}}}}, nil
-	})
+	}, hasEpisodes)
 	if err != nil || calls != 3 || !hasEpisodes(d) {
 		t.Fatalf("calls=%d err=%v episodes=%v", calls, err, hasEpisodes(d))
 	}
 
-	// A show with no episodes at all gives up after episodeWait.
-	episodeWait = 20 * time.Millisecond
+	// A show with no episodes at all gives up after refreshWait.
+	refreshWait = 20 * time.Millisecond
 	start := time.Now()
-	d, err = awaitEpisodes(context.Background(), func(context.Context) (*SeriesDetail, error) { return &SeriesDetail{}, nil })
+	d, err = await(context.Background(), func(context.Context) (*SeriesDetail, error) { return &SeriesDetail{}, nil }, hasEpisodes)
 	if err != nil || d == nil || hasEpisodes(d) || time.Since(start) > time.Second {
 		t.Fatalf("empty show: d=%v err=%v took=%v", d, err, time.Since(start))
 	}
@@ -399,5 +399,16 @@ func TestGrabThatAddsAMovieDropsItsCachedPage(t *testing.T) {
 	}
 	if _, ok := a.details["movie:5"]; ok {
 		t.Fatal("the added movie's page stays cached after the grab")
+	}
+}
+
+// A release a delay profile holds back is not downloading, so it is not
+// approved: the user asked for it now.
+func TestDelayedPushIsNotApproved(t *testing.T) {
+	if ok, _ := approved([]arr.PushDecision{{DownloadAllowed: true, TemporarilyRejected: true, Rejections: []string{"Waiting for better quality"}}}); ok {
+		t.Fatal("a delayed release counted as approved")
+	}
+	if ok, _ := approved([]arr.PushDecision{{DownloadAllowed: true}}); !ok {
+		t.Fatal("an allowed release without the approved flag was refused")
 	}
 }

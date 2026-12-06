@@ -123,6 +123,12 @@ type Import struct {
 	Standalone bool `json:"standalone,omitempty"`
 }
 
+// Services lists every upstream connection, so code that handles their
+// URLs and secrets cannot miss one.
+func (s *Settings) Services() []*Service {
+	return []*Service{&s.Sonarr, &s.Radarr, &s.Lidarr, &s.Prowlarr, &s.Seerr, &s.Jellyfin, &s.QBit}
+}
+
 // Native reports whether roarr imports by itself.
 func (i Import) Native() bool { return i.Mode == "native" }
 
@@ -134,6 +140,7 @@ func (i Import) OwnsLibrary() bool { return i.Native() && i.Standalone }
 type Settings struct {
 	Sonarr   Service `json:"sonarr"`
 	Radarr   Service `json:"radarr"`
+	Lidarr   Service `json:"lidarr"`
 	Prowlarr Service `json:"prowlarr"`
 	Seerr    Service `json:"seerr"`
 	Jellyfin Service `json:"jellyfin"`
@@ -191,6 +198,8 @@ var envSpec = []struct {
 	{"SONARR_API_KEY", func(s *Settings, v string) { s.Sonarr.APIKey = v }},
 	{"RADARR_URL", func(s *Settings, v string) { s.Radarr.URL = v }},
 	{"RADARR_API_KEY", func(s *Settings, v string) { s.Radarr.APIKey = v }},
+	{"LIDARR_URL", func(s *Settings, v string) { s.Lidarr.URL = v }},
+	{"LIDARR_API_KEY", func(s *Settings, v string) { s.Lidarr.APIKey = v }},
 	{"PROWLARR_URL", func(s *Settings, v string) { s.Prowlarr.URL = v }},
 	{"PROWLARR_API_KEY", func(s *Settings, v string) { s.Prowlarr.APIKey = v }},
 	{"SEERR_URL", func(s *Settings, v string) { s.Seerr.URL = v }},
@@ -299,7 +308,7 @@ func (s *Store) recompute() {
 			locked[e.key] = true
 		}
 	}
-	for _, svc := range []*Service{&cur.Sonarr, &cur.Radarr, &cur.Prowlarr, &cur.Seerr, &cur.Jellyfin, &cur.QBit} {
+	for _, svc := range cur.Services() {
 		svc.URL = NormalizeURL(svc.URL)
 	}
 	if cur.AuthMode == "" {

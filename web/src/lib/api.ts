@@ -185,6 +185,8 @@ export interface MusicInfo {
 export interface ArtistDetail extends LibraryItem {
   inLibrary: boolean;
   overview?: string;
+  /** Lidarr's quality profile. */
+  qualityProfileId?: number;
   albums: AlbumDetail[];
 }
 
@@ -375,6 +377,7 @@ export interface ServiceConfig {
 export interface Settings {
   sonarr: ServiceConfig;
   radarr: ServiceConfig;
+  lidarr: ServiceConfig;
   prowlarr: ServiceConfig;
   seerr: ServiceConfig;
   jellyfin: ServiceConfig;
@@ -630,7 +633,7 @@ export interface TakeoverPlan {
 export interface LibraryKeepers {
   tv: "roarr" | "sonarr";
   movie: "roarr" | "radarr";
-  music?: "roarr";
+  music?: "roarr" | "lidarr";
 }
 
 /** How roarr runs now; it arrives on the live socket. */
@@ -643,7 +646,7 @@ export interface AppStatus {
   seerrAutoFetch: boolean;
   /** Every audio language roarr can tell apart, by name. */
   languages: string[];
-  /** roarr gets music: MUSIC_ROOT is set. */
+  /** roarr gets music: MUSIC_ROOT is set or Lidarr is connected. */
   music?: boolean;
 }
 

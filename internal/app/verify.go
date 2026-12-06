@@ -720,13 +720,7 @@ var removalChecks = []time.Duration{0, 500 * time.Millisecond, time.Second, 2 * 
 // and out of qBittorrent, and confirms both. Nothing in the library may be
 // touched before it returns nil.
 func (v *Verification) removeDownload(ctx context.Context, c *Clients, r VerifyRecord) error {
-	var cl *arr.Client
-	switch {
-	case r.Source == "sonarr" && c.Sonarr != nil:
-		cl = c.Sonarr.Client
-	case r.Source == "radarr" && c.Radarr != nil:
-		cl = c.Radarr.Client
-	}
+	cl := c.App(r.Source)
 	if cl == nil {
 		return fmt.Errorf("%s %w", r.Source, ErrNotConfigured)
 	}

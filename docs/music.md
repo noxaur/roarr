@@ -1,11 +1,11 @@
 # Music
 
-With `MUSIC_ROOT` set, roarr gets music: search an artist, pick albums,
-**Get**. roarr keeps the music library itself, whatever `IMPORT_MODE` says.
-Without Lidarr nothing else could keep it. The download, the import, the
-blocklist and replacements are the native import's (see
-[native-import.md](native-import.md)); this doc records what is different
-for music and why.
+roarr gets music with `MUSIC_ROOT` set or Lidarr connected: search an
+artist, pick albums, **Get**. Without Lidarr, roarr keeps the music library
+itself, whatever `IMPORT_MODE` says, since nothing else could keep it. The
+download, the import, the blocklist and replacements are then the native
+import's (see [native-import.md](native-import.md)). With Lidarr, see
+[Lidarr](#lidarr). This doc records what is different for music and why.
 
 ## Model
 
@@ -72,8 +72,8 @@ by `-`, words by `_`). It costs about a fifth of the video parser.
 Scoring (`release.ScoreMusic`): lossless first, and CD-quality FLAC above
 24-bit, which is the same music at three times the size; then lossy by
 bitrate (320/V0, 256, V2/192). Seeders, preferred groups and blocked terms
-count as for video. Usenet releases are rejected: roarr downloads music
-through qBittorrent. A release under 60 MB per album (lossless) or 15 MB
+count as for video. Without Lidarr, usenet releases are rejected: roarr
+downloads music through qBittorrent. A release under 60 MB per album (lossless) or 15 MB
 (lossy) is rejected as a single, a sample or a fake. Music has no
 preferences of its own yet: adding format preferences was left until
 someone needs other than lossless.
@@ -105,14 +105,42 @@ looks for.
 - Verification and AV1 conversion read video, so music skips both, and
   watch-first does not apply.
 
+## Lidarr
+
+With Lidarr connected, music is Lidarr's in either `IMPORT_MODE`, as shows
+are Sonarr's in arr mode. Running standalone (see
+[native-import.md](native-import.md)) drops Lidarr with Sonarr and Radarr,
+and music is roarr's again.
+
+- The library and artist pages come from Lidarr: one artist list and one
+  list of every album per refresh, not one request per artist. An artist's
+  id is Lidarr's; its albums keep roarr's ids, the hash of the release
+  group, which is Lidarr's `foreignAlbumId`. Search, matching, the planner
+  and the page are unchanged, and only a grab maps the ids to Lidarr's.
+- The page lists albums and EPs, as roarr's own library does, plus any
+  other release with files. A metadata profile that adds singles would
+  otherwise bury the albums.
+- **Get** adds a missing artist with monitoring set to none and no search
+  of its own (the first metadata profile, the quality profile named
+  Lossless if there is one), waits for Lidarr to list its albums, monitors
+  the albums asked for and pushes the release. A declined release goes
+  through the same bypass as Sonarr's and Radarr's: any-quality profile,
+  then Lidarr's own "grab anyway". "Missing" is monitored and not on disk,
+  as in Lidarr.
+- Lidarr imports, also in native mode. It files tracks by their tags,
+  matched against its track lists, and roarr's importer reads no tags.
+  roarr importing into Lidarr's folders would leave files Lidarr cannot
+  match.
+- Taking over Lidarr's library in native mode was left out: roarr's own
+  music library has no monitoring yet, so taking over would lose what
+  Lidarr watches.
+
 ## Not yet
 
 - **Monitoring.** Nothing searches for an artist's new albums, and the
   missing, air-date, RSS and upgrade searches skip music. Music titles are
   stored unmonitored so every one of those loops leaves them alone, and the
   library shows them as wanted.
-- **Lidarr.** Arr mode with Lidarr is the next step; until then music is
-  always roarr's.
 - **Audiobooks.**
 - **Tag-based matching.** A release whose folders name no album and that
   holds several albums is imported only for the albums its folders name.
