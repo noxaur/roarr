@@ -490,7 +490,7 @@ func (v *Verification) run(ctx context.Context, hash string, files []verify.File
 // library until someone dismisses it.
 func (v *Verification) beforeImport(ctx context.Context, c importer.Candidate) error {
 	// Verification reads video: runtime, frames, audio and subtitle languages.
-	if !v.Enabled() || c.Hash == "" || c.Title.Kind == media.Music {
+	if !v.Enabled() || c.Hash == "" || c.Title.Kind.ByCreator() {
 		return nil
 	}
 	hash := strings.ToLower(c.Hash)

@@ -46,7 +46,8 @@ use, so names match.
   every show and movie search wait for MusicBrainz.
 - A stored artist's albums are loaded again after 24 hours, when its page
   opens. A failed load keeps the stored list, and an album that leaves the
-  metadata keeps its place, so its files stay on the page.
+  metadata keeps its place while it has files or was asked for, so its
+  files stay on the page.
 - MusicBrainz has no artist pictures. The artist's poster is the cover of
   its first studio album.
 
@@ -141,6 +142,5 @@ and music is roarr's again.
   missing, air-date, RSS and upgrade searches skip music. Music titles are
   stored unmonitored so every one of those loops leaves them alone, and the
   library shows them as wanted.
-- **Audiobooks.**
 - **Tag-based matching.** A release whose folders name no album and that
   holds several albums is imported only for the albums its folders name.

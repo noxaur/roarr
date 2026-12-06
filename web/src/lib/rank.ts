@@ -29,8 +29,9 @@ export function libraryHref(it: Pick<LibraryItem, "kind" | "id">): string {
 }
 
 export function discoverHref(r: DiscoverItem): string {
-  if (r.inLibrary && r.libraryId) return `/${r.kind}/${r.libraryId}`;
-  if (r.kind === "music") return `/music/mbid/${r.mbid}`;
+  const work = r.work ? `?work=${encodeURIComponent(r.work)}` : "";
+  if (r.inLibrary && r.libraryId) return `/${r.kind}/${r.libraryId}${work}`;
+  if (r.kind === "music" || r.kind === "audiobook") return `/${r.kind}/mbid/${encodeURIComponent(r.mbid ?? "")}${work}`;
   if (r.kind === "movie") return `/movie/tmdb/${r.tmdbId}`;
   return `/tv/tvdb/${r.tvdbId ?? 0}${r.tmdbId ? `?tmdb=${r.tmdbId}` : ""}`;
 }

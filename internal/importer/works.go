@@ -8,19 +8,27 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/noxaur/roarr/internal/media"
 	"github.com/noxaur/roarr/internal/release"
 )
 
-// Album is one album of an artist (a MusicBrainz release group). Its files
-// are recorded with Episodes = [ID], so the store's episode lookups find
-// them.
+// Album is one work of a creator: an album of an artist (a MusicBrainz
+// release group), or a book of an author. Its files are recorded with
+// Episodes = [ID], so the store's episode lookups find them.
 type Album struct {
-	ID     int    `json:"id"`
+	ID int `json:"id"`
+	// MBID is the work's id at its source: the MusicBrainz release group,
+	// or the Audible ASIN of the edition that stands for the book.
 	MBID   string `json:"mbid"`
 	Title  string `json:"title"`
 	Year   int    `json:"year,omitempty"`
 	Type   string `json:"type,omitempty"`   // Album, EP, Live, Compilation, ...
-	Studio bool   `json:"studio,omitempty"` // not a compilation, live album, soundtrack or remix
+	Studio bool   `json:"studio,omitempty"` // not a compilation, live album, soundtrack or remix; a book the author wrote alone
+	// A book's series, narrators, length and cover.
+	Series    []release.InSeries `json:"series,omitempty"`
+	Narrators []string           `json:"narrators,omitempty"`
+	Minutes   int                `json:"minutes,omitempty"`
+	Cover     string             `json:"cover,omitempty"`
 }
 
 var audioExts = map[string]bool{".flac": true, ".mp3": true, ".m4a": true, ".m4b": true, ".aac": true, ".ogg": true, ".oga": true, ".opus": true,
@@ -37,9 +45,34 @@ func IsAudio(name string) bool { return audioExts[strings.ToLower(path.Ext(name)
 func (t Title) Artist() release.Artist {
 	a := release.Artist{Names: append([]string{t.Title}, t.Aliases...)}
 	for _, al := range t.Albums {
-		a.Albums = append(a.Albums, release.Album{ID: al.ID, Title: al.Title, Year: al.Year, Studio: al.Studio})
+		a.Albums = append(a.Albums, release.Album{ID: al.ID, Title: al.Title, Year: al.Year, Studio: al.Studio, Series: al.Series})
 	}
 	return a
+}
+
+// workName is what one work of a kind is called.
+func workName(k media.Kind) string {
+	if k == media.Audiobook {
+		return "book"
+	}
+	return "album"
+}
+
+// workRank is the quality of a release of works, 0 when its name says
+// nothing.
+func workRank(k media.Kind, rel string) int {
+	if k == media.Audiobook {
+		return release.AudiobookRank(release.ParseAudiobook(rel))
+	}
+	return release.MusicRank(release.ParseMusic(rel))
+}
+
+// worksIn lists the works of t a release or folder name holds.
+func worksIn(t Title, a release.Artist, name string) []int {
+	if t.Kind == media.Audiobook {
+		return a.BooksIn(name)
+	}
+	return a.AlbumsOf(release.ParseMusic(name))
 }
 
 // Album returns the album with id.
@@ -55,15 +88,16 @@ func (t Title) Album(id int) (Album, bool) {
 // AlbumFolder is the folder of an album: "OK Computer (1997)".
 func AlbumFolder(a Album) string { return TitleWithYear(a.Title, a.Year) }
 
-// PlanMusic maps the files of a download to albums of the artist t. A file
-// belongs to the album its nearest folder names ("Radiohead - OK Computer
-// (1997)", "1997 - OK Computer", "OK Computer"), and keeps its path below
-// that folder ("CD1/01 - Airbag.flac"). When no folder names an album and
-// the release itself is one album, every file is that album's. Tracks keep
-// their names: players read the tags, not the file name.
-func PlanMusic(files []SourceFile, releaseTitle string, t Title) ([]Placement, []Skip) {
+// PlanWorks maps the files of a download to works of the creator t. A
+// file belongs to the work its nearest folder names ("Radiohead - OK
+// Computer (1997)", "1997 - OK Computer", "OK Computer", "Mistborn 01 - The
+// Final Empire"), and keeps its path below that folder ("CD1/01 -
+// Airbag.flac"). When no folder names a work and the release itself is
+// one work, every file is that work's. Files keep their names: players
+// read the tags, not the file name.
+func PlanWorks(files []SourceFile, releaseTitle string, t Title) ([]Placement, []Skip) {
 	artist := t.Artist()
-	whole := artist.AlbumsOf(release.ParseMusic(releaseTitle))
+	whole := worksIn(t, artist, releaseTitle)
 	var out []Placement
 	var skips []Skip
 	for _, f := range files {
@@ -75,7 +109,7 @@ func PlanMusic(files []SourceFile, releaseTitle string, t Title) ([]Placement, [
 		parts := strings.Split(rel, "/")
 		id, within := 0, ""
 		for i := len(parts) - 2; i >= 0 && id == 0; i-- {
-			if id = albumOfFolder(artist, parts[i]); id != 0 {
+			if id = workOfFolder(t, artist, parts[i]); id != 0 {
 				within = strings.Join(parts[i+1:], "/")
 			}
 		}
@@ -84,13 +118,13 @@ func PlanMusic(files []SourceFile, releaseTitle string, t Title) ([]Placement, [
 		}
 		if id == 0 {
 			if audioExts[ext] {
-				skips = append(skips, Skip{f, "matches no album of " + t.Title})
+				skips = append(skips, Skip{f, "matches no " + workName(t.Kind) + " of " + t.Title})
 			}
 			continue
 		}
 		out = append(out, Placement{Video: f, Episodes: []int{id}, Within: within})
 	}
-	// Art and lyrics travel with their album's tracks only.
+	// Art and lyrics travel with their work's audio only.
 	tracks := map[int]bool{}
 	for _, p := range out {
 		tracks[p.Episodes[0]] = tracks[p.Episodes[0]] || IsAudio(p.Video.Rel)
@@ -105,8 +139,15 @@ func PlanMusic(files []SourceFile, releaseTitle string, t Title) ([]Placement, [
 	return kept, skips
 }
 
-// albumOfFolder is the album a folder name gives, 0 when none.
-func albumOfFolder(a release.Artist, name string) int {
+// workOfFolder is the work a folder name gives, 0 when none.
+func workOfFolder(t Title, a release.Artist, name string) int {
+	if t.Kind == media.Audiobook {
+		// "Mistborn 1-3" names three books, so none of them.
+		if ids := a.BooksIn(name); len(ids) == 1 {
+			return ids[0]
+		}
+		return 0
+	}
 	m := release.ParseMusic(name)
 	// "2001 - Weezer": the year before the album tells two self-titled
 	// albums apart.
@@ -134,9 +175,9 @@ func albumOfFolder(a release.Artist, name string) int {
 	return 0
 }
 
-// musicDestination is where a placement of artist t goes:
+// workDestination is where a placement of creator t goes:
 // root/Artist/Album (Year)/<path below the album folder>.
-func (im *Importer) musicDestination(t Title, p Placement) (string, bool) {
+func (im *Importer) workDestination(t Title, p Placement) (string, bool) {
 	if len(p.Episodes) != 1 || p.Within == "" {
 		return "", false
 	}

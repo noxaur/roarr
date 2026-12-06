@@ -176,7 +176,7 @@ func (n *Native) Store() *importer.Store { return n.store }
 // Importer returns an importer for the current settings.
 func (n *Native) Importer() *importer.Importer {
 	s := n.app.Settings.Get().Import
-	return importer.New(importer.Config{TVRoot: s.TVRoot, MovieRoot: s.MovieRoot, MusicRoot: s.MusicRoot, Mode: importer.ParseMode(s.Transfer)}, n.store, n.app.Hooks)
+	return importer.New(importer.Config{TVRoot: s.TVRoot, MovieRoot: s.MovieRoot, MusicRoot: s.MusicRoot, AudiobookRoot: s.AudiobookRoot, Mode: importer.ParseMode(s.Transfer)}, n.store, n.app.Hooks)
 }
 
 // keepName reuses the name and year a title was first imported under, so
@@ -268,7 +268,7 @@ func (n *Native) grab(ctx context.Context, g GrabRequest) (GrabResult, error) {
 	}
 	if _, err := n.store.UpdateTitle(tg.Title.Key(), func(t *importer.Title) {
 		monitorEpisodes(t, ids, true)
-		t.Unmonitored = t.Kind == media.Music
+		t.Unmonitored = t.Kind.ByCreator()
 	}); err != nil {
 		slog.Warn("native import: could not save library.json", "err", err)
 	}
@@ -297,7 +297,7 @@ func (n *Native) grab(ctx context.Context, g GrabRequest) (GrabResult, error) {
 	switch g.Kind {
 	case media.Movie:
 		res.MovieID = libID
-	case media.Music:
+	case media.Music, media.Audiobook:
 		res.ArtistID = libID
 	default:
 		res.SeriesID = libID
@@ -692,8 +692,8 @@ func (n *Native) placements(j *NativeJob, title importer.Title, src []importer.S
 	switch j.Kind {
 	case media.Movie:
 		ps, skips = importer.PlanMovie(src, j.Release, title)
-	case media.Music:
-		ps, skips = importer.PlanMusic(src, j.Release, title)
+	case media.Music, media.Audiobook:
+		ps, skips = importer.PlanWorks(src, j.Release, title)
 	default:
 		ps, skips = importer.PlanTV(src, j.Release, title)
 	}
@@ -899,7 +899,7 @@ func (n *Native) importReady(ctx context.Context, j *NativeJob, t qbit.Torrent, 
 	// replaces every file of the album on disk, so a download that stalls
 	// halfway would otherwise leave half an album.
 	unfinished := map[int]bool{}
-	if j.Kind == media.Music {
+	if j.Kind.ByCreator() {
 		for _, f := range j.Files {
 			if !f.Skipped && f.Error == "" && f.Progress < 1 {
 				unfinished[f.Placement.Episodes[0]] = true
@@ -909,7 +909,7 @@ func (n *Native) importReady(ctx context.Context, j *NativeJob, t qbit.Torrent, 
 	var ready, subsDue []int
 	for i, f := range j.Files {
 		switch {
-		case j.Kind == media.Music && unfinished[f.Placement.Episodes[0]]:
+		case j.Kind.ByCreator() && unfinished[f.Placement.Episodes[0]]:
 		case !f.Skipped && !f.Imported && f.Error == "" && f.Progress >= 1:
 			ready = append(ready, i)
 		case f.waitingForSubs():

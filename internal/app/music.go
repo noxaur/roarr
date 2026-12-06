@@ -19,14 +19,15 @@ import (
 // and movies: an artist is the title, its albums (MusicBrainz release
 // groups) are what a grab covers, and qBittorrent downloads into
 // MUSIC_ROOT. It works in either IMPORT_MODE, since nothing else could keep
-// it. With Lidarr see lidarr.go.
+// it. With Lidarr see lidarr.go. Audiobooks work the same way, with authors
+// and books (audiobook.go); what is here serves both.
 
-// musicIDBase offsets the library id of an artist (the hash of its
-// MusicBrainz id) past every TMDB and TVDB based id.
+// musicIDBase offsets the library id of an artist or author (the hash of
+// its MBID) past every TMDB and TVDB based id.
 const musicIDBase = 1 << 32
 
-// musicMetaMaxAge is how long a stored album list is used before
-// MusicBrainz is asked again.
+// musicMetaMaxAge is how long a stored album or book list is used before
+// its source is asked again.
 const musicMetaMaxAge = 24 * time.Hour
 
 // MusicEnabled reports whether roarr gets music: MUSIC_ROOT is set or
@@ -35,7 +36,7 @@ func (a *App) MusicEnabled() bool {
 	return a.Settings.Get().Import.MusicRoot != "" || a.C().Lidarr != nil
 }
 
-// ArtistDetail is an artist page.
+// ArtistDetail is an artist or author page.
 type ArtistDetail struct {
 	LibraryItem
 	InLibrary        bool          `json:"inLibrary"`
@@ -44,20 +45,31 @@ type ArtistDetail struct {
 	Albums           []AlbumDetail `json:"albums"`
 }
 
-// AlbumDetail is one album on an artist page.
+// AlbumDetail is one album on an artist page, or one book on an author's.
 type AlbumDetail struct {
-	ID      int    `json:"id"`
-	MBID    string `json:"mbid"`
-	Title   string `json:"title"`
-	Year    int    `json:"year,omitempty"`
-	Type    string `json:"type,omitempty"` // Album, EP, Live, Compilation, ...
-	Studio  bool   `json:"studio"`
-	Wanted  bool   `json:"wanted,omitempty"` // asked for once: missing when not on disk
-	Cover   string `json:"cover,omitempty"`
-	HasFile bool   `json:"hasFile"`
-	Tracks  int    `json:"tracks,omitempty"` // on disk; with HasFile false, an album with tracks missing
-	Size    int64  `json:"size,omitempty"`
-	Queued  bool   `json:"queued,omitempty"`
+	ID        int                `json:"id"`
+	MBID      string             `json:"mbid"`
+	Title     string             `json:"title"`
+	Year      int                `json:"year,omitempty"`
+	Type      string             `json:"type,omitempty"` // Album, EP, Live, Compilation, ...
+	Studio    bool               `json:"studio"`
+	Series    []release.InSeries `json:"series,omitempty"`
+	Narrators []string           `json:"narrators,omitempty"`
+	Minutes   int                `json:"minutes,omitempty"`
+	Wanted    bool               `json:"wanted,omitempty"` // asked for once: missing when not on disk
+	Cover     string             `json:"cover,omitempty"`
+	HasFile   bool               `json:"hasFile"`
+	Tracks    int                `json:"tracks,omitempty"` // on disk; with HasFile false, an album with tracks missing
+	Size      int64              `json:"size,omitempty"`
+	Queued    bool               `json:"queued,omitempty"`
+}
+
+// creatorTitle loads an artist and its albums, or an author and its books.
+func (a *App) creatorTitle(ctx context.Context, kind media.Kind, ref string) (importer.Title, string, error) {
+	if kind == media.Audiobook {
+		return a.authorTitle(ctx, ref)
+	}
+	return a.musicTitle(ctx, ref)
 }
 
 // musicTitle loads an artist and its albums from MusicBrainz.
@@ -73,69 +85,90 @@ func (a *App) musicTitle(ctx context.Context, mbid string) (importer.Title, stri
 	return t, ar.Disambiguation, nil
 }
 
-// trackedArtist returns the stored artist with mbid, its album list
-// reloaded when it is older than musicMetaMaxAge. A failed reload keeps the
-// stored list.
-func (a *App) trackedArtist(ctx context.Context, mbid string) (importer.Title, bool) {
-	key := importer.Title{Kind: media.Music, MBID: mbid}.Key()
+// trackedArtist returns the stored artist or author with mbid, its works
+// reloaded when they are older than musicMetaMaxAge. A failed reload keeps
+// the stored list.
+func (a *App) trackedArtist(ctx context.Context, kind media.Kind, mbid string) (importer.Title, bool) {
+	key := importer.Title{Kind: kind, MBID: mbid}.Key()
 	t, ok := a.Native.store.Title(key)
 	if at, err := time.Parse(time.RFC3339, t.MetaAt); !ok || err == nil && time.Since(at) < musicMetaMaxAge {
 		return t, ok
 	}
 	if err := a.reloadArtist(ctx, t); err != nil {
-		slog.Warn("music: album list not reloaded", "artist", t.Title, "err", err)
+		slog.Warn("works not reloaded", "kind", kind, "title", t.Title, "err", err)
 		return t, true
 	}
 	t, _ = a.Native.store.Title(key)
 	return t, true
 }
 
-// reloadArtist loads a stored artist's albums from MusicBrainz again. The
-// name stays, so its folder does not move.
+// reloadArtist loads a stored artist's albums, or an author's books, again.
+// The name stays, so its folder does not move.
 func (a *App) reloadArtist(ctx context.Context, t importer.Title) error {
-	fresh, _, err := a.musicTitle(ctx, t.MBID)
+	fresh, _, err := a.creatorTitle(ctx, t.Kind, t.MBID)
 	if err != nil {
 		return err
 	}
 	a.Native.keepName(&fresh)
+	// A work that left the metadata stays while files of it are on disk,
+	// placed by roarr or not; the store keeps those roarr placed or that
+	// were asked for.
+	for _, f := range a.Native.Importer().OnDisk(t) {
+		if len(f.Episodes) != 1 {
+			continue
+		}
+		if _, ok := fresh.Album(f.Episodes[0]); !ok {
+			if al, ok := t.Album(f.Episodes[0]); ok {
+				fresh.Albums = append(fresh.Albums, al)
+			}
+		}
+	}
 	return a.Native.store.PutTitle(fresh)
 }
 
-// Artist is the page of an artist in the library, by library id.
-func (a *App) Artist(ctx context.Context, id int) (*ArtistDetail, error) {
-	if !a.nativeLib(media.Music) {
+// Artist is the page of an artist or author in the library, by library id.
+func (a *App) Artist(ctx context.Context, kind media.Kind, id int) (*ArtistDetail, error) {
+	if !a.nativeLib(kind) {
 		return a.lidarrArtist(ctx, id)
 	}
-	t, err := a.Native.titleByID(media.Music, id)
+	t, err := a.Native.titleByID(kind, id)
 	if err != nil {
 		return nil, err
 	}
-	t, _ = a.trackedArtist(ctx, t.MBID)
+	t, _ = a.trackedArtist(ctx, kind, t.MBID)
 	return a.Native.artistDetail(t, true, ""), nil
 }
 
-// ArtistByMBID is the page of any artist, in the library or not.
-func (a *App) ArtistByMBID(ctx context.Context, mbid string) (*ArtistDetail, error) {
-	if !a.nativeLib(media.Music) {
+// ArtistByMBID is the page of any artist or author, in the library or not.
+func (a *App) ArtistByMBID(ctx context.Context, kind media.Kind, mbid string) (*ArtistDetail, error) {
+	if !a.nativeLib(kind) {
 		if it, ok := a.Library.FindArtist(mbid); ok {
 			return a.lidarrArtist(ctx, it.ID)
 		}
-	} else if t, ok := a.trackedArtist(ctx, mbid); ok {
+	} else if t, ok := a.trackedArtist(ctx, kind, mbid); ok {
 		return a.Native.artistDetail(t, true, ""), nil
 	}
-	t, about, err := a.musicTitle(ctx, mbid)
+	t, about, err := a.creatorTitle(ctx, kind, mbid)
 	if err != nil {
 		return nil, err
 	}
 	return a.Native.artistDetail(t, false, about), nil
 }
 
-// artistDetail shows which albums of t are on disk and downloading.
+// workCover is the cover of an album or book.
+func workCover(al importer.Album) string {
+	if al.Cover != "" {
+		return al.Cover
+	}
+	return musicbrainz.Cover(al.MBID)
+}
+
+// artistDetail shows which works of t are on disk and downloading.
 func (n *Native) artistDetail(t importer.Title, inLib bool, about string) *ArtistDetail {
 	d := &ArtistDetail{LibraryItem: n.libraryItem(t), InLibrary: inLib, Overview: about}
 	for _, al := range t.Albums {
-		if d.Poster == "" && al.Studio { // MusicBrainz has no artist pictures
-			d.Poster = musicbrainz.Cover(al.MBID)
+		if d.Poster == "" && al.Studio { // neither source has pictures of artists
+			d.Poster = workCover(al)
 		}
 	}
 	type disk struct {
@@ -157,7 +190,8 @@ func (n *Native) artistDetail(t importer.Title, inLib bool, about string) *Artis
 	for _, al := range t.Albums {
 		h := have[al.ID]
 		d.Albums = append(d.Albums, AlbumDetail{ID: al.ID, MBID: al.MBID, Title: al.Title, Year: al.Year, Type: al.Type, Studio: al.Studio,
-			Wanted: slices.Contains(t.Monitor, al.ID), Cover: musicbrainz.Cover(al.MBID), HasFile: h.tracks > 0, Tracks: h.tracks, Size: h.size, Queued: h.tracks == 0 && queued[[2]int{0, al.ID}]})
+			Series: al.Series, Narrators: al.Narrators, Minutes: al.Minutes,
+			Wanted: slices.Contains(t.Monitor, al.ID), Cover: workCover(al), HasFile: h.tracks > 0, Tracks: h.tracks, Size: h.size, Queued: h.tracks == 0 && queued[[2]int{0, al.ID}]})
 	}
 	return d
 }
@@ -222,38 +256,39 @@ func (a *App) DiscoverMusic(ctx context.Context, q string) ([]DiscoverItem, erro
 	return out, nil
 }
 
-// musicTarget resolves a music grab: the artist, stored with its albums.
-func (a *App) musicTarget(ctx context.Context, g GrabRequest) (*nativeTarget, error) {
-	if a.Settings.Get().Import.MusicRoot == "" {
-		return nil, errors.New("roarr needs a music library folder: set MUSIC_ROOT")
+// creatorTarget resolves a music or audiobook grab: the artist or author,
+// stored with its works.
+func (a *App) creatorTarget(ctx context.Context, g GrabRequest) (*nativeTarget, error) {
+	if root, setting := a.Native.Importer().Config().Root(g.Kind); root == "" {
+		return nil, fmt.Errorf("roarr needs a %s library folder: set %s", g.Kind, setting)
 	}
 	mbid := g.MBID
 	if g.ArtistID > 0 {
-		if t, err := a.Native.titleByID(media.Music, g.ArtistID); err == nil {
+		if t, err := a.Native.titleByID(g.Kind, g.ArtistID); err == nil {
 			mbid = t.MBID
 		}
 	}
 	if mbid == "" {
-		return nil, errors.New("need the artist's MusicBrainz id")
+		return nil, errors.New("need the artist's MusicBrainz id or the author's name")
 	}
-	t, ok := a.trackedArtist(ctx, mbid)
+	t, ok := a.trackedArtist(ctx, g.Kind, mbid)
 	if !ok {
 		var err error
-		if t, _, err = a.musicTitle(ctx, mbid); err != nil {
+		if t, _, err = a.creatorTitle(ctx, g.Kind, mbid); err != nil {
 			return nil, err
 		}
 	}
-	tg := &nativeTarget{Title: t, Href: "/music/" + strconv.Itoa(NativeID(t))}
+	tg := &nativeTarget{Title: t, Href: "/" + string(g.Kind) + "/" + strconv.Itoa(NativeID(t))}
 	for _, id := range g.AlbumIDs {
 		if al, ok := t.Album(id); ok {
 			tg.Wanted = append(tg.Wanted, [2]int{0, id})
 			if tg.Poster == "" {
-				tg.Poster = musicbrainz.Cover(al.MBID)
+				tg.Poster = workCover(al)
 			}
 		}
 	}
 	if len(tg.Wanted) == 0 {
-		return nil, errors.New("none of these albums is the artist's")
+		return nil, fmt.Errorf("none of these works is %s's", t.Title)
 	}
 	return tg, nil
 }
@@ -263,7 +298,7 @@ func (a *App) musicTarget(ctx context.Context, g GrabRequest) (*nativeTarget, er
 func artistForMatching(d *ArtistDetail) release.Artist {
 	a := release.Artist{Names: append([]string{d.Title}, d.Aliases...)}
 	for _, al := range d.Albums {
-		a.Albums = append(a.Albums, release.Album{ID: al.ID, Title: al.Title, Year: al.Year, Studio: al.Studio})
+		a.Albums = append(a.Albums, release.Album{ID: al.ID, Title: al.Title, Year: al.Year, Studio: al.Studio, Series: al.Series})
 	}
 	return a
 }

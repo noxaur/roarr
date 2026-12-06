@@ -155,7 +155,7 @@ func (im *Importer) TitleFolder(t Title) string {
 		return ""
 	case t.Folder != "":
 		return filepath.Join(root, t.Folder)
-	case t.Kind == media.Music:
+	case t.Kind.ByCreator():
 		return filepath.Join(root, CleanName(t.Title))
 	}
 	return filepath.Join(root, TitleWithYear(t.Title, t.Year))

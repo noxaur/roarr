@@ -74,6 +74,7 @@ environment variable is locked there.
 | `IMPORT_MODE` | `arr` | `arr`: Sonarr/Radarr download and import. `native`: roarr sends torrents to qBittorrent and imports them itself. See [Native import](#native-import). |
 | `TV_ROOT`, `MOVIES_ROOT` | — | Native mode: library folders, as roarr sees them. |
 | `MUSIC_ROOT` | — | Music library folder, as roarr sees it. Turns music on without Lidarr, in either import mode. See [Music](#music). |
+| `AUDIOBOOK_ROOT` | — | Audiobook library folder, as roarr sees it. Turns audiobooks on, in either import mode. See [Audiobooks](#audiobooks). |
 | `IMPORT_TRANSFER` | `hardlink` | Native mode: `hardlink` (copies when a link is impossible), `copy` or `move`. |
 | `QBIT_PATH_MAP` | — | Native mode: `qbit-path=roarr-path` pairs, comma separated, when the containers mount downloads at different paths. |
 | `QBIT_CATEGORY` | `roarr` | Native mode: qBittorrent category for roarr's torrents. |
@@ -354,6 +355,21 @@ library and artist pages come from Lidarr, and **Get** adds the artist
 (nothing monitored, no search of its own), monitors the albums and pushes
 the release to Lidarr, which downloads and imports it. `MUSIC_ROOT` is not
 needed then. See [docs/music.md](docs/music.md).
+
+## Audiobooks
+
+Set `AUDIOBOOK_ROOT` and roarr gets audiobooks: search an author or a book
+(from Audible's catalog), tick books or take them all, **Get**. Series
+packs ("Mistborn 1-3") count like season packs. roarr downloads through
+qBittorrent and imports into a folder Audiobookshelf or Jellyfin reads, in
+either `IMPORT_MODE`, with the same needs as music. No key, no account.
+
+```
+AUDIOBOOK_ROOT/Brandon Sanderson/The Final Empire (2008)/The Final Empire.m4b
+```
+
+Only books in the languages you understand (Admin, preferences; English
+when none) are listed. See [docs/audiobooks.md](docs/audiobooks.md).
 
 ## Why it is fast (measured)
 

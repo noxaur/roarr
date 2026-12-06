@@ -1,6 +1,6 @@
 import type { Kind, LibraryKeepers } from "./api";
 
-export const ARR_KEEPERS: LibraryKeepers = { tv: "sonarr", movie: "radarr", music: "roarr" };
+export const ARR_KEEPERS: LibraryKeepers = { tv: "sonarr", movie: "radarr", music: "roarr", audiobook: "roarr" };
 
 const NAMES = { roarr: "roarr", sonarr: "Sonarr", radarr: "Radarr", lidarr: "Lidarr" };
 

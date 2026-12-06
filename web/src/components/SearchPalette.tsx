@@ -15,7 +15,11 @@ import { CellStrip, Spinner, State, libraryCells } from "./kit";
 
 type Row = { key: string; href: string; lib?: LibraryItem; remote?: DiscoverItem };
 
-const KIND_LABEL = { tv: "show", movie: "film", music: "artist" } as const;
+// Loaders keep one identity, so a lookup that fails is not tried again on every render.
+const findArtists = (q: string) => api.discoverCreators("music", q);
+const findAuthors = (q: string) => api.discoverCreators("audiobook", q);
+
+const KIND_LABEL = { tv: "show", movie: "film", music: "artist", audiobook: "author" } as const;
 
 /** A debounced, cached lookup of a term; null results while there is no answer. */
 function useLookup(term: string, prefix: string, load: ((q: string) => Promise<{ results: DiscoverItem[] }>) | null) {
@@ -76,14 +80,16 @@ export function SearchPalette({ open, onOpenChange, commands = [] }: { open: boo
     if (!open) setQ("");
   }, [open]);
 
-  // Shows and movies, and artists when roarr gets music: two requests, so a
-  // slow MusicBrainz never holds up the others.
+  // Shows and movies, artists when roarr gets music, authors when it gets
+  // audiobooks: a request each, so a slow MusicBrainz or Audible never holds
+  // up the others.
   const term = q.trim();
   const video = useLookup(term, "discover", api.discover);
-  const music = useLookup(term, "discover-music", appStatus?.music ? api.discoverMusic : null);
+  const music = useLookup(term, "discover-music", appStatus?.music ? findArtists : null);
+  const books = useLookup(term, "discover-audiobook", appStatus?.audiobooks ? findAuthors : null);
   const remote = video.results;
-  const loading = video.loading || music.loading;
-  const error = video.error ?? music.error;
+  const loading = video.loading || music.loading || books.loading;
+  const error = video.error ?? music.error ?? books.error;
 
   const local = useMemo(() => rankLibrary(library, q).slice(0, 6), [library, q]);
   const rows = useMemo(() => {
@@ -94,16 +100,17 @@ export function SearchPalette({ open, onOpenChange, commands = [] }: { open: boo
       .filter(notShown)
       .slice(0, 12)
       .map((r) => ({ key: `tmdb:${r.kind}:${r.tmdbId ?? r.tvdbId}`, href: discoverHref(r), remote: r }));
-    const c: Row[] = (music.results ?? [])
-      .filter(notShown)
-      .slice(0, 6)
-      .map((r) => ({ key: `mbid:${r.mbid}`, href: discoverHref(r), remote: r }));
-    return { a, b, c };
-  }, [local, remote, music.results]);
+    const creators = (rs: DiscoverItem[] | null) =>
+      (rs ?? [])
+        .filter(notShown)
+        .slice(0, 6)
+        .map((r): Row => ({ key: `${r.kind}:mbid:${r.mbid}`, href: discoverHref(r), remote: r }));
+    return { a, b, c: creators(music.results), d: creators(books.results) };
+  }, [local, remote, music.results, books.results]);
 
   // The highlighted row is the likely pick: fetch its page while the user decides.
   useEffect(() => {
-    const row = [...rows.a, ...rows.b, ...rows.c].find((r) => r.key === selected);
+    const row = [...rows.a, ...rows.b, ...rows.c, ...rows.d].find((r) => r.key === selected);
     if (!open || !row) return;
     const t = setTimeout(() => prefetch(row.href), 120);
     return () => clearTimeout(t);
@@ -133,13 +140,14 @@ export function SearchPalette({ open, onOpenChange, commands = [] }: { open: boo
 
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (e.key !== "Enter" || !(e.metaKey || e.ctrlKey)) return;
-    const row = [...rows.a, ...rows.b, ...rows.c].find((r) => r.key === selected);
+    const row = [...rows.a, ...rows.b, ...rows.c, ...rows.d].find((r) => r.key === selected);
     if (row && canGet(row.remote)) {
       e.preventDefault();
       get(row);
     }
   };
 
+  const things = ["show", "movie", appStatus?.music && "artist", appStatus?.audiobooks && "book"].filter((x): x is string => !!x);
   const cmds = commands.filter((c) => !term || fold(c.label).includes(fold(term)));
   const runCmd = (c: Command) => {
     onOpenChange(false);
@@ -156,13 +164,13 @@ export function SearchPalette({ open, onOpenChange, commands = [] }: { open: boo
             <CommandPrimitive.Input
               value={q}
               onValueChange={setQ}
-              placeholder={appStatus?.music ? "Find a show, movie or artist" : "Find a show or movie"}
+              placeholder={`Find a ${things.slice(0, -1).join(", ")} or ${things[things.length - 1]}`}
               className="h-full flex-1 bg-transparent text-[16px] outline-none placeholder:text-muted-foreground/70"
             />
             {loading && <Spinner label="Searching" />}
           </div>
           <CommandPrimitive.List className="max-h-[min(60vh,520px)] overflow-y-auto p-2">
-            {term.length > 0 && !loading && rows.a.length + rows.b.length + rows.c.length + cmds.length === 0 && (
+            {term.length > 0 && !loading && rows.a.length + rows.b.length + rows.c.length + rows.d.length + cmds.length === 0 && (
               <CommandPrimitive.Empty className="px-3 py-8 text-center text-sm text-muted-foreground">{error ?? `No match for “${term}”.`}</CommandPrimitive.Empty>
             )}
             {rows.a.length > 0 && (
@@ -210,9 +218,9 @@ export function SearchPalette({ open, onOpenChange, commands = [] }: { open: boo
                 })}
               </CommandPrimitive.Group>
             )}
-            {rows.c.length > 0 && (
-              <CommandPrimitive.Group heading="Artists" className="**:[[cmdk-group-heading]]:label-caps **:[[cmdk-group-heading]]:px-3 **:[[cmdk-group-heading]]:py-2">
-                {rows.c.map((row) => {
+            {([["Artists", rows.c], ["Authors", rows.d]] as const).map(([heading, group]) => group.length > 0 && (
+              <CommandPrimitive.Group key={heading} heading={heading} className="**:[[cmdk-group-heading]]:label-caps **:[[cmdk-group-heading]]:px-3 **:[[cmdk-group-heading]]:py-2">
+                {group.map((row) => {
                   const r = row.remote!;
                   return (
                     <Item key={row.key} value={row.key} onSelect={() => go(row.href)}>
@@ -228,7 +236,7 @@ export function SearchPalette({ open, onOpenChange, commands = [] }: { open: boo
                   );
                 })}
               </CommandPrimitive.Group>
-            )}
+            ))}
             {cmds.length > 0 && (
               <CommandPrimitive.Group heading="Go to" className="**:[[cmdk-group-heading]]:label-caps **:[[cmdk-group-heading]]:px-3 **:[[cmdk-group-heading]]:py-2">
                 {cmds.map((c) => (

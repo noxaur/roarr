@@ -542,7 +542,8 @@ type DiscoverItem struct {
 	TmdbID    int        `json:"tmdbId,omitempty"`
 	TvdbID    int        `json:"tvdbId,omitempty"`
 	ImdbID    string     `json:"imdbId,omitempty"`
-	MBID      string     `json:"mbid,omitempty"` // MusicBrainz artist
+	MBID      string     `json:"mbid,omitempty"` // MusicBrainz artist, or an author's name
+	Work      string     `json:"work,omitempty"` // an author's book the search found, to preselect on its page
 	Rating    float64    `json:"rating,omitempty"`
 	InLibrary bool       `json:"inLibrary"`
 	LibraryID int        `json:"libraryId,omitempty"`

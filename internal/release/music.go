@@ -164,12 +164,23 @@ func musicSource(s string) string {
 	return "SACD"
 }
 
-// Album is one album of an artist, as the matcher sees it.
+// Album is one album of an artist, or one book of an author, as the
+// matcher sees it.
 type Album struct {
 	ID     int
 	Title  string
 	Year   int
-	Studio bool // not a compilation, live album, soundtrack or remix
+	Studio bool       // not a compilation, live album, soundtrack or remix; a book the author wrote alone
+	Series []InSeries // a book's series
+}
+
+// InSeries places a book in a series: "The Mistborn Saga" "1". A book can
+// be in several ("Wax and Wayne" 2 is "The Mistborn Saga" 5). Seq is a
+// number ("2.5" for a novella between two books), a range for a box set
+// ("1-3"), or empty.
+type InSeries struct {
+	Name string `json:"name"`
+	Seq  string `json:"seq,omitempty"`
 }
 
 // Artist is an artist and its albums, as the matcher sees it.
@@ -324,23 +335,34 @@ func ScoreMusic(c Candidate, m Music, p Prefs, albums int) Verdict {
 			reject(fmt.Sprintf("suspiciously small (%.0f MB per album)", per))
 		}
 	}
+	scoreAudio(&v, c, p, m.Group)
+	return v
+}
+
+// scoreAudio adds what counts the same for every audio release, music or
+// audiobook: seeders, a preferred group and blocked terms.
+func scoreAudio(v *Verdict, c Candidate, p Prefs, group string) {
 	if c.Protocol != "usenet" {
 		if c.Seeders < p.MinSeeders {
-			reject(fmt.Sprintf("%d seeders", c.Seeders))
+			v.Rejected = true
+			v.Reasons = append(v.Reasons, fmt.Sprintf("%d seeders", c.Seeders))
 		}
-		add(math.Min(20, 20*math.Log2(1+float64(c.Seeders))/math.Log2(201)), "seeders")
+		pts := math.Min(20, 20*math.Log2(1+float64(c.Seeders))/math.Log2(201))
+		v.Score += pts
+		v.Notes = append(v.Notes, fmt.Sprintf("%+.0f seeders", pts))
 	}
 	for _, g := range p.PreferredGroups {
-		if g != "" && strings.EqualFold(g, m.Group) {
-			add(12, "preferred group")
+		if g != "" && strings.EqualFold(g, group) {
+			v.Score += 12
+			v.Notes = append(v.Notes, "+12 preferred group")
 		}
 	}
 	lt := strings.ToLower(c.Title)
 	for _, b := range p.BlockedTerms {
 		if b != "" && strings.Contains(lt, strings.ToLower(b)) {
-			reject("blocked: " + b)
+			v.Rejected = true
+			v.Reasons = append(v.Reasons, "blocked: "+b)
 		}
 	}
 	v.Score = math.Round(v.Score*10) / 10
-	return v
 }

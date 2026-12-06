@@ -52,7 +52,7 @@ func (a *App) nativeLib(kind media.Kind) bool {
 		return false
 	}
 	// Without Lidarr nothing else could keep music, in either import mode.
-	if kind != media.Music && !a.Settings.Get().Import.Native() {
+	if !kind.ByCreator() && !a.Settings.Get().Import.Native() {
 		return false
 	}
 	return a.C().Arr(kind) == nil
@@ -255,7 +255,7 @@ func (n *Native) libraryItem(t importer.Title) LibraryItem {
 	id := NativeID(t)
 	it := LibraryItem{Key: string(t.Kind) + ":" + strconv.Itoa(id), Kind: t.Kind, ID: id, Title: t.Title, Year: t.Year, Poster: t.Poster,
 		Monitored: !t.Unmonitored, TvdbID: t.TvdbID, TmdbID: t.TmdbID, ImdbID: t.ImdbID, MBID: t.MBID, Aliases: t.Aliases, Anime: t.Anime}
-	if t.Kind == media.Music {
+	if t.Kind.ByCreator() {
 		// Nothing monitors music, so there is nothing to turn off; the
 		// library shows what is missing as it does for a monitored title.
 		it.Have, it.Total, it.SizeOnDisk = n.artistState(t)
@@ -598,7 +598,7 @@ func (a *App) nativeCommand(ctx context.Context, kind media.Kind, id int, name s
 			if _, err := a.nativeSeriesDetail(ctx, id, true); err != nil {
 				return ActionResult{}, err
 			}
-		case media.Music:
+		case media.Music, media.Audiobook:
 			if err := a.reloadArtist(ctx, t); err != nil {
 				return ActionResult{}, err
 			}
@@ -820,11 +820,11 @@ func (a *App) missingRequest(ctx context.Context, t importer.Title, all bool) (A
 		t = cur
 	}
 	id := NativeID(t)
-	if t.Kind == media.Music {
+	if t.Kind.ByCreator() {
 		if !all {
-			return AutoRequest{}, 0, nil // nothing monitors music yet
+			return AutoRequest{}, 0, nil // nothing monitors music or audiobooks yet
 		}
-		return AutoRequest{Kind: media.Music, ArtistID: id}, len(missingAlbums(a.Native.artistDetail(t, true, ""))), nil
+		return AutoRequest{Kind: t.Kind, ArtistID: id}, len(missingAlbums(a.Native.artistDetail(t, true, ""))), nil
 	}
 	if t.Kind == media.Movie {
 		if t.Unmonitored && !all {

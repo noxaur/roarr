@@ -74,7 +74,7 @@ func TestMusicAlbumFromSearchToLibrary(t *testing.T) {
 	a.MusicBrainz = musicbrainz.New(fakeMusicBrainz(t).URL)
 	ctx := context.Background()
 
-	d, err := a.ArtistByMBID(ctx, rhMBID)
+	d, err := a.ArtistByMBID(ctx, media.Music, rhMBID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +131,7 @@ func TestMusicAlbumFromSearchToLibrary(t *testing.T) {
 		t.Fatalf("job: %+v", jobs)
 	}
 
-	d, err = a.Artist(ctx, res.ArtistID)
+	d, err = a.Artist(ctx, media.Music, res.ArtistID)
 	if err != nil {
 		t.Fatal(err)
 	}
