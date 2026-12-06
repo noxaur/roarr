@@ -44,13 +44,23 @@ list would be books with no audiobook, and it has no narrators or series.
 - A search by a book's title opens its author with that book ticked:
   authors are the page, books what is ticked on it.
 - "Every book" is the author's own books: written alone, unabridged, not a
-  box set.
+  box set. The page lists those, and the rest (co-written, abridged,
+  collections) behind one "Show N more" line: 66 of Brandon Sanderson's 87.
+  A filter or sort control was rejected; the folded list needs no choice.
+- Pre-orders (a release date after today) are left out: there is nothing
+  to download yet, and one would be the page's "Latest".
 
 ## Search
 
-Prowlarr category 3030 (Audio/Audiobook). Per indexer: the author's name,
-and each selected book (at most three), with `{Author:}{Title:}` book
-search where the indexer has it.
+Prowlarr categories 3030 (Audio/Audiobook), 3000 (Audio), 7000 (Books)
+and 8000 (Other), asked of every indexer that carries one of those groups.
+Public trackers file most audiobooks under Other or Books, next to ebooks:
+on a real homelab with LimeTorrents and Nyaa, Audio alone found one of 38
+releases. Ebooks are rejected by name (EPUB, AZW3, MOBI, PDF, E-Book), unless
+the name also says audiobook ("[Audiobook + EPUB]"). Per indexer:
+the author's name, and each selected book (at most three), with
+`{Author:}{Title:}` book search where the indexer has it. When no indexer
+carries any of these, the search says so instead of finding nothing.
 
 Audiobook names put the author and title in any order ("Author - Title",
 "Title by Author", "Series 01 - Title"), so the name is not parsed into
@@ -63,12 +73,15 @@ fields. `Artist.BooksIn` looks for the author's books in it instead:
 | A series name followed by numbers covers those books ("Mistborn 1-3", "Books 2 to 3"); with "complete", "collection", "omnibus" or "box set" all of it; "trilogy" 1-3. Only whole numbers: a novella 2.5 is not in "1-3". | How packs are named. |
 | A series is also found without "The" and a trailing "Saga", "Series", "Chronicles". | Audible's "The Mistborn Saga" is "Mistborn" in release names. |
 | A series name followed by a number is that book, even when a book has the series' name ("Dune 02" is Dune Messiah, not Dune). A decimal is one number ("3.5", not 3 to 5). | Audible names some series after their first book. |
+| A leading article may come last ("Martian The"). | File-name sorting, as LimeTorrents names. |
 | The author must be named (`AuthorIn`), as "First Last", "Last, First" or with initials joined ("JRR"). | Book titles are not unique. |
 
 Scoring (`release.ScoreAudiobook`): one M4B with chapters first, then
 MP3/AAC by bitrate, FLAC below (the same voice at many times the size).
 Abridged releases, one part of a book ("(1 of 5)", "[Part 2/3]": it would
-fill or replace the whole book), books under 10 MB (an hour at 32 kbps is 14 MB) and
+fill or replace the whole book), releases under 0.12 MB a minute of the
+book's length (16 kbps speech, below any real encode: a 16-hour book in
+43 MB is an excerpt; 10 MB a book when the length is unknown) and
 releases tagged in brackets with only other languages ("[German M4B]") are
 rejected; with no languages set, English, as in the catalog. Only bracketed tags count: words of a title ("The French
 Lieutenant's Woman") are no language tag. Usenet is rejected, as for music.

@@ -42,13 +42,15 @@ func TestMusicQueries(t *testing.T) {
 	}
 }
 
-// Prowlarr lists Audio/Audiobook under Audio: an indexer with only that
-// subcategory is asked for audiobooks, by author and title fields.
-func TestAudiobookQueriesReadSubcategories(t *testing.T) {
+// Public trackers file audiobooks under Books or Other: an indexer with
+// only those is asked, by author and title fields; one with only video is not.
+func TestAudiobookQueriesReachBooksAndOther(t *testing.T) {
 	ix := arr.Indexer{ID: 1}
 	ix.Capabilities.BookSearchParams = []string{"q", "author", "title"}
-	ix.Capabilities.Categories = []arr.Category{{ID: 3000, SubCategories: []arr.Category{{ID: 3030}}}}
-	jobs := (&Engine{}).plan(Request{Kind: media.Audiobook, Title: "Andy Weir", Albums: []string{"Artemis"}}, []arr.Indexer{ix})
+	ix.Capabilities.Categories = []arr.Category{{ID: 7000}}
+	anime := arr.Indexer{ID: 2}
+	anime.Capabilities.Categories = []arr.Category{{ID: 5000}}
+	jobs := (&Engine{}).plan(Request{Kind: media.Audiobook, Title: "Andy Weir", Albums: []string{"Artemis"}}, []arr.Indexer{ix, anime})
 	if len(jobs) != 2 || jobs[0].q.Type != "book" || jobs[0].q.Term != "{Author:Andy Weir}{Title:Artemis}" || jobs[1].q.Term != "{Author:Andy Weir}" {
 		t.Fatalf("jobs = %+v", jobs)
 	}

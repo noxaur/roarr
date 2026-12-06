@@ -36,11 +36,12 @@ func fakeAudible(t *testing.T) *httptest.Server {
 	spanish := book("ES1", "El imperio final", "2015-01-01", saga("1"))
 	spanish["language"] = "spanish"
 	wot := book("W13", "Towers of Midnight", "2010-11-02", map[string]any{"title": "The Wheel of Time", "sequence": "13"})
+	preorder := book("P1", "Not Out Yet", "2999-01-01")
 	wot["authors"] = []any{map[string]any{"name": "Robert Jordan"}, bs[0]}
 	pages := [][]any{
 		{cosmereFirst(book("M1", "The Final Empire", "2008-12-28", saga("1")), cosmere), abridged, spanish, book("M2", "The Well of Ascension", "2009-03-09", saga("2"))},
 		{book("M3", "The Hero of Ages", "2008-10-14", saga("3")), book("WW1", "The Alloy of Law", "2011-11-08", map[string]any{"title": "Wax and Wayne", "sequence": "1"}, saga("4")),
-			book("SA1", "The Way of Kings", "2010-08-31", map[string]any{"title": "The Stormlight Archive", "sequence": "1"}), wot},
+			book("SA1", "The Way of Kings", "2010-08-31", map[string]any{"title": "The Stormlight Archive", "sequence": "1"}), wot, preorder},
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
@@ -54,6 +55,8 @@ func fakeAudible(t *testing.T) *httptest.Server {
 			out = map[string]any{"total_results": 60, "products": pages[0]}
 		case q.Get("author") == "Brandon Sanderson" && q.Get("page") == "1":
 			out = map[string]any{"total_results": 60, "products": pages[1]}
+		case q.Get("keywords") == "not out yet":
+			out = map[string]any{"total_results": 1, "products": []any{preorder}}
 		case q.Get("keywords") == "way of kings":
 			out = map[string]any{"total_results": 1, "products": pages[1][2:3]}
 		default:
@@ -112,6 +115,9 @@ func TestAudiobookSeriesFromSearchToLibrary(t *testing.T) {
 	a.Audible = audible.New(fakeAudible(t).URL)
 	ctx := context.Background()
 
+	if pre, err := a.DiscoverAudiobooks(ctx, "not out yet"); err != nil || len(pre) != 0 {
+		t.Fatalf("a pre-order offered: %+v, %v", pre, err)
+	}
 	found, err := a.DiscoverAudiobooks(ctx, "way of kings")
 	if err != nil || len(found) != 1 || found[0].MBID != "Brandon Sanderson" || found[0].Overview != "The Way of Kings" || found[0].Work != "The Way of Kings" {
 		t.Fatalf("discover: %+v, %v", found, err)
@@ -126,8 +132,8 @@ func TestAudiobookSeriesFromSearchToLibrary(t *testing.T) {
 		titles = append(titles, b.Title)
 		byTitle[b.Title] = b
 	}
-	// Oldest first; the Spanish edition left out; the abridged recording
-	// folded into the unabridged one.
+	// Oldest first; the Spanish edition and the pre-order left out; the
+	// abridged recording folded into the unabridged one.
 	want := []string{"The Hero of Ages", "The Final Empire", "The Well of Ascension", "The Way of Kings", "Towers of Midnight", "The Alloy of Law"}
 	if d.InLibrary || !slices.Equal(titles, want) {
 		t.Fatalf("author page: %q", titles)

@@ -5,7 +5,9 @@ package musicbrainz
 
 import (
 	"context"
+	"errors"
 	"hash/fnv"
+	"net/http"
 	"net/url"
 	"sort"
 	"strconv"
@@ -33,20 +35,45 @@ func New(base string) *Client {
 	return &Client{Client: httpx.New("musicbrainz", base, nil), gap: time.Second}
 }
 
+// busyTries is how often a request is sent while MusicBrainz answers 503
+// ("busy"), which it does to everyone at peak hours, not only to clients
+// over the limit. Each retry waits its turn and a gap longer than the last.
+const busyTries = 3
+
 func (c *Client) get(ctx context.Context, path string, q url.Values, out any) error {
-	c.mu.Lock()
-	wait := time.Until(c.next)
-	c.next = time.Now().Add(max(wait, 0) + c.gap)
-	c.mu.Unlock()
-	if wait > 0 {
-		select {
-		case <-time.After(wait):
-		case <-ctx.Done():
-			return ctx.Err()
+	q.Set("fmt", "json")
+	var err error
+	for try := range busyTries {
+		// A retry backs off on its own first, so a cancelled one holds
+		// no turn that another lookup would wait for.
+		if err := sleep(ctx, time.Duration(try)*2*c.gap); err != nil {
+			return err
+		}
+		c.mu.Lock()
+		wait := max(time.Until(c.next), 0)
+		c.next = time.Now().Add(wait + c.gap)
+		c.mu.Unlock()
+		if err := sleep(ctx, wait); err != nil {
+			return err
+		}
+		var he *httpx.Error
+		if err = c.Get(ctx, path, q, out); !errors.As(err, &he) || he.Status != http.StatusServiceUnavailable {
+			return err
 		}
 	}
-	q.Set("fmt", "json")
-	return c.Get(ctx, path, q, out)
+	return err
+}
+
+func sleep(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return nil
+	}
+	select {
+	case <-time.After(d):
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // Artist is a MusicBrainz artist.

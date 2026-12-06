@@ -20,6 +20,9 @@ type Audiobook struct {
 	// Languages are those tagged in brackets ("[ENG / M4B]", "[German]").
 	// Only brackets count: "The French Lieutenant's Woman" is English.
 	Languages []string `json:"languages,omitempty"`
+	// Ebook is a book to read, not to listen to ("EPUB", "AZW3"): trackers
+	// file both under Books.
+	Ebook bool `json:"ebook,omitempty"`
 	// Partial is one part of a book ("(1 of 5)", "[Part 2/3]"): never the
 	// book, so it neither fills nor replaces one.
 	Partial bool `json:"partial,omitempty"`
@@ -38,12 +41,16 @@ var (
 	bookFormatRe   = regexp.MustCompile(`(?i)\b(m4b|m4a|aac|mp3|flac|opus|ogg)\b`)
 	bookBitrateRe  = regexp.MustCompile(`(?i)\b(\d{2,3})\s?k(?:bps|bit|bs)?\b`)
 	bookAbridgedRe = regexp.MustCompile(`(?i)\babridged\b`) // not "unabridged"
+	bookEbookRe    = regexp.MustCompile(`(?i)\b(epub|azw3?|mobi|pdf|cbz|cbr|e[- ]?book)\b`)
+	bookAudioRe    = regexp.MustCompile(`(?i)\baudio ?books?\b`)
 	bookPartialRe  = regexp.MustCompile(`(?i)[\[(]\s*(?:part|pt\.?|disc|cd)?\s*\d+\s*(?:of|/)\s*\d+\s*[\])]|\bpart \d+ of \d+\b`)
 )
 
 // ParseAudiobook reads the format of an audiobook release.
 func ParseAudiobook(title string) Audiobook {
 	var b Audiobook
+	// "Project_Hail_Mary_EPUB": the tags are words, as the matcher reads them.
+	title = strings.ReplaceAll(title, "_", " ")
 	if f := bookFormatRe.FindString(title); f != "" {
 		b.Format = strings.ToUpper(f)
 		switch b.Format {
@@ -58,6 +65,8 @@ func ParseAudiobook(title string) Audiobook {
 	}
 	b.Abridged = bookAbridgedRe.MatchString(title)
 	b.Partial = bookPartialRe.MatchString(title)
+	// "[Audiobook + EPUB]" is a book to listen to that comes with the text.
+	b.Ebook = bookEbookRe.MatchString(title) && b.Format == "" && !bookAudioRe.MatchString(title)
 	for _, tag := range bookTagRe.FindAllString(title, -1) {
 		for _, tok := range strings.FieldsFunc(tag, func(r rune) bool {
 			return r == ' ' || r == '/' || r == ',' || r == '-' || r == '[' || r == ']' || r == '(' || r == ')'
@@ -197,8 +206,19 @@ func (a Artist) BooksIn(name string) []int {
 			}
 			continue
 		}
-		if i := strings.Index(n, " "+t+" "); i >= 0 {
-			spans = append(spans, span{b.ID, i, i + len(t) + 2})
+		forms := []string{t}
+		// "Martian The": a leading article moved to the end, as file names
+		// sort titles.
+		for _, art := range []string{"the ", "a ", "an "} {
+			if rest, ok := strings.CutPrefix(t, art); ok {
+				forms = append(forms, rest+" "+strings.TrimSpace(art))
+			}
+		}
+		for _, f := range forms {
+			if i := strings.Index(n, " "+f+" "); i >= 0 {
+				spans = append(spans, span{b.ID, i, i + len(f) + 2})
+				break
+			}
 		}
 	}
 	// A series' name holds no book: "Dune" in "Dune Chronicles 1-3". Named
@@ -269,6 +289,18 @@ func (a Artist) BooksIn(name string) []int {
 	return out
 }
 
+func bookFloorMB(minutes []int) float64 {
+	mb := 0.0
+	for _, m := range minutes {
+		if m > 0 {
+			mb += float64(m) * 0.12
+		} else {
+			mb += 10
+		}
+	}
+	return mb
+}
+
 // AudiobookRank orders audiobook releases: one M4B file with chapters
 // first, then MP3 and AAC by bitrate. 0 means the name says nothing.
 func AudiobookRank(b Audiobook) int {
@@ -287,9 +319,9 @@ func AudiobookRank(b Audiobook) int {
 	return 0
 }
 
-// ScoreAudiobook rates an audiobook release that holds the given number
-// of books.
-func ScoreAudiobook(c Candidate, b Audiobook, p Prefs, books int) Verdict {
+// ScoreAudiobook rates an audiobook release that holds books of the given
+// lengths in minutes (0 for a length unknown).
+func ScoreAudiobook(c Candidate, b Audiobook, p Prefs, minutes []int) Verdict {
 	var v Verdict
 	if r := AudiobookRank(b); r > 0 {
 		q := b.Format
@@ -306,6 +338,10 @@ func ScoreAudiobook(c Candidate, b Audiobook, p Prefs, books int) Verdict {
 		v.Rejected = true
 		v.Reasons = append(v.Reasons, "abridged")
 	}
+	if b.Ebook {
+		v.Rejected = true
+		v.Reasons = append(v.Reasons, "ebook")
+	}
 	if b.Partial {
 		v.Rejected = true
 		v.Reasons = append(v.Reasons, "part of a book")
@@ -314,12 +350,12 @@ func ScoreAudiobook(c Candidate, b Audiobook, p Prefs, books int) Verdict {
 		v.Rejected = true
 		v.Reasons = append(v.Reasons, strings.Join(b.Languages, "/")+" audio")
 	}
-	// An hour at 32 kbps is 14 MB: a book in less is a sample or a fake.
-	if books > 0 && c.Size > 0 {
-		if per := float64(c.Size) / float64(books) / 1e6; per < 10 {
-			v.Rejected = true
-			v.Reasons = append(v.Reasons, fmt.Sprintf("suspiciously small (%.0f MB per book)", per))
-		}
+	// Speech at 16 kbps, less than any audiobook is encoded at, is 0.12 MB
+	// a minute: a release under that for its books' length is a sample, an
+	// excerpt or a fake. A book of unknown length counts 10 MB.
+	if floor := bookFloorMB(minutes); c.Size > 0 && float64(c.Size)/1e6 < floor {
+		v.Rejected = true
+		v.Reasons = append(v.Reasons, fmt.Sprintf("suspiciously small (%.0f MB, at least %.0f MB expected)", float64(c.Size)/1e6, floor))
 	}
 	scoreAudio(&v, c, p, "")
 	return v
