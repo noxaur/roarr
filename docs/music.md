@@ -1,6 +1,7 @@
 # Music
 
-roarr gets music with `MUSIC_ROOT` set or Lidarr connected: search an
+roarr gets music with `MUSIC_ROOT` set (roarr chooses one, see
+[Library folders](#library-folders)) or Lidarr connected: search an
 artist, pick albums, **Get**. Without Lidarr, roarr keeps the music library
 itself, whatever `IMPORT_MODE` says, since nothing else could keep it. The
 download, the import, the blocklist and replacements are then the native
@@ -110,6 +111,28 @@ looks for.
   both. Its own tracks never replace each other (same info-hash).
 - Verification and AV1 conversion read video, so music skips both, and
   watch-first does not apply.
+
+## Library folders
+
+Music and audiobooks need a folder of their own, and a user who never set
+one would not know the features exist. So `app.autoRoots` chooses each
+missing one, once (`Import.RootsChosen`, so a folder the user clears stays
+cleared):
+
+1. Jellyfin's music or books library, when roarr can write its folder:
+   that is where the user already keeps them.
+2. Otherwise a folder next to the TV or movie library, an existing
+   `music`, `audiobooks` or `books` in any case, else a new one. Next to
+   the others means the same disk and Docker mount, so imports hardlink.
+   Jellyfin gets a library for it, but only when it sees the folder at the
+   same path (one of its libraries is next to it) and has none of that
+   kind: a library at a path Jellyfin lacks would stay empty.
+
+It waits for Jellyfin to answer before choosing (up to a minute and a
+half after a start; otherwise at the next settings change), since without
+its list roarr could add a second music library. Asking the user instead
+was rejected: one more question at setup for a folder almost every
+homelab has the same answer to.
 
 ## Lidarr
 

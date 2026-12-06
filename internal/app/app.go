@@ -98,6 +98,7 @@ type App struct {
 	langs *titleLanguages
 
 	bypassMu sync.Mutex // serializes temporary quality profile swaps
+	rootsMu  sync.Mutex // one autoRoots at a time
 	detailMu sync.Mutex
 	details  map[string]cachedDetail
 }
@@ -109,6 +110,7 @@ func New(ctx context.Context, store *config.Store, dataDir string) *App {
 	store.Subscribe(func(s config.Settings) {
 		a.rebuild(s)
 		a.Library.Refresh(context.Background())
+		go a.autoRoots(ctx)
 	})
 	a.Library = newLibrary(a)
 	a.Watch = newWatchFirst(a, dataDir)
@@ -131,6 +133,7 @@ func New(ctx context.Context, store *config.Store, dataDir string) *App {
 	go a.Native.replaceLoop(ctx)
 	go a.sweepLoop(ctx)
 	go a.seerrLoop(ctx)
+	go a.autoRoots(ctx)
 	return a
 }
 

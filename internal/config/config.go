@@ -101,6 +101,9 @@ type Import struct {
 	MovieRoot     string `json:"movieRoot,omitempty"`
 	MusicRoot     string `json:"musicRoot,omitempty"`
 	AudiobookRoot string `json:"audiobookRoot,omitempty"`
+	// RootsChosen records that roarr chose MusicRoot and AudiobookRoot
+	// itself (app.autoRoots), so a root the user clears stays cleared.
+	RootsChosen bool `json:"rootsChosen,omitempty"`
 	// Transfer is hardlink (default; copies when linking is impossible),
 	// copy or move.
 	Transfer string `json:"transfer,omitempty"`
