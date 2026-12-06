@@ -79,7 +79,7 @@ func (n *Native) rssSync(ctx context.Context, st *rssState) {
 	}
 	var fresh []arr.SearchResult
 	for _, kind := range media.Kinds {
-		if !a.nativeLib(kind) {
+		if !a.nativeLib(kind) || kind == media.Music { // nothing monitors music yet
 			continue
 		}
 		fctx, cancel := context.WithTimeout(ctx, 5*time.Minute)

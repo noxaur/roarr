@@ -32,6 +32,9 @@ type GrabRequest struct {
 	MovieID    int        `json:"movieId"` // Radarr id, 0 when not in the library yet
 	TmdbID     int        `json:"tmdbId"`
 	EpisodeIDs []int      `json:"episodeIds"`
+	ArtistID   int        `json:"artistId,omitempty"` // music: library id, 0 when not in the library yet
+	MBID       string     `json:"mbid,omitempty"`     // music: the artist's MusicBrainz id
+	AlbumIDs   []int      `json:"albumIds,omitempty"`
 	Release    Release    `json:"release"`
 	// Force skips the *arr decision engine and hands the release straight to
 	// qBittorrent (the *arr still imports it). For "I know what I want".
@@ -49,6 +52,7 @@ type GrabResult struct {
 	CanForce   bool     `json:"canForce,omitempty"`
 	SeriesID   int      `json:"seriesId,omitempty"`
 	MovieID    int      `json:"movieId,omitempty"`
+	ArtistID   int      `json:"artistId,omitempty"`
 	Hash       string   `json:"hash,omitempty"`
 	WatchFirst bool     `json:"watchFirst,omitempty"`
 }
@@ -60,12 +64,14 @@ type GrabResult struct {
 func (a *App) Grab(ctx context.Context, g GrabRequest) (GrabResult, error) {
 	var res GrabResult
 	var err error
-	b := a.Backend()
+	b := a.Backend(g.Kind)
 	switch g.Kind {
 	case media.Movie:
 		res, err = b.GrabMovie(ctx, g)
 	case media.TV:
 		res, err = b.GrabEpisodes(ctx, g)
+	case media.Music:
+		res, err = b.GrabAlbums(ctx, g)
 	default:
 		err = fmt.Errorf("%w %q", ErrUnknownKind, g.Kind)
 	}
@@ -86,6 +92,9 @@ func (a *App) Grab(ctx context.Context, g GrabRequest) (GrabResult, error) {
 		if res.MovieID != 0 {
 			g.MovieID = res.MovieID
 		}
+		if res.ArtistID != 0 {
+			g.ArtistID = res.ArtistID
+		}
 		a.forget(g)
 	}
 	return res, err
@@ -99,6 +108,9 @@ func (a *App) forget(g GrabRequest) {
 	}
 	if g.MovieID != 0 {
 		delete(a.details, fmt.Sprintf("movie:%d", g.MovieID))
+	}
+	if g.ArtistID != 0 {
+		delete(a.details, fmt.Sprintf("music:%d", g.ArtistID))
 	}
 }
 

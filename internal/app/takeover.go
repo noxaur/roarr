@@ -680,7 +680,7 @@ func (a *App) takeOverFolders(ctx context.Context, skip func(string, error)) {
 	for _, t := range n.store.Titles() {
 		owned[filepath.Clean(im.TitleFolder(t))] = true
 	}
-	for _, kind := range media.Kinds {
+	for _, kind := range []media.Kind{media.TV, media.Movie} { // what Sonarr and Radarr kept
 		root := s.TVRoot
 		if kind == media.Movie {
 			root = s.MovieRoot

@@ -15,6 +15,7 @@ import (
 
 	"github.com/noxaur/roarr/internal/importer"
 	"github.com/noxaur/roarr/internal/media"
+	"github.com/noxaur/roarr/internal/musicbrainz"
 	"github.com/noxaur/roarr/internal/release"
 	"github.com/noxaur/roarr/internal/seerr"
 )
@@ -47,7 +48,11 @@ const metaMaxAge = 6 * time.Hour
 // nativeLib reports whether the library of a kind comes from roarr's
 // library.json.
 func (a *App) nativeLib(kind media.Kind) bool {
-	if a.Native == nil || a.Settings == nil || !a.Settings.Get().Import.Native() {
+	if a.Native == nil || a.Settings == nil {
+		return false
+	}
+	// Without Lidarr nothing else could keep music, in either import mode.
+	if kind != media.Music && !a.Settings.Get().Import.Native() {
 		return false
 	}
 	return a.C().Arr(kind) == nil
@@ -57,6 +62,8 @@ func (a *App) nativeLib(kind media.Kind) bool {
 // has neither a TMDB nor a TVDB id.
 func NativeID(t importer.Title) int {
 	switch {
+	case t.MBID != "":
+		return musicIDBase + musicbrainz.AlbumID(t.MBID)
 	case t.TmdbID > 0:
 		return t.TmdbID
 	case t.TvdbID > 0:
@@ -247,7 +254,14 @@ func (n *Native) movieFile(t importer.Title) (importer.LibraryFile, bool) {
 func (n *Native) libraryItem(t importer.Title) LibraryItem {
 	id := NativeID(t)
 	it := LibraryItem{Key: string(t.Kind) + ":" + strconv.Itoa(id), Kind: t.Kind, ID: id, Title: t.Title, Year: t.Year, Poster: t.Poster,
-		Monitored: !t.Unmonitored, TvdbID: t.TvdbID, TmdbID: t.TmdbID, ImdbID: t.ImdbID, Aliases: t.Aliases, Anime: t.Anime}
+		Monitored: !t.Unmonitored, TvdbID: t.TvdbID, TmdbID: t.TmdbID, ImdbID: t.ImdbID, MBID: t.MBID, Aliases: t.Aliases, Anime: t.Anime}
+	if t.Kind == media.Music {
+		// Nothing monitors music, so there is nothing to turn off; the
+		// library shows what is missing as it does for a monitored title.
+		it.Have, it.Total, it.SizeOnDisk = n.artistState(t)
+		it.Monitored = true
+		return it
+	}
 	if t.Kind == media.Movie {
 		it.Total = 1
 		if f, ok := n.movieFile(t); ok {
@@ -577,8 +591,13 @@ func (a *App) nativeCommand(ctx context.Context, kind media.Kind, id int, name s
 	defer a.touchedNative(kind, id)
 	switch name {
 	case "refresh":
-		if kind == media.TV {
+		switch kind {
+		case media.TV:
 			if _, err := a.nativeSeriesDetail(ctx, id, true); err != nil {
+				return ActionResult{}, err
+			}
+		case media.Music:
+			if err := a.reloadArtist(ctx, t); err != nil {
 				return ActionResult{}, err
 			}
 		}
@@ -799,6 +818,12 @@ func (a *App) missingRequest(ctx context.Context, t importer.Title, all bool) (A
 		t = cur
 	}
 	id := NativeID(t)
+	if t.Kind == media.Music {
+		if !all {
+			return AutoRequest{}, 0, nil // nothing monitors music yet
+		}
+		return AutoRequest{Kind: media.Music, ArtistID: id}, len(missingAlbums(a.Native.artistDetail(t, true, ""))), nil
+	}
 	if t.Kind == media.Movie {
 		if t.Unmonitored && !all {
 			return AutoRequest{}, 0, nil

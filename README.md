@@ -72,6 +72,7 @@ environment variable is locked there.
 | `SEERR_AUTO_FETCH` | `false` | Grab newly approved Seerr requests automatically. Turn on Seerr's "prevent search" for its Sonarr/Radarr servers so they don't search too. Always on when roarr runs the library. |
 | `IMPORT_MODE` | `arr` | `arr`: Sonarr/Radarr download and import. `native`: roarr sends torrents to qBittorrent and imports them itself. See [Native import](#native-import). |
 | `TV_ROOT`, `MOVIES_ROOT` | — | Native mode: library folders, as roarr sees them. |
+| `MUSIC_ROOT` | — | Music library folder, as roarr sees it. Turns music on, in either import mode. See [Music](#music). |
 | `IMPORT_TRANSFER` | `hardlink` | Native mode: `hardlink` (copies when a link is impossible), `copy` or `move`. |
 | `QBIT_PATH_MAP` | — | Native mode: `qbit-path=roarr-path` pairs, comma separated, when the containers mount downloads at different paths. |
 | `QBIT_CATEGORY` | `roarr` | Native mode: qBittorrent category for roarr's torrents. |
@@ -329,6 +330,24 @@ roarr can see.
 
 See [docs/native-import.md](docs/native-import.md) for how it works and
 what it does not cover.
+
+## Music
+
+Set `MUSIC_ROOT` and roarr gets music too: search an artist (from
+MusicBrainz), tick albums or take the whole discography, **Get**. roarr
+downloads through qBittorrent and imports into a Jellyfin music library,
+in either `IMPORT_MODE`, so it needs qBittorrent and the same
+`QBIT_PATH_MAP` as native import. No new service, no API key.
+
+```
+MUSIC_ROOT/Radiohead/OK Computer (1997)/CD1/01 - Airbag.flac
+MUSIC_ROOT/Radiohead/OK Computer (1997)/cover.jpg
+```
+
+Tracks keep their names; Jellyfin reads the tags. Lossless releases win
+over lossy ones, and a better release of an album replaces the album.
+Nothing watches an artist for new albums yet. See
+[docs/music.md](docs/music.md).
 
 ## Why it is fast (measured)
 

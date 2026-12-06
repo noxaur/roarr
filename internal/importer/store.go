@@ -104,6 +104,12 @@ func (s *Store) PutTitle(t Title) error {
 		if t.MetaAt == "" {
 			t.MetaAt = old.MetaAt
 		}
+		// An album that left the metadata keeps its files' place.
+		for _, a := range old.Albums {
+			if _, ok := t.Album(a.ID); !ok {
+				t.Albums = append(t.Albums, a)
+			}
+		}
 	}
 	if t.Added == "" {
 		t.Added = Today() // local, like the air dates it is compared with

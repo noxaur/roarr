@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -20,9 +21,12 @@ type AutoRequest struct {
 	SeriesID   int        `json:"seriesId"`
 	TvdbID     int        `json:"tvdbId"`
 	TmdbID     int        `json:"tmdbId"`
-	EpisodeIDs []int      `json:"episodeIds"` // empty = every missing aired episode
-	Seasons    []int      `json:"seasons"`    // alternative to EpisodeIDs
-	MovieTmdb  []int      `json:"movies"`     // one or more movies (collections)
+	EpisodeIDs []int      `json:"episodeIds"`         // empty = every missing aired episode
+	Seasons    []int      `json:"seasons"`            // alternative to EpisodeIDs
+	MovieTmdb  []int      `json:"movies"`             // one or more movies (collections)
+	ArtistID   int        `json:"artistId,omitempty"` // music: library id, or MBID for an artist not in it
+	MBID       string     `json:"mbid,omitempty"`
+	Albums     []int      `json:"albums,omitempty"` // empty = every studio album not on disk
 	// Upgrade grabs only releases at the quality cutoff (Prefs.AtCutoff):
 	// the episodes or movie have a file, and anything less is no upgrade.
 	Upgrade bool `json:"upgrade,omitempty"`
@@ -81,6 +85,8 @@ func (a *App) Auto(ctx context.Context, r AutoRequest) (AutoResult, error) {
 	switch r.Kind {
 	case media.Movie:
 		return a.autoMovies(ctx, r, start)
+	case media.Music:
+		return a.autoMusic(ctx, r)
 	case media.TV:
 	default:
 		return AutoResult{}, fmt.Errorf("%w %q", ErrUnknownKind, r.Kind)
@@ -225,6 +231,59 @@ func (a *App) autoMovies(ctx context.Context, r AutoRequest, start time.Time) (A
 		rel := byKey[key]
 		gr, err := a.Grab(ctx, GrabRequest{Kind: media.Movie, MovieID: m.ID, TmdbID: m.TmdbID, Release: rel})
 		ag := AutoGrab{Release: rel.Title, Fills: 1, Result: gr}
+		if err != nil {
+			ag.Error = err.Error()
+		}
+		res.Grabs = append(res.Grabs, ag)
+	}
+	res.Message = summarize(res)
+	return res, nil
+}
+
+func (a *App) autoMusic(ctx context.Context, r AutoRequest) (AutoResult, error) {
+	var d *ArtistDetail
+	var err error
+	if r.ArtistID > 0 {
+		d, err = a.Artist(ctx, r.ArtistID)
+	} else {
+		d, err = a.ArtistByMBID(ctx, r.MBID)
+	}
+	if err != nil {
+		return AutoResult{}, err
+	}
+	wanted := missingAlbums(d)
+	if len(r.Albums) > 0 {
+		wanted = nil
+		for _, al := range d.Albums {
+			if slices.Contains(r.Albums, al.ID) && !al.HasFile && !al.Queued {
+				wanted = append(wanted, al.ID)
+			}
+		}
+	}
+	if len(wanted) == 0 {
+		return AutoResult{Message: "Nothing is missing."}, nil
+	}
+	sess, waited, err := a.searchUntilStable(ctx, Target{Kind: media.Music, Artist: d}, Scope{Albums: wanted}, func(rels []Release) any {
+		return release.PlanEpisodes(wanted, options(rels))
+	})
+	if err != nil {
+		return AutoResult{}, err
+	}
+	rels := sess.All()
+	byKey := map[string]Release{}
+	for _, rel := range rels {
+		byKey[rel.Key] = rel
+	}
+	plan := release.PlanEpisodes(wanted, options(rels))
+	res := AutoResult{Waited: waited, Missing: plan.Missing}
+	for _, p := range plan.Picks {
+		rel := byKey[p.Key]
+		g := GrabRequest{Kind: media.Music, MBID: d.MBID, AlbumIDs: p.Fills, Release: rel}
+		if d.InLibrary {
+			g.ArtistID = d.ID
+		}
+		gr, err := a.Grab(ctx, g)
+		ag := AutoGrab{Release: rel.Title, Fills: len(p.Fills), Result: gr}
 		if err != nil {
 			ag.Error = err.Error()
 		}

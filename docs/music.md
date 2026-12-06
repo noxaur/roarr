@@ -1,0 +1,111 @@
+# Music
+
+With `MUSIC_ROOT` set, roarr gets music: search an artist, pick albums,
+**Get**. roarr keeps the music library itself, whatever `IMPORT_MODE` says.
+Without Lidarr nothing else could keep it. The download, the import, the
+blocklist and replacements are the native import's (see
+[native-import.md](native-import.md)); this doc records what is different
+for music and why.
+
+## Model
+
+| Video | Music | Why |
+|---|---|---|
+| Show / movie | Artist | The page you open, the folder on disk, the library entry. |
+| Episode | Album (a MusicBrainz release group) | What a release covers and the planner fills. |
+| Season pack, complete series | Discography | The cheap way to cover many items; the planner weighs it the same way. |
+
+An album's id is a 31-bit hash of its MusicBrainz id
+(`musicbrainz.AlbumID`). The planner, the store's episode lookups and the
+UI count items by int, and a hash needs no stored mapping. Its files are
+recorded with `Episodes = [albumID]`, so `Store.ForEpisode` and the
+importer's replace logic work unchanged. An artist's library id is
+`2^32 +` the hash of its MusicBrainz id, past every TMDB and TVDB id.
+
+An album is in an artist's "Missing" count only when someone asked for it
+(`Title.Monitor`) and it is not on disk. Counting every studio album
+was rejected: getting one album would mark the rest of the discography
+missing.
+
+## Metadata
+
+MusicBrainz, and covers from the Cover Art Archive. Neither needs an account
+or a key, and both are the source Lidarr and Jellyfin's own music plugins
+use, so names match.
+
+- One request loads an artist page: the release-group browse with
+  `inc=artist-credits` returns the albums and the artist's name. Looking
+  up the artist first would add a second request, and MusicBrainz serves
+  one request per second per client.
+- The client (`internal/musicbrainz`) takes turns, a second apart, and
+  lives on `App`, not in the rebuilt `Clients`, so the limit holds across
+  settings changes.
+- Artist search is its own endpoint (`GET /api/discover/music`), and the
+  palette shows it as its own group. One endpoint for everything would make
+  every show and movie search wait for MusicBrainz.
+- A stored artist's albums are loaded again after 24 hours, when its page
+  opens. A failed load keeps the stored list, and an album that leaves the
+  metadata keeps its place, so its files stay on the page.
+- MusicBrainz has no artist pictures. The artist's poster is the cover of
+  its first studio album.
+
+## Search
+
+Prowlarr category 3000 (Audio). Per indexer: one query for the artist,
+which brings every album and discography, and one per selected album
+when at most three are selected. An indexer with `artist` (and `album`)
+music-search parameters gets `{Artist:...}{Album:...}`; others get free
+text. All queries are focus priority: an artist page has no prefetch, as
+the artist query already covers the page.
+
+`release.ParseMusic` reads both naming styles: `Artist - Album (Year)
+[FLAC 24-96]`, and scene names (`Artist-Album-WEB-2014-GRP`, fields joined
+by `-`, words by `_`). It costs about a fifth of the video parser.
+
+| Matching | Rule |
+|---|---|
+| Artist | The name or an alias, with a leading "The" ignored. |
+| Album | The exact name; then the name without the years at its end ("Untrue 2007"); then the longest album name that starts it ("OK Computer Collector's Edition"). An exact name wins over a prefix, so "OK Computer OKNOTOK 1997 2017" is its own album. |
+| Discography | Every studio album (no secondary type: not live, compilation, soundtrack, remix, demo), within the years it names. |
+
+Scoring (`release.ScoreMusic`): lossless first, and CD-quality FLAC above
+24-bit, which is the same music at three times the size; then lossy by
+bitrate (320/V0, 256, V2/192). Seeders, preferred groups and blocked terms
+count as for video. A release under 60 MB per album (lossless) or 15 MB
+(lossy) is rejected as a single, a sample or a fake. Music has no
+preferences of its own yet: adding format preferences was left until
+someone needs other than lossless.
+
+## Import
+
+`MUSIC_ROOT/Artist/Album (Year)/<path below the album folder>`. The artist
+folder has no year: an artist's year is when it began, which no player
+looks for.
+
+- A file belongs to the album its nearest folder names (`Radiohead - OK
+  Computer (1997)`, `1997 - OK Computer`, `OK Computer`) and keeps its path
+  below that folder, so `CD1/` and `CD2/` stay. When no folder names an
+  album and the release is one album, every file is that album's.
+- Track names are kept. Players read the tags; renaming would need tag
+  reading in roarr, and a cue sheet names the tracks as they are.
+- Audio, cover art (`.jpg`, `.png`), lyrics (`.lrc`) and cue sheets are
+  imported, art only for an album that has tracks. Logs, playlists and the
+  rest are not.
+- Quality is the release's (`release.MusicRank`). A better release of an
+  album replaces all of the album's files on its first track: the old
+  release's tracks have other names, so a file-by-file replace would leave
+  both. Its own tracks never replace each other (same info-hash).
+- Verification and AV1 conversion read video, so music skips both, and
+  watch-first does not apply.
+
+## Not yet
+
+- **Monitoring.** Nothing searches for an artist's new albums, and the
+  missing, air-date, RSS and upgrade searches skip music. Music titles are
+  stored unmonitored so every one of those loops leaves them alone, and the
+  library shows them as wanted.
+- **Lidarr.** Arr mode with Lidarr is the next step; until then music is
+  always roarr's.
+- **Audiobooks.**
+- **Tag-based matching.** A release whose folders name no album and that
+  holds several albums is imported only for the albums its folders name.

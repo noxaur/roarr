@@ -136,6 +136,17 @@ func (a *App) replaceRequest(ctx context.Context, j NativeJob, t importer.Title)
 		}
 		return AutoRequest{Kind: media.Movie, MovieTmdb: []int{t.TmdbID}}, nil
 	}
+	if j.Kind == media.Music {
+		// Albums on disk or downloading by now are left out by autoMusic.
+		req := AutoRequest{Kind: media.Music, ArtistID: NativeID(t)}
+		for _, w := range j.Wanted {
+			req.Albums = append(req.Albums, w[1])
+		}
+		if len(req.Albums) == 0 {
+			return AutoRequest{}, errors.New("roarr does not know which albums the download was for")
+		}
+		return req, nil
+	}
 	want := map[[2]int]bool{}
 	for _, w := range j.Wanted {
 		want[w] = true

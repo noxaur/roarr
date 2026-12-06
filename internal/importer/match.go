@@ -14,15 +14,18 @@ import (
 // Title is what the importer knows about a show or movie. It comes from
 // TMDB (through Seerr) or from Sonarr/Radarr when they are still around.
 type Title struct {
-	Kind     media.Kind `json:"kind"`
-	Title    string     `json:"title"`
-	Year     int        `json:"year,omitempty"`
-	TmdbID   int        `json:"tmdbId,omitempty"`
-	TvdbID   int        `json:"tvdbId,omitempty"`
-	ImdbID   string     `json:"imdbId,omitempty"`
-	Aliases  []string   `json:"aliases,omitempty"`
-	Anime    bool       `json:"anime,omitempty"`
-	Episodes []Episode  `json:"episodes,omitempty"`
+	Kind   media.Kind `json:"kind"`
+	Title  string     `json:"title"`
+	Year   int        `json:"year,omitempty"`
+	TmdbID int        `json:"tmdbId,omitempty"`
+	TvdbID int        `json:"tvdbId,omitempty"`
+	ImdbID string     `json:"imdbId,omitempty"`
+	// MBID is a music artist's MusicBrainz id, and Albums its albums.
+	MBID     string    `json:"mbid,omitempty"`
+	Albums   []Album   `json:"albums,omitempty"`
+	Aliases  []string  `json:"aliases,omitempty"`
+	Anime    bool      `json:"anime,omitempty"`
+	Episodes []Episode `json:"episodes,omitempty"`
 	// Partial means the episode list may miss whole seasons (a metadata
 	// lookup failed). Absolute numbers are then not derived from it, and
 	// files named only by an absolute number match nothing.
@@ -64,6 +67,8 @@ type Episode struct {
 // with TVDB/IMDb/name fallbacks when TMDB is unknown.
 func (t Title) Key() string {
 	switch {
+	case t.MBID != "":
+		return string(t.Kind) + ":mbid:" + t.MBID
 	case t.TmdbID != 0:
 		return string(t.Kind) + ":tmdb:" + strconv.Itoa(t.TmdbID)
 	case t.TvdbID != 0:
@@ -117,6 +122,9 @@ type Placement struct {
 	// Unverified is true when the file names an episode the metadata does
 	// not list (yet); it is placed by the numbers in its name.
 	Unverified bool `json:"unverified,omitempty"`
+	// Within is a music file's path below its album folder
+	// ("CD1/01 - Airbag.flac"); Episodes holds the album's id.
+	Within string `json:"within,omitempty"`
 }
 
 // SubtitleRef is a subtitle file that belongs to a placement's video.

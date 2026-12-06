@@ -146,14 +146,17 @@ func pruneEmpty(dir, root string) {
 }
 
 // TitleFolder is the library folder of a title: root/Title (Year), or
-// root/Folder for a folder roarr took over.
+// root/Folder for a folder roarr took over. An artist's folder is its name
+// alone: its year is when the artist began, which no player looks for.
 func (im *Importer) TitleFolder(t Title) string {
 	root, _ := im.cfg.Root(t.Kind)
-	if root == "" {
+	switch {
+	case root == "":
 		return ""
-	}
-	if t.Folder != "" {
+	case t.Folder != "":
 		return filepath.Join(root, t.Folder)
+	case t.Kind == media.Music:
+		return filepath.Join(root, CleanName(t.Title))
 	}
 	return filepath.Join(root, TitleWithYear(t.Title, t.Year))
 }

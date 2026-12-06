@@ -47,6 +47,8 @@ func (f *fakeQBit) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.prio[r.Form.Get("id")] = r.Form.Get("priority")
 	case "/api/v2/torrents/toggleSequentialDownload":
 		f.sequenal = !f.sequenal
+	case "/api/v2/torrents/add":
+		_, _ = w.Write([]byte("Ok."))
 	}
 }
 
@@ -91,7 +93,7 @@ func TestNativeImportsSeasonPackEpisodeByEpisode(t *testing.T) {
 	a := &App{Settings: store, DataDir: filepath.Join(dir, "config"), details: map[string]cachedDetail{}, Hooks: &importer.Hooks{}}
 	a.clients = &Clients{QBit: qbit.New(srv.URL, "admin", "x")}
 	a.Native = newNative(a, filepath.Join(dir, "config"))
-	if a.Backend().Name() != "native" {
+	if a.Backend(media.TV).Name() != "native" {
 		t.Fatal("IMPORT_MODE=native did not select the native backend")
 	}
 	var events []importer.Event

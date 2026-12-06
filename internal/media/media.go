@@ -10,10 +10,11 @@ type Kind string
 const (
 	TV    Kind = "tv"
 	Movie Kind = "movie"
+	Music Kind = "music"
 )
 
 // Kinds lists every kind, in the order roarr shows them.
-var Kinds = []Kind{TV, Movie}
+var Kinds = []Kind{TV, Movie, Music}
 
 // Parse returns the kind spelled s.
 func Parse(s string) (Kind, bool) {
@@ -33,6 +34,8 @@ func (k Kind) Categories() (lo, hi int, query []int) {
 		return 2000, 3000, []int{2000}
 	case TV:
 		return 5000, 6000, []int{5000}
+	case Music:
+		return 3000, 4000, []int{3000}
 	}
 	return 0, 0, nil
 }

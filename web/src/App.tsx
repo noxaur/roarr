@@ -19,6 +19,7 @@ import { Login } from "./pages/Login";
 // once the browser is idle (see warmPages).
 const SeriesPage = page(pages.series, (m) => m.SeriesPage);
 const MoviePage = page(pages.movie, (m) => m.MoviePage);
+const MusicPage = page(pages.music, (m) => m.MusicPage);
 const ActivityPage = page(pages.activity, (m) => m.ActivityPage);
 const RequestsPage = page(pages.requests, (m) => m.RequestsPage);
 const SettingsPage = page(pages.settings, (m) => m.SettingsPage);
@@ -141,6 +142,7 @@ function Shell({ authMode }: { authMode: string }) {
     { id: "library", label: "Library", run: () => navigate("/") },
     { id: "shows", label: "Shows", run: () => navigate("/shows") },
     { id: "movies", label: "Movies", run: () => navigate("/movies") },
+    { id: "music", label: "Music", run: () => navigate("/music") },
     { id: "activity", label: "Downloads", run: () => navigate("/downloads") },
     { id: "requests", label: "Requests", run: () => navigate("/requests") },
     { id: "settings", label: "Admin", run: () => navigate("/admin") },
@@ -156,9 +158,12 @@ function Shell({ authMode }: { authMode: string }) {
   else if ((m = match("/tv/:id", path))) page = <SeriesPage key={path} id={+m.id} />;
   else if ((m = match("/movie/tmdb/:tmdb", path))) page = <MoviePage key={path} tmdb={+m.tmdb} />;
   else if ((m = match("/movie/:id", path))) page = <MoviePage key={path} id={+m.id} />;
+  else if ((m = match("/music/mbid/:mbid", path))) page = <MusicPage key={path} mbid={m.mbid} />;
+  else if ((m = match("/music/:id", path))) page = <MusicPage key={path} id={+m.id} />;
   else if (isDownloadsPath(path)) page = <ActivityPage />;
   else if (path === "/shows") page = <Home kind="tv" />;
   else if (path === "/movies") page = <Home kind="movie" />;
+  else if (path === "/music") page = <Home kind="music" />;
   else if (path === "/requests") page = <RequestsPage />;
   else if (isAdminPath(path)) page = <SettingsPage />;
 

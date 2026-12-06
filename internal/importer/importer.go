@@ -21,6 +21,7 @@ import (
 type Config struct {
 	TVRoot    string
 	MovieRoot string
+	MusicRoot string
 	Mode      Mode
 }
 
@@ -31,6 +32,8 @@ func (c Config) Root(k media.Kind) (dir, setting string) {
 		return c.TVRoot, "TV_ROOT"
 	case media.Movie:
 		return c.MovieRoot, "MOVIES_ROOT"
+	case media.Music:
+		return c.MusicRoot, "MUSIC_ROOT"
 	}
 	return "", ""
 }
@@ -98,6 +101,11 @@ func (im *Importer) Destination(t Title, p Placement) (string, error) {
 	switch t.Kind {
 	case media.Movie:
 		return filepath.Join(im.TitleFolder(t), TitleWithYear(t.Title, t.Year)) + ext, nil
+	case media.Music:
+		if dest, ok := im.musicDestination(t, p); ok {
+			return dest, nil
+		}
+		return "", errors.New("the file is not mapped to an album")
 	case media.TV:
 	default:
 		return "", fmt.Errorf("cannot import a %q title", t.Kind)
@@ -140,6 +148,14 @@ func (im *Importer) Existing(t Title, season int, episodes []int) []string {
 		}
 	}
 	key := t.Key()
+	if t.Kind == media.Music {
+		for _, id := range episodes {
+			for _, f := range im.store.ForEpisode(key, 0, id) {
+				add(f.Path)
+			}
+		}
+		return out
+	}
 	if t.Kind == media.Movie {
 		for _, f := range im.store.Files(key) {
 			add(f.Path)
@@ -217,6 +233,16 @@ func (im *Importer) Import(ctx context.Context, req Request) (Result, error) {
 		newRank = QualityRank(req.Release)
 	}
 	existing := im.Existing(t, p.Season, p.Episodes)
+	if t.Kind == media.Music {
+		// A track's name says nothing about quality; its release does. A file
+		// already at its path that roarr did not place counts as well.
+		if newRank = release.MusicRank(release.ParseMusic(req.Release)); newRank == 0 {
+			newRank = -1
+		}
+		if _, err := os.Stat(dest); err == nil && !slices.Contains(existing, dest) {
+			existing = append(existing, dest)
+		}
+	}
 	var replace []string
 	var keeps string // a file left alone because it holds more episodes
 	for _, old := range existing {
@@ -292,7 +318,7 @@ func (im *Importer) Import(ctx context.Context, req Request) (Result, error) {
 	for _, old := range replace {
 		// Sidecars follow only a video that holds the same episodes: E01's
 		// subtitle must not become the subtitle of a new E01-E02 file.
-		if t.Kind == media.Movie || im.sameEpisodes(old, p.Season, p.Episodes) {
+		if t.Kind == media.Movie || t.Kind == media.TV && im.sameEpisodes(old, p.Season, p.Episodes) {
 			keepSidecars(old, destBase)
 		}
 	}

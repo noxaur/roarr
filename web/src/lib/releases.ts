@@ -1,11 +1,11 @@
 import { useCallback, useMemo, useState } from "react";
 import { toast } from "sonner";
-import type { GrabResult, Release } from "./api";
+import type { GrabResult, Kind, Release } from "./api";
 import { errText } from "./actions";
 import { PER_GRAB, WASTE_FACTOR, planEpisodes } from "./plan";
 import type { SearchState } from "./useSearch";
 
-export type Kind = "tv" | "movie";
+export type { Kind };
 
 export interface GrabOpts {
   force?: boolean;
