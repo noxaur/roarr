@@ -22,6 +22,7 @@ import (
 	"github.com/noxaur/roarr/internal/httpx"
 	"github.com/noxaur/roarr/internal/importer"
 	"github.com/noxaur/roarr/internal/jellyfin"
+	"github.com/noxaur/roarr/internal/media"
 	"github.com/noxaur/roarr/internal/release"
 	"github.com/noxaur/roarr/internal/verify"
 )
@@ -321,8 +322,12 @@ func (s *Server) statusBody(services map[string]serviceStatus) map[string]any {
 // ("roarr", "sonarr", "radarr"), so the UI names the right app.
 func (s *Server) appStatus() map[string]any {
 	st := s.app.Settings.Get().Import
+	libraryApps := map[media.Kind]string{}
+	for _, k := range media.Kinds {
+		libraryApps[k] = s.app.LibraryApp(k)
+	}
 	return map[string]any{"version": Version, "importMode": st.Mode, "standalone": st.OwnsLibrary(),
-		"library":        map[string]string{"tv": s.app.LibraryApp("tv"), "movie": s.app.LibraryApp("movie")},
+		"library":        libraryApps,
 		"seerrAutoFetch": s.app.SeerrAutoFetch(), "languages": verify.LanguageNames()}
 }
 
@@ -355,7 +360,7 @@ func (s *Server) series(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cp := *d
-	cp.Languages = s.app.Languages("tv", d.TvdbID)
+	cp.Languages = s.app.Languages(media.TV, d.TvdbID)
 	writeJSON(w, 200, cp)
 }
 
@@ -368,7 +373,7 @@ func (s *Server) seriesByTvdb(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cp := *d
-	cp.Languages = s.app.Languages("tv", d.TvdbID)
+	cp.Languages = s.app.Languages(media.TV, d.TvdbID)
 	writeJSON(w, 200, cp)
 }
 
@@ -380,7 +385,7 @@ func (s *Server) movie(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cp := *d
-	cp.Languages = s.app.Languages("movie", d.TmdbID)
+	cp.Languages = s.app.Languages(media.Movie, d.TmdbID)
 	writeJSON(w, 200, cp)
 }
 
@@ -392,7 +397,7 @@ func (s *Server) movieByTmdb(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cp := *d
-	cp.Languages = s.app.Languages("movie", d.TmdbID)
+	cp.Languages = s.app.Languages(media.Movie, d.TmdbID)
 	writeJSON(w, 200, cp)
 }
 
@@ -408,7 +413,11 @@ func (s *Server) putLanguages(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err)
 		return
 	}
-	kind := r.PathValue("kind")
+	kind, err := pathKind(r)
+	if err != nil {
+		writeErr(w, 400, err)
+		return
+	}
 	if err := s.app.SetLanguages(kind, id, r.PathValue("which"), in.Languages); err != nil {
 		writeErr(w, 400, err)
 		return
@@ -419,10 +428,18 @@ func (s *Server) putLanguages(w http.ResponseWriter, r *http.Request) {
 // ---------------------------------------------------------------------------
 // Managing library titles
 
-func titleKind(r *http.Request) (string, int, error) {
-	kind := r.PathValue("kind")
-	if kind != "tv" && kind != "movie" {
-		return "", 0, fmt.Errorf("unknown kind %q", kind)
+func pathKind(r *http.Request) (media.Kind, error) {
+	kind, ok := media.Parse(r.PathValue("kind"))
+	if !ok {
+		return "", fmt.Errorf("unknown kind %q", r.PathValue("kind"))
+	}
+	return kind, nil
+}
+
+func titleKind(r *http.Request) (media.Kind, int, error) {
+	kind, err := pathKind(r)
+	if err != nil {
+		return "", 0, err
 	}
 	id, _ := strconv.Atoi(r.PathValue("id"))
 	if id <= 0 {
@@ -463,9 +480,10 @@ func (s *Server) patchTitle(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err)
 		return
 	}
-	if kind == "movie" {
+	switch kind {
+	case media.Movie:
 		err = s.app.PatchMovie(r.Context(), id, p)
-	} else {
+	case media.TV:
 		err = s.app.PatchSeries(r.Context(), id, p)
 	}
 	if err != nil {
@@ -518,7 +536,12 @@ func (s *Server) deleteMovieFile(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) profiles(w http.ResponseWriter, r *http.Request) {
-	ps, err := s.app.Profiles(r.Context(), r.PathValue("kind"))
+	kind, err := pathKind(r)
+	if err != nil {
+		writeErr(w, 400, err)
+		return
+	}
+	ps, err := s.app.Profiles(r.Context(), kind)
 	if err != nil {
 		writeErr(w, statusFor(err), err)
 		return
@@ -589,9 +612,9 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 	var t app.Target
 	var sc app.Scope
 	var err error
-	switch q.Get("kind") {
-	case "movie":
-		t.Kind = "movie"
+	t.Kind, _ = media.Parse(q.Get("kind"))
+	switch t.Kind {
+	case media.Movie:
 		ids := ints(q.Get("tmdb"))
 		if len(ids) == 0 {
 			err = errors.New("tmdb ids required")
@@ -612,8 +635,7 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 				err = e
 			}
 		}
-	default:
-		t.Kind = "tv"
+	case media.TV:
 		if id, _ := strconv.Atoi(q.Get("id")); id > 0 {
 			t.Series, err = s.app.Series(ctx, id, false)
 		} else {
@@ -622,6 +644,8 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 			t.Series, err = s.app.SeriesByTvdb(ctx, tvdb, tmdb)
 		}
 		sc = app.Scope{Show: q.Get("show") == "1", Seasons: ints(q.Get("seasons")), Episodes: ints(q.Get("episodes"))}
+	default:
+		err = fmt.Errorf("unknown kind %q", q.Get("kind"))
 	}
 	if err == nil {
 		_, err = s.app.Search(ctx, t, sc, func(ev app.SearchEvent) { send(ev) })
@@ -890,6 +914,8 @@ func statusFor(err error) int {
 		return http.StatusFailedDependency
 	case errors.Is(err, app.ErrNotFound):
 		return http.StatusNotFound
+	case errors.Is(err, app.ErrUnknownKind):
+		return http.StatusBadRequest
 	case errors.As(err, &he):
 		if he.Status == 404 {
 			return 404

@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/noxaur/roarr/internal/media"
 	"github.com/noxaur/roarr/internal/release"
 )
 
@@ -21,6 +22,17 @@ type Config struct {
 	TVRoot    string
 	MovieRoot string
 	Mode      Mode
+}
+
+// Root returns the library folder of a kind, and the setting that names it.
+func (c Config) Root(k media.Kind) (dir, setting string) {
+	switch k {
+	case media.TV:
+		return c.TVRoot, "TV_ROOT"
+	case media.Movie:
+		return c.MovieRoot, "MOVIES_ROOT"
+	}
+	return "", ""
 }
 
 // Request asks for one placement to be imported.
@@ -80,14 +92,15 @@ func (im *Importer) Config() Config { return im.cfg }
 // Destination returns the library path (with extension) a placement goes to.
 func (im *Importer) Destination(t Title, p Placement) (string, error) {
 	ext := strings.ToLower(filepath.Ext(strings.TrimSuffix(p.Video.Rel, ".!qB")))
-	if t.Kind == "movie" {
-		if im.cfg.MovieRoot == "" {
-			return "", errors.New("no movie library folder configured (MOVIES_ROOT)")
-		}
-		return filepath.Join(im.TitleFolder(t), TitleWithYear(t.Title, t.Year)) + ext, nil
+	if root, setting := im.cfg.Root(t.Kind); root == "" {
+		return "", fmt.Errorf("no %s library folder configured (%s)", t.Kind, setting)
 	}
-	if im.cfg.TVRoot == "" {
-		return "", errors.New("no TV library folder configured (TV_ROOT)")
+	switch t.Kind {
+	case media.Movie:
+		return filepath.Join(im.TitleFolder(t), TitleWithYear(t.Title, t.Year)) + ext, nil
+	case media.TV:
+	default:
+		return "", fmt.Errorf("cannot import a %q title", t.Kind)
 	}
 	if len(p.Episodes) == 0 {
 		return "", errors.New("the file is not mapped to an episode")
@@ -127,7 +140,7 @@ func (im *Importer) Existing(t Title, season int, episodes []int) []string {
 		}
 	}
 	key := t.Key()
-	if t.Kind == "movie" {
+	if t.Kind == media.Movie {
 		for _, f := range im.store.Files(key) {
 			add(f.Path)
 		}
@@ -216,7 +229,7 @@ func (im *Importer) Import(ctx context.Context, req Request) (Result, error) {
 		if r, ok := im.store.Record(old); ok && req.Hash != "" && r.Hash == req.Hash && old != dest {
 			continue
 		}
-		if t.Kind == "tv" {
+		if t.Kind == media.TV {
 			if extra := im.extraEpisodes(old, p.Season, p.Episodes); extra != "" {
 				keeps = fmt.Sprintf("%s also holds %s; not replacing it", filepath.Base(old), extra)
 				continue
@@ -279,7 +292,7 @@ func (im *Importer) Import(ctx context.Context, req Request) (Result, error) {
 	for _, old := range replace {
 		// Sidecars follow only a video that holds the same episodes: E01's
 		// subtitle must not become the subtitle of a new E01-E02 file.
-		if t.Kind == "movie" || im.sameEpisodes(old, p.Season, p.Episodes) {
+		if t.Kind == media.Movie || im.sameEpisodes(old, p.Season, p.Episodes) {
 			keepSidecars(old, destBase)
 		}
 	}
@@ -288,7 +301,7 @@ func (im *Importer) Import(ctx context.Context, req Request) (Result, error) {
 	_ = im.store.Forget(replace...)
 	rec := FileRecord{TitleKey: t.Key(), Season: p.Season, Episodes: p.Episodes, Path: dest, Subtitles: res.Subtitles, Size: si.Size(),
 		Release: req.Release, Hash: req.Hash, Source: src, Rank: newRank, Method: method, ImportedAt: time.Now().UTC()}
-	if t.Kind == "movie" {
+	if t.Kind == media.Movie {
 		rec.Season, rec.Episodes = 0, nil
 	}
 	if err := im.store.Put(rec); err != nil {

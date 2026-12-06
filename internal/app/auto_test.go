@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/noxaur/roarr/internal/arr"
+	"github.com/noxaur/roarr/internal/media"
 )
 
 func TestAutoMoviesCompleteNeedsEveryMovie(t *testing.T) {
@@ -73,10 +74,10 @@ func TestAutoRefusesWhenQueueUnknown(t *testing.T) {
 	defer srv.Close()
 	a := testApp(t, &Clients{Sonarr: arr.NewSonarr(srv.URL, "k"), Radarr: arr.NewRadarr(srv.URL, "k")})
 	a.Library = newLibrary(a)
-	a.Library.items = []LibraryItem{{Kind: "movie", ID: 5, TmdbID: 603}}
+	a.Library.items = []LibraryItem{{Kind: media.Movie, ID: 5, TmdbID: 603}}
 	reqs := map[string]AutoRequest{
-		"tv":    {Kind: "tv", SeriesID: 7},
-		"movie": {Kind: "movie", MovieTmdb: []int{603}},
+		"tv":    {Kind: media.TV, SeriesID: 7},
+		"movie": {Kind: media.Movie, MovieTmdb: []int{603}},
 	}
 	for name, req := range reqs {
 		f.queueDown.Store(true)
@@ -92,7 +93,7 @@ func TestAutoRefusesWhenQueueUnknown(t *testing.T) {
 	}
 	// Named episodes are no exception: episode 70 may be downloading.
 	f.queueDown.Store(true)
-	if _, err := a.Auto(context.Background(), AutoRequest{Kind: "tv", SeriesID: 7, EpisodeIDs: []int{70}}); !errors.Is(err, errQueueUnknown) {
+	if _, err := a.Auto(context.Background(), AutoRequest{Kind: media.TV, SeriesID: 7, EpisodeIDs: []int{70}}); !errors.Is(err, errQueueUnknown) {
 		t.Fatalf("named episodes, queue down: %v", err)
 	}
 	// The pages still load.

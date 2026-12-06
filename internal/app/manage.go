@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/noxaur/roarr/internal/arr"
+	"github.com/noxaur/roarr/internal/media"
 )
 
 // Managing what is already in the library: deleting files, (un)monitoring,
@@ -37,7 +38,7 @@ type ActionResult struct {
 
 // SeriesEpisodes applies an action to episodes of a library show.
 func (a *App) SeriesEpisodes(ctx context.Context, seriesID int, act EpisodeAction) (ActionResult, error) {
-	if a.nativeLib("tv") {
+	if a.nativeLib(media.TV) {
 		return a.nativeEpisodes(ctx, seriesID, act)
 	}
 	c := a.C()
@@ -48,7 +49,7 @@ func (a *App) SeriesEpisodes(ctx context.Context, seriesID int, act EpisodeActio
 	if len(ids) == 0 {
 		return ActionResult{}, errors.New("no episodes given")
 	}
-	defer a.touched(ctx, "tv", seriesID)
+	defer a.touched(ctx, media.TV, seriesID)
 	switch act.Action {
 	case "delete":
 		eps, err := c.Sonarr.Episodes(ctx, seriesID)
@@ -113,14 +114,14 @@ type TitlePatch struct {
 
 // PatchSeries changes a library show.
 func (a *App) PatchSeries(ctx context.Context, id int, p TitlePatch) error {
-	if a.nativeLib("tv") {
-		return a.nativePatch("tv", id, p)
+	if a.nativeLib(media.TV) {
+		return a.nativePatch(media.TV, id, p)
 	}
 	c := a.C()
 	if c.Sonarr == nil {
 		return fmt.Errorf("sonarr %w", ErrNotConfigured)
 	}
-	defer a.touched(ctx, "tv", id)
+	defer a.touched(ctx, media.TV, id)
 	if p.Monitored != nil {
 		var err error
 		if p.Season != nil {
@@ -140,14 +141,14 @@ func (a *App) PatchSeries(ctx context.Context, id int, p TitlePatch) error {
 
 // PatchMovie changes a library movie.
 func (a *App) PatchMovie(ctx context.Context, id int, p TitlePatch) error {
-	if a.nativeLib("movie") {
-		return a.nativePatch("movie", id, p)
+	if a.nativeLib(media.Movie) {
+		return a.nativePatch(media.Movie, id, p)
 	}
 	c := a.C()
 	if c.Radarr == nil {
 		return fmt.Errorf("radarr %w", ErrNotConfigured)
 	}
-	defer a.touched(ctx, "movie", id)
+	defer a.touched(ctx, media.Movie, id)
 	if p.Monitored != nil {
 		if err := c.Radarr.SetMonitored(ctx, id, *p.Monitored); err != nil {
 			return err
@@ -162,13 +163,13 @@ func (a *App) PatchMovie(ctx context.Context, id int, p TitlePatch) error {
 // TitleCommand asks Sonarr/Radarr to do something with a title:
 // "refresh" (metadata + rescan disk) or "search" (its own search for what
 // is missing).
-func (a *App) TitleCommand(ctx context.Context, kind string, id int, name string) (ActionResult, error) {
+func (a *App) TitleCommand(ctx context.Context, kind media.Kind, id int, name string) (ActionResult, error) {
 	if a.nativeLib(kind) {
 		return a.nativeCommand(ctx, kind, id, name)
 	}
 	c := a.C()
 	defer a.touched(ctx, kind, id)
-	if kind == "movie" {
+	if kind == media.Movie {
 		if c.Radarr == nil {
 			return ActionResult{}, fmt.Errorf("radarr %w", ErrNotConfigured)
 		}
@@ -197,14 +198,14 @@ func (a *App) TitleCommand(ctx context.Context, kind string, id int, name string
 // removeTorrent also removes the torrent the file came from, and the movie
 // stops being monitored unless keepMonitored (see EpisodeAction).
 func (a *App) DeleteMovieFile(ctx context.Context, id int, removeTorrent, keepMonitored bool) (ActionResult, error) {
-	if a.nativeLib("movie") {
+	if a.nativeLib(media.Movie) {
 		return a.nativeDeleteMovieFile(ctx, id, removeTorrent, keepMonitored)
 	}
 	c := a.C()
 	if c.Radarr == nil {
 		return ActionResult{}, fmt.Errorf("radarr %w", ErrNotConfigured)
 	}
-	defer a.touched(ctx, "movie", id)
+	defer a.touched(ctx, media.Movie, id)
 	m, err := c.Radarr.Movie(ctx, id)
 	if err != nil {
 		return ActionResult{}, err
@@ -221,13 +222,13 @@ func (a *App) DeleteMovieFile(ctx context.Context, id int, removeTorrent, keepMo
 // RemoveTitle deletes a show or movie from Sonarr/Radarr, optionally with
 // everything on disk. In the native library, removeTorrent also removes
 // the title's finished torrents.
-func (a *App) RemoveTitle(ctx context.Context, kind string, id int, deleteFiles, removeTorrent bool) error {
+func (a *App) RemoveTitle(ctx context.Context, kind media.Kind, id int, deleteFiles, removeTorrent bool) error {
 	if a.nativeLib(kind) {
 		return a.nativeRemoveTitle(ctx, kind, id, deleteFiles, removeTorrent)
 	}
 	c := a.C()
 	var err error
-	if kind == "movie" {
+	if kind == media.Movie {
 		if c.Radarr == nil {
 			return fmt.Errorf("radarr %w", ErrNotConfigured)
 		}
@@ -254,14 +255,9 @@ type Profile struct {
 
 // Profiles lists Sonarr's (tv) or Radarr's (movie) quality profiles,
 // without roarr's internal bypass profile.
-func (a *App) Profiles(ctx context.Context, kind string) ([]Profile, error) {
+func (a *App) Profiles(ctx context.Context, kind media.Kind) ([]Profile, error) {
 	c := a.C()
-	var cl *arr.Client
-	if kind == "movie" && c.Radarr != nil {
-		cl = c.Radarr.Client
-	} else if kind != "movie" && c.Sonarr != nil {
-		cl = c.Sonarr.Client
-	}
+	cl := c.Arr(kind)
 	if cl == nil {
 		return nil, fmt.Errorf("%s %w", kind, ErrNotConfigured)
 	}
@@ -280,7 +276,7 @@ func (a *App) Profiles(ctx context.Context, kind string) ([]Profile, error) {
 }
 
 // touched forgets cached details of a title and reloads the library soon.
-func (a *App) touched(ctx context.Context, kind string, id int) {
+func (a *App) touched(ctx context.Context, kind media.Kind, id int) {
 	a.detailMu.Lock()
 	delete(a.details, fmt.Sprintf("%s:%d", kind, id))
 	a.detailMu.Unlock()

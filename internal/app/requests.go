@@ -9,26 +9,27 @@ import (
 	"sync"
 	"time"
 
+	"github.com/noxaur/roarr/internal/media"
 	"github.com/noxaur/roarr/internal/seerr"
 )
 
 // RequestItem is a Seerr request enriched with title metadata and library
 // links so the inbox can go straight to "fetch".
 type RequestItem struct {
-	ID          int       `json:"id"`
-	Status      string    `json:"status"` // pending | approved | declined | failed | completed
-	Kind        string    `json:"kind"`
-	Title       string    `json:"title"`
-	Year        int       `json:"year,omitempty"`
-	Poster      string    `json:"poster,omitempty"`
-	TmdbID      int       `json:"tmdbId"`
-	TvdbID      int       `json:"tvdbId,omitempty"`
-	Seasons     []int     `json:"seasons,omitempty"`
-	RequestedBy string    `json:"requestedBy"`
-	CreatedAt   time.Time `json:"createdAt"`
-	Available   string    `json:"available"` // unknown | pending | processing | partial | available
-	InLibrary   bool      `json:"inLibrary"`
-	LibraryID   int       `json:"libraryId,omitempty"`
+	ID          int        `json:"id"`
+	Status      string     `json:"status"` // pending | approved | declined | failed | completed
+	Kind        media.Kind `json:"kind"`
+	Title       string     `json:"title"`
+	Year        int        `json:"year,omitempty"`
+	Poster      string     `json:"poster,omitempty"`
+	TmdbID      int        `json:"tmdbId"`
+	TvdbID      int        `json:"tvdbId,omitempty"`
+	Seasons     []int      `json:"seasons,omitempty"`
+	RequestedBy string     `json:"requestedBy"`
+	CreatedAt   time.Time  `json:"createdAt"`
+	Available   string     `json:"available"` // unknown | pending | processing | partial | available
+	InLibrary   bool       `json:"inLibrary"`
+	LibraryID   int        `json:"libraryId,omitempty"`
 }
 
 var requestStatus = map[int]string{1: "pending", 2: "approved", 3: "declined", 4: "failed", 5: "completed"}
@@ -63,7 +64,8 @@ func (a *App) Requests(ctx context.Context, filter string) ([]RequestItem, error
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, 8)
 	for i, r := range reqs {
-		it := RequestItem{ID: r.ID, Status: requestStatus[r.Status], Kind: r.Type, TmdbID: r.Media.TmdbID, TvdbID: r.Media.TvdbID, RequestedBy: r.RequestedBy.DisplayName, CreatedAt: r.CreatedAt, Available: mediaStatus[r.Media.Status]}
+		kind, _ := media.Parse(r.Type)
+		it := RequestItem{ID: r.ID, Status: requestStatus[r.Status], Kind: kind, TmdbID: r.Media.TmdbID, TvdbID: r.Media.TvdbID, RequestedBy: r.RequestedBy.DisplayName, CreatedAt: r.CreatedAt, Available: mediaStatus[r.Media.Status]}
 		for _, s := range r.Seasons {
 			it.Seasons = append(it.Seasons, s.SeasonNumber)
 		}
@@ -73,7 +75,7 @@ func (a *App) Requests(ctx context.Context, filter string) ([]RequestItem, error
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			m := a.meta(ctx, c.Seerr, r.Type, r.Media.TmdbID)
+			m := a.meta(ctx, c.Seerr, kind, r.Media.TmdbID)
 			out[i].Title, out[i].Year, out[i].Poster = m.title, m.year, m.poster
 		}(i, r)
 	}
@@ -89,7 +91,7 @@ func (a *App) Requests(ctx context.Context, filter string) ([]RequestItem, error
 	return out, nil
 }
 
-func (a *App) meta(ctx context.Context, s *seerr.Client, kind string, tmdbID int) titleMeta {
+func (a *App) meta(ctx context.Context, s *seerr.Client, kind media.Kind, tmdbID int) titleMeta {
 	key := fmt.Sprintf("%s:%d", kind, tmdbID)
 	metaMu.Lock()
 	m, ok := metaCache[key]
@@ -194,8 +196,12 @@ func (a *App) seerrPass(ctx context.Context, s *seerr.Client, handled map[int]ti
 		if _, done := handled[r.ID]; done || r.Media.Status >= 4 || time.Since(r.CreatedAt) > 7*24*time.Hour {
 			continue
 		}
-		ar := AutoRequest{Kind: r.Type, TvdbID: r.Media.TvdbID, TmdbID: r.Media.TmdbID}
-		if r.Type == "movie" {
+		kind, ok := media.Parse(r.Type)
+		if !ok {
+			continue
+		}
+		ar := AutoRequest{Kind: kind, TvdbID: r.Media.TvdbID, TmdbID: r.Media.TmdbID}
+		if kind == media.Movie {
 			ar.MovieTmdb = []int{r.Media.TmdbID}
 		} else {
 			for _, s := range r.Seasons {

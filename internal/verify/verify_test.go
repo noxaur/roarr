@@ -17,6 +17,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/noxaur/roarr/internal/media"
 )
 
 // scene draws a frame that looks like footage: a gradient with shapes whose
@@ -189,7 +191,7 @@ func TestCheckDuration(t *testing.T) {
 		sec     float64
 		runtime int
 		eps     int
-		kind    string
+		kind    media.Kind
 		want    Level
 	}{
 		{44 * 60, 45, 1, "tv", Pass},
@@ -279,7 +281,7 @@ func TestVerifyGoodRelease(t *testing.T) {
 	v, fr, file := newFake(t, "multi.json", func(at float64) image.Image { return scene(int(at)) })
 	vd := v.Verify(context.Background(), Target{
 		Release:    "Movie.2024.MULTi.VFF.1080p.BluRay.x265.10bit.HDR.ENG.SUBS-GRP",
-		Kind:       "movie",
+		Kind:       media.Movie,
 		RuntimeMin: 44,
 		Files:      []File{{Name: "Movie/movie.mkv", Path: file, Size: 1 << 30}, {Name: "Movie/movie.nfo", Size: 10}},
 	})
@@ -304,7 +306,7 @@ func TestVerifyFakeRelease(t *testing.T) {
 	v, _, file := newFake(t, "fake.json", func(float64) image.Image { return slate() })
 	vd := v.Verify(context.Background(), Target{
 		Release: "Big.Movie.2023.2160p.WEB-DL.x265-FAKE",
-		Kind:    "movie",
+		Kind:    media.Movie,
 		Files:   []File{{Name: "Big.Movie.2023.2160p.WEB-DL.x265-FAKE.mkv", Path: file, Size: 1 << 30}},
 	})
 	if vd.Level != Fail {
@@ -323,7 +325,7 @@ func TestVerifyCountsUntaggedTextSubs(t *testing.T) {
 	p.Streams[2].Tags = map[string]string{"language": "eng"}
 	fr.probe = mustJSON(t, p)
 	fr.srt = "1\n00:00:01,000 --> 00:00:02,000\nHi\n"
-	vd := v.Verify(context.Background(), Target{Release: "Big.Movie.2023.720p.WEB-DL.ENG.SUBS-GRP", Kind: "movie", Files: []File{{Name: "m.mkv", Path: file, Size: 1}}})
+	vd := v.Verify(context.Background(), Target{Release: "Big.Movie.2023.720p.WEB-DL.ENG.SUBS-GRP", Kind: media.Movie, Files: []File{{Name: "m.mkv", Path: file, Size: 1}}})
 	c, _ := checkByName(vd.Checks, "subtitles")
 	if c.Level != Pass {
 		t.Fatalf("subtitles: %s %s", c.Level, c.Reason)
@@ -332,12 +334,12 @@ func TestVerifyCountsUntaggedTextSubs(t *testing.T) {
 
 func TestVerifySkipsInvisibleFiles(t *testing.T) {
 	v, _, _ := newFake(t, "multi.json", nil)
-	vd := v.Verify(context.Background(), Target{Kind: "movie", Files: []File{{Name: "m.mkv", Path: "/nowhere/m.mkv", Size: 1}}})
+	vd := v.Verify(context.Background(), Target{Kind: media.Movie, Files: []File{{Name: "m.mkv", Path: "/nowhere/m.mkv", Size: 1}}})
 	if vd.Level != Skip {
 		t.Fatalf("verdict %s: %s", vd.Level, vd.Summary)
 	}
 	// A payload failure needs no file access at all.
-	vd = v.Verify(context.Background(), Target{Kind: "movie", Files: []File{{Name: "m.rar"}, {Name: "setup.exe"}}})
+	vd = v.Verify(context.Background(), Target{Kind: media.Movie, Files: []File{{Name: "m.rar"}, {Name: "setup.exe"}}})
 	if vd.Level != Fail {
 		t.Fatalf("verdict %s: %s", vd.Level, vd.Summary)
 	}
@@ -375,20 +377,20 @@ func TestRealFFmpeg(t *testing.T) {
 	v := New(tools)
 	v.Frames = 5
 
-	vd0 := v.Verify(context.Background(), Target{Release: "Test.S01E01.720p.WEB-DL.x264.ENG.SUBS-GRP", Kind: "tv", RuntimeMin: 3, Files: []File{{Name: "Test.S01E01.mkv", Path: subbed, Size: 1 << 20}}})
+	vd0 := v.Verify(context.Background(), Target{Release: "Test.S01E01.720p.WEB-DL.x264.ENG.SUBS-GRP", Kind: media.TV, RuntimeMin: 3, Files: []File{{Name: "Test.S01E01.mkv", Path: subbed, Size: 1 << 20}}})
 	if c, _ := checkByName(vd0.Checks, "subtitles"); c.Level != Pass || !strings.Contains(c.Reason, "present") {
 		t.Fatalf("subbed clip: %+v", vd0.Checks)
 	}
-	vd0 = v.Verify(context.Background(), Target{Release: "Test.S01E01.720p.WEB-DL.x264.ENG.SUBS-GRP", Kind: "tv", RuntimeMin: 3, Files: []File{{Name: "Test.S01E01.mkv", Path: real, Size: 1 << 20}}})
+	vd0 = v.Verify(context.Background(), Target{Release: "Test.S01E01.720p.WEB-DL.x264.ENG.SUBS-GRP", Kind: media.TV, RuntimeMin: 3, Files: []File{{Name: "Test.S01E01.mkv", Path: real, Size: 1 << 20}}})
 	if c, _ := checkByName(vd0.Checks, "subtitles"); c.Level != Fail {
 		t.Fatalf("unsubbed clip claiming subs: %+v", vd0.Checks)
 	}
 
-	vd := v.Verify(context.Background(), Target{Release: "Test.S01E01.720p.WEB-DL.x264-GRP", Kind: "tv", RuntimeMin: 3, Files: []File{{Name: "Test.S01E01.720p.WEB-DL.x264-GRP.mkv", Path: real, Size: 1 << 20}}})
+	vd := v.Verify(context.Background(), Target{Release: "Test.S01E01.720p.WEB-DL.x264-GRP", Kind: media.TV, RuntimeMin: 3, Files: []File{{Name: "Test.S01E01.720p.WEB-DL.x264-GRP.mkv", Path: real, Size: 1 << 20}}})
 	if vd.Level != Pass {
 		t.Fatalf("real clip: %s: %s\n%+v", vd.Level, vd.Summary, vd.Checks)
 	}
-	vd = v.Verify(context.Background(), Target{Release: "Test.S01E01.1080p.WEB-DL.x264-GRP", Kind: "tv", RuntimeMin: 3, Files: []File{{Name: "Test.S01E01.mkv", Path: black, Size: 1 << 20}}})
+	vd = v.Verify(context.Background(), Target{Release: "Test.S01E01.1080p.WEB-DL.x264-GRP", Kind: media.TV, RuntimeMin: 3, Files: []File{{Name: "Test.S01E01.mkv", Path: black, Size: 1 << 20}}})
 	if vd.Level != Fail {
 		t.Fatalf("black clip: %s: %s", vd.Level, vd.Summary)
 	}
@@ -411,7 +413,7 @@ func TestSkippedPictureCheckIsNotAPass(t *testing.T) {
 	v.Tools.FFmpeg = "" // not installed
 	vd := v.Verify(context.Background(), Target{
 		Release:    "Movie.2024.1080p.BluRay.x265-GRP",
-		Kind:       "movie",
+		Kind:       media.Movie,
 		RuntimeMin: 44,
 		Files:      []File{{Name: "Movie/movie.mkv", Path: file, Size: 1 << 30}},
 	})
@@ -424,7 +426,7 @@ func TestSkippedPictureCheckIsNotAPass(t *testing.T) {
 	// What was checked still counts when it is worse than "unknown".
 	vd = v.Verify(context.Background(), Target{
 		Release: "Movie.2024.2160p.BluRay.x265-GRP",
-		Kind:    "movie",
+		Kind:    media.Movie,
 		Files:   []File{{Name: "Movie/movie.mkv", Path: file, Size: 1 << 30}},
 	})
 	if vd.Level != Warn {
@@ -438,7 +440,7 @@ func TestVerdictTimesItself(t *testing.T) {
 		time.Sleep(2 * time.Millisecond)
 		return scene(int(at))
 	}
-	vd := v.Verify(context.Background(), Target{Kind: "movie", Files: []File{{Name: "m.mkv", Path: file, Size: 1 << 30}}})
+	vd := v.Verify(context.Background(), Target{Kind: media.Movie, Files: []File{{Name: "m.mkv", Path: file, Size: 1 << 30}}})
 	if vd.TookMS <= 0 {
 		t.Fatalf("TookMS = %d", vd.TookMS)
 	}

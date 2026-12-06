@@ -18,6 +18,7 @@ import (
 	"github.com/noxaur/roarr/internal/arr"
 	"github.com/noxaur/roarr/internal/config"
 	"github.com/noxaur/roarr/internal/httpx"
+	"github.com/noxaur/roarr/internal/media"
 	"github.com/noxaur/roarr/internal/qbit"
 	"github.com/noxaur/roarr/internal/release"
 	"github.com/noxaur/roarr/internal/torrent"
@@ -25,13 +26,13 @@ import (
 
 // GrabRequest asks roarr to download one release.
 type GrabRequest struct {
-	Kind       string  `json:"kind"`     // tv | movie
-	SeriesID   int     `json:"seriesId"` // Sonarr id, 0 when not in the library yet
-	TvdbID     int     `json:"tvdbId"`
-	MovieID    int     `json:"movieId"` // Radarr id, 0 when not in the library yet
-	TmdbID     int     `json:"tmdbId"`
-	EpisodeIDs []int   `json:"episodeIds"`
-	Release    Release `json:"release"`
+	Kind       media.Kind `json:"kind"`
+	SeriesID   int        `json:"seriesId"` // Sonarr id, 0 when not in the library yet
+	TvdbID     int        `json:"tvdbId"`
+	MovieID    int        `json:"movieId"` // Radarr id, 0 when not in the library yet
+	TmdbID     int        `json:"tmdbId"`
+	EpisodeIDs []int      `json:"episodeIds"`
+	Release    Release    `json:"release"`
 	// Force skips the *arr decision engine and hands the release straight to
 	// qBittorrent (the *arr still imports it). For "I know what I want".
 	Force bool `json:"force"`
@@ -60,10 +61,13 @@ func (a *App) Grab(ctx context.Context, g GrabRequest) (GrabResult, error) {
 	var res GrabResult
 	var err error
 	b := a.Backend()
-	if g.Kind == "movie" {
+	switch g.Kind {
+	case media.Movie:
 		res, err = b.GrabMovie(ctx, g)
-	} else {
+	case media.TV:
 		res, err = b.GrabEpisodes(ctx, g)
+	default:
+		err = fmt.Errorf("%w %q", ErrUnknownKind, g.Kind)
 	}
 	switch {
 	case err != nil:
@@ -347,7 +351,7 @@ func (a *App) grabEpisodes(ctx context.Context, g GrabRequest) (res GrabResult, 
 		}
 	}
 	if watch && isPack && c.QBit != nil {
-		a.Watch.Track(WatchJob{Hash: res.Hash, Title: g.Release.Title, Kind: "tv", SeriesID: d.ID, TvdbID: d.TvdbID, SeriesTitle: d.Title, Wanted: wanted, Covers: covers, AddedPaused: g.Force})
+		a.Watch.Track(WatchJob{Hash: res.Hash, Title: g.Release.Title, Kind: media.TV, SeriesID: d.ID, TvdbID: d.TvdbID, SeriesTitle: d.Title, Wanted: wanted, Covers: covers, AddedPaused: g.Force})
 		res.WatchFirst = true
 		res.Message += " Episodes will be imported one by one as they finish."
 	}

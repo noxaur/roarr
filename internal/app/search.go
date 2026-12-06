@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/noxaur/roarr/internal/arr"
+	"github.com/noxaur/roarr/internal/media"
 	"github.com/noxaur/roarr/internal/release"
 	"github.com/noxaur/roarr/internal/search"
 	"github.com/noxaur/roarr/internal/verify"
@@ -49,7 +50,7 @@ type Release struct {
 
 // Target is what a search is for.
 type Target struct {
-	Kind   string // tv | movie
+	Kind   media.Kind
 	Series *SeriesDetail
 	Movies []*MovieDetail
 }
@@ -65,12 +66,12 @@ type Scope struct {
 // scope runs first on every indexer; the rest of the show is prefetched
 // behind it so switching scope later is instant.
 func buildRequest(t Target, sc Scope, movie *MovieDetail) search.Request {
-	if t.Kind == "movie" {
+	if t.Kind == media.Movie {
 		m := movie
-		return search.Request{Kind: "movie", Title: m.Title, Aliases: m.Aliases, Year: m.Year, TmdbID: m.TmdbID, ImdbID: m.ImdbID, Broad: true}
+		return search.Request{Kind: media.Movie, Title: m.Title, Aliases: m.Aliases, Year: m.Year, TmdbID: m.TmdbID, ImdbID: m.ImdbID, Broad: true}
 	}
 	d := t.Series
-	req := search.Request{Kind: "tv", Title: d.Title, Aliases: d.Aliases, Year: d.Year, TvdbID: d.TvdbID, TmdbID: d.TmdbID, ImdbID: d.ImdbID, Anime: d.Anime}
+	req := search.Request{Kind: media.TV, Title: d.Title, Aliases: d.Aliases, Year: d.Year, TvdbID: d.TvdbID, TmdbID: d.TmdbID, ImdbID: d.ImdbID, Anime: d.Anime}
 	focus := map[int]bool{}
 	for _, s := range sc.Seasons {
 		if !focus[s] {
@@ -162,10 +163,10 @@ type annotator struct {
 
 // newAnnotator scores with prefs, and with the languages langs returns for
 // each title (App.Languages).
-func newAnnotator(t Target, prefs release.Prefs, langs func(kind string, id int) Languages) *annotator {
+func newAnnotator(t Target, prefs release.Prefs, langs func(kind media.Kind, id int) Languages) *annotator {
 	a := &annotator{t: t, prefs: prefs, movies: map[int]*MovieDetail{}, movieLangs: map[int]Languages{}}
 	if t.Series != nil {
-		a.prefs = langs("tv", t.Series.TvdbID).apply(a.prefs)
+		a.prefs = langs(media.TV, t.Series.TvdbID).apply(a.prefs)
 		a.show = showForMatching(t.Series)
 		a.runtime = float64(t.Series.Runtime)
 		if a.runtime == 0 {
@@ -177,7 +178,7 @@ func newAnnotator(t Target, prefs release.Prefs, langs func(kind string, id int)
 	}
 	for _, m := range t.Movies {
 		a.movies[m.TmdbID] = m
-		a.movieLangs[m.TmdbID] = langs("movie", m.TmdbID)
+		a.movieLangs[m.TmdbID] = langs(media.Movie, m.TmdbID)
 	}
 	return a
 }
@@ -403,7 +404,7 @@ func (a *App) Search(ctx context.Context, t Target, sc Scope, emit func(SearchEv
 		})
 	}
 
-	if t.Kind == "movie" {
+	if t.Kind == media.Movie {
 		// A collection searches each movie at once; merge indexer plans.
 		var wg sync.WaitGroup
 		var pmu sync.Mutex

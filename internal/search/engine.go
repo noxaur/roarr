@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/noxaur/roarr/internal/arr"
+	"github.com/noxaur/roarr/internal/media"
 )
 
 // Priority orders queries waiting for the same indexer (lower runs first).
@@ -34,7 +35,7 @@ const (
 
 // Request describes what to look for.
 type Request struct {
-	Kind    string   // "tv" or "movie"
+	Kind    media.Kind
 	Title   string   // canonical title
 	Aliases []string // alternate / scene titles (anime romaji, etc.)
 	Year    int
@@ -211,12 +212,14 @@ type job struct {
 // plan builds the per-indexer queries for a request.
 func (e *Engine) plan(req Request, indexers []arr.Indexer) []job {
 	var jobs []job
+	lo, hi, cats := req.Kind.Categories()
 	for _, ix := range indexers {
-		if req.Kind == "movie" {
-			if !ix.HasCategory(2000, 3000) {
-				continue
-			}
-			q := arr.Query{IndexerID: ix.ID, Type: "movie", Categories: []int{2000}, Limit: limit(ix)}
+		if !ix.HasCategory(lo, hi) {
+			continue
+		}
+		switch req.Kind {
+		case media.Movie:
+			q := arr.Query{IndexerID: ix.ID, Type: "movie", Categories: cats, Limit: limit(ix)}
 			switch {
 			case req.ImdbID != "" && ix.MovieParam("imdbId"):
 				q.Term = fmt.Sprintf("{ImdbId:%s}", req.ImdbID)
@@ -230,75 +233,77 @@ func (e *Engine) plan(req Request, indexers []arr.Indexer) []job {
 				}
 			}
 			jobs = append(jobs, job{ix, q, "movie", PFocus})
-			continue
+		case media.TV:
+			jobs = append(jobs, tvJobs(req, ix, cats)...)
 		}
-
-		if !ix.HasCategory(5000, 6000) {
-			continue
-		}
-		cats := []int{5000}
-		if req.Anime {
-			cats = []int{5000, 5070}
-		}
-		byID := ""
-		switch {
-		case req.TvdbID != 0 && ix.TVParam("tvdbId"):
-			byID = fmt.Sprintf("{TvdbId:%d}", req.TvdbID)
-		case req.ImdbID != "" && ix.TVParam("imdbId"):
-			byID = fmt.Sprintf("{ImdbId:%s}", req.ImdbID)
-		}
-		titles := []string{req.Title}
-		if req.Anime {
-			// Fansub trackers name things by romaji title; query the first
-			// distinct alias as well.
-			for _, a := range req.Aliases {
-				if !strings.EqualFold(cleanQuery(a), cleanQuery(req.Title)) {
-					titles = append(titles, a)
-					break
-				}
-			}
-		}
-		add := func(typ, term, label string, p Priority) {
-			jobs = append(jobs, job{ix, arr.Query{IndexerID: ix.ID, Type: typ, Term: term, Categories: cats, Limit: limit(ix)}, label, p})
-		}
-		tvType := "tvsearch"
-		if !ix.SupportsTV() {
-			tvType = "search"
-		}
-		base := byID
-		if base == "" {
-			base = cleanQuery(req.Title) + " "
-		}
-		for _, ep := range req.Episodes {
-			if req.Anime && ep.Absolute > 0 && byID == "" {
-				for _, t := range titles {
-					add("search", fmt.Sprintf("%s %02d", cleanQuery(t), ep.Absolute), fmt.Sprintf("#%d", ep.Absolute), PFocus)
-				}
-				continue
-			}
-			add(tvType, fmt.Sprintf("%s{Season:%02d}{Episode:%02d}", base, ep.Season, ep.Episode), fmt.Sprintf("S%02dE%02d", ep.Season, ep.Episode), PFocus)
-		}
-		seasonJobs := func(seasons []int, p Priority) {
-			for _, s := range seasons {
-				if req.Anime && byID == "" {
-					continue // anime trackers rarely tag seasons; the broad query covers it
-				}
-				add(tvType, fmt.Sprintf("%s{Season:%02d}", base, s), fmt.Sprintf("S%02d", s), p)
-			}
-		}
-		seasonJobs(req.Seasons, PFocus)
-		if req.Broad {
-			if byID != "" {
-				add(tvType, byID, "show", req.BroadPriority)
-			}
-			if byID == "" || req.Anime {
-				for _, t := range titles {
-					add("search", cleanQuery(t), "show", req.BroadPriority)
-				}
-			}
-		}
-		seasonJobs(req.PrefetchSeasons, PPrefetch)
 	}
+	return jobs
+}
+
+// tvJobs builds one indexer's queries for a show.
+func tvJobs(req Request, ix arr.Indexer, cats []int) []job {
+	var jobs []job
+	if req.Anime {
+		cats = append(cats[:len(cats):len(cats)], 5070)
+	}
+	byID := ""
+	switch {
+	case req.TvdbID != 0 && ix.TVParam("tvdbId"):
+		byID = fmt.Sprintf("{TvdbId:%d}", req.TvdbID)
+	case req.ImdbID != "" && ix.TVParam("imdbId"):
+		byID = fmt.Sprintf("{ImdbId:%s}", req.ImdbID)
+	}
+	titles := []string{req.Title}
+	if req.Anime {
+		// Fansub trackers name things by romaji title; query the first
+		// distinct alias as well.
+		for _, a := range req.Aliases {
+			if !strings.EqualFold(cleanQuery(a), cleanQuery(req.Title)) {
+				titles = append(titles, a)
+				break
+			}
+		}
+	}
+	add := func(typ, term, label string, p Priority) {
+		jobs = append(jobs, job{ix, arr.Query{IndexerID: ix.ID, Type: typ, Term: term, Categories: cats, Limit: limit(ix)}, label, p})
+	}
+	tvType := "tvsearch"
+	if !ix.SupportsTV() {
+		tvType = "search"
+	}
+	base := byID
+	if base == "" {
+		base = cleanQuery(req.Title) + " "
+	}
+	for _, ep := range req.Episodes {
+		if req.Anime && ep.Absolute > 0 && byID == "" {
+			for _, t := range titles {
+				add("search", fmt.Sprintf("%s %02d", cleanQuery(t), ep.Absolute), fmt.Sprintf("#%d", ep.Absolute), PFocus)
+			}
+			continue
+		}
+		add(tvType, fmt.Sprintf("%s{Season:%02d}{Episode:%02d}", base, ep.Season, ep.Episode), fmt.Sprintf("S%02dE%02d", ep.Season, ep.Episode), PFocus)
+	}
+	seasonJobs := func(seasons []int, p Priority) {
+		for _, s := range seasons {
+			if req.Anime && byID == "" {
+				continue // anime trackers rarely tag seasons; the broad query covers it
+			}
+			add(tvType, fmt.Sprintf("%s{Season:%02d}", base, s), fmt.Sprintf("S%02d", s), p)
+		}
+	}
+	seasonJobs(req.Seasons, PFocus)
+	if req.Broad {
+		if byID != "" {
+			add(tvType, byID, "show", req.BroadPriority)
+		}
+		if byID == "" || req.Anime {
+			for _, t := range titles {
+				add("search", cleanQuery(t), "show", req.BroadPriority)
+			}
+		}
+	}
+	seasonJobs(req.PrefetchSeasons, PPrefetch)
 	return jobs
 }
 
@@ -510,23 +515,20 @@ func (e *Engine) run(en *entry) {
 	close(en.done)
 }
 
-// Feed fetches every indexer's newest releases of a kind ("tv" or
-// "movie"): the query without a search term, which Torznab indexers answer
+// Feed fetches every indexer's newest releases of a kind: the query
+// without a search term, which Torznab indexers answer
 // with their RSS feed. Feed queries wait behind every other query and are
 // never cached, since each poll must see what is new.
-func (e *Engine) Feed(ctx context.Context, kind string) ([]Batch, error) {
+func (e *Engine) Feed(ctx context.Context, kind media.Kind) ([]Batch, error) {
 	indexers, disabled, err := e.Indexers(ctx)
 	if err != nil {
 		return nil, err
 	}
-	lo, cats := 5000, []int{5000}
-	if kind == "movie" {
-		lo, cats = 2000, []int{2000}
-	}
+	lo, hi, cats := kind.Categories()
 	var ens []*entry
 	e.mu.Lock()
 	for _, ix := range indexers {
-		if _, off := disabled[ix.ID]; off || !ix.HasCategory(lo, lo+1000) {
+		if _, off := disabled[ix.ID]; off || !ix.HasCategory(lo, hi) {
 			continue
 		}
 		e.seq++

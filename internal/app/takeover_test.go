@@ -13,6 +13,7 @@ import (
 	"github.com/noxaur/roarr/internal/arr"
 	"github.com/noxaur/roarr/internal/config"
 	"github.com/noxaur/roarr/internal/importer"
+	"github.com/noxaur/roarr/internal/media"
 	"github.com/noxaur/roarr/internal/seerr"
 )
 
@@ -63,7 +64,7 @@ func TestTakeoverAdoptsSonarrAndRadarr(t *testing.T) {
 	})
 	a.clients.Sonarr, a.clients.Radarr = arr.NewSonarr(son, "k"), arr.NewRadarr(rad, "k")
 	// An older takeover stopped after storing the show, before its monitoring.
-	if err := a.Native.Store().PutTitle(importer.Title{Kind: "tv", Title: "The Show", Year: 2019, TmdbID: 22, TvdbID: 11}); err != nil {
+	if err := a.Native.Store().PutTitle(importer.Title{Kind: media.TV, Title: "The Show", Year: 2019, TmdbID: 22, TvdbID: 11}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -74,7 +75,7 @@ func TestTakeoverAdoptsSonarrAndRadarr(t *testing.T) {
 		t.Fatalf("roarr does not run the library after the takeover: %+v", st)
 	}
 	n := a.Native
-	show, ok := n.Store().Title(importer.Title{Kind: "tv", TmdbID: 22}.Key())
+	show, ok := n.Store().Title(importer.Title{Kind: media.TV, TmdbID: 22}.Key())
 	if !ok || show.Folder != "The Show (2019) [tvdbid-11]" || show.TvdbID != 11 || len(show.Episodes) != 2 || show.Episodes[0].AirDate == "" {
 		t.Fatalf("show %+v", show)
 	}
@@ -90,7 +91,7 @@ func TestTakeoverAdoptsSonarrAndRadarr(t *testing.T) {
 	if err != nil || dest != filepath.Join(showDir, "Season 1", "The Show - S01E02.mkv") {
 		t.Fatalf("destination %s %v", dest, err)
 	}
-	movie, ok := n.Store().Title(importer.Title{Kind: "movie", TmdbID: 77}.Key())
+	movie, ok := n.Store().Title(importer.Title{Kind: media.Movie, TmdbID: 77}.Key())
 	if !ok || !movie.Unmonitored || movie.Folder != "" {
 		t.Fatalf("movie %+v", movie)
 	}
@@ -133,7 +134,7 @@ func TestStandaloneDropsSonarrAndRadarr(t *testing.T) {
 	}
 	s, _ = a.Settings.Update(func(s *config.Settings) { s.Import.Standalone = true })
 	a.rebuild(s)
-	if a.C().Sonarr != nil || !a.nativeLib("tv") {
+	if a.C().Sonarr != nil || !a.nativeLib(media.TV) {
 		t.Fatal("standalone still uses Sonarr")
 	}
 	if son, _ := a.arrSources(); son == nil {

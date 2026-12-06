@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/noxaur/roarr/internal/media"
 	"github.com/noxaur/roarr/internal/verify"
 )
 
@@ -33,30 +34,30 @@ const maxFinished = 200
 type Item struct {
 	Path    string // path roarr can read
 	Title   string
-	Kind    string // "tv" | "movie"
-	TitleID int    // Sonarr series / Radarr movie id
+	Kind    media.Kind
+	TitleID int // Sonarr series / Radarr movie id
 }
 
 // Job is one file's trip through the queue.
 type Job struct {
-	ID         string    `json:"id"`
-	Path       string    `json:"path"`
-	Title      string    `json:"title,omitempty"`
-	Kind       string    `json:"kind,omitempty"`
-	TitleID    int       `json:"titleId,omitempty"`
-	State      string    `json:"state"`
-	Percent    float64   `json:"percent"`
-	Speed      string    `json:"speed,omitempty"`
-	SrcBytes   int64     `json:"srcBytes,omitempty"`
-	OutBytes   int64     `json:"outBytes,omitempty"`
-	SavedBytes int64     `json:"savedBytes,omitempty"`
-	CRF        int       `json:"crf,omitempty"`
-	Encoder    string    `json:"encoder,omitempty"`
-	Message    string    `json:"message,omitempty"`
-	Paused     bool      `json:"paused,omitempty"` // running, but held in place
-	QueuedAt   time.Time `json:"queuedAt"`
-	StartedAt  time.Time `json:"startedAt,omitzero"`
-	FinishedAt time.Time `json:"finishedAt,omitzero"`
+	ID         string     `json:"id"`
+	Path       string     `json:"path"`
+	Title      string     `json:"title,omitempty"`
+	Kind       media.Kind `json:"kind,omitempty"`
+	TitleID    int        `json:"titleId,omitempty"`
+	State      string     `json:"state"`
+	Percent    float64    `json:"percent"`
+	Speed      string     `json:"speed,omitempty"`
+	SrcBytes   int64      `json:"srcBytes,omitempty"`
+	OutBytes   int64      `json:"outBytes,omitempty"`
+	SavedBytes int64      `json:"savedBytes,omitempty"`
+	CRF        int        `json:"crf,omitempty"`
+	Encoder    string     `json:"encoder,omitempty"`
+	Message    string     `json:"message,omitempty"`
+	Paused     bool       `json:"paused,omitempty"` // running, but held in place
+	QueuedAt   time.Time  `json:"queuedAt"`
+	StartedAt  time.Time  `json:"startedAt,omitzero"`
+	FinishedAt time.Time  `json:"finishedAt,omitzero"`
 }
 
 // Status is what the API shows.

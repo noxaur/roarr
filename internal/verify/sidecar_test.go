@@ -6,6 +6,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/noxaur/roarr/internal/media"
 )
 
 func TestFindSidecars(t *testing.T) {
@@ -87,7 +89,7 @@ func TestVerifyUsesSidecarSubtitles(t *testing.T) {
 	fr.probe = mustJSON(t, p)
 	vd := v.Verify(context.Background(), Target{
 		Release:    "Movie.2024.MULTi.VFF.1080p.BluRay.x265.10bit.HDR.ENG.SUBS-GRP",
-		Kind:       "movie",
+		Kind:       media.Movie,
 		RuntimeMin: 44,
 		Files:      []File{{Name: "Movie/Movie.mkv", Path: file, Size: 1 << 30}, {Name: "Movie/Movie.eng.srt", Size: 40000}},
 	})

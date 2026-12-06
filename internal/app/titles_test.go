@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/noxaur/roarr/internal/arr"
+	"github.com/noxaur/roarr/internal/media"
 )
 
 // countingRadarr has one library movie (id 5, tmdb 603) that belongs to a
@@ -54,7 +55,7 @@ func TestMovieTargetSkipsQueueAndCollection(t *testing.T) {
 	defer srv.Close()
 	a := testApp(t, &Clients{Radarr: arr.NewRadarr(srv.URL, "k")})
 	a.Library = newLibrary(a)
-	a.Library.items = []LibraryItem{{Kind: "movie", ID: 5, TmdbID: 603}}
+	a.Library.items = []LibraryItem{{Kind: media.Movie, ID: 5, TmdbID: 603}}
 	ctx := context.Background()
 
 	// A collection page searches each movie, twice here.
@@ -77,7 +78,7 @@ func TestMovieDetailIsCachedUntilAGrab(t *testing.T) {
 	defer srv.Close()
 	a := testApp(t, &Clients{Radarr: arr.NewRadarr(srv.URL, "k")})
 	a.Library = newLibrary(a)
-	a.Library.items = []LibraryItem{{Kind: "movie", ID: 5, TmdbID: 603}}
+	a.Library.items = []LibraryItem{{Kind: media.Movie, ID: 5, TmdbID: 603}}
 	ctx := context.Background()
 
 	for range 2 {
@@ -91,7 +92,7 @@ func TestMovieDetailIsCachedUntilAGrab(t *testing.T) {
 		t.Fatalf("two page loads asked Radarr for %v, want %v", f.got(), once)
 	}
 	// A grab changes the queue: the next page load must ask again.
-	a.forget(GrabRequest{Kind: "movie", MovieID: 5})
+	a.forget(GrabRequest{Kind: media.Movie, MovieID: 5})
 	if _, err := a.Movie(ctx, 5); err != nil {
 		t.Fatal(err)
 	}

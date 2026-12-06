@@ -17,6 +17,7 @@ import (
 
 	"github.com/noxaur/roarr/internal/extract"
 	"github.com/noxaur/roarr/internal/importer"
+	"github.com/noxaur/roarr/internal/media"
 	"github.com/noxaur/roarr/internal/qbit"
 	"github.com/noxaur/roarr/internal/release"
 )
@@ -60,26 +61,26 @@ type Native struct {
 
 // NativeJob is one torrent roarr downloads and imports itself.
 type NativeJob struct {
-	Hash        string    `json:"hash"`
-	Release     string    `json:"release"`
-	Kind        string    `json:"kind"` // tv | movie
-	TitleKey    string    `json:"titleKey"`
-	TitleName   string    `json:"titleName"`
-	Href        string    `json:"href,omitempty"`
-	Poster      string    `json:"poster,omitempty"`
-	ArrID       int       `json:"arrId,omitempty"`
-	Wanted      [][2]int  `json:"wanted,omitempty"`
-	Watch       bool      `json:"watch,omitempty"`
-	AddedPaused bool      `json:"addedPaused,omitempty"`
-	Resumed     bool      `json:"resumed,omitempty"`
-	Planned     bool      `json:"planned,omitempty"`
-	Seen        bool      `json:"seen,omitempty"` // qBittorrent has listed it
-	Created     time.Time `json:"created"`
-	CompletedAt time.Time `json:"completedAt,omitempty"`
-	FirstReady  time.Time `json:"firstReady,omitempty"`
-	State       string    `json:"state"` // waiting | downloading | importing | done | failed | replaced
-	Message     string    `json:"message,omitempty"`
-	Indexer     string    `json:"indexer,omitempty"`
+	Hash        string     `json:"hash"`
+	Release     string     `json:"release"`
+	Kind        media.Kind `json:"kind"`
+	TitleKey    string     `json:"titleKey"`
+	TitleName   string     `json:"titleName"`
+	Href        string     `json:"href,omitempty"`
+	Poster      string     `json:"poster,omitempty"`
+	ArrID       int        `json:"arrId,omitempty"`
+	Wanted      [][2]int   `json:"wanted,omitempty"`
+	Watch       bool       `json:"watch,omitempty"`
+	AddedPaused bool       `json:"addedPaused,omitempty"`
+	Resumed     bool       `json:"resumed,omitempty"`
+	Planned     bool       `json:"planned,omitempty"`
+	Seen        bool       `json:"seen,omitempty"` // qBittorrent has listed it
+	Created     time.Time  `json:"created"`
+	CompletedAt time.Time  `json:"completedAt,omitempty"`
+	FirstReady  time.Time  `json:"firstReady,omitempty"`
+	State       string     `json:"state"` // waiting | downloading | importing | done | failed | replaced
+	Message     string     `json:"message,omitempty"`
+	Indexer     string     `json:"indexer,omitempty"`
 	// Bad marks a failure that is the release's fault (dead, fake, nothing
 	// usable in it): roarr blocklists it and grabs another. A replaced job
 	// has State "replaced" and Replacement says what came instead.
@@ -190,7 +191,7 @@ func (n *Native) keepName(t *importer.Title) {
 // imported (HasFile) or is downloading (Queued), so "missing" means
 // missing in native mode too.
 func (n *Native) markOnDisk(d *SeriesDetail) {
-	key := importer.Title{Kind: "tv", TmdbID: d.TmdbID, TvdbID: d.TvdbID}.Key()
+	key := importer.Title{Kind: media.TV, TmdbID: d.TmdbID, TvdbID: d.TvdbID}.Key()
 	if _, ok := n.store.Title(key); !ok {
 		return
 	}
@@ -210,7 +211,7 @@ func (n *Native) markOnDisk(d *SeriesDetail) {
 }
 
 func (n *Native) hasMovie(tmdbID int) bool {
-	for _, f := range n.store.Files(importer.Title{Kind: "movie", TmdbID: tmdbID}.Key()) {
+	for _, f := range n.store.Files(importer.Title{Kind: media.Movie, TmdbID: tmdbID}.Key()) {
 		if _, err := os.Stat(f.Path); err == nil {
 			return true
 		}
@@ -270,7 +271,7 @@ func (n *Native) grab(ctx context.Context, g GrabRequest) (GrabResult, error) {
 		watch = *g.WatchFirst
 	}
 	info := release.Parse(g.Release.Title)
-	watch = watch && g.Kind != "movie" && info.IsPack()
+	watch = watch && g.Kind != media.Movie && info.IsPack()
 	hash, err := a.addToQBit(ctx, qbit.Add{Category: st.Import.Category, SavePath: st.Import.SavePath, Paused: watch}, g.Release)
 	if err != nil {
 		return GrabResult{}, err
@@ -286,7 +287,7 @@ func (n *Native) grab(ctx context.Context, g GrabRequest) (GrabResult, error) {
 	if a.nativeLib(tg.Title.Kind) {
 		libID = NativeID(tg.Title) // the title is in roarr's library now
 	}
-	if g.Kind == "movie" {
+	if g.Kind == media.Movie {
 		res.MovieID = libID
 	} else {
 		res.SeriesID = libID
@@ -678,7 +679,7 @@ func (n *Native) placements(j *NativeJob, title importer.Title, src []importer.S
 	}
 	var ps []importer.Placement
 	var skips []importer.Skip
-	if j.Kind == "movie" {
+	if j.Kind == media.Movie {
 		ps, skips = importer.PlanMovie(src, j.Release, title)
 	} else {
 		ps, skips = importer.PlanTV(src, j.Release, title)
@@ -690,7 +691,7 @@ func (n *Native) placements(j *NativeJob, title importer.Title, src []importer.S
 		for _, s := range p.Subtitles {
 			f.SubIndexes = append(f.SubIndexes, idx(s.File.Rel))
 		}
-		if j.Kind == "tv" && !n.wanted(j, p) {
+		if j.Kind == media.TV && !n.wanted(j, p) {
 			need := false
 			for _, e := range p.Episodes {
 				if len(im.Existing(title, p.Season, []int{e})) == 0 {
@@ -934,7 +935,7 @@ func (n *Native) importReady(ctx context.Context, j *NativeJob, t qbit.Torrent, 
 		p := f.Placement
 		p.Video.Path = n.resolve(t, p.Video.Rel)
 		p.Subtitles = finishedSubs(f)
-		replace := j.Kind == "movie" || n.wanted(j, p)
+		replace := j.Kind == media.Movie || n.wanted(j, p)
 		// Verification judges subtitles by name and size, so ones still
 		// downloading count.
 		res, err := im.Import(ctx, importer.Request{Title: title, Placement: p, Release: j.Release, Hash: j.Hash, Replace: replace, Subtitles: f.Placement.Subtitles})
@@ -1056,14 +1057,7 @@ func (n *Native) refreshTitle(t importer.Title, arrID int, full bool) {
 		defer cancel()
 		c := n.app.C()
 		if arrID > 0 {
-			var err error
-			switch {
-			case kind == "tv" && c.Sonarr != nil:
-				err = c.Sonarr.RescanSeries(ctx, arrID)
-			case kind == "movie" && c.Radarr != nil:
-				err = c.Radarr.RefreshMovie(ctx, arrID)
-			}
-			if err != nil {
+			if err := c.rescan(ctx, kind, arrID); err != nil {
 				slog.Warn("native: *arr rescan failed", "title", t.Title, "err", err)
 			}
 		}
@@ -1077,7 +1071,7 @@ func (n *Native) refreshTitle(t importer.Title, arrID int, full bool) {
 			return
 		}
 		jkind, provider, id := "Series", "Tmdb", strconv.Itoa(t.TmdbID)
-		if kind == "movie" {
+		if kind == media.Movie {
 			jkind = "Movie"
 		}
 		if t.TmdbID == 0 && t.TvdbID != 0 {
@@ -1117,7 +1111,7 @@ func (n *Native) activity() []ActivityItem {
 				it.Messages = append(it.Messages, f.Placement.Video.Rel+": "+f.Error)
 			}
 		}
-		if j.Kind == "tv" {
+		if j.Kind == media.TV {
 			it.Subtitle = describeRelease(j.Release)
 			w := j.watchView()
 			it.Watch = &w

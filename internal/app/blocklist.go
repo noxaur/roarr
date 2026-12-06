@@ -9,21 +9,22 @@ import (
 	"sync"
 	"time"
 
+	"github.com/noxaur/roarr/internal/media"
 	"github.com/noxaur/roarr/internal/release"
 )
 
 // Blocked is a release roarr will not pick again: it failed (dead, fake,
 // nothing usable in it) or a person threw it away.
 type Blocked struct {
-	ID       string    `json:"id"` // info-hash, or the normalized title when there is none
-	Release  string    `json:"release"`
-	Hash     string    `json:"hash,omitempty"`
-	Indexer  string    `json:"indexer,omitempty"`
-	Kind     string    `json:"kind,omitempty"`
-	TitleKey string    `json:"titleKey,omitempty"`
-	Title    string    `json:"title,omitempty"`
-	Reason   string    `json:"reason"`
-	At       time.Time `json:"at"`
+	ID       string     `json:"id"` // info-hash, or the normalized title when there is none
+	Release  string     `json:"release"`
+	Hash     string     `json:"hash,omitempty"`
+	Indexer  string     `json:"indexer,omitempty"`
+	Kind     media.Kind `json:"kind,omitempty"`
+	TitleKey string     `json:"titleKey,omitempty"`
+	Title    string     `json:"title,omitempty"`
+	Reason   string     `json:"reason"`
+	At       time.Time  `json:"at"`
 }
 
 // Blocklist is roarr's own blocklist (blocklist.json). Sonarr and Radarr

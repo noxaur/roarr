@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/noxaur/roarr/internal/media"
 )
 
 func writeFile(t *testing.T, p, body string) {
@@ -66,7 +68,7 @@ func TestDeleteOnlyRecordedFilesInsideTheLibrary(t *testing.T) {
 	outside := filepath.Join(dir, "downloads")
 	st, _ := OpenStore(filepath.Join(dir, "library.json"))
 	im := New(Config{TVRoot: tvRoot, MovieRoot: movieRoot}, st, nil)
-	show := Title{Kind: "tv", Title: "Show", Year: 2020, TmdbID: 1}
+	show := Title{Kind: media.TV, Title: "Show", Year: 2020, TmdbID: 1}
 
 	season := filepath.Join(tvRoot, "Show (2020)", "Season 01")
 	e1 := filepath.Join(season, "Show - S01E01.mkv")
@@ -127,7 +129,7 @@ func TestDeletePrunesEmptyFoldersUpToTheRoot(t *testing.T) {
 	root := filepath.Join(dir, "movies")
 	st, _ := OpenStore("")
 	im := New(Config{MovieRoot: root}, st, nil)
-	m := Title{Kind: "movie", Title: "Film", Year: 2001, TmdbID: 9}
+	m := Title{Kind: media.Movie, Title: "Film", Year: 2001, TmdbID: 9}
 	p := filepath.Join(root, "Film (2001)", "Film (2001).mkv")
 	writeFile(t, p, "film")
 	_ = st.Put(FileRecord{TitleKey: m.Key(), Path: p, Size: 4})
@@ -172,10 +174,10 @@ func TestInsideRootReportsMissingFolders(t *testing.T) {
 
 func TestStorePutTitleKeepsManagementFields(t *testing.T) {
 	st, _ := OpenStore("")
-	tl := Title{Kind: "tv", Title: "Show", TmdbID: 1, Poster: "p1"}
+	tl := Title{Kind: media.TV, Title: "Show", TmdbID: 1, Poster: "p1"}
 	_ = st.PutTitle(tl)
 	_, _ = st.UpdateTitle(tl.Key(), func(x *Title) { x.Unmonitored, x.Monitor, x.Added = true, []int{10001}, "2020-01-01" })
-	_ = st.PutTitle(Title{Kind: "tv", Title: "Show 2", TmdbID: 1})
+	_ = st.PutTitle(Title{Kind: media.TV, Title: "Show 2", TmdbID: 1})
 	got, _ := st.Title(tl.Key())
 	if got.Title != "Show 2" || !got.Unmonitored || len(got.Monitor) != 1 || got.Added != "2020-01-01" || got.Poster != "p1" {
 		t.Fatalf("%+v", got)

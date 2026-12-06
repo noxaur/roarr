@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"sort"
 
+	"github.com/noxaur/roarr/internal/media"
 	"github.com/noxaur/roarr/internal/release"
 )
 
@@ -50,7 +51,7 @@ func (im *Importer) OnDisk(t Title) []LibraryFile {
 		seen[p] = true
 		out = append(out, LibraryFile{Path: p, Size: st.Size(), Season: season, Episodes: eps})
 	}
-	if t.Kind == "movie" {
+	if t.Kind == media.Movie {
 		for _, p := range videosIn(dir) {
 			if Classify(filepath.Base(p)) == ClassVideo {
 				add(p, 0, nil)

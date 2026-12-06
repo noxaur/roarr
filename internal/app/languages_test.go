@@ -8,6 +8,7 @@ import (
 
 	"github.com/noxaur/roarr/internal/arr"
 	"github.com/noxaur/roarr/internal/config"
+	"github.com/noxaur/roarr/internal/media"
 )
 
 // Languages picked for one show survive a restart, steer its scoring and
@@ -22,20 +23,20 @@ func TestTitleLanguages(t *testing.T) {
 	d := testShow()
 	seeders := 20
 	french := arr.SearchResult{Title: "The.Expanse.S02E01.FRENCH.1080p.WEB.h264-X", Size: 2e9, Seeders: &seeders}
-	if !newAnnotator(Target{Kind: "tv", Series: d}, store.Get().Prefs, a.Languages).annotate(french, nil).Rejected {
+	if !newAnnotator(Target{Kind: media.TV, Series: d}, store.Get().Prefs, a.Languages).annotate(french, nil).Rejected {
 		t.Fatal("French release allowed with the English default")
 	}
 	if err := a.SetLanguages("tv", d.TvdbID, "audio", []string{"french", "Japanese"}); err != nil {
 		t.Fatal(err)
 	}
 	a = &App{Settings: store, langs: openTitleLanguages(dir)}
-	if l := a.Languages("tv", d.TvdbID); !l.CustomAudio || !reflect.DeepEqual(l.AudioLanguages, []string{"French", "Japanese"}) || l.CustomSubtitles {
+	if l := a.Languages(media.TV, d.TvdbID); !l.CustomAudio || !reflect.DeepEqual(l.AudioLanguages, []string{"French", "Japanese"}) || l.CustomSubtitles {
 		t.Fatalf("languages = %+v", l)
 	}
-	if rel := newAnnotator(Target{Kind: "tv", Series: d}, store.Get().Prefs, a.Languages).annotate(french, nil); rel.Rejected {
+	if rel := newAnnotator(Target{Kind: media.TV, Series: d}, store.Get().Prefs, a.Languages).annotate(french, nil); rel.Rejected {
 		t.Fatalf("French release rejected with French picked: %v", rel.Reasons)
 	}
-	if l := a.Languages("tv", d.TvdbID+1); l.CustomAudio || !reflect.DeepEqual(l.AudioLanguages, []string{"English"}) {
+	if l := a.Languages(media.TV, d.TvdbID+1); l.CustomAudio || !reflect.DeepEqual(l.AudioLanguages, []string{"English"}) {
 		t.Fatalf("other show: %+v", l)
 	}
 	if err := a.SetLanguages("tv", d.TvdbID, "audio", []string{"Klingon"}); err == nil {
@@ -47,26 +48,26 @@ func TestTitleLanguages(t *testing.T) {
 	if err := a.SetLanguages("tv", d.TvdbID, "subtitles", []string{"English"}); err != nil {
 		t.Fatal(err)
 	}
-	if !newAnnotator(Target{Kind: "tv", Series: d}, store.Get().Prefs, a.Languages).annotate(vostfr, nil).Rejected {
+	if !newAnnotator(Target{Kind: media.TV, Series: d}, store.Get().Prefs, a.Languages).annotate(vostfr, nil).Rejected {
 		t.Fatal("French-subtitled release allowed with English subtitles picked")
 	}
 	// The verifier's parser sees English in SUBENGLISH, so search keeps it.
 	both := arr.SearchResult{Title: "The.Expanse.S02E01.1080p.WEB.x264.FRENCHSUBS.SUBENGLISH-GRP", Size: 2e9, Seeders: &seeders}
-	if rel := newAnnotator(Target{Kind: "tv", Series: d}, store.Get().Prefs, a.Languages).annotate(both, nil); rel.Rejected {
+	if rel := newAnnotator(Target{Kind: media.TV, Series: d}, store.Get().Prefs, a.Languages).annotate(both, nil); rel.Rejected {
 		t.Fatalf("release with English subtitles rejected: %v", rel.Reasons)
 	}
 	if err := a.SetLanguages("tv", d.TvdbID, "subtitles", []string{}); err != nil {
 		t.Fatal(err)
 	}
 	a = &App{Settings: store, langs: openTitleLanguages(dir)}
-	if l := a.Languages("tv", d.TvdbID); !l.CustomSubtitles || len(l.SubtitleLanguages) != 0 || l.SubtitleLanguages == nil {
+	if l := a.Languages(media.TV, d.TvdbID); !l.CustomSubtitles || len(l.SubtitleLanguages) != 0 || l.SubtitleLanguages == nil {
 		t.Fatalf("empty subtitle pick after restart: %+v", l)
 	}
 
 	if err := a.SetLanguages("tv", d.TvdbID, "audio", nil); err != nil {
 		t.Fatal(err)
 	}
-	if l := a.Languages("tv", d.TvdbID); l.CustomAudio || !l.CustomSubtitles {
+	if l := a.Languages(media.TV, d.TvdbID); l.CustomAudio || !l.CustomSubtitles {
 		t.Fatalf("audio reset: %+v", l)
 	}
 
@@ -78,7 +79,7 @@ func TestTitleLanguages(t *testing.T) {
 	if err := a.SetLanguages("tv", d.TvdbID, "audio", []string{"German"}); err == nil {
 		t.Fatal("save into a read-only folder succeeded")
 	}
-	if l := a.Languages("tv", d.TvdbID); l.CustomAudio {
+	if l := a.Languages(media.TV, d.TvdbID); l.CustomAudio {
 		t.Fatalf("failed save changed the rules: %+v", l)
 	}
 }
@@ -93,7 +94,7 @@ func TestVerifyLanguagesOfOldRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	v := &Verification{app: a}
-	l := v.languages(context.Background(), VerifyRecord{Kind: "tv", SeriesID: 3})
+	l := v.languages(context.Background(), VerifyRecord{Kind: media.TV, SeriesID: 3})
 	if !reflect.DeepEqual(l.AudioLanguages, []string{"Japanese"}) {
 		t.Fatalf("languages = %+v, want the show's Japanese", l)
 	}

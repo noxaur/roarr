@@ -20,6 +20,7 @@ import (
 	"github.com/noxaur/roarr/internal/arr"
 	"github.com/noxaur/roarr/internal/httpx"
 	"github.com/noxaur/roarr/internal/importer"
+	"github.com/noxaur/roarr/internal/media"
 	"github.com/noxaur/roarr/internal/qbit"
 	"github.com/noxaur/roarr/internal/verify"
 )
@@ -36,7 +37,7 @@ import (
 type VerifyRecord struct {
 	Hash       string          `json:"hash"`   // download id, lowercase
 	Source     string          `json:"source"` // sonarr | radarr | roarr (native import)
-	Kind       string          `json:"kind"`   // tv | movie
+	Kind       media.Kind      `json:"kind"`
 	SeriesID   int             `json:"seriesId,omitempty"`
 	MovieID    int             `json:"movieId,omitempty"`
 	TvdbID     int             `json:"tvdbId,omitempty"`
@@ -334,12 +335,12 @@ func (v *Verification) learn(source string, q []arr.QueueRecord) {
 		if !ok {
 			r = &VerifyRecord{Hash: hash, Source: source, Release: it.Title, Added: now, State: "pending"}
 			if source == "sonarr" {
-				r.Kind, r.SeriesID = "tv", it.SeriesID
+				r.Kind, r.SeriesID = media.TV, it.SeriesID
 				if it.Series != nil {
 					r.Title, r.TvdbID = it.Series.Title, it.Series.TvdbID
 				}
 			} else {
-				r.Kind, r.MovieID = "movie", it.MovieID
+				r.Kind, r.MovieID = media.Movie, it.MovieID
 				if it.Movie != nil {
 					r.Title, r.TmdbID = it.Movie.Title, it.Movie.TmdbID
 				}
@@ -405,7 +406,7 @@ func (v *Verification) update(hash string, fn func(*VerifyRecord)) {
 // torrentFiles lists a torrent's files as roarr sees them, and whether the
 // download is ready to judge: finished, or its first episode is, or its file
 // list alone already shows junk.
-func (v *Verification) torrentFiles(ctx context.Context, c *Clients, t qbit.Torrent, kind string, pm importer.PathMap) ([]verify.File, bool) {
+func (v *Verification) torrentFiles(ctx context.Context, c *Clients, t qbit.Torrent, kind media.Kind, pm importer.PathMap) ([]verify.File, bool) {
 	fctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	qf, err := c.QBit.Files(fctx, t.Hash)
 	cancel()
@@ -535,19 +536,19 @@ func (v *Verification) languages(ctx context.Context, r VerifyRecord) Languages 
 	rctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	switch {
-	case r.Kind == "tv" && r.TvdbID == 0 && r.SeriesID != 0 && c.Sonarr != nil:
+	case r.Kind == media.TV && r.TvdbID == 0 && r.SeriesID != 0 && c.Sonarr != nil:
 		if s, err := c.Sonarr.Series(rctx, r.SeriesID); err == nil {
 			r.TvdbID = s.TvdbID
 		}
-	case r.Kind == "movie" && r.TmdbID == 0 && r.MovieID != 0 && c.Radarr != nil:
+	case r.Kind == media.Movie && r.TmdbID == 0 && r.MovieID != 0 && c.Radarr != nil:
 		if m, err := c.Radarr.Movie(rctx, r.MovieID); err == nil {
 			r.TmdbID = m.TmdbID
 		}
 	}
-	if r.Kind == "tv" {
-		return v.app.Languages("tv", r.TvdbID)
+	if r.Kind == media.TV {
+		return v.app.Languages(media.TV, r.TvdbID)
 	}
-	return v.app.Languages("movie", r.TmdbID)
+	return v.app.Languages(media.Movie, r.TmdbID)
 }
 
 // runtime is the expected minutes per episode or for the movie.
@@ -556,19 +557,19 @@ func (v *Verification) runtime(ctx context.Context, r VerifyRecord) int {
 	rctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	switch {
-	case r.Kind == "tv" && r.SeriesID != 0 && c.Sonarr != nil:
+	case r.Kind == media.TV && r.SeriesID != 0 && c.Sonarr != nil:
 		if s, err := c.Sonarr.Series(rctx, r.SeriesID); err == nil {
 			return s.Runtime
 		}
-	case r.Kind == "movie" && r.MovieID != 0 && c.Radarr != nil:
+	case r.Kind == media.Movie && r.MovieID != 0 && c.Radarr != nil:
 		if m, err := c.Radarr.Movie(rctx, r.MovieID); err == nil {
 			return m.Runtime
 		}
-	case r.Kind == "movie" && r.TmdbID != 0 && c.Seerr != nil:
+	case r.Kind == media.Movie && r.TmdbID != 0 && c.Seerr != nil:
 		if m, err := c.Seerr.Movie(rctx, r.TmdbID); err == nil {
 			return m.Runtime
 		}
-	case r.Kind == "tv" && r.TmdbID != 0 && c.Seerr != nil:
+	case r.Kind == media.TV && r.TmdbID != 0 && c.Seerr != nil:
 		if s, err := c.Seerr.TV(rctx, r.TmdbID); err == nil && len(s.EpisodeRunTime) > 0 {
 			return s.EpisodeRunTime[0]
 		}
@@ -652,12 +653,12 @@ func (v *Verification) Regrab(ctx context.Context, hash string, auto bool) (Veri
 	}
 	var req AutoRequest
 	switch r.Kind {
-	case "tv":
+	case media.TV:
 		if r.SeriesID == 0 || len(r.EpisodeIDs) == 0 {
 			return finish(nil, errors.New("Sonarr did not say which episodes this download was for"))
 		}
-		req = AutoRequest{Kind: "tv", SeriesID: r.SeriesID, EpisodeIDs: r.EpisodeIDs}
-	case "movie":
+		req = AutoRequest{Kind: media.TV, SeriesID: r.SeriesID, EpisodeIDs: r.EpisodeIDs}
+	case media.Movie:
 		if c.Radarr == nil {
 			return finish(nil, fmt.Errorf("radarr %w", ErrNotConfigured))
 		}
@@ -665,9 +666,9 @@ func (v *Verification) Regrab(ctx context.Context, hash string, auto bool) (Veri
 		if err != nil {
 			return finish(nil, err)
 		}
-		req = AutoRequest{Kind: "movie", MovieTmdb: []int{m.TmdbID}}
+		req = AutoRequest{Kind: media.Movie, MovieTmdb: []int{m.TmdbID}}
 	}
-	if req.Kind == "tv" {
+	if req.Kind == media.TV {
 		// Episodes the library had before this download keep their files;
 		// only what is missing now is grabbed again.
 		if d, err := v.app.Series(ctx, r.SeriesID, true); err == nil {
@@ -808,7 +809,7 @@ func confirmGone(ctx context.Context, present func() (bool, error)) error {
 // counted in kept.
 func (v *Verification) deleteImported(ctx context.Context, c *Clients, r VerifyRecord) (deleted, kept int, err error) {
 	switch r.Kind {
-	case "tv":
+	case media.TV:
 		if c.Sonarr == nil || r.SeriesID == 0 {
 			return 0, 0, nil
 		}
@@ -859,7 +860,7 @@ func (v *Verification) deleteImported(ctx context.Context, c *Clients, r VerifyR
 		}
 		v.app.forget(GrabRequest{SeriesID: r.SeriesID})
 		return len(ids), kept, nil
-	case "movie":
+	case media.Movie:
 		if c.Radarr == nil || r.MovieID == 0 {
 			return 0, 0, nil
 		}

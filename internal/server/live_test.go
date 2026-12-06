@@ -16,6 +16,7 @@ import (
 	"github.com/noxaur/roarr/internal/app"
 	"github.com/noxaur/roarr/internal/config"
 	"github.com/noxaur/roarr/internal/importer"
+	"github.com/noxaur/roarr/internal/media"
 )
 
 type liveMessage struct {
@@ -109,7 +110,7 @@ func TestLiveSnapshotThenPatch(t *testing.T) {
 		}
 	}
 
-	show := importer.Title{Kind: "tv", Title: "The Show", Year: 2021, TmdbID: 7, TvdbID: 70, MetaAt: time.Now().UTC().Format(time.RFC3339)}
+	show := importer.Title{Kind: media.TV, Title: "The Show", Year: 2021, TmdbID: 7, TvdbID: 70, MetaAt: time.Now().UTC().Format(time.RFC3339)}
 	if err := a.Native.Store().PutTitle(show); err != nil {
 		t.Fatal(err)
 	}

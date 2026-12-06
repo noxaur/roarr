@@ -12,31 +12,32 @@ import (
 
 	"github.com/noxaur/roarr/internal/arr"
 	"github.com/noxaur/roarr/internal/httpx"
+	"github.com/noxaur/roarr/internal/media"
 	"github.com/noxaur/roarr/internal/qbit"
 	"github.com/noxaur/roarr/internal/release"
 )
 
 // ActivityItem is one download in the unified activity feed.
 type ActivityItem struct {
-	ID         string    `json:"id"` // "sonarr:<downloadId>" | "radarr:<downloadId>" | "roarr:<hash>"
-	Source     string    `json:"source"`
-	QueueIDs   []int     `json:"queueIds"`
-	Kind       string    `json:"kind"`
-	Title      string    `json:"title"`
-	Subtitle   string    `json:"subtitle"`
-	Release    string    `json:"release"`
-	Poster     string    `json:"poster,omitempty"`
-	Href       string    `json:"href,omitempty"`
-	Status     string    `json:"status"` // downloading | queued | paused | importing | warning | failed | stalled
-	Progress   float64   `json:"progress"`
-	Size       int64     `json:"size"`
-	SizeLeft   int64     `json:"sizeLeft"`
-	Speed      int64     `json:"speed,omitempty"`
-	ETA        string    `json:"eta,omitempty"`
-	Messages   []string  `json:"messages,omitempty"`
-	DownloadID string    `json:"downloadId,omitempty"`
-	Client     string    `json:"client,omitempty"`
-	Watch      *WatchJob `json:"watch,omitempty"`
+	ID         string     `json:"id"` // "sonarr:<downloadId>" | "radarr:<downloadId>" | "roarr:<hash>"
+	Source     string     `json:"source"`
+	QueueIDs   []int      `json:"queueIds"`
+	Kind       media.Kind `json:"kind"`
+	Title      string     `json:"title"`
+	Subtitle   string     `json:"subtitle"`
+	Release    string     `json:"release"`
+	Poster     string     `json:"poster,omitempty"`
+	Href       string     `json:"href,omitempty"`
+	Status     string     `json:"status"` // downloading | queued | paused | importing | warning | failed | stalled
+	Progress   float64    `json:"progress"`
+	Size       int64      `json:"size"`
+	SizeLeft   int64      `json:"sizeLeft"`
+	Speed      int64      `json:"speed,omitempty"`
+	ETA        string     `json:"eta,omitempty"`
+	Messages   []string   `json:"messages,omitempty"`
+	DownloadID string     `json:"downloadId,omitempty"`
+	Client     string     `json:"client,omitempty"`
+	Watch      *WatchJob  `json:"watch,omitempty"`
 }
 
 // Activity merges the Sonarr and Radarr queues (one row per download, not
@@ -83,14 +84,15 @@ func (a *App) Activity(ctx context.Context) ([]ActivityItem, map[string]string) 
 		if !ok {
 			g = &ActivityItem{ID: key, Source: source, Release: r.Title, DownloadID: strings.ToLower(r.DownloadID), Client: r.DownloadClient, Status: queueStatus(r)}
 			if r.Series != nil {
-				g.Kind, g.Title, g.Poster, g.Href = "tv", r.Series.Title, arr.Poster(r.Series.Images), fmt.Sprintf("/tv/%d", r.Series.ID)
+				g.Kind, g.Title, g.Poster, g.Href = media.TV, r.Series.Title, arr.Poster(r.Series.Images), fmt.Sprintf("/tv/%d", r.Series.ID)
 			} else if r.Movie != nil {
-				g.Kind, g.Title, g.Poster, g.Href = "movie", r.Movie.Title, arr.Poster(r.Movie.Images), fmt.Sprintf("/movie/%d", r.Movie.ID)
+				g.Kind, g.Title, g.Poster, g.Href = media.Movie, r.Movie.Title, arr.Poster(r.Movie.Images), fmt.Sprintf("/movie/%d", r.Movie.ID)
 				if r.Movie.Year > 0 {
 					g.Subtitle = fmt.Sprint(r.Movie.Year)
 				}
 			} else {
-				g.Kind, g.Title = source, r.Title
+				// Not a kind: the app's name, as the feed has always sent it.
+				g.Kind, g.Title = media.Kind(source), r.Title
 			}
 			g.Size, g.SizeLeft, g.ETA = int64(r.Size), int64(r.SizeLeft), r.TimeLeft
 			for _, m := range r.StatusMessages {
@@ -149,7 +151,7 @@ func (a *App) Activity(ctx context.Context) ([]ActivityItem, map[string]string) 
 			jj := j
 			g.Watch = &jj
 		}
-		if g.Kind == "tv" {
+		if g.Kind == media.TV {
 			// Sonarr maps multi-season packs to only part of what they hold,
 			// so describe those from the release title instead.
 			switch release.Classify(release.Parse(g.Release)) {
@@ -181,7 +183,7 @@ func (a *App) Activity(ctx context.Context) ([]ActivityItem, map[string]string) 
 		}
 		if !seen {
 			jj := j
-			it := ActivityItem{ID: "watch:" + JobKey(j), Source: "sonarr", Kind: "tv", Title: j.SeriesTitle, Subtitle: describeRelease(j.Title), Release: j.Title, Status: "downloading", Progress: j.Progress, Speed: j.Speed, Href: fmt.Sprintf("/tv/%d", j.SeriesID), DownloadID: j.Hash, Watch: &jj}
+			it := ActivityItem{ID: "watch:" + JobKey(j), Source: "sonarr", Kind: media.TV, Title: j.SeriesTitle, Subtitle: describeRelease(j.Title), Release: j.Title, Status: "downloading", Progress: j.Progress, Speed: j.Speed, Href: fmt.Sprintf("/tv/%d", j.SeriesID), DownloadID: j.Hash, Watch: &jj}
 			for _, f := range j.Files {
 				it.Size += f.Size
 				it.SizeLeft += int64(float64(f.Size) * (1 - f.Progress))

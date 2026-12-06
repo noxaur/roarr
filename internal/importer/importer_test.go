@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/noxaur/roarr/internal/media"
 	"github.com/noxaur/roarr/internal/release"
 )
 
@@ -110,7 +111,7 @@ func TestParseSubtitle(t *testing.T) {
 }
 
 func showTitle(seasons ...int) Title {
-	t := Title{Kind: "tv", Title: "The Show", Year: 2020, TmdbID: 42}
+	t := Title{Kind: media.TV, Title: "The Show", Year: 2020, TmdbID: 42}
 	for s, n := range seasons {
 		for e := 1; e <= n; e++ {
 			t.Episodes = append(t.Episodes, Episode{Season: s + 1, Number: e})
@@ -243,7 +244,7 @@ func TestPlanMovie(t *testing.T) {
 		{Rel: "Inception.2010.1080p/Subs/2_English.srt", Size: 1},
 		{Rel: "Inception.2010.1080p/Subs/5_Dutch.srt", Size: 1},
 	}
-	ps, skips := PlanMovie(files, "Inception.2010.1080p", Title{Kind: "movie", Title: "Inception", Year: 2010})
+	ps, skips := PlanMovie(files, "Inception.2010.1080p", Title{Kind: media.Movie, Title: "Inception", Year: 2010})
 	if len(ps) != 1 || ps[0].Video.Size != 9000 || len(ps[0].Subtitles) != 2 || len(skips) != 2 {
 		t.Fatalf("got %+v skips %+v", ps, skips)
 	}
@@ -715,7 +716,7 @@ func TestPlanTVKeepsExplicitEpisodesMissingFromMetadata(t *testing.T) {
 
 func TestPartialMetadataDisablesAbsoluteMatching(t *testing.T) {
 	// Season 1 failed to load: only season 2 is known.
-	ti := Title{Kind: "tv", Title: "The Show", Anime: true, Partial: true}
+	ti := Title{Kind: media.TV, Title: "The Show", Anime: true, Partial: true}
 	for e := 1; e <= 12; e++ {
 		ti.Episodes = append(ti.Episodes, Episode{Season: 2, Number: e})
 	}
@@ -769,7 +770,7 @@ func TestImportMovieAndBeforeHook(t *testing.T) {
 	})
 	src := filepath.Join(dir, "dl", "Inception.2010.1080p.BluRay.mkv")
 	write(t, src, "movie")
-	ti := Title{Kind: "movie", Title: "Inception", Year: 2010, TmdbID: 27205}
+	ti := Title{Kind: media.Movie, Title: "Inception", Year: 2010, TmdbID: 27205}
 	pl := Placement{Video: SourceFile{Rel: filepath.Base(src), Path: src}}
 	if _, err := im.Import(context.Background(), Request{Title: ti, Placement: pl}); !errors.Is(err, ErrRetryLater) {
 		t.Fatalf("want retry, got %v", err)

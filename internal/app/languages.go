@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/noxaur/roarr/internal/importer"
+	"github.com/noxaur/roarr/internal/media"
 	"github.com/noxaur/roarr/internal/release"
 	"github.com/noxaur/roarr/internal/verify"
 )
@@ -57,9 +58,9 @@ func openTitleLanguages(dir string) *titleLanguages {
 	return t
 }
 
-func languageKey(kind string, id int) string {
+func languageKey(kind media.Kind, id int) string {
 	t := importer.Title{Kind: kind}
-	if kind == "tv" {
+	if kind == media.TV {
 		t.TvdbID = id
 	} else {
 		t.TmdbID = id
@@ -69,7 +70,7 @@ func languageKey(kind string, id int) string {
 
 // Languages returns the languages for a title (kind tv with a TVDB id,
 // movie with a TMDB id).
-func (a *App) Languages(kind string, id int) Languages {
+func (a *App) Languages(kind media.Kind, id int) Languages {
 	p := a.Settings.Get().Prefs
 	out := Languages{AudioLanguages: p.Languages, SubtitleLanguages: p.SubtitleLanguages}
 	if id == 0 || a.langs == nil {
@@ -90,8 +91,8 @@ func (a *App) Languages(kind string, id int) Languages {
 // SetLanguages picks the audio or subtitle languages (which) of one title;
 // nil goes back to the default. Names are checked against the languages
 // roarr knows.
-func (a *App) SetLanguages(kind string, id int, which string, langs []string) error {
-	if id <= 0 || kind != "tv" && kind != "movie" {
+func (a *App) SetLanguages(kind media.Kind, id int, which string, langs []string) error {
+	if id <= 0 || kind != media.TV && kind != media.Movie {
 		return fmt.Errorf("no such title %s %d", kind, id)
 	}
 	if which != "audio" && which != "subtitles" {

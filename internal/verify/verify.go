@@ -13,13 +13,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/noxaur/roarr/internal/media"
 	"github.com/noxaur/roarr/internal/release"
 )
 
 // Target is one finished download to verify.
 type Target struct {
-	Release    string   // release title as grabbed
-	Kind       string   // tv | movie
+	Release    string // release title as grabbed
+	Kind       media.Kind
 	RuntimeMin int      // expected minutes per episode (tv) or for the movie; 0 = unknown
 	Languages  []string // audio languages the user understands; empty = any
 	Subtitles  []string // subtitle languages the user needs; empty = none
@@ -212,7 +213,7 @@ func mergeClaims(a, b Claims) Claims {
 // CheckDuration compares a file's length with the expected runtime.
 // episodes is how many episodes the file holds (multi-episode files). A
 // known runtime decides alone, so a short that runs its length passes.
-func CheckDuration(sec float64, runtimeMin, episodes int, kind string) Check {
+func CheckDuration(sec float64, runtimeMin, episodes int, kind media.Kind) Check {
 	c := Check{Name: "duration", Level: Pass}
 	if sec <= 0 {
 		c.Level, c.Reason = Warn, "the file reports no duration"
@@ -238,15 +239,15 @@ func CheckDuration(sec float64, runtimeMin, episodes int, kind string) Check {
 	switch {
 	case sec < 120:
 		c.Level, c.Reason = Fail, "only "+got+" long: a sample or trailer"
-	case kind == "movie" && sec < 20*60:
+	case kind == media.Movie && sec < 20*60:
 		c.Level, c.Reason = Fail, "only "+got+" long for a movie"
-	case kind == "movie" && sec < 45*60:
+	case kind == media.Movie && sec < 45*60:
 		c.Level, c.Reason = Warn, "only "+got+" long for a movie"
-	case kind == "movie" && sec > 6*3600:
+	case kind == media.Movie && sec > 6*3600:
 		c.Level, c.Reason = Warn, got+" long, unusually long for a movie"
-	case kind != "movie" && sec < 5*60:
+	case kind != media.Movie && sec < 5*60:
 		c.Level, c.Reason = Warn, "only "+got+" long for an episode"
-	case kind != "movie" && sec > 4*3600:
+	case kind != media.Movie && sec > 4*3600:
 		c.Level, c.Reason = Warn, got+" long, unusually long for an episode"
 	default:
 		c.Reason = got + " long"

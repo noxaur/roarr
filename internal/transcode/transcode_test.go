@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/noxaur/roarr/internal/media"
 	"github.com/noxaur/roarr/internal/verify"
 )
 
@@ -263,7 +264,7 @@ func setup(t *testing.T, f *fakeRunner, srcBytes int, srcProbe []byte) (*Manager
 	f.probes = map[string][]byte{path: srcProbe}
 	m := New(f, testTools, t.TempDir())
 	m.SetOptions(Options{Enabled: true, Concurrency: 1, Preset: 6, MinSavings: 15})
-	if !m.Submit(Item{Path: path, Title: "Show", Kind: "tv", TitleID: 1}) {
+	if !m.Submit(Item{Path: path, Title: "Show", Kind: media.TV, TitleID: 1}) {
 		t.Fatal("submit refused")
 	}
 	return m, m.jobs[0], path

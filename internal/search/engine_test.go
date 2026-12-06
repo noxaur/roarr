@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/noxaur/roarr/internal/arr"
+	"github.com/noxaur/roarr/internal/media"
 )
 
 // fakeProwlarr serves two indexers and records the order of search terms
@@ -138,7 +139,7 @@ const (
 )
 
 func seasonReq(n int) Request {
-	return Request{Kind: "tv", Title: "Show", TvdbID: 1, Seasons: []int{n}}
+	return Request{Kind: media.TV, Title: "Show", TvdbID: 1, Seasons: []int{n}}
 }
 
 // busyEngine returns an engine whose indexer 1 is held on the season 3 query
@@ -216,9 +217,9 @@ func TestQueueRunsFocusThenShowThenPrefetch(t *testing.T) {
 	e, f := busyEngine(t)
 	bg := context.Background()
 
-	go e.Run(bg, Request{Kind: "tv", Title: "Show", TvdbID: 1, PrefetchSeasons: []int{1, 2}}, nil, func(Batch) {})
+	go e.Run(bg, Request{Kind: media.TV, Title: "Show", TvdbID: 1, PrefetchSeasons: []int{1, 2}}, nil, func(Batch) {})
 	waitFor(t, "prefetch to queue", func() bool { return queuedWaiters(e, s02) == 1 })
-	go e.Run(bg, Request{Kind: "tv", Title: "Show", TvdbID: 1, Broad: true, BroadPriority: PShow}, nil, func(Batch) {})
+	go e.Run(bg, Request{Kind: media.TV, Title: "Show", TvdbID: 1, Broad: true, BroadPriority: PShow}, nil, func(Batch) {})
 	waitFor(t, "show query to queue", func() bool { return queuedWaiters(e, "{TvdbId:1}") == 1 })
 	go e.Run(bg, seasonReq(5), nil, func(Batch) {})
 	waitFor(t, "focus query to queue", func() bool { return queuedWaiters(e, "{TvdbId:1}{Season:05}") == 1 })
@@ -372,7 +373,7 @@ func TestFailedStatusLookupKeepsDisabledSet(t *testing.T) {
 // and every query answered from the cache.
 func BenchmarkRunCached(b *testing.B) {
 	e := newTestEngine(b, &fakeProwlarr{order: map[string][]string{}})
-	req := Request{Kind: "tv", Title: "Show", TvdbID: 1, Broad: true, Seasons: []int{1}, PrefetchSeasons: []int{2, 3, 4, 5, 6}}
+	req := Request{Kind: media.TV, Title: "Show", TvdbID: 1, Broad: true, Seasons: []int{1}, PrefetchSeasons: []int{2, 3, 4, 5, 6}}
 	run := func() { e.Run(context.Background(), req, nil, func(Batch) {}) }
 	run()
 	b.ReportAllocs()
@@ -387,12 +388,12 @@ func TestFocusJumpsAheadOfPrefetch(t *testing.T) {
 	ctx := context.Background()
 
 	// Show page opens: broad query + six prefetch seasons.
-	go e.Run(ctx, Request{Kind: "tv", Title: "Show", TvdbID: 1, Broad: true, PrefetchSeasons: []int{1, 2, 3, 4, 5, 6}}, nil, func(Batch) {})
+	go e.Run(ctx, Request{Kind: media.TV, Title: "Show", TvdbID: 1, Broad: true, PrefetchSeasons: []int{1, 2, 3, 4, 5, 6}}, nil, func(Batch) {})
 	time.Sleep(60 * time.Millisecond)
 	// User clicks season 6 while seasons 1..5 are still queued.
 	done := make(chan struct{})
 	go func() {
-		e.Run(ctx, Request{Kind: "tv", Title: "Show", TvdbID: 1, Seasons: []int{6}}, nil, func(Batch) {})
+		e.Run(ctx, Request{Kind: media.TV, Title: "Show", TvdbID: 1, Seasons: []int{6}}, nil, func(Batch) {})
 		close(done)
 	}()
 	select {
@@ -424,7 +425,7 @@ func TestFocusJumpsAheadOfPrefetch(t *testing.T) {
 func TestIdenticalQueriesShareOneCall(t *testing.T) {
 	f := &fakeProwlarr{order: map[string][]string{}, delay: 30 * time.Millisecond}
 	e := newTestEngine(t, f)
-	req := Request{Kind: "tv", Title: "Show", TvdbID: 1, Seasons: []int{1}}
+	req := Request{Kind: media.TV, Title: "Show", TvdbID: 1, Seasons: []int{1}}
 	var wg sync.WaitGroup
 	for i := 0; i < 5; i++ {
 		wg.Add(1)
@@ -448,7 +449,7 @@ func TestIdenticalQueriesShareOneCall(t *testing.T) {
 func TestFailuresAreRememberedBriefly(t *testing.T) {
 	f := &fakeProwlarr{order: map[string][]string{}, fail: true}
 	e := newTestEngine(t, f)
-	req := Request{Kind: "movie", Title: "Film", ImdbID: "tt1"}
+	req := Request{Kind: media.Movie, Title: "Film", ImdbID: "tt1"}
 	var errs int
 	e.Run(context.Background(), req, nil, func(b Batch) {
 		if b.Error != "" {

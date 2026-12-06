@@ -9,6 +9,7 @@ import (
 
 	"github.com/noxaur/roarr/internal/arr"
 	"github.com/noxaur/roarr/internal/importer"
+	"github.com/noxaur/roarr/internal/media"
 	"github.com/noxaur/roarr/internal/release"
 )
 
@@ -17,10 +18,10 @@ func TestRSSMatchFindsWhatMonitoredTitlesMiss(t *testing.T) {
 	n := a.Native
 	ctx := context.Background()
 	now := time.Now().UTC().Format(time.RFC3339)
-	show := importer.Title{Kind: "tv", Title: "Overgeared", Aliases: []string{"Tensai Kajiya"}, TmdbID: 9, MetaAt: now,
+	show := importer.Title{Kind: media.TV, Title: "Overgeared", Aliases: []string{"Tensai Kajiya"}, TmdbID: 9, MetaAt: now,
 		Episodes: []importer.Episode{{Season: 1, Number: 9, AirDate: "2020-01-01"}, {Season: 1, Number: 10, AirDate: "2020-01-08"}, {Season: 1, Number: 11, AirDate: time.Now().AddDate(0, 0, 5).Format(time.DateOnly)}, {Season: 1, Number: 12, AirDate: "2999-01-01"}}}
-	other := importer.Title{Kind: "tv", Title: "Other Show", TmdbID: 10, MetaAt: now, Episodes: []importer.Episode{{Season: 1, Number: 1, AirDate: "2020-01-01"}}}
-	movie := importer.Title{Kind: "movie", Title: "Perfect Days", Year: 2023, TmdbID: 976893}
+	other := importer.Title{Kind: media.TV, Title: "Other Show", TmdbID: 10, MetaAt: now, Episodes: []importer.Episode{{Season: 1, Number: 1, AirDate: "2020-01-01"}}}
+	movie := importer.Title{Kind: media.Movie, Title: "Perfect Days", Year: 2023, TmdbID: 976893}
 	for _, x := range []importer.Title{show, other, movie} {
 		if err := n.Store().PutTitle(x); err != nil {
 			t.Fatal(err)
@@ -48,31 +49,31 @@ func TestRSSMatchFindsWhatMonitoredTitlesMiss(t *testing.T) {
 	if len(got) != 2 {
 		t.Fatalf("finds: %+v", got)
 	}
-	byKind := map[string]rssFind{}
+	byKind := map[media.Kind]rssFind{}
 	for _, f := range got {
 		byKind[f.title.Kind] = f
 	}
-	tv := byKind["tv"]
+	tv := byKind[media.TV]
 	if len(tv.reqs) != 1 || tv.reqs[0].Upgrade || !slices.Equal(tv.reqs[0].EpisodeIDs, []int{10010, 10011}) || !slices.Equal(tv.indexers, []int{2, 3}) {
 		t.Fatalf("show: %+v", tv)
 	}
-	mv := byKind["movie"]
-	if len(mv.reqs) != 1 || mv.reqs[0].Kind != "movie" || mv.reqs[0].MovieTmdb[0] != 976893 || len(mv.indexers) != 1 || mv.indexers[0] != 6 {
+	mv := byKind[media.Movie]
+	if len(mv.reqs) != 1 || mv.reqs[0].Kind != media.Movie || mv.reqs[0].MovieTmdb[0] != 976893 || len(mv.indexers) != 1 || mv.indexers[0] != 6 {
 		t.Fatalf("movie: %+v", mv)
 	}
 
 	// An episode that is downloading is not wanted again.
-	n.Track(NativeJob{Hash: "q", Kind: "tv", TitleKey: show.Key(), Wanted: [][2]int{{1, 10}}})
+	n.Track(NativeJob{Hash: "q", Kind: media.TV, TitleKey: show.Key(), Wanted: [][2]int{{1, 10}}})
 	again, _ := n.rssMatch(ctx, feed)
 	for _, f := range again {
-		if f.title.Kind == "tv" && slices.Contains(f.reqs[0].EpisodeIDs, 10010) {
+		if f.title.Kind == media.TV && slices.Contains(f.reqs[0].EpisodeIDs, 10010) {
 			t.Fatalf("queued episode wanted: %+v", f)
 		}
 	}
 }
 
 func TestRSSSameTitleTrustsIndexerIDs(t *testing.T) {
-	show := importer.Title{Kind: "tv", Title: "Show", TvdbID: 1}
+	show := importer.Title{Kind: media.TV, Title: "Show", TvdbID: 1}
 	names := []string{"Show"}
 	cases := []struct {
 		r    arr.SearchResult
@@ -88,7 +89,7 @@ func TestRSSSameTitleTrustsIndexerIDs(t *testing.T) {
 			t.Errorf("%s (tvdb %d): %v, want %v", c.r.Title, c.r.TvdbID, got, c.want)
 		}
 	}
-	movie := importer.Title{Kind: "movie", Title: "Movie", Year: 2020, ImdbID: "tt0012345"}
+	movie := importer.Title{Kind: media.Movie, Title: "Movie", Year: 2020, ImdbID: "tt0012345"}
 	if !rssSameTitle(movie, arr.SearchResult{Title: "Film.2021.1080p", ImdbID: 12345}, release.Parse("Film.2021.1080p"), []string{"Movie"}) {
 		t.Error("IMDb id match refused")
 	}
@@ -97,7 +98,7 @@ func TestRSSSameTitleTrustsIndexerIDs(t *testing.T) {
 func TestRSSRetriesItemsOfUnknownEpisodes(t *testing.T) {
 	a, _, _ := nativeLibraryApp(t)
 	n := a.Native
-	show := importer.Title{Kind: "tv", Title: "Show", TmdbID: 5, MetaAt: time.Now().UTC().Format(time.RFC3339),
+	show := importer.Title{Kind: media.TV, Title: "Show", TmdbID: 5, MetaAt: time.Now().UTC().Format(time.RFC3339),
 		Episodes: []importer.Episode{{Season: 1, Number: 1, AirDate: "2020-01-01"}}}
 	_ = n.Store().PutTitle(show)
 	_, _ = n.Store().UpdateTitle(show.Key(), func(x *importer.Title) { x.Monitor = []int{10001} })
@@ -110,7 +111,7 @@ func TestRSSRetriesItemsOfUnknownEpisodes(t *testing.T) {
 func TestRSSRetriesMultiEpisodeItemsWithAnUnknownEpisode(t *testing.T) {
 	a, _, _ := nativeLibraryApp(t)
 	n := a.Native
-	show := importer.Title{Kind: "tv", Title: "Show", TmdbID: 5, MetaAt: time.Now().UTC().Format(time.RFC3339),
+	show := importer.Title{Kind: media.TV, Title: "Show", TmdbID: 5, MetaAt: time.Now().UTC().Format(time.RFC3339),
 		Episodes: []importer.Episode{{Season: 1, Number: 1, AirDate: "2020-01-01"}}}
 	_ = n.Store().PutTitle(show)
 	_, _ = n.Store().UpdateTitle(show.Key(), func(x *importer.Title) { x.Monitor = []int{10001} })

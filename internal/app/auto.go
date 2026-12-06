@@ -10,18 +10,19 @@ import (
 	"sync"
 	"time"
 
+	"github.com/noxaur/roarr/internal/media"
 	"github.com/noxaur/roarr/internal/release"
 )
 
 // AutoRequest asks roarr to choose and grab releases on its own.
 type AutoRequest struct {
-	Kind       string `json:"kind"` // tv | movie
-	SeriesID   int    `json:"seriesId"`
-	TvdbID     int    `json:"tvdbId"`
-	TmdbID     int    `json:"tmdbId"`
-	EpisodeIDs []int  `json:"episodeIds"` // empty = every missing aired episode
-	Seasons    []int  `json:"seasons"`    // alternative to EpisodeIDs
-	MovieTmdb  []int  `json:"movies"`     // one or more movies (collections)
+	Kind       media.Kind `json:"kind"`
+	SeriesID   int        `json:"seriesId"`
+	TvdbID     int        `json:"tvdbId"`
+	TmdbID     int        `json:"tmdbId"`
+	EpisodeIDs []int      `json:"episodeIds"` // empty = every missing aired episode
+	Seasons    []int      `json:"seasons"`    // alternative to EpisodeIDs
+	MovieTmdb  []int      `json:"movies"`     // one or more movies (collections)
 	// Upgrade grabs only releases at the quality cutoff (Prefs.AtCutoff):
 	// the episodes or movie have a file, and anything less is no upgrade.
 	Upgrade bool `json:"upgrade,omitempty"`
@@ -77,8 +78,12 @@ var errQueueUnknown = errors.New("the download queue could not be loaded, so not
 // quiet period, the plan is taken. Slow indexers keep filling the cache.
 func (a *App) Auto(ctx context.Context, r AutoRequest) (AutoResult, error) {
 	start := time.Now()
-	if r.Kind == "movie" {
+	switch r.Kind {
+	case media.Movie:
 		return a.autoMovies(ctx, r, start)
+	case media.TV:
+	default:
+		return AutoResult{}, fmt.Errorf("%w %q", ErrUnknownKind, r.Kind)
 	}
 	var d *SeriesDetail
 	var err error
@@ -114,7 +119,7 @@ func (a *App) Auto(ctx context.Context, r AutoRequest) (AutoResult, error) {
 		return AutoResult{Message: "Nothing is missing."}, nil
 	}
 	sc := scopeFor(d, wanted)
-	sess, waited, err := a.searchUntilStable(ctx, Target{Kind: "tv", Series: d}, sc, func(rels []Release) any {
+	sess, waited, err := a.searchUntilStable(ctx, Target{Kind: media.TV, Series: d}, sc, func(rels []Release) any {
 		return release.PlanEpisodes(wanted, options(a.cutoff(r, rels)))
 	})
 	if err != nil {
@@ -142,12 +147,12 @@ func (a *App) Auto(ctx context.Context, r AutoRequest) (AutoResult, error) {
 		var retry []int
 		for _, p := range plan.Picks {
 			if r.Monitored {
-				if p.Fills = a.Native.stillMonitored("tv", d.ID, p.Fills); len(p.Fills) == 0 {
+				if p.Fills = a.Native.stillMonitored(media.TV, d.ID, p.Fills); len(p.Fills) == 0 {
 					continue
 				}
 			}
 			rel := byKey[p.Key]
-			g := GrabRequest{Kind: "tv", SeriesID: d.ID, TvdbID: d.TvdbID, TmdbID: d.TmdbID, EpisodeIDs: p.Fills, Release: rel}
+			g := GrabRequest{Kind: media.TV, SeriesID: d.ID, TvdbID: d.TvdbID, TmdbID: d.TmdbID, EpisodeIDs: p.Fills, Release: rel}
 			if d.Synthetic {
 				g.SeriesID = 0
 			}
@@ -195,7 +200,7 @@ func (a *App) autoMovies(ctx context.Context, r AutoRequest, start time.Time) (A
 	if len(movies) == 0 {
 		return AutoResult{Message: "Nothing is missing."}, nil
 	}
-	sess, waited, err := a.searchUntilStable(ctx, Target{Kind: "movie", Movies: movies}, Scope{}, func(rels []Release) any {
+	sess, waited, err := a.searchUntilStable(ctx, Target{Kind: media.Movie, Movies: movies}, Scope{}, func(rels []Release) any {
 		return pickMovies(len(movies), a.cutoff(r, rels))
 	})
 	if err != nil {
@@ -214,11 +219,11 @@ func (a *App) autoMovies(ctx context.Context, r AutoRequest, start time.Time) (A
 			res.Missing = append(res.Missing, m.TmdbID)
 			continue
 		}
-		if r.Monitored && len(a.Native.stillMonitored("movie", m.ID, []int{m.ID})) == 0 {
+		if r.Monitored && len(a.Native.stillMonitored(media.Movie, m.ID, []int{m.ID})) == 0 {
 			continue
 		}
 		rel := byKey[key]
-		gr, err := a.Grab(ctx, GrabRequest{Kind: "movie", MovieID: m.ID, TmdbID: m.TmdbID, Release: rel})
+		gr, err := a.Grab(ctx, GrabRequest{Kind: media.Movie, MovieID: m.ID, TmdbID: m.TmdbID, Release: rel})
 		ag := AutoGrab{Release: rel.Title, Fills: 1, Result: gr}
 		if err != nil {
 			ag.Error = err.Error()
