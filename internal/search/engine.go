@@ -14,6 +14,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -362,10 +363,10 @@ func (e *Engine) Run(ctx context.Context, req Request, onPlan func([]IndexerPlan
 	if err != nil {
 		return err
 	}
-	jobs := e.plan(req, indexers)
-	if len(jobs) == 0 {
+	if !slices.ContainsFunc(indexers, func(ix arr.Indexer) bool { return ix.Carries(req.Kind.Categories()) }) {
 		return fmt.Errorf("no Prowlarr indexer carries %s releases (Newznab categories %v)", req.Kind, req.Kind.Categories())
 	}
+	jobs := e.plan(req, indexers)
 	counts := map[int]int{}
 	for _, j := range jobs {
 		if _, off := disabled[j.ix.ID]; !off {

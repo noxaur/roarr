@@ -337,13 +337,13 @@ func (an *annotator) annotateBook(rel Release) Release {
 		rel.Kind = "series"
 	}
 	cand := release.Candidate{Title: rel.Title, Size: rel.Size, Seeders: rel.Seeders, Protocol: rel.Protocol, AgeHours: rel.AgeHours}
-	minutes := 0
+	var minutes []int
 	for _, al := range an.t.Artist.Albums {
 		if slices.Contains(rel.Covers, al.ID) {
-			minutes += al.Minutes
+			minutes = append(minutes, al.Minutes)
 		}
 	}
-	v := release.ScoreAudiobook(cand, b, an.prefs, len(rel.Covers), minutes)
+	v := release.ScoreAudiobook(cand, b, an.prefs, minutes)
 	rel.Score, rel.Rejected, rel.Reasons, rel.Notes = v.Score, v.Rejected, v.Reasons, v.Notes
 	switch {
 	case !rel.Match:

@@ -158,6 +158,12 @@ func (p Product) Year() int {
 	return y
 }
 
+// Out reports a book on sale now: a pre-order has nothing to download
+// yet, and podcasts and other products are no books.
+func (p Product) Out() bool {
+	return p.ContentType == "Product" && p.ReleaseDate <= time.Now().Format("2006-01-02")
+}
+
 // Cover is the edition's cover, 500 px square.
 func (p Product) Cover() string { return p.Images["500"] }
 
@@ -175,10 +181,8 @@ var boxSet = regexp.MustCompile(`(?i)\b(box(ed)? set|books \d|collection|omnibus
 func Books(ps []Product, author string, langs []string) []Book {
 	byTitle := map[string]int{}
 	var best []Product
-	// A pre-order is out later: nothing to download yet.
-	today := time.Now().Format("2006-01-02")
 	for _, p := range ps {
-		if p.ContentType != "Product" || !p.Author(author) || !p.InLanguage(langs) || p.Title == "" || p.ReleaseDate > today {
+		if !p.Out() || !p.Author(author) || !p.InLanguage(langs) || p.Title == "" {
 			continue
 		}
 		key := release.Normalize(p.Title)

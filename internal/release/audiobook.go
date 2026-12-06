@@ -48,6 +48,8 @@ var (
 // ParseAudiobook reads the format of an audiobook release.
 func ParseAudiobook(title string) Audiobook {
 	var b Audiobook
+	// "Project_Hail_Mary_EPUB": the tags are words, as the matcher reads them.
+	title = strings.ReplaceAll(title, "_", " ")
 	if f := bookFormatRe.FindString(title); f != "" {
 		b.Format = strings.ToUpper(f)
 		switch b.Format {
@@ -285,6 +287,18 @@ func (a Artist) BooksIn(name string) []int {
 	return out
 }
 
+func bookFloorMB(minutes []int) float64 {
+	mb := 0.0
+	for _, m := range minutes {
+		if m > 0 {
+			mb += float64(m) * 0.12
+		} else {
+			mb += 10
+		}
+	}
+	return mb
+}
+
 // AudiobookRank orders audiobook releases: one M4B file with chapters
 // first, then MP3 and AAC by bitrate. 0 means the name says nothing.
 func AudiobookRank(b Audiobook) int {
@@ -303,9 +317,9 @@ func AudiobookRank(b Audiobook) int {
 	return 0
 }
 
-// ScoreAudiobook rates an audiobook release that holds the given number
-// of books, minutes long together (0 when unknown).
-func ScoreAudiobook(c Candidate, b Audiobook, p Prefs, books, minutes int) Verdict {
+// ScoreAudiobook rates an audiobook release that holds books of the given
+// lengths in minutes (0 for a length unknown).
+func ScoreAudiobook(c Candidate, b Audiobook, p Prefs, minutes []int) Verdict {
 	var v Verdict
 	if r := AudiobookRank(b); r > 0 {
 		q := b.Format
@@ -336,17 +350,10 @@ func ScoreAudiobook(c Candidate, b Audiobook, p Prefs, books, minutes int) Verdi
 	}
 	// Speech at 16 kbps, less than any audiobook is encoded at, is 0.12 MB
 	// a minute: a release under that for its books' length is a sample, an
-	// excerpt or a fake. Without a length, 10 MB a book.
-	if books > 0 && c.Size > 0 {
-		mb := float64(c.Size) / 1e6
-		switch {
-		case minutes > 0 && mb < float64(minutes)*0.12:
-			v.Rejected = true
-			v.Reasons = append(v.Reasons, fmt.Sprintf("suspiciously small (%.0f MB for %d hours)", mb, (minutes+30)/60))
-		case minutes == 0 && mb/float64(books) < 10:
-			v.Rejected = true
-			v.Reasons = append(v.Reasons, fmt.Sprintf("suspiciously small (%.0f MB per book)", mb/float64(books)))
-		}
+	// excerpt or a fake. A book of unknown length counts 10 MB.
+	if floor := bookFloorMB(minutes); c.Size > 0 && float64(c.Size)/1e6 < floor {
+		v.Rejected = true
+		v.Reasons = append(v.Reasons, fmt.Sprintf("suspiciously small (%.0f MB, at least %.0f MB expected)", float64(c.Size)/1e6, floor))
 	}
 	scoreAudio(&v, c, p, "")
 	return v

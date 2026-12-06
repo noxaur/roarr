@@ -52,7 +52,7 @@ func (a *App) DiscoverAudiobooks(ctx context.Context, q string) ([]DiscoverItem,
 	var out []DiscoverItem
 	books := map[string][]string{}
 	for _, p := range ps {
-		if p.ContentType != "Product" || !p.InLanguage(langs) {
+		if !p.Out() || !p.InLanguage(langs) {
 			continue
 		}
 		for _, au := range p.Authors {

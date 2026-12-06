@@ -44,16 +44,17 @@ func (c *Client) get(ctx context.Context, path string, q url.Values, out any) er
 	q.Set("fmt", "json")
 	var err error
 	for try := range busyTries {
+		// A retry backs off on its own first, so a cancelled one holds
+		// no turn that another lookup would wait for.
+		if err := sleep(ctx, time.Duration(try)*2*c.gap); err != nil {
+			return err
+		}
 		c.mu.Lock()
-		wait := max(time.Until(c.next), 0) + time.Duration(try)*2*c.gap
+		wait := max(time.Until(c.next), 0)
 		c.next = time.Now().Add(wait + c.gap)
 		c.mu.Unlock()
-		if wait > 0 {
-			select {
-			case <-time.After(wait):
-			case <-ctx.Done():
-				return ctx.Err()
-			}
+		if err := sleep(ctx, wait); err != nil {
+			return err
 		}
 		var he *httpx.Error
 		if err = c.Get(ctx, path, q, out); !errors.As(err, &he) || he.Status != http.StatusServiceUnavailable {
@@ -61,6 +62,18 @@ func (c *Client) get(ctx context.Context, path string, q url.Values, out any) er
 		}
 	}
 	return err
+}
+
+func sleep(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return nil
+	}
+	select {
+	case <-time.After(d):
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // Artist is a MusicBrainz artist.

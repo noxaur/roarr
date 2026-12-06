@@ -87,40 +87,47 @@ func TestParseAudiobook(t *testing.T) {
 
 func TestScoreAudiobookRejects(t *testing.T) {
 	p := DefaultPrefs()
-	if v := ScoreAudiobook(Candidate{Title: "x", Size: 5e6, Seeders: 10}, Audiobook{Format: "MP3"}, p, 1, 0); !v.Rejected {
+	if v := ScoreAudiobook(Candidate{Title: "x", Size: 5e6, Seeders: 10}, Audiobook{Format: "MP3"}, p, []int{0}); !v.Rejected {
 		t.Error("a 5 MB book accepted")
 	}
 	// A 16-hour book in 43 MB is an excerpt; in 230 MB (32 kbps) it is whole.
-	if v := ScoreAudiobook(Candidate{Title: "x", Size: 43e6, Seeders: 10}, Audiobook{}, p, 1, 970); !v.Rejected {
+	if v := ScoreAudiobook(Candidate{Title: "x", Size: 43e6, Seeders: 10}, Audiobook{}, p, []int{970}); !v.Rejected {
 		t.Error("43 MB accepted for 16 hours")
 	}
-	if v := ScoreAudiobook(Candidate{Title: "x", Size: 230e6, Seeders: 10}, Audiobook{}, p, 1, 970); v.Rejected {
+	// One known length does not drop the floor of a book of unknown length.
+	if v := ScoreAudiobook(Candidate{Title: "x", Size: 8e6, Seeders: 10}, Audiobook{}, p, []int{60, 0}); !v.Rejected {
+		t.Error("8 MB accepted for an hour and a book of unknown length")
+	}
+	if b := ParseAudiobook("Andy_Weir_-_Project_Hail_Mary_EPUB_AZW3"); !b.Ebook {
+		t.Error("an underscored ebook read as an audiobook")
+	}
+	if v := ScoreAudiobook(Candidate{Title: "x", Size: 230e6, Seeders: 10}, Audiobook{}, p, []int{970}); v.Rejected {
 		t.Errorf("230 MB rejected for 16 hours: %v", v.Reasons)
 	}
-	if v := ScoreAudiobook(Candidate{Title: "x", Size: 500e6, Seeders: 10}, Audiobook{Abridged: true}, p, 1, 0); !v.Rejected {
+	if v := ScoreAudiobook(Candidate{Title: "x", Size: 500e6, Seeders: 10}, Audiobook{Abridged: true}, p, []int{0}); !v.Rejected {
 		t.Error("an abridged book accepted")
 	}
 	for _, name := range []string{"Frank Herbert - Dune [German M4B]", "Frank Herbert - Dune [German-M4B]"} {
-		if b := ParseAudiobook(name); !ScoreAudiobook(Candidate{Title: "x", Size: 500e6, Seeders: 10}, b, p, 1, 0).Rejected {
+		if b := ParseAudiobook(name); !ScoreAudiobook(Candidate{Title: "x", Size: 500e6, Seeders: 10}, b, p, []int{0}).Rejected {
 			t.Errorf("%s accepted for English", name)
 		}
 		// No languages set means English, as the catalog lists.
-		if b := ParseAudiobook(name); !ScoreAudiobook(Candidate{Title: "x", Size: 500e6, Seeders: 10}, b, Prefs{}, 1, 0).Rejected {
+		if b := ParseAudiobook(name); !ScoreAudiobook(Candidate{Title: "x", Size: 500e6, Seeders: 10}, b, Prefs{}, []int{0}).Rejected {
 			t.Errorf("%s accepted with no languages set", name)
 		}
 	}
-	if b := ParseAudiobook("Project Hail Mary by Andy Weir EPUB"); !b.Ebook || !ScoreAudiobook(Candidate{Title: "x", Size: 500e6, Seeders: 10}, b, p, 1, 0).Rejected {
+	if b := ParseAudiobook("Project Hail Mary by Andy Weir EPUB"); !b.Ebook || !ScoreAudiobook(Candidate{Title: "x", Size: 500e6, Seeders: 10}, b, p, []int{0}).Rejected {
 		t.Error("an ebook accepted")
 	}
 	for _, name := range []string{"Brandon Sanderson - The Way of Kings (1 of 5) [M4B]", "The Way of Kings [Part 2/3]", "The Way of Kings Part 1 of 2"} {
-		if b := ParseAudiobook(name); !b.Partial || !ScoreAudiobook(Candidate{Title: "x", Size: 300e6, Seeders: 10}, b, p, 1, 0).Rejected {
+		if b := ParseAudiobook(name); !b.Partial || !ScoreAudiobook(Candidate{Title: "x", Size: 300e6, Seeders: 10}, b, p, []int{0}).Rejected {
 			t.Errorf("%s accepted as a whole book", name)
 		}
 	}
 	if b := ParseAudiobook("John Fowles - The French Lieutenant's Woman [M4B]"); len(b.Languages) > 0 {
 		t.Errorf("a language read from the title: %v", b.Languages)
 	}
-	if v := ScoreAudiobook(Candidate{Title: "x", Size: 500e6, Seeders: 10}, Audiobook{Format: "M4B"}, p, 1, 0); v.Rejected {
+	if v := ScoreAudiobook(Candidate{Title: "x", Size: 500e6, Seeders: 10}, Audiobook{Format: "M4B"}, p, []int{0}); v.Rejected {
 		t.Errorf("a good book rejected: %v", v.Reasons)
 	}
 }

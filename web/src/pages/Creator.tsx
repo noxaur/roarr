@@ -201,8 +201,10 @@ function ArtistView({ kind, d, reload }: { kind: CreatorKind; d: ArtistDetail; r
   // compilations and co-written books only once asked for, unless one is
   // on disk, asked for or ticked. Radiohead has 27 of 418.
   const [all, setAll] = useState(false);
-  const own = albums.filter((a) => a.studio || a.hasFile || a.wanted || a.queued || a.tracks || sel.has(a.id));
-  const shown = all || own.length === 0 ? albums : own;
+  const mine = (a: AlbumDetail) => a.studio || a.hasFile || a.wanted || a.queued || !!a.tracks;
+  // With none of its own (an artist with only live albums), everything shows.
+  const fold = !all && albums.some(mine);
+  const shown = fold ? albums.filter((a) => mine(a) || sel.has(a.id)) : albums;
   const hidden = albums.length - shown.length;
   const cta = got?.key === selKey ? got.label : n === 0 ? `Select ${w.many}` : `Get ${what}`;
   const onDisk = albums.filter((a) => a.hasFile).length;

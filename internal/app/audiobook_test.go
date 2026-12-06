@@ -55,6 +55,8 @@ func fakeAudible(t *testing.T) *httptest.Server {
 			out = map[string]any{"total_results": 60, "products": pages[0]}
 		case q.Get("author") == "Brandon Sanderson" && q.Get("page") == "1":
 			out = map[string]any{"total_results": 60, "products": pages[1]}
+		case q.Get("keywords") == "not out yet":
+			out = map[string]any{"total_results": 1, "products": []any{preorder}}
 		case q.Get("keywords") == "way of kings":
 			out = map[string]any{"total_results": 1, "products": pages[1][2:3]}
 		default:
@@ -113,6 +115,9 @@ func TestAudiobookSeriesFromSearchToLibrary(t *testing.T) {
 	a.Audible = audible.New(fakeAudible(t).URL)
 	ctx := context.Background()
 
+	if pre, err := a.DiscoverAudiobooks(ctx, "not out yet"); err != nil || len(pre) != 0 {
+		t.Fatalf("a pre-order offered: %+v, %v", pre, err)
+	}
 	found, err := a.DiscoverAudiobooks(ctx, "way of kings")
 	if err != nil || len(found) != 1 || found[0].MBID != "Brandon Sanderson" || found[0].Overview != "The Way of Kings" || found[0].Work != "The Way of Kings" {
 		t.Fatalf("discover: %+v, %v", found, err)
