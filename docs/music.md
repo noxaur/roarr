@@ -127,7 +127,9 @@ stays cleared:
    the others means the same disk and Docker mount, so imports hardlink.
    Jellyfin gets a library for it, but only when it sees the folder at the
    same path (one of its libraries is next to it) and has none of that
-   kind: a library at a path Jellyfin lacks would stay empty.
+   kind: a library at a path Jellyfin lacks would stay empty. When
+   Jellyfin refuses the folder anyway (it mounts only the TV and movie
+   folders), the folder stays roarr's, without a library.
 
 It waits for Jellyfin to answer before choosing (up to a minute and a
 half after a start; otherwise at the next settings change), since without

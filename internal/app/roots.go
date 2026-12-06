@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/noxaur/roarr/internal/config"
+	"github.com/noxaur/roarr/internal/httpx"
 	"github.com/noxaur/roarr/internal/jellyfin"
 )
 
@@ -64,6 +66,12 @@ func (a *App) chooseRoots(ctx context.Context) bool {
 			todo = append(todo, k.jellyfin)
 		}
 	}
+	// A root the user set is marked at once, so clearing it during a
+	// Jellyfin outage still turns that kind off.
+	if len(chosen) > 0 {
+		a.saveRoots(chosen)
+		clear(chosen)
+	}
 	done := true
 	if len(todo) > 0 {
 		var libs []jellyfin.Library
@@ -109,8 +117,13 @@ func (a *App) chooseRoots(ctx context.Context) bool {
 			if !own && sameView(libs, parent) && !slices.ContainsFunc(libs, func(l jellyfin.Library) bool { return l.CollectionType == k.jellyfin }) {
 				if err := jf.AddLibrary(ctx, k.name, k.jellyfin, dir); err != nil {
 					slog.Warn("library folders: adding the Jellyfin library", "folder", dir, "err", err)
-					done = false // chosen at the next try, which lists Jellyfin again
-					continue
+					// A 4xx is Jellyfin refusing the folder (it may not mount
+					// it): the folder is still roarr's. Otherwise the next
+					// try lists Jellyfin again and adds it.
+					if he := (*httpx.Error)(nil); !errors.As(err, &he) || he.Status < 400 || he.Status >= 500 {
+						done = false
+						continue
+					}
 				}
 			}
 			chosen[k.jellyfin] = dir
@@ -125,6 +138,13 @@ func (a *App) chooseRoots(ctx context.Context) bool {
 	if now := a.Settings.Get().Import; now.TVRoot != imp.TVRoot || now.MovieRoot != imp.MovieRoot {
 		return false
 	}
+	a.saveRoots(chosen)
+	return done
+}
+
+// saveRoots marks the kinds in chosen and sets the roots roarr chose (a
+// kind mapped to "" is the user's: only marked).
+func (a *App) saveRoots(chosen map[string]string) {
 	if _, err := a.Settings.Update(func(cur *config.Settings) {
 		for _, k := range rootKinds {
 			dir, ok := chosen[k.jellyfin]
@@ -139,7 +159,6 @@ func (a *App) chooseRoots(ctx context.Context) bool {
 	}); err != nil {
 		slog.Warn("library folders: saving", "err", err)
 	}
-	return done
 }
 
 // libraryParent is the folder that holds the TV or movie library, when

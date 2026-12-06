@@ -171,3 +171,24 @@ func TestRebuildKeepsTheSearchEngine(t *testing.T) {
 		t.Fatal("a new indexer timeout kept the old engine")
 	}
 }
+
+// A Jellyfin that cannot see the folder (it mounts only the TV and movie
+// folders) refuses the library; the folder is still roarr's.
+func TestAutoRootsWhenJellyfinRefusesTheFolder(t *testing.T) {
+	media := t.TempDir()
+	tv := filepath.Join(media, "tv")
+	_ = os.MkdirAll(tv, 0o755)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			http.Error(w, "The path does not exist.", http.StatusBadRequest)
+			return
+		}
+		_ = json.NewEncoder(w).Encode([]jellyfin.Library{{Name: "Shows", CollectionType: "tvshows", Locations: []string{tv}}})
+	}))
+	t.Cleanup(srv.Close)
+	a := rootsApp(t, config.Import{TVRoot: tv}, srv.URL)
+	a.autoRoots(context.Background())
+	if imp := a.Settings.Get().Import; imp.MusicRoot != filepath.Join(media, "music") || imp.AudiobookRoot != filepath.Join(media, "audiobooks") {
+		t.Fatalf("roots: %+v", imp)
+	}
+}
