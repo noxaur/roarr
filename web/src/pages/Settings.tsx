@@ -17,11 +17,12 @@ import { Field, LockedInput, Num, Segmented, Sub, Toggle } from "@/components/Ad
 import { LanguagePicker } from "@/components/LanguagePicker";
 import { ChecksTab, ImportTab, TranscodeTab } from "./AdminMedia";
 
-type ServiceKey = "prowlarr" | "sonarr" | "radarr" | "seerr" | "jellyfin" | "qbittorrent";
+type ServiceKey = "prowlarr" | "sonarr" | "radarr" | "lidarr" | "seerr" | "jellyfin" | "qbittorrent";
 const SERVICES: { key: ServiceKey; name: string; env: string; hint: string; user?: boolean; required?: boolean }[] = [
   { key: "prowlarr", name: "Prowlarr", env: "PROWLARR", hint: "required, all searching", required: true },
   { key: "sonarr", name: "Sonarr", env: "SONARR", hint: "shows, found via Prowlarr if empty" },
   { key: "radarr", name: "Radarr", env: "RADARR", hint: "movies, found via Prowlarr if empty" },
+  { key: "lidarr", name: "Lidarr", env: "LIDARR", hint: "optional, music, found via Prowlarr if empty" },
   { key: "seerr", name: "Seerr", env: "SEERR", hint: "optional, TMDB search and requests" },
   { key: "jellyfin", name: "Jellyfin", env: "JELLYFIN", hint: "optional, sign-in and library refresh" },
   { key: "qbittorrent", name: "qBittorrent", env: "QBIT", hint: "optional, watch-first packs, download anyway and roarr imports", user: true },

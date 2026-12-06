@@ -17,10 +17,12 @@ type Backend interface {
 	GrabAlbums(ctx context.Context, g GrabRequest) (GrabResult, error)
 }
 
-// Backend returns the backend that grabs titles of a kind: the configured
-// one, and roarr itself for a library roarr keeps (music without Lidarr).
+// Backend returns the backend that grabs titles of a kind: roarr itself
+// for a library roarr keeps (music without Lidarr) and, in native mode, for
+// Sonarr's and Radarr's. Lidarr always imports its own music: it files
+// tracks by their tags, which roarr does not read.
 func (a *App) Backend(kind media.Kind) Backend {
-	if a.Settings.Get().Import.Native() || a.nativeLib(kind) {
+	if a.nativeLib(kind) || a.Settings.Get().Import.Native() && kind != media.Music {
 		return a.Native
 	}
 	return arrBackend{a}
@@ -38,7 +40,6 @@ func (b arrBackend) GrabMovie(ctx context.Context, g GrabRequest) (GrabResult, e
 	return b.a.grabMovie(ctx, g)
 }
 
-// GrabAlbums is never reached: music without Lidarr is roarr's own library.
 func (b arrBackend) GrabAlbums(ctx context.Context, g GrabRequest) (GrabResult, error) {
-	return b.a.Native.GrabAlbums(ctx, g)
+	return b.a.grabAlbums(ctx, g)
 }

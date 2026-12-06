@@ -2,7 +2,7 @@ import type { Kind, LibraryKeepers } from "./api";
 
 export const ARR_KEEPERS: LibraryKeepers = { tv: "sonarr", movie: "radarr", music: "roarr" };
 
-const NAMES = { roarr: "roarr", sonarr: "Sonarr", radarr: "Radarr" };
+const NAMES = { roarr: "roarr", sonarr: "Sonarr", radarr: "Radarr", lidarr: "Lidarr" };
 
 /** Who keeps titles of this kind, as the name to show. */
 export const appName = (keepers: LibraryKeepers, kind: Kind) => NAMES[keepers[kind] ?? "roarr"];

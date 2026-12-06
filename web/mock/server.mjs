@@ -213,6 +213,8 @@ const settings = {
   settings: {
     sonarr: { url: "http://sonarr:8989", apiKey: "xxx" },
     radarr: { url: "http://radarr:7878", apiKey: "xxx" },
+    // Set a URL to see music kept by Lidarr: its quality profiles and Lidarr's name in the menus.
+    lidarr: { url: "", apiKey: "" },
     prowlarr: { url: "http://prowlarr:9696", apiKey: "xxx" },
     seerr: { url: "", apiKey: "" },
     jellyfin: { url: "", apiKey: "" },
@@ -286,7 +288,7 @@ const findRec = (h) => verifyRecs.find((r) => r.hash === h.toLowerCase());
 // The activity, verify, status and requests feeds, sent whole on connect and on every change.
 const activityMessage = () => ({ type: "activity", items: activity.items, errors: activity.errors });
 const verifyMessage = () => ({ type: "verify", enabled: true, items: verifyRecs });
-const appStatus = () => ({ version: "mock", importMode: settings.settings.import.mode, standalone: !!settings.settings.import.standalone, library: keepers(), seerrAutoFetch: settings.settings.behaviour.seerrAutoFetch || !!settings.settings.import.standalone, languages: LANGUAGES, music: !!settings.settings.import.musicRoot });
+const appStatus = () => ({ version: "mock", importMode: settings.settings.import.mode, standalone: !!settings.settings.import.standalone, library: keepers(), seerrAutoFetch: settings.settings.behaviour.seerrAutoFetch || !!settings.settings.import.standalone, languages: LANGUAGES, music: !!settings.settings.import.musicRoot || keepers().music === "lidarr" });
 const statusMessage = () => ({ type: "status", ...appStatus() });
 const requestsMessage = () => ({ type: "requests", pending: null });
 const publishFeed = (message) => {
@@ -348,11 +350,12 @@ function importsStatus() {
   };
 }
 
-// Who keeps each kind: roarr in native mode when it runs standalone or has no URL for that app.
+// Who keeps each kind: roarr in native mode when it runs standalone or has no URL for that app;
+// music is Lidarr's whenever it has a URL and roarr does not run standalone.
 function keepers() {
   const c = settings.settings;
   const native = c.import.mode === "native";
-  return { tv: native && (c.import.standalone || !c.sonarr.url) ? "roarr" : "sonarr", movie: native && (c.import.standalone || !c.radarr.url) ? "roarr" : "radarr", music: "roarr" };
+  return { tv: native && (c.import.standalone || !c.sonarr.url) ? "roarr" : "sonarr", movie: native && (c.import.standalone || !c.radarr.url) ? "roarr" : "radarr", music: c.lidarr.url && !c.import.standalone ? "lidarr" : "roarr" };
 }
 
 const blocklist = [
@@ -683,10 +686,11 @@ function handle(req, res) {
     startTakeover();
     return json(res, takeoverPlan(), 202);
   }
-  if (route === "GET /api/status") return json(res, { ...appStatus(), services: { prowlarr: { configured: true, ok: true, version: "2.0", ms: 12 }, sonarr: { configured: true, ok: true, version: "4.0", ms: 20 }, radarr: { configured: true, ok: true, version: "6.0", ms: 18 }, seerr: { configured: false, ok: false }, jellyfin: { configured: false, ok: false }, qbittorrent: { configured: true, ok: false, error: "connection refused" } } });
+  if (route === "GET /api/status") return json(res, { ...appStatus(), services: { prowlarr: { configured: true, ok: true, version: "2.0", ms: 12 }, sonarr: { configured: true, ok: true, version: "4.0", ms: 20 }, radarr: { configured: true, ok: true, version: "6.0", ms: 18 }, lidarr: { configured: !!settings.settings.lidarr.url, ok: !!settings.settings.lidarr.url, version: "2.9", ms: 15 }, seerr: { configured: false, ok: false }, jellyfin: { configured: false, ok: false }, qbittorrent: { configured: true, ok: false, error: "connection refused" } } });
   if (route === "GET /api/requests") return json(res, { items: [], configured: false });
   if (/^POST \/api\/requests\/\d+\/(approve|decline)$/.test(route)) return json(res, { error: "seerr is not configured" }, 424);
-  if ((m = route.match(/^GET \/api\/profiles\/(tv|movie)$/)) && keepers()[m[1]] === "roarr") return json(res, { error: "roarr has no quality profiles" }, 424);
+  if ((m = route.match(/^GET \/api\/profiles\/(tv|movie|music)$/)) && keepers()[m[1]] === "roarr") return json(res, { error: "roarr has no quality profiles" }, 424);
+  if (route === "GET /api/profiles/music") return json(res, { profiles: [{ id: 1, name: "Lossless" }, { id: 2, name: "Standard" }] });
   if (/^GET \/api\/profiles\/(tv|movie)$/.test(route)) return json(res, { profiles: [{ id: 1, name: "HD-1080p" }, { id: 2, name: "Ultra-HD" }] });
   if (route === "GET /api/discover/music") {
     const q = (u.searchParams.get("q") ?? "").toLowerCase();
@@ -697,10 +701,11 @@ function handle(req, res) {
     const a = artistByMbid(decodeURIComponent(m[1]));
     return a ? json(res, a) : notFound(res, "artist not found");
   }
-  if ((m = route.match(/^(GET|DELETE|POST) \/api\/music\/(\d+)(\/command\/(?:refresh|search))?$/))) {
+  if ((m = route.match(/^(GET|PATCH|DELETE|POST) \/api\/music\/(\d+)(\/command\/(?:refresh|search))?$/))) {
     const a = artists.find((x) => x.id === +m[2]);
     if (!a) return notFound(res, "not found");
     if (m[1] === "GET") return json(res, a);
+    if (m[1] === "PATCH") return keepers().music === "lidarr" ? json(res, { ok: true }) : json(res, { error: "roarr's own music has no monitoring or quality profile yet" }, 400);
     if (m[1] === "DELETE") {
       library.items = library.items.filter((x) => x.key !== a.key);
       publish({ remove: [a.key] });

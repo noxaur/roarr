@@ -130,6 +130,11 @@ func (l *Library) FindTmdbShow(id int) (LibraryItem, bool) {
 	return l.findBy(func(it LibraryItem) bool { return it.Kind == media.TV && it.TmdbID == id })
 }
 
+// FindArtist finds a Lidarr artist by its MusicBrainz id.
+func (l *Library) FindArtist(mbid string) (LibraryItem, bool) {
+	return l.findBy(func(it LibraryItem) bool { return it.Kind == media.Music && it.MBID == mbid })
+}
+
 func (l *Library) findBy(f func(LibraryItem) bool) (LibraryItem, bool) {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
@@ -153,41 +158,39 @@ func (l *Library) Refresh(ctx context.Context) {
 func (l *Library) Load(ctx context.Context) {
 	c := l.app.C()
 	var (
-		wg     sync.WaitGroup
-		series []arr.Series
-		movies []arr.Movie
-		errs   = map[string]string{}
-		emu    sync.Mutex
+		wg      sync.WaitGroup
+		series  []arr.Series
+		movies  []arr.Movie
+		artists []arr.Artist
+		albums  []arr.Album
+		errs    = map[string]string{}
+		emu     sync.Mutex
 	)
-	if c.Sonarr != nil {
+	fetch := func(service string, f func() error) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			s, err := c.Sonarr.AllSeries(ctx)
-			if err != nil {
+			if err := f(); err != nil {
 				emu.Lock()
-				errs["sonarr"] = err.Error()
+				errs[service] = err.Error()
 				emu.Unlock()
-				return
 			}
-			series = s
 		}()
+	}
+	if c.Sonarr != nil {
+		fetch("sonarr", func() (err error) { series, err = c.Sonarr.AllSeries(ctx); return })
 	}
 	if c.Radarr != nil {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			m, err := c.Radarr.Movies(ctx)
-			if err != nil {
-				emu.Lock()
-				errs["radarr"] = err.Error()
-				emu.Unlock()
-				return
-			}
-			movies = m
-		}()
+		fetch("radarr", func() (err error) { movies, err = c.Radarr.Movies(ctx); return })
+	}
+	if c.Lidarr != nil {
+		fetch("lidarr", func() (err error) { artists, err = c.Lidarr.Artists(ctx); return })
+		fetch("lidarr", func() (err error) { albums, err = c.Lidarr.Albums(ctx, 0); return })
 	}
 	wg.Wait()
+	if errs["lidarr"] != "" {
+		artists = nil
+	}
 
 	items := make([]LibraryItem, 0, len(series)+len(movies))
 	for _, s := range series {
@@ -195,6 +198,13 @@ func (l *Library) Load(ctx context.Context) {
 	}
 	for _, m := range movies {
 		items = append(items, movieItem(m))
+	}
+	byArtist := map[int][]arr.Album{}
+	for _, al := range albums {
+		byArtist[al.ArtistID] = append(byArtist[al.ArtistID], al)
+	}
+	for _, ar := range artists {
+		items = append(items, artistItem(ar, byArtist[ar.ID]))
 	}
 	// Native mode without Sonarr/Radarr: roarr's own library.json.
 	for _, kind := range media.Kinds {
@@ -220,11 +230,10 @@ func (l *Library) apply(items []LibraryItem, errs map[string]string) {
 	}
 	l.mu.Lock()
 	// Keep the previous side of the library when one service failed.
-	if errs["sonarr"] != "" || errs["radarr"] != "" {
-		for _, old := range l.items {
-			if (old.Kind == media.TV && errs["sonarr"] != "") || (old.Kind == media.Movie && errs["radarr"] != "") {
-				items = append(items, old)
-			}
+	failed := map[media.Kind]bool{media.TV: errs["sonarr"] != "", media.Movie: errs["radarr"] != "", media.Music: errs["lidarr"] != ""}
+	for _, old := range l.items {
+		if failed[old.Kind] {
+			items = append(items, old)
 		}
 	}
 	sort.Slice(items, func(i, j int) bool { return sortKey(items[i]) < sortKey(items[j]) })
@@ -330,6 +339,25 @@ func seriesItem(s arr.Series) LibraryItem {
 		if !seen[a.Title] && len(it.Aliases) < 4 {
 			it.Aliases = append(it.Aliases, a.Title)
 			seen[a.Title] = true
+		}
+	}
+	return it
+}
+
+// artistItem counts an artist's albums on disk out of those on disk or
+// monitored, as roarr's own music library does.
+func artistItem(ar arr.Artist, albums []arr.Album) LibraryItem {
+	it := LibraryItem{
+		Key: "music:" + strconv.Itoa(ar.ID), Kind: media.Music, ID: ar.ID, Title: ar.ArtistName, SortTitle: ar.SortName,
+		Poster: arr.Poster(ar.Images), Monitored: ar.Monitored, MBID: ar.ForeignArtistID, SizeOnDisk: ar.Statistics.SizeOnDisk,
+	}
+	for _, al := range albums {
+		on := al.Statistics.TrackFileCount > 0
+		if on {
+			it.Have++
+		}
+		if on || al.Monitored {
+			it.Total++
 		}
 	}
 	return it

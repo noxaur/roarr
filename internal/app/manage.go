@@ -160,7 +160,25 @@ func (a *App) PatchMovie(ctx context.Context, id int, p TitlePatch) error {
 	return nil
 }
 
-// TitleCommand asks Sonarr/Radarr to do something with a title:
+// PatchArtist changes a Lidarr artist.
+func (a *App) PatchArtist(ctx context.Context, id int, p TitlePatch) error {
+	c := a.C()
+	if c.Lidarr == nil {
+		return fmt.Errorf("%w: roarr's own music has no monitoring or quality profile yet", ErrUnknownKind)
+	}
+	defer a.touched(ctx, media.Music, id)
+	if p.Monitored != nil {
+		if err := c.Lidarr.SetMonitored(ctx, id, *p.Monitored); err != nil {
+			return err
+		}
+	}
+	if p.ProfileID != nil {
+		return c.Lidarr.SetQualityProfile(ctx, id, *p.ProfileID)
+	}
+	return nil
+}
+
+// TitleCommand asks Sonarr/Radarr/Lidarr to do something with a title:
 // "refresh" (metadata + rescan disk) or "search" (its own search for what
 // is missing).
 func (a *App) TitleCommand(ctx context.Context, kind media.Kind, id int, name string) (ActionResult, error) {
@@ -169,6 +187,18 @@ func (a *App) TitleCommand(ctx context.Context, kind media.Kind, id int, name st
 	}
 	c := a.C()
 	defer a.touched(ctx, kind, id)
+	if kind == media.Music {
+		if c.Lidarr == nil {
+			return ActionResult{}, fmt.Errorf("lidarr %w", ErrNotConfigured)
+		}
+		switch name {
+		case "refresh":
+			return ActionResult{OK: true, Message: "Lidarr is rescanning the artist"}, c.Lidarr.RefreshArtist(ctx, id)
+		case "search":
+			return ActionResult{OK: true, Message: "Lidarr is searching for the monitored albums"}, c.Lidarr.SearchArtist(ctx, id)
+		}
+		return ActionResult{}, fmt.Errorf("unknown command %q", name)
+	}
 	if kind == media.Movie {
 		if c.Radarr == nil {
 			return ActionResult{}, fmt.Errorf("radarr %w", ErrNotConfigured)
@@ -219,7 +249,7 @@ func (a *App) DeleteMovieFile(ctx context.Context, id int, removeTorrent, keepMo
 	return ActionResult{OK: true, Count: 1, Message: "File deleted"}, nil
 }
 
-// RemoveTitle deletes a show or movie from Sonarr/Radarr, optionally with
+// RemoveTitle deletes a title from its *arr app, optionally with
 // everything on disk. In the native library, removeTorrent also removes
 // the title's finished torrents.
 func (a *App) RemoveTitle(ctx context.Context, kind media.Kind, id int, deleteFiles, removeTorrent bool) error {
@@ -227,17 +257,17 @@ func (a *App) RemoveTitle(ctx context.Context, kind media.Kind, id int, deleteFi
 		return a.nativeRemoveTitle(ctx, kind, id, deleteFiles, removeTorrent)
 	}
 	c := a.C()
+	if c.Arr(kind) == nil {
+		return fmt.Errorf("%s %w", kind, ErrNotConfigured)
+	}
 	var err error
-	if kind == media.Movie {
-		if c.Radarr == nil {
-			return fmt.Errorf("radarr %w", ErrNotConfigured)
-		}
+	switch kind {
+	case media.Movie:
 		err = c.Radarr.DeleteMovie(ctx, id, deleteFiles)
-	} else {
-		if c.Sonarr == nil {
-			return fmt.Errorf("sonarr %w", ErrNotConfigured)
-		}
+	case media.TV:
 		err = c.Sonarr.DeleteSeries(ctx, id, deleteFiles)
+	case media.Music:
+		err = c.Lidarr.DeleteArtist(ctx, id, deleteFiles)
 	}
 	if err != nil {
 		return err
@@ -253,7 +283,7 @@ type Profile struct {
 	Name string `json:"name"`
 }
 
-// Profiles lists Sonarr's (tv) or Radarr's (movie) quality profiles,
+// Profiles lists the quality profiles of the *arr app that keeps kind,
 // without roarr's internal bypass profile.
 func (a *App) Profiles(ctx context.Context, kind media.Kind) ([]Profile, error) {
 	c := a.C()

@@ -282,6 +282,8 @@ func (a *App) LibraryApp(kind media.Kind) string {
 		return "roarr"
 	case kind == media.Movie:
 		return "radarr"
+	case kind == media.Music:
+		return "lidarr"
 	}
 	return "sonarr"
 }

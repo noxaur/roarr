@@ -145,30 +145,30 @@ func (a *App) ensureSeries(ctx context.Context, g *GrabRequest) (*SeriesDetail, 
 		// Matching the release before that sees no episodes, so a pack
 		// would get no watch-first job and nothing would track it.
 		id := g.SeriesID
-		return awaitEpisodes(ctx, func(ctx context.Context) (*SeriesDetail, error) { return a.Series(ctx, id, true) })
+		return await(ctx, func(ctx context.Context) (*SeriesDetail, error) { return a.Series(ctx, id, true) }, hasEpisodes)
 	}
 	return a.Series(ctx, g.SeriesID, true)
 }
 
-// How long a grab waits for Sonarr to list a just-added show's episodes.
+// How long a grab waits for an *arr app to fill in a title it just added.
 var (
-	episodeWait = 30 * time.Second
-	episodePoll = time.Second
+	refreshWait = 30 * time.Second
+	refreshPoll = time.Second
 )
 
-// awaitEpisodes fetches the series until it lists episodes or episodeWait
-// runs out, and returns the last fetch either way.
-func awaitEpisodes(ctx context.Context, fetch func(context.Context) (*SeriesDetail, error)) (*SeriesDetail, error) {
-	deadline := time.Now().Add(episodeWait)
+// await fetches until ready says yes or refreshWait runs out, and returns
+// the last fetch either way.
+func await[T any](ctx context.Context, fetch func(context.Context) (T, error), ready func(T) bool) (T, error) {
+	deadline := time.Now().Add(refreshWait)
 	for {
-		d, err := fetch(ctx)
-		if err != nil || hasEpisodes(d) || !time.Now().Before(deadline) {
-			return d, err
+		v, err := fetch(ctx)
+		if err != nil || ready(v) || !time.Now().Before(deadline) {
+			return v, err
 		}
 		select {
 		case <-ctx.Done():
-			return d, nil
-		case <-time.After(episodePoll):
+			return v, nil
+		case <-time.After(refreshPoll):
 		}
 	}
 }
@@ -303,63 +303,17 @@ func (a *App) grabEpisodes(ctx context.Context, g GrabRequest) (res GrabResult, 
 		push := pushFor(g.Release)
 		push.SeriesID = d.ID
 		push.TvdbID = d.TvdbID
-		a.pushTarget(ctx, c.Sonarr.Client, "Sonarr", g.Release, &push)
-		grabbed := confirmGrab(ctx, c.Sonarr.Client, g.Release.Title)
-		decisions, err := c.Sonarr.Push(ctx, push)
-		if err != nil {
-			return GrabResult{}, err
-		}
-		bypassed := false
-		if ok, _ := approved(decisions); !ok {
-			var stuck string
-			decisions, stuck, err = a.withAnyQuality(ctx, c.Sonarr.Client,
-				func(ctx context.Context) (int, error) {
-					s, err := c.Sonarr.Series(ctx, d.ID)
-					return s.QualityProfile, err
-				},
-				func(ctx context.Context, id int) error { return c.Sonarr.SetQualityProfile(ctx, d.ID, id) },
-				func(ctx context.Context) ([]arr.PushDecision, error) { return c.Sonarr.Push(ctx, push) })
-			if err != nil {
-				return GrabResult{}, err
-			}
-			bypassed = true
-			if stuck != "" {
-				defer func() { res.Message += " " + stuck }()
-			}
-		}
-		forced := false
-		if ok, rej := approved(decisions); !ok {
-			// Not a quality problem (release profile, blocklist, file
-			// already on disk, ...): grab it the way Sonarr's own "grab
-			// anyway" does.
-			q, extra := sonarrSearchFor(d, covers, wanted)
-			if q == nil {
-				return a.declined(res, "Sonarr declined this release", rej, g, c), nil
-			}
-			if err := a.grabAnyway(ctx, c.Sonarr.Client, q, extra, g.Release); err != nil {
-				return a.declined(res, "Sonarr declined this release and could not be made to take it ("+err.Error()+")", rej, g, c), nil
-			}
-			forced = true
-		}
-		var unknown error
-		if !forced {
-			ok, err := grabbed()
-			if err == nil && !ok {
-				res.Message = "Sonarr accepted the release but its download client did not take it (see Sonarr → System → Logs)"
-				res.CanForce = c.QBit != nil && g.Release.Protocol != "usenet"
-				return res, nil
-			}
-			unknown = err
-		}
-		res.OK, res.Via, res.Hash = true, "sonarr", strings.ToLower(g.Release.InfoHash)
-		res.Message = "Sonarr is downloading it."
-		switch {
-		case unknown != nil:
-			res.Message = unconfirmed("Sonarr", unknown)
-		case forced:
-			res.Message = "Sonarr is downloading it (all Sonarr checks skipped)."
-		case bypassed:
-			res.Message = "Sonarr is downloading it (quality profile bypassed)."
+		res, err = a.pushGrab(ctx, arrPush{
+			cl: c.Sonarr.Client, app: "Sonarr", push: push,
+			profile: func(ctx context.Context) (int, error) {
+				s, err := c.Sonarr.Series(ctx, d.ID)
+				return s.QualityProfile, err
+			},
+			setProfile: func(ctx context.Context, id int) error { return c.Sonarr.SetQualityProfile(ctx, d.ID, id) },
+			anyway:     func() (url.Values, map[string]any) { return sonarrSearchFor(d, covers, wanted) },
+		}, g, res)
+		if err != nil || !res.OK {
+			return res, err
 		}
 	}
 	if watch && isPack && c.QBit != nil {
@@ -409,35 +363,67 @@ func (a *App) grabMovie(ctx context.Context, g GrabRequest) (res GrabResult, err
 	push := pushFor(g.Release)
 	push.MovieID = g.MovieID
 	push.TmdbID = g.TmdbID
-	a.pushTarget(ctx, c.Radarr.Client, "Radarr", g.Release, &push)
-	grabbed := confirmGrab(ctx, c.Radarr.Client, g.Release.Title)
-	decisions, err := c.Radarr.Push(ctx, push)
+	return a.pushGrab(ctx, arrPush{
+		cl: c.Radarr.Client, app: "Radarr", push: push,
+		profile: func(ctx context.Context) (int, error) {
+			m, err := c.Radarr.Movie(ctx, g.MovieID)
+			return m.QualityProfileID, err
+		},
+		setProfile: func(ctx context.Context, id int) error { return c.Radarr.SetQualityProfile(ctx, g.MovieID, id) },
+		anyway: func() (url.Values, map[string]any) {
+			return url.Values{"movieId": {strconv.Itoa(g.MovieID)}}, map[string]any{"movieId": g.MovieID}
+		},
+	}, g, res)
+}
+
+// arrPush is a release for an *arr app to download, with how to get past
+// its decision engine.
+type arrPush struct {
+	cl   *arr.Client
+	app  string // as users know it: "Sonarr"
+	push arr.PushRelease
+	// The title's quality profile, which withAnyQuality swaps for a while.
+	profile    func(context.Context) (int, error)
+	setProfile func(context.Context, int) error
+	// anyway is the app's interactive search that returns the release, and
+	// the hints its grab takes; nil when there is none.
+	anyway func() (url.Values, map[string]any)
+}
+
+// pushGrab pushes a release to an *arr app. A release it declines for
+// quality is pushed again under a profile that takes any quality; one
+// declined for anything else is grabbed from the app's own search, as its
+// "grab anyway" does. res carries what the caller already knows.
+func (a *App) pushGrab(ctx context.Context, p arrPush, g GrabRequest, res GrabResult) (out GrabResult, err error) {
+	c := a.C()
+	a.pushTarget(ctx, p.cl, p.app, g.Release, &p.push)
+	grabbed := confirmGrab(ctx, p.cl, g.Release.Title)
+	decisions, err := p.cl.Push(ctx, p.push)
 	if err != nil {
 		return GrabResult{}, err
 	}
-	bypassed := false
+	bypassed, stuck := false, ""
+	defer func() {
+		if stuck != "" {
+			out.Message += " " + stuck
+		}
+	}()
 	if ok, _ := approved(decisions); !ok {
-		var stuck string
-		decisions, stuck, err = a.withAnyQuality(ctx, c.Radarr.Client,
-			func(ctx context.Context) (int, error) {
-				m, err := c.Radarr.Movie(ctx, g.MovieID)
-				return m.QualityProfileID, err
-			},
-			func(ctx context.Context, id int) error { return c.Radarr.SetQualityProfile(ctx, g.MovieID, id) },
-			func(ctx context.Context) ([]arr.PushDecision, error) { return c.Radarr.Push(ctx, push) })
+		decisions, stuck, err = a.withAnyQuality(ctx, p.cl, p.profile, p.setProfile,
+			func(ctx context.Context) ([]arr.PushDecision, error) { return p.cl.Push(ctx, p.push) })
 		if err != nil {
 			return GrabResult{}, err
 		}
 		bypassed = true
-		if stuck != "" {
-			defer func() { res.Message += " " + stuck }()
-		}
 	}
 	forced := false
 	if ok, rej := approved(decisions); !ok {
-		q := url.Values{"movieId": {strconv.Itoa(g.MovieID)}}
-		if err := a.grabAnyway(ctx, c.Radarr.Client, q, map[string]any{"movieId": g.MovieID}, g.Release); err != nil {
-			return a.declined(res, "Radarr declined this release and could not be made to take it ("+err.Error()+")", rej, g, c), nil
+		q, extra := p.anyway()
+		if q == nil {
+			return a.declined(res, p.app+" declined this release", rej, g, c), nil
+		}
+		if err := a.grabAnyway(ctx, p.cl, q, extra, g.Release); err != nil {
+			return a.declined(res, p.app+" declined this release and could not be made to take it ("+err.Error()+")", rej, g, c), nil
 		}
 		forced = true
 	}
@@ -445,20 +431,22 @@ func (a *App) grabMovie(ctx context.Context, g GrabRequest) (res GrabResult, err
 	if !forced {
 		ok, err := grabbed()
 		if err == nil && !ok {
-			res.Message = "Radarr accepted the release but its download client did not take it (see Radarr → System → Logs)"
+			res.Message = p.app + " accepted the release but its download client did not take it (see " + p.app + " → System → Logs)"
 			res.CanForce = c.QBit != nil && g.Release.Protocol != "usenet"
 			return res, nil
 		}
 		unknown = err
 	}
-	res.OK, res.Via, res.Hash, res.Message = true, "radarr", strings.ToLower(g.Release.InfoHash), "Radarr is downloading it."
+	res.OK, res.Via, res.Hash = true, strings.ToLower(p.app), strings.ToLower(g.Release.InfoHash)
 	switch {
 	case unknown != nil:
-		res.Message = unconfirmed("Radarr", unknown)
+		res.Message = unconfirmed(p.app, unknown)
 	case forced:
-		res.Message = "Radarr is downloading it (all Radarr checks skipped)."
+		res.Message = p.app + " is downloading it (all " + p.app + " checks skipped)."
 	case bypassed:
-		res.Message = "Radarr is downloading it (quality profile bypassed)."
+		res.Message = p.app + " is downloading it (quality profile bypassed)."
+	default:
+		res.Message = p.app + " is downloading it."
 	}
 	return res, nil
 }

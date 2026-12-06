@@ -26,6 +26,7 @@ import (
 type Clients struct {
 	Sonarr   *arr.Sonarr
 	Radarr   *arr.Radarr
+	Lidarr   *arr.Lidarr
 	Prowlarr *arr.Prowlarr
 	Seerr    *seerr.Client
 	Jellyfin *jellyfin.Client
@@ -34,13 +35,26 @@ type Clients struct {
 }
 
 // Arr is the *arr app that keeps titles of a kind (Sonarr for shows,
-// Radarr for movies), nil when it is not there.
+// Radarr for movies, Lidarr for music), nil when it is not there.
 func (c *Clients) Arr(k media.Kind) *arr.Client {
 	switch {
 	case k == media.TV && c.Sonarr != nil:
 		return c.Sonarr.Client
 	case k == media.Movie && c.Radarr != nil:
 		return c.Radarr.Client
+	case k == media.Music && c.Lidarr != nil:
+		return c.Lidarr.Client
+	}
+	return nil
+}
+
+// App is the *arr app named source ("sonarr", "radarr", "lidarr"), nil
+// when it is not there.
+func (c *Clients) App(source string) *arr.Client {
+	for _, k := range media.Kinds {
+		if cl := c.Arr(k); cl != nil && cl.Service == source {
+			return cl
+		}
 	}
 	return nil
 }
@@ -52,6 +66,8 @@ func (c *Clients) rescan(ctx context.Context, k media.Kind, id int) error {
 		return c.Sonarr.RescanSeries(ctx, id)
 	case k == media.Movie && c.Radarr != nil:
 		return c.Radarr.RefreshMovie(ctx, id)
+	case k == media.Music && c.Lidarr != nil:
+		return c.Lidarr.RefreshArtist(ctx, id)
 	}
 	return nil
 }
@@ -135,6 +151,9 @@ func (a *App) rebuild(s config.Settings) {
 	if s.Radarr.URL != "" && !s.Import.OwnsLibrary() {
 		c.Radarr = arr.NewRadarr(s.Radarr.URL, s.Radarr.APIKey)
 	}
+	if s.Lidarr.URL != "" && !s.Import.OwnsLibrary() {
+		c.Lidarr = arr.NewLidarr(s.Lidarr.URL, s.Lidarr.APIKey)
+	}
 	if s.Prowlarr.URL != "" {
 		c.Prowlarr = arr.NewProwlarr(s.Prowlarr.URL, s.Prowlarr.APIKey)
 		c.Search = search.NewEngine(c.Prowlarr)
@@ -210,7 +229,7 @@ func discoverOnce(orig *Clients, s config.Settings) (*Clients, bool) {
 	cp := *orig
 	c := &cp
 	changed, retry := false, false
-	if c.Prowlarr != nil && (c.Sonarr == nil || c.Radarr == nil) && !s.Import.OwnsLibrary() {
+	if c.Prowlarr != nil && (c.Sonarr == nil || c.Radarr == nil || c.Lidarr == nil) && !s.Import.OwnsLibrary() {
 		apps, err := c.Prowlarr.Applications(ctx)
 		if err != nil {
 			retry = true
@@ -233,6 +252,12 @@ func discoverOnce(orig *Clients, s config.Settings) (*Clients, bool) {
 					c.Radarr = arr.NewRadarr(config.NormalizeURL(base), key)
 					changed = true
 					slog.Info("discovered Radarr via Prowlarr", "url", base)
+				}
+			case "Lidarr":
+				if c.Lidarr == nil {
+					c.Lidarr = arr.NewLidarr(config.NormalizeURL(base), key)
+					changed = true
+					slog.Info("discovered Lidarr via Prowlarr", "url", base)
 				}
 			}
 		}

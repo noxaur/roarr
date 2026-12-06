@@ -61,6 +61,7 @@ environment variable is locked there.
 | `PROWLARR_URL`, `PROWLARR_API_KEY` | — | **Required.** All searching goes through Prowlarr's indexers. |
 | `SONARR_URL`, `SONARR_API_KEY` | from Prowlarr | Shows. Read from Prowlarr's *Apps* if unset. |
 | `RADARR_URL`, `RADARR_API_KEY` | from Prowlarr | Movies. Same. |
+| `LIDARR_URL`, `LIDARR_API_KEY` | from Prowlarr | Music, when you keep it in Lidarr. Same. See [Music](#music). |
 | `SEERR_URL`, `SEERR_API_KEY` | — | Fast TMDB search with posters, request inbox. Works with Seerr, Jellyseerr and Overseerr. |
 | `JELLYFIN_URL`, `JELLYFIN_API_KEY` | — | Sign in with Jellyfin accounts; refresh the library right after each import. |
 | `QBIT_URL`, `QBIT_USERNAME`, `QBIT_PASSWORD` | host/user from Sonarr | Watch-first packs and "download anyway". Sonarr hides the password, so set `QBIT_PASSWORD`. |
@@ -72,7 +73,7 @@ environment variable is locked there.
 | `SEERR_AUTO_FETCH` | `false` | Grab newly approved Seerr requests automatically. Turn on Seerr's "prevent search" for its Sonarr/Radarr servers so they don't search too. Always on when roarr runs the library. |
 | `IMPORT_MODE` | `arr` | `arr`: Sonarr/Radarr download and import. `native`: roarr sends torrents to qBittorrent and imports them itself. See [Native import](#native-import). |
 | `TV_ROOT`, `MOVIES_ROOT` | — | Native mode: library folders, as roarr sees them. |
-| `MUSIC_ROOT` | — | Music library folder, as roarr sees it. Turns music on, in either import mode. See [Music](#music). |
+| `MUSIC_ROOT` | — | Music library folder, as roarr sees it. Turns music on without Lidarr, in either import mode. See [Music](#music). |
 | `IMPORT_TRANSFER` | `hardlink` | Native mode: `hardlink` (copies when a link is impossible), `copy` or `move`. |
 | `QBIT_PATH_MAP` | — | Native mode: `qbit-path=roarr-path` pairs, comma separated, when the containers mount downloads at different paths. |
 | `QBIT_CATEGORY` | `roarr` | Native mode: qBittorrent category for roarr's torrents. |
@@ -346,8 +347,13 @@ MUSIC_ROOT/Radiohead/OK Computer (1997)/cover.jpg
 
 Tracks keep their names; Jellyfin reads the tags. Lossless releases win
 over lossy ones, and a better release of an album replaces the album.
-Nothing watches an artist for new albums yet. See
-[docs/music.md](docs/music.md).
+Nothing watches an artist for new albums yet.
+
+With Lidarr connected, music is Lidarr's, as shows are Sonarr's: the
+library and artist pages come from Lidarr, and **Get** adds the artist
+(nothing monitored, no search of its own), monitors the albums and pushes
+the release to Lidarr, which downloads and imports it. `MUSIC_ROOT` is not
+needed then. See [docs/music.md](docs/music.md).
 
 ## Why it is fast (measured)
 

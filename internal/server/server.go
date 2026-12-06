@@ -280,6 +280,7 @@ func (s *Server) statusHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	add("sonarr", baseOf(c.Sonarr != nil, func() string { return c.Sonarr.Base }), c.Sonarr != nil, func() (string, error) { v, err := c.Sonarr.Status(ctx); return v.Version, err })
 	add("radarr", baseOf(c.Radarr != nil, func() string { return c.Radarr.Base }), c.Radarr != nil, func() (string, error) { v, err := c.Radarr.Status(ctx); return v.Version, err })
+	add("lidarr", baseOf(c.Lidarr != nil, func() string { return c.Lidarr.Base }), c.Lidarr != nil, func() (string, error) { v, err := c.Lidarr.Status(ctx); return v.Version, err })
 	add("prowlarr", baseOf(c.Prowlarr != nil, func() string { return c.Prowlarr.Base }), c.Prowlarr != nil, func() (string, error) { v, err := c.Prowlarr.Status(ctx); return v.Version, err })
 	add("seerr", baseOf(c.Seerr != nil, func() string { return c.Seerr.Base }), c.Seerr != nil, func() (string, error) { return c.Seerr.Status(ctx) })
 	add("jellyfin", baseOf(c.Jellyfin != nil, func() string { return c.Jellyfin.Base }), c.Jellyfin != nil, func() (string, error) { v, err := c.Jellyfin.Info(ctx); return v.Version, err })
@@ -520,6 +521,8 @@ func (s *Server) patchTitle(w http.ResponseWriter, r *http.Request) {
 		err = s.app.PatchMovie(r.Context(), id, p)
 	case media.TV:
 		err = s.app.PatchSeries(r.Context(), id, p)
+	case media.Music:
+		err = s.app.PatchArtist(r.Context(), id, p)
 	default:
 		err = fmt.Errorf("%w: %s titles have no monitoring or quality profile yet", app.ErrUnknownKind, kind)
 	}
@@ -836,7 +839,7 @@ func mask(v string) string {
 
 func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 	st := s.app.Settings.Get()
-	for _, svc := range []*config.Service{&st.Sonarr, &st.Radarr, &st.Prowlarr, &st.Seerr, &st.Jellyfin, &st.QBit} {
+	for _, svc := range st.Services() {
 		svc.APIKey = mask(svc.APIKey)
 		svc.Password = mask(svc.Password)
 	}
@@ -865,13 +868,10 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	_, err = s.app.Settings.Update(func(cur *config.Settings) {
-		pairs := []struct{ next, prev *config.Service }{
-			{&in.Sonarr, &cur.Sonarr}, {&in.Radarr, &cur.Radarr}, {&in.Prowlarr, &cur.Prowlarr},
-			{&in.Seerr, &cur.Seerr}, {&in.Jellyfin, &cur.Jellyfin}, {&in.QBit, &cur.QBit},
-		}
-		for _, p := range pairs {
-			keep(&p.next.APIKey, p.prev.APIKey)
-			keep(&p.next.Password, p.prev.Password)
+		prev := cur.Services()
+		for i, next := range in.Services() {
+			keep(&next.APIKey, prev[i].APIKey)
+			keep(&next.Password, prev[i].Password)
 		}
 		keep(&in.AuthPassword, cur.AuthPassword)
 		// A client that does not know an import setting leaves it out: read

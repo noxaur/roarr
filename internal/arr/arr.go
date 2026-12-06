@@ -243,6 +243,7 @@ type PushRelease struct {
 	TmdbID     int    `json:"tmdbId,omitempty"`
 	ImdbID     string `json:"imdbId,omitempty"`
 	EpisodeIDs []int  `json:"episodeIds,omitempty"`
+	ArtistID   int    `json:"artistId,omitempty"`
 }
 
 // PushDecision is one decision returned by /release/push.
@@ -359,13 +360,26 @@ type QueueRecord struct {
 		Year   int     `json:"year"`
 		Images []Image `json:"images"`
 	} `json:"movie"`
+	// Lidarr
+	ArtistID int `json:"artistId"`
+	AlbumID  int `json:"albumId"`
+	Artist   *struct {
+		ID         int     `json:"id"`
+		ArtistName string  `json:"artistName"`
+		Images     []Image `json:"images"`
+	} `json:"artist"`
+	Album *struct {
+		ID     int     `json:"id"`
+		Title  string  `json:"title"`
+		Images []Image `json:"images"`
+	} `json:"album"`
 }
 
 // Queue returns all queue records (pages are merged).
 func (c *Client) Queue(ctx context.Context, include string) ([]QueueRecord, error) {
 	var all []QueueRecord
 	for page := 1; page <= 20; page++ {
-		q := url.Values{"page": {strconv.Itoa(page)}, "pageSize": {"250"}, "includeUnknownSeriesItems": {"true"}, "includeUnknownMovieItems": {"true"}}
+		q := url.Values{"page": {strconv.Itoa(page)}, "pageSize": {"250"}, "includeUnknownSeriesItems": {"true"}, "includeUnknownMovieItems": {"true"}, "includeUnknownArtistItems": {"true"}}
 		for _, inc := range strings.Split(include, ",") {
 			if inc != "" {
 				q.Set(inc, "true")

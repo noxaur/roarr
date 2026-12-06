@@ -15,10 +15,11 @@ import (
 	"github.com/noxaur/roarr/internal/release"
 )
 
-// Music is roarr's own library, as native mode is for shows and movies:
-// an artist is the title, its albums (MusicBrainz release groups) are what
-// a grab covers, and qBittorrent downloads into MUSIC_ROOT. It works in
-// either IMPORT_MODE, since without Lidarr nothing else could keep it.
+// Without Lidarr, music is roarr's own library, as native mode is for shows
+// and movies: an artist is the title, its albums (MusicBrainz release
+// groups) are what a grab covers, and qBittorrent downloads into
+// MUSIC_ROOT. It works in either IMPORT_MODE, since nothing else could keep
+// it. With Lidarr see lidarr.go.
 
 // musicIDBase offsets the library id of an artist (the hash of its
 // MusicBrainz id) past every TMDB and TVDB based id.
@@ -28,8 +29,11 @@ const musicIDBase = 1 << 32
 // MusicBrainz is asked again.
 const musicMetaMaxAge = 24 * time.Hour
 
-// MusicEnabled reports whether roarr gets music: MUSIC_ROOT is set.
-func (a *App) MusicEnabled() bool { return a.Settings.Get().Import.MusicRoot != "" }
+// MusicEnabled reports whether roarr gets music: MUSIC_ROOT is set or
+// Lidarr keeps it.
+func (a *App) MusicEnabled() bool {
+	return a.Settings.Get().Import.MusicRoot != "" || a.C().Lidarr != nil
+}
 
 // ArtistDetail is an artist page.
 type ArtistDetail struct {
@@ -98,6 +102,9 @@ func (a *App) reloadArtist(ctx context.Context, t importer.Title) error {
 
 // Artist is the page of an artist in the library, by library id.
 func (a *App) Artist(ctx context.Context, id int) (*ArtistDetail, error) {
+	if !a.nativeLib(media.Music) {
+		return a.lidarrArtist(ctx, id)
+	}
 	t, err := a.Native.titleByID(media.Music, id)
 	if err != nil {
 		return nil, err
@@ -108,7 +115,11 @@ func (a *App) Artist(ctx context.Context, id int) (*ArtistDetail, error) {
 
 // ArtistByMBID is the page of any artist, in the library or not.
 func (a *App) ArtistByMBID(ctx context.Context, mbid string) (*ArtistDetail, error) {
-	if t, ok := a.trackedArtist(ctx, mbid); ok {
+	if !a.nativeLib(media.Music) {
+		if it, ok := a.Library.FindArtist(mbid); ok {
+			return a.lidarrArtist(ctx, it.ID)
+		}
+	} else if t, ok := a.trackedArtist(ctx, mbid); ok {
 		return a.Native.artistDetail(t, true, ""), nil
 	}
 	t, about, err := a.musicTitle(ctx, mbid)
@@ -188,7 +199,7 @@ func missingAlbums(d *ArtistDetail) []int {
 // DiscoverMusic finds artists by name on MusicBrainz.
 func (a *App) DiscoverMusic(ctx context.Context, q string) ([]DiscoverItem, error) {
 	if !a.MusicEnabled() {
-		return nil, fmt.Errorf("music %w (set MUSIC_ROOT)", ErrNotConfigured)
+		return nil, fmt.Errorf("music %w (set MUSIC_ROOT or connect Lidarr)", ErrNotConfigured)
 	}
 	found, err := a.MusicBrainz.SearchArtists(ctx, q)
 	if err != nil {
@@ -198,7 +209,11 @@ func (a *App) DiscoverMusic(ctx context.Context, q string) ([]DiscoverItem, erro
 	for _, ar := range found {
 		it := DiscoverItem{Kind: media.Music, Title: ar.Name, Year: ar.Year(), Overview: ar.Disambiguation, MBID: ar.ID}
 		t := importer.Title{Kind: media.Music, MBID: ar.ID}
-		if _, ok := a.Native.store.Title(t.Key()); ok {
+		if !a.nativeLib(media.Music) {
+			if li, ok := a.Library.FindArtist(ar.ID); ok {
+				it.InLibrary, it.LibraryID = true, li.ID
+			}
+		} else if _, ok := a.Native.store.Title(t.Key()); ok {
 			it.InLibrary, it.LibraryID = true, NativeID(t)
 		}
 		out = append(out, it)

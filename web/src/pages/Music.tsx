@@ -191,7 +191,7 @@ function ArtistView({ d, reload }: { d: ArtistDetail; reload: () => void }) {
         body={
           <section className="border-t pt-4">
             <SectionHead title="Albums" className="mb-2" />
-            {albums.length === 0 && <p className="py-6 text-[13px] text-muted-foreground">MusicBrainz lists no albums or EPs for this artist.</p>}
+            {albums.length === 0 && <p className="py-6 text-[13px] text-muted-foreground">No albums or EPs are listed for this artist.</p>}
             {albums.map((a) => {
               const on = sel.has(a.id);
               const tone = albumTone(a);
