@@ -64,8 +64,8 @@ const TRANSFERS = [
 export function ImportTab({ s, locked, update, onTakeover }: Edit & { onTakeover: () => void }) {
   const im = s.import ?? {};
   const native = im.mode === "native";
-  // Music is roarr's own library in either mode, so it needs the download settings too.
-  const own = native || !!im.musicRoot;
+  // Music and audiobooks are roarr's own library in either mode, so they need the download settings too.
+  const own = native || !!im.musicRoot || !!im.audiobookRoot;
   const [st, setSt] = usePoll(api.imports, 4000);
   const set = (f: (i: NonNullable<Settings["import"]>) => void) =>
     update((x) => {
@@ -79,7 +79,7 @@ export function ImportTab({ s, locked, update, onTakeover }: Edit & { onTakeover
       <Field label="Imported by" hint={native ? "Needs qBittorrent." : undefined}>
         <Segmented label="Imported by" value={native ? "native" : "arr"} options={MODES} disabled={locked.IMPORT_MODE} onChange={(v) => set((i) => (i.mode = v))} />
       </Field>
-      <Field label="Library roots" hint={native ? undefined : "Music is roarr's own library: set its folder to get music."}>
+      <Field label="Library roots" hint={native ? undefined : "Music and audiobooks are roarr's own library: set a folder to get them."}>
         <div className="grid gap-2 sm:grid-cols-[60px_minmax(0,1fr)] sm:items-center">
           {native && (
             <>
@@ -88,6 +88,7 @@ export function ImportTab({ s, locked, update, onTakeover }: Edit & { onTakeover
             </>
           )}
           <LockedInput label="Music" mono locked={locked.MUSIC_ROOT} value={im.musicRoot ?? ""} placeholder="/media/music" onChange={(v) => set((i) => (i.musicRoot = v))} />
+          <LockedInput label="Books" mono locked={locked.AUDIOBOOK_ROOT} value={im.audiobookRoot ?? ""} placeholder="/media/audiobooks" onChange={(v) => set((i) => (i.audiobookRoot = v))} />
         </div>
       </Field>
       {own && (
@@ -117,7 +118,7 @@ export function ImportTab({ s, locked, update, onTakeover }: Edit & { onTakeover
         </>
       )}
       {st && <Takeover st={st} onDone={onTakeover} refresh={() => api.imports().then(setSt)} />}
-      {st && (st.mode === "native" || !!st.musicRoot) && <ImportJobs st={st} />}
+      {st && (st.mode === "native" || !!st.musicRoot || !!st.audiobookRoot) && <ImportJobs st={st} />}
       {st && (st.mode === "native" || (st.blocklist ?? []).length > 0) && <Blocklist items={st.blocklist ?? []} onRemoved={(id) => setSt({ ...st, blocklist: st.blocklist.filter((b) => b.id !== id) })} />}
     </>
   );

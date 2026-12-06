@@ -18,7 +18,7 @@ func radiohead() Title {
 	}}
 }
 
-func TestPlanMusic(t *testing.T) {
+func TestPlanWorks(t *testing.T) {
 	type got struct {
 		album  int
 		within string
@@ -68,7 +68,7 @@ func TestPlanMusic(t *testing.T) {
 		for _, f := range c.files {
 			src = append(src, SourceFile{Rel: f})
 		}
-		ps, skips := PlanMusic(src, c.release, radiohead())
+		ps, skips := PlanWorks(src, c.release, radiohead())
 		var out []got
 		for _, p := range ps {
 			out = append(out, got{p.Episodes[0], p.Within})
@@ -84,19 +84,19 @@ func TestPlanMusic(t *testing.T) {
 func TestPlanMusicSelfTitledAlbum(t *testing.T) {
 	art := Title{Kind: media.Music, Title: "Weezer", MBID: "w", Albums: []Album{{ID: 1, Title: "Weezer", Year: 1994, Studio: true}, {ID: 2, Title: "Pinkerton", Year: 1996, Studio: true}}}
 	src := []SourceFile{{Rel: "Weezer - Discography [FLAC]/Unknown Folder/01.flac"}, {Rel: "Weezer - Discography [FLAC]/1996 - Pinkerton/01 - Tired of Sex.flac"}}
-	ps, skips := PlanMusic(src, "Weezer - Discography [FLAC]", art)
+	ps, skips := PlanWorks(src, "Weezer - Discography [FLAC]", art)
 	if len(ps) != 1 || ps[0].Episodes[0] != 2 || len(skips) != 1 {
 		t.Fatalf("got %+v, skipped %v", ps, skips)
 	}
 	// The year before the name picks between two self-titled albums.
 	art.Albums = append(art.Albums, Album{ID: 3, Title: "Weezer", Year: 2001, Studio: true})
-	ps, _ = PlanMusic([]SourceFile{{Rel: "Weezer - Discography [FLAC]/2001 - Weezer/01 - Don't Let Go.flac"}}, "Weezer - Discography [FLAC]", art)
+	ps, _ = PlanWorks([]SourceFile{{Rel: "Weezer - Discography [FLAC]/2001 - Weezer/01 - Don't Let Go.flac"}}, "Weezer - Discography [FLAC]", art)
 	if len(ps) != 1 || ps[0].Episodes[0] != 3 {
 		t.Fatalf("2001 folder: %+v", ps)
 	}
 	art.Albums = art.Albums[:2]
 	// A folder that is only the album's name still is that album.
-	ps, _ = PlanMusic([]SourceFile{{Rel: "Weezer (1994)/01 - My Name Is Jonas.flac"}}, "Weezer - Discography [FLAC]", art)
+	ps, _ = PlanWorks([]SourceFile{{Rel: "Weezer (1994)/01 - My Name Is Jonas.flac"}}, "Weezer - Discography [FLAC]", art)
 	if len(ps) != 1 || ps[0].Episodes[0] != 1 {
 		t.Fatalf("self-titled folder: %+v", ps)
 	}

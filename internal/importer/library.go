@@ -51,7 +51,7 @@ func (im *Importer) OnDisk(t Title) []LibraryFile {
 		seen[p] = true
 		out = append(out, LibraryFile{Path: p, Size: st.Size(), Season: season, Episodes: eps})
 	}
-	if t.Kind == media.Music {
+	if t.Kind.ByCreator() {
 		for _, al := range t.Albums {
 			for _, p := range im.albumFiles(t, al) {
 				add(p, 0, []int{al.ID})

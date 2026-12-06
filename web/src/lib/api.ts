@@ -1,6 +1,8 @@
 // Typed client for roarr's API. Types mirror the Go structs in internal/app.
 
-export type Kind = "tv" | "movie" | "music";
+export type Kind = "tv" | "movie" | "music" | "audiobook";
+/** Kinds whose title is a creator (artist, author) and whose items are works (albums, books). */
+export type CreatorKind = "music" | "audiobook";
 
 export interface LibraryItem {
   key: string;
@@ -19,7 +21,7 @@ export interface LibraryItem {
   tvdbId?: number;
   tmdbId?: number;
   imdbId?: string;
-  /** MusicBrainz artist id (music). */
+  /** MusicBrainz artist id (music), or the author's name (audiobook). */
   mbid?: string;
   aliases?: string[];
   anime?: boolean;
@@ -127,7 +129,7 @@ export interface DiscoverItem {
   tmdbId?: number;
   tvdbId?: number;
   imdbId?: string;
-  /** MusicBrainz artist id (music). */
+  /** MusicBrainz artist id (music), or the author's name (audiobook). */
   mbid?: string;
   rating?: number;
   inLibrary: boolean;
@@ -181,7 +183,15 @@ export interface MusicInfo {
   group?: string;
 }
 
-/** An artist page (app.ArtistDetail). */
+/** What an audiobook release is (release.Audiobook); the books it holds are its covers. */
+export interface BookInfo {
+  format?: string;
+  /** kbps */
+  bitrate?: number;
+  abridged?: boolean;
+}
+
+/** An artist or author page (app.ArtistDetail). */
 export interface ArtistDetail extends LibraryItem {
   inLibrary: boolean;
   overview?: string;
@@ -190,15 +200,21 @@ export interface ArtistDetail extends LibraryItem {
   albums: AlbumDetail[];
 }
 
+/** An album of an artist, or a book of an author. */
 export interface AlbumDetail {
   id: number;
+  /** The MusicBrainz release group, or the Audible ASIN of the book. */
   mbid: string;
   title: string;
   year?: number;
   /** Album, EP, Live, Compilation, ... */
   type?: string;
-  /** Not a compilation, live album, soundtrack or remix. */
+  /** Not a compilation, live album, soundtrack or remix; a book the author wrote alone. */
   studio: boolean;
+  /** A book's series, with its number in each ("1", "2.5", "1-3" for a box set). */
+  series?: { name: string; seq?: string }[];
+  narrators?: string[];
+  minutes?: number;
   /** Asked for once: missing while not on disk. */
   wanted?: boolean;
   cover?: string;
@@ -228,8 +244,9 @@ export interface Release {
   info: ReleaseInfo;
   /** What an audio release holds. */
   music?: MusicInfo;
+  book?: BookInfo;
   kind: string;
-  /** Episode ids (tv) or album ids (music). */
+  /** Episode ids (tv), album ids (music) or book ids (audiobook). */
   covers?: number[];
   movieTmdb?: number;
   match: boolean;
@@ -438,6 +455,8 @@ export interface ImportSettings {
   movieRoot?: string;
   /** roarr gets music into it when set, in either mode. */
   musicRoot?: string;
+  /** roarr gets audiobooks into it when set, in either mode. */
+  audiobookRoot?: string;
   transfer?: "hardlink" | "copy" | "move" | string;
   pathMap?: string;
   category?: string;
@@ -569,6 +588,7 @@ export interface ImportsStatus {
   tvRoot: string;
   movieRoot: string;
   musicRoot?: string;
+  audiobookRoot?: string;
   transfer: string;
   pathMap: string;
   category: string;
@@ -634,6 +654,7 @@ export interface LibraryKeepers {
   tv: "roarr" | "sonarr";
   movie: "roarr" | "radarr";
   music?: "roarr" | "lidarr";
+  audiobook?: "roarr";
 }
 
 /** How roarr runs now; it arrives on the live socket. */
@@ -648,6 +669,8 @@ export interface AppStatus {
   languages: string[];
   /** roarr gets music: MUSIC_ROOT is set or Lidarr is connected. */
   music?: boolean;
+  /** roarr gets audiobooks: AUDIOBOOK_ROOT is set. */
+  audiobooks?: boolean;
 }
 
 /** /api/status: AppStatus and a probe of each service. */
@@ -712,9 +735,10 @@ export const api = {
   seriesByTvdb: (tvdb: number, tmdb?: number) => call<SeriesDetail>("GET", `/api/tv/tvdb/${tvdb}${tmdb ? `?tmdb=${tmdb}` : ""}`),
   movie: (id: number) => call<MovieDetail>("GET", `/api/movie/${id}`),
   movieByTmdb: (tmdb: number) => call<MovieDetail>("GET", `/api/movie/tmdb/${tmdb}`),
-  artist: (id: number) => call<ArtistDetail>("GET", `/api/music/${id}`),
-  artistByMbid: (mbid: string) => call<ArtistDetail>("GET", `/api/music/mbid/${encodeURIComponent(mbid)}`),
-  discoverMusic: (q: string) => call<{ results: DiscoverItem[] }>("GET", `/api/discover/music?q=${encodeURIComponent(q)}`),
+  artist: (kind: CreatorKind, id: number) => call<ArtistDetail>("GET", `/api/${kind}/${id}`),
+  artistByMbid: (kind: CreatorKind, mbid: string) => call<ArtistDetail>("GET", `/api/${kind}/mbid/${encodeURIComponent(mbid)}`),
+  /** Artists on MusicBrainz, or authors on Audible. */
+  discoverCreators: (kind: CreatorKind, q: string) => call<{ results: DiscoverItem[] }>("GET", `/api/discover/${kind}?q=${encodeURIComponent(q)}`),
   grab: (body: {
     kind: Kind;
     seriesId?: number;

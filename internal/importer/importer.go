@@ -19,10 +19,11 @@ import (
 
 // Config is where the library lives and how files get there.
 type Config struct {
-	TVRoot    string
-	MovieRoot string
-	MusicRoot string
-	Mode      Mode
+	TVRoot        string
+	MovieRoot     string
+	MusicRoot     string
+	AudiobookRoot string
+	Mode          Mode
 }
 
 // Root returns the library folder of a kind, and the setting that names it.
@@ -34,6 +35,8 @@ func (c Config) Root(k media.Kind) (dir, setting string) {
 		return c.MovieRoot, "MOVIES_ROOT"
 	case media.Music:
 		return c.MusicRoot, "MUSIC_ROOT"
+	case media.Audiobook:
+		return c.AudiobookRoot, "AUDIOBOOK_ROOT"
 	}
 	return "", ""
 }
@@ -101,11 +104,11 @@ func (im *Importer) Destination(t Title, p Placement) (string, error) {
 	switch t.Kind {
 	case media.Movie:
 		return filepath.Join(im.TitleFolder(t), TitleWithYear(t.Title, t.Year)) + ext, nil
-	case media.Music:
-		if dest, ok := im.musicDestination(t, p); ok {
+	case media.Music, media.Audiobook:
+		if dest, ok := im.workDestination(t, p); ok {
 			return dest, nil
 		}
-		return "", errors.New("the file is not mapped to an album")
+		return "", errors.New("the file is not mapped to any " + workName(t.Kind))
 	case media.TV:
 	default:
 		return "", fmt.Errorf("cannot import a %q title", t.Kind)
@@ -148,7 +151,7 @@ func (im *Importer) Existing(t Title, season int, episodes []int) []string {
 		}
 	}
 	key := t.Key()
-	if t.Kind == media.Music {
+	if t.Kind.ByCreator() {
 		for _, id := range episodes {
 			for _, f := range im.store.ForEpisode(key, 0, id) {
 				add(f.Path)
@@ -233,10 +236,10 @@ func (im *Importer) Import(ctx context.Context, req Request) (Result, error) {
 		newRank = QualityRank(req.Release)
 	}
 	existing := im.Existing(t, p.Season, p.Episodes)
-	if t.Kind == media.Music {
+	if t.Kind.ByCreator() {
 		// A track's name says nothing about quality; its release does. A file
 		// already at its path that roarr did not place counts as well.
-		if newRank = release.MusicRank(release.ParseMusic(req.Release)); newRank == 0 {
+		if newRank = workRank(t.Kind, req.Release); newRank == 0 {
 			newRank = -1
 		}
 		if _, err := os.Stat(dest); err == nil && !slices.Contains(existing, dest) {

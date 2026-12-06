@@ -123,7 +123,7 @@ export function ManageMenu({
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="w-64">
-        {kind !== "music" && (
+        {kind !== "music" && kind !== "audiobook" && (
           <DropdownMenuCheckboxItem checked={monitored} onCheckedChange={(v) => patch({ monitored: v }, v ? "Monitored" : "Not monitored")}>
             Monitored
           </DropdownMenuCheckboxItem>

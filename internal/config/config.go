@@ -93,12 +93,14 @@ type Import struct {
 	// Mode is "arr" (Sonarr/Radarr import, the default) or "native" (roarr
 	// sends torrents to qBittorrent and imports finished files itself).
 	Mode string `json:"mode,omitempty"`
-	// TVRoot, MovieRoot and MusicRoot are the library folders, as roarr
-	// sees them. Music is roarr's own library (no Lidarr): it is on when
-	// MusicRoot is set, whatever Mode says.
-	TVRoot    string `json:"tvRoot,omitempty"`
-	MovieRoot string `json:"movieRoot,omitempty"`
-	MusicRoot string `json:"musicRoot,omitempty"`
+	// TVRoot, MovieRoot, MusicRoot and AudiobookRoot are the library
+	// folders, as roarr sees them. Music (without Lidarr) and audiobooks
+	// are roarr's own library: each is on when its root is set, whatever
+	// Mode says.
+	TVRoot        string `json:"tvRoot,omitempty"`
+	MovieRoot     string `json:"movieRoot,omitempty"`
+	MusicRoot     string `json:"musicRoot,omitempty"`
+	AudiobookRoot string `json:"audiobookRoot,omitempty"`
 	// Transfer is hardlink (default; copies when linking is impossible),
 	// copy or move.
 	Transfer string `json:"transfer,omitempty"`
@@ -237,6 +239,7 @@ var envSpec = []struct {
 	{"TV_ROOT", func(s *Settings, v string) { s.Import.TVRoot = v }},
 	{"MOVIES_ROOT", func(s *Settings, v string) { s.Import.MovieRoot = v }},
 	{"MUSIC_ROOT", func(s *Settings, v string) { s.Import.MusicRoot = v }},
+	{"AUDIOBOOK_ROOT", func(s *Settings, v string) { s.Import.AudiobookRoot = v }},
 	{"IMPORT_TRANSFER", func(s *Settings, v string) { s.Import.Transfer = strings.ToLower(v) }},
 	{"QBIT_PATH_MAP", func(s *Settings, v string) { s.Import.PathMap = v }},
 	{"QBIT_CATEGORY", func(s *Settings, v string) { s.Import.Category = v }},

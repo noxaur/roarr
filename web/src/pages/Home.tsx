@@ -60,10 +60,12 @@ const MIN: Record<Size, number> = { s: 124, m: 164, l: 224 };
 
 const missingOf = (it: LibraryItem) => Math.max(0, it.total - it.have);
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
-const KIND_NAME: Record<Kind, string> = { tv: "Show", movie: "Movie", music: "Artist" };
-const PAGE_NAME: Record<Kind, string> = { tv: "Shows", movie: "Movies", music: "Music" };
-/** What a title's items are called: "episode", "album"; a movie is its own item. */
-const UNIT: Record<Kind, string> = { tv: "episode", movie: "", music: "album" };
+const KIND_NAME: Record<Kind, string> = { tv: "Show", movie: "Movie", music: "Artist", audiobook: "Author" };
+const PAGE_NAME: Record<Kind, string> = { tv: "Shows", movie: "Movies", music: "Music", audiobook: "Audiobooks" };
+/** What a title's items are called: "episode", "album", "book"; a movie is its own item. */
+const UNIT: Record<Kind, string> = { tv: "episode", movie: "", music: "album", audiobook: "book" };
+/** Nothing monitors music or audiobooks yet. */
+const unmonitorable = (k: Kind) => k === "music" || k === "audiobook";
 
 /** A setting remembered in this browser. */
 function useStored<T extends string>(key: string, initial: T, allowed: readonly string[]): [T, (v: T) => void] {
@@ -216,7 +218,7 @@ export function Home({ kind }: { kind?: Kind }) {
     if (!todo.length) return toast("Nothing missing there");
     for (const it of todo) {
       if (it.kind === "tv") await autoGet({ kind: "tv", seriesId: it.id }, `the missing episodes of ${it.title}`);
-      else if (it.kind === "music") await autoGet({ kind: "music", artistId: it.id }, `the missing albums of ${it.title}`);
+      else if (it.kind === "music" || it.kind === "audiobook") await autoGet({ kind: it.kind, artistId: it.id }, `the missing ${UNIT[it.kind]}s of ${it.title}`);
       else if (it.tmdbId) await autoGet({ kind: "movie", movies: [it.tmdbId] }, it.title);
     }
     reloadActivity();
@@ -238,7 +240,7 @@ export function Home({ kind }: { kind?: Kind }) {
     reloadLibrary(true);
   };
   const toggleMonitor = (all: LibraryItem[]) => {
-    const xs = all.filter((it) => it.kind !== "music"); // nothing monitors music yet
+    const xs = all.filter((it) => !unmonitorable(it.kind));
     if (!xs.length) return;
     setMonitored(xs, !xs.every((i) => i.monitored));
   };
@@ -454,7 +456,7 @@ export function Home({ kind }: { kind?: Kind }) {
         <FolderSync /> Rescan disk
       </ContextMenuItem>
       <ContextMenuSeparator />
-      {menuTargets.some((i) => i.kind !== "music") && (
+      {menuTargets.some((i) => !unmonitorable(i.kind)) && (
         <ContextMenuItem onSelect={() => toggleMonitor(menuTargets)}>
           <Eye /> {menuTargets.every((i) => i.monitored) ? "Stop monitoring" : "Monitor"} <ContextMenuShortcut>M</ContextMenuShortcut>
         </ContextMenuItem>
@@ -886,7 +888,7 @@ function QuickLook({
                   <dt className="meta">Size</dt>
                   <dd className="mt-1 font-mono tabular">{bytes(item.sizeOnDisk ?? 0)}</dd>
                 </div>
-                {item.kind !== "music" && (
+                {!unmonitorable(item.kind) && (
                   <div>
                     <dt className="meta">Monitored</dt>
                     <dd className="mt-1">{item.monitored ? "Yes" : "No"}</dd>

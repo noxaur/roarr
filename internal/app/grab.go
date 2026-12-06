@@ -70,7 +70,7 @@ func (a *App) Grab(ctx context.Context, g GrabRequest) (GrabResult, error) {
 		res, err = b.GrabMovie(ctx, g)
 	case media.TV:
 		res, err = b.GrabEpisodes(ctx, g)
-	case media.Music:
+	case media.Music, media.Audiobook:
 		res, err = b.GrabAlbums(ctx, g)
 	default:
 		err = fmt.Errorf("%w %q", ErrUnknownKind, g.Kind)

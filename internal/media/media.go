@@ -11,10 +11,17 @@ const (
 	TV    Kind = "tv"
 	Movie Kind = "movie"
 	Music Kind = "music"
+	// Audiobook titles are authors; their items are books.
+	Audiobook Kind = "audiobook"
 )
 
 // Kinds lists every kind, in the order roarr shows them.
-var Kinds = []Kind{TV, Movie, Music}
+var Kinds = []Kind{TV, Movie, Music, Audiobook}
+
+// ByCreator reports a kind whose title is a creator (an artist, an author)
+// and whose items are works (albums, books): what a release covers, the
+// way an episode is for a show.
+func (k Kind) ByCreator() bool { return k == Music || k == Audiobook }
 
 // Parse returns the kind spelled s.
 func Parse(s string) (Kind, bool) {
@@ -36,6 +43,8 @@ func (k Kind) Categories() (lo, hi int, query []int) {
 		return 5000, 6000, []int{5000}
 	case Music:
 		return 3000, 4000, []int{3000}
+	case Audiobook:
+		return 3030, 3031, []int{3030}
 	}
 	return 0, 0, nil
 }

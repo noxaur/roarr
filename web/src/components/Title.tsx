@@ -25,8 +25,8 @@ export function TitleLayout({ head, aside, body }: { head: ReactNode; aside: Rea
   );
 }
 
-export type Section = "Shows" | "Movies" | "Music";
-const sectionPath: Record<Section, string> = { Shows: "/shows", Movies: "/movies", Music: "/music" };
+export type Section = "Shows" | "Movies" | "Music" | "Audiobooks";
+const sectionPath: Record<Section, string> = { Shows: "/shows", Movies: "/movies", Music: "/music", Audiobooks: "/audiobooks" };
 
 export function Crumbs({ section }: { section: Section }) {
   return (

@@ -141,6 +141,5 @@ and music is roarr's again.
   missing, air-date, RSS and upgrade searches skip music. Music titles are
   stored unmonitored so every one of those loops leaves them alone, and the
   library shows them as wanted.
-- **Audiobooks.**
 - **Tag-based matching.** A release whose folders name no album and that
   holds several albums is imported only for the albums its folders name.

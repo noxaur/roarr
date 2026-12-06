@@ -125,7 +125,55 @@ const lookupArtists = [
     albums: [album(21, "Dummy", 1994), album(22, "Portishead", 1997), album(23, "Roseland NYC Live", 1998, { type: "Live", studio: false }), album(24, "Third", 2008)],
   },
 ];
-const artistByMbid = (mbid) => [...artists, ...lookupArtists].find((a) => a.mbid === mbid);
+
+// ---- Audiobooks: roarr's own library; an author's mbid is its name ----------
+const book = (id, title, year, series, seq, extra = {}) => ({
+  id, mbid: `B0${id}`, title, year, studio: true, hasFile: false, series: series ? [{ name: series, seq }] : undefined,
+  narrators: ["Michael Kramer", "Kate Reading"], minutes: 1200 + id * 13, ...extra,
+});
+const authors = [
+  {
+    key: "audiobook:4294967400", kind: "audiobook", id: 4294967400, title: "Brandon Sanderson", mbid: "Brandon Sanderson", monitored: true, have: 2, total: 3, sizeOnDisk: 2.3e9, inLibrary: true,
+    albums: [
+      book(31, "The Hero of Ages", 2008, "The Mistborn Saga", "3", { hasFile: true, tracks: 1, size: 1.1e9, wanted: true }),
+      book(32, "The Final Empire", 2008, "The Mistborn Saga", "1", { hasFile: true, tracks: 1, size: 1.2e9, wanted: true }),
+      book(33, "The Well of Ascension", 2009, "The Mistborn Saga", "2", { wanted: true }),
+      book(34, "The Way of Kings", 2010, "The Stormlight Archive", "1"),
+      book(35, "Towers of Midnight", 2010, "The Wheel of Time", "13", { studio: false, narrators: ["Michael Kramer", "Kate Reading"] }),
+      book(36, "Words of Radiance", 2014, "The Stormlight Archive", "2", { queued: true, wanted: true }),
+      book(37, "Tress of the Emerald Sea", 2023, "", "", { narrators: ["Michael Kramer"] }),
+    ],
+  },
+];
+const lookupAuthors = [
+  {
+    key: "audiobook:0", kind: "audiobook", id: 0, title: "Andy Weir", mbid: "Andy Weir", monitored: false, have: 0, total: 0, inLibrary: false,
+    albums: [book(41, "The Martian", 2014, "", "", { narrators: ["R.C. Bray"] }), book(42, "Artemis", 2017, "", "", { narrators: ["Rosario Dawson"] }), book(43, "Project Hail Mary", 2021, "", "", { narrators: ["Ray Porter"] })],
+  },
+];
+const creators = (kind) => (kind === "audiobook" ? [authors, lookupAuthors] : [artists, lookupArtists]);
+const creatorByMbid = (kind, mbid) => creators(kind).flat().find((a) => a.mbid === mbid);
+const creatorById = (kind, id) => creators(kind)[0].find((a) => a.id === id);
+const worksReleases = (kind, a) => (kind === "audiobook" ? bookReleases(a) : musicReleases(a));
+
+function bookReleases(a) {
+  const own = a.albums.filter((x) => x.studio);
+  const rows = [
+    ...a.albums.slice(0, 5).flatMap((x, i) => [
+      [`${a.title} - ${x.title} (${x.year}) [M4B]`, 9e8, 30 + i * 9, { format: "M4B" }, [x.id], 50],
+      [`${x.title} by ${a.title} [ENG / MP3 64kbps]`, 7e8, 80, { format: "MP3", bitrate: 64 }, [x.id], 41],
+    ]),
+    ...(own.length > 2 ? [[`${a.title} - ${own[0].series?.[0]?.name ?? "Collection"} 1-3 [M4B]`, 3.1e9, 22, { format: "M4B" }, own.slice(0, 3).map((x) => x.id), 47]] : []),
+    [`${a.title} - ${a.albums[0].title} (Abridged) [MP3]`, 2e8, 15, { format: "MP3", abridged: true }, [a.albums[0].id], 0],
+  ];
+  const names = ["MyAnonamouse", "AudioBookBay", "1337x", "TorrentLeech"];
+  return rows.map(([title, size, seeders, b, covers, score], i) => ({
+    key: `bk-${a.mbid}-${i}`, title, indexer: names[i % 4], indexerId: 1 + (i % 4), indexers: [names[i % 4]], size, seeders, leechers: 2, ageHours: 80 + i * 40,
+    publishDate: new Date().toISOString(), protocol: "torrent", guid: `bk-${i}`, info: { title: a.title }, book: b,
+    kind: covers.length > 1 ? "series" : "book", covers, match: true, score, rejected: score === 0,
+    reasons: score === 0 ? ["abridged"] : undefined, notes: [`+${Math.round(score * 0.6)} ${b.format}${b.bitrate ? ` ${b.bitrate}k` : ""}`],
+  }));
+}
 
 function musicReleases(a) {
   const studio = a.albums.filter((x) => x.studio).map((x) => x.id);
@@ -148,7 +196,7 @@ function musicReleases(a) {
   }));
 }
 
-const library = { items: [...series, ...movieDetails, ...artists].map(({ seasons: _s, file: _f, albums: _a, ...rest }) => rest), errors: {} };
+const library = { items: [...series, ...movieDetails, ...artists, ...authors].map(({ seasons: _s, file: _f, albums: _a, ...rest }) => rest), errors: {} };
 
 // ---- Live socket (RFC 6455, text frames only) ---------------------------------
 const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
@@ -225,7 +273,7 @@ const settings = {
     behaviour: { watchFirst: true, prefetch: true, indexerTimeout: 30, cacheMinutes: 20, seerrAutoFetch: false },
     transcode: { enabled: true, concurrency: 1, nice: 10, crf: 0, preset: 8, filmGrain: 0, minSavings: 15, pathMap: "/tv=/media/tv,/movies=/media/movies", schedule: [{ days: [1, 2, 3, 4, 5], from: "22:00", to: "07:00" }, { days: [6, 0], from: "00:00", to: "24:00" }] },
     verify: { pathMap: "/downloads=/data/downloads" },
-    import: { mode: "arr", musicRoot: "/media/music", transfer: "hardlink", category: "roarr", missingSearchHours: 24, rssMinutes: 15 },
+    import: { mode: "arr", musicRoot: "/media/music", audiobookRoot: "/media/audiobooks", transfer: "hardlink", category: "roarr", missingSearchHours: 24, rssMinutes: 15 },
   },
   locked: { PROWLARR_URL: true, PROWLARR_API_KEY: true, TRANSCODE_NICE: true },
 };
@@ -288,7 +336,7 @@ const findRec = (h) => verifyRecs.find((r) => r.hash === h.toLowerCase());
 // The activity, verify, status and requests feeds, sent whole on connect and on every change.
 const activityMessage = () => ({ type: "activity", items: activity.items, errors: activity.errors });
 const verifyMessage = () => ({ type: "verify", enabled: true, items: verifyRecs });
-const appStatus = () => ({ version: "mock", importMode: settings.settings.import.mode, standalone: !!settings.settings.import.standalone, library: keepers(), seerrAutoFetch: settings.settings.behaviour.seerrAutoFetch || !!settings.settings.import.standalone, languages: LANGUAGES, music: !!settings.settings.import.musicRoot || keepers().music === "lidarr" });
+const appStatus = () => ({ version: "mock", importMode: settings.settings.import.mode, standalone: !!settings.settings.import.standalone, library: keepers(), seerrAutoFetch: settings.settings.behaviour.seerrAutoFetch || !!settings.settings.import.standalone, languages: LANGUAGES, music: !!settings.settings.import.musicRoot || keepers().music === "lidarr", audiobooks: !!settings.settings.import.audiobookRoot });
 const statusMessage = () => ({ type: "status", ...appStatus() });
 const requestsMessage = () => ({ type: "requests", pending: null });
 const publishFeed = (message) => {
@@ -336,7 +384,7 @@ function transcodeStatus() {
 function importsStatus() {
   const im = settings.settings.import;
   return {
-    mode: im.mode || "arr", tvRoot: im.tvRoot || "", movieRoot: im.movieRoot || "", musicRoot: im.musicRoot || "", transfer: im.transfer || "hardlink", pathMap: im.pathMap || "", category: im.category || "roarr",
+    mode: im.mode || "arr", tvRoot: im.tvRoot || "", movieRoot: im.movieRoot || "", musicRoot: im.musicRoot || "", audiobookRoot: im.audiobookRoot || "", transfer: im.transfer || "hardlink", pathMap: im.pathMap || "", category: im.category || "roarr",
     jobs: [
       { hash: "aa01", release: "Severance.S02E07.1080p.ATVP.WEB-DL.DDP5.1.Atmos.H.264-FLUX", kind: "tv", titleKey: "tv:tvdb:70001", titleName: "Severance", href: "/tv/1", created: ago(20), state: "downloading", progress: 0.62, size: 2.9e9, files: [] },
       { hash: "aa02", release: "Pluribus.S01E04.1080p.WEB.H264-SYNCOPY", kind: "tv", titleKey: "tv:tvdb:70004", titleName: "Pluribus", href: "/tv/4", created: ago(200), state: "done", progress: 1, size: 1.2e9, files: [] },
@@ -355,7 +403,7 @@ function importsStatus() {
 function keepers() {
   const c = settings.settings;
   const native = c.import.mode === "native";
-  return { tv: native && (c.import.standalone || !c.sonarr.url) ? "roarr" : "sonarr", movie: native && (c.import.standalone || !c.radarr.url) ? "roarr" : "radarr", music: c.lidarr.url && !c.import.standalone ? "lidarr" : "roarr" };
+  return { tv: native && (c.import.standalone || !c.sonarr.url) ? "roarr" : "sonarr", movie: native && (c.import.standalone || !c.radarr.url) ? "roarr" : "radarr", music: c.lidarr.url && !c.import.standalone ? "lidarr" : "roarr", audiobook: "roarr" };
 }
 
 const blocklist = [
@@ -542,10 +590,10 @@ const ints = (v) => (v ?? "").split(",").map(Number).filter(Boolean);
 
 // What Get does on the server: the best release that passes the rules, as an app.AutoResult.
 function autoResult(body) {
-  if (body.kind === "music") {
-    const a = body.artistId ? artists.find((x) => x.id === body.artistId) : artistByMbid(body.mbid);
+  if (body.kind === "music" || body.kind === "audiobook") {
+    const a = body.artistId ? creatorById(body.kind, body.artistId) : creatorByMbid(body.kind, body.mbid);
     if (!a) return null;
-    const best = musicReleases(a).filter((r) => !r.rejected && r.covers.some((c) => (body.albums ?? []).includes(c))).sort((x, y) => y.score - x.score)[0];
+    const best = worksReleases(body.kind, a).filter((r) => !r.rejected && r.covers.some((c) => (body.albums ?? []).includes(c))).sort((x, y) => y.score - x.score)[0];
     if (!best) return { grabs: [], missing: body.albums, waitedMs: 900, message: "Nothing grabbed." };
     return { grabs: [{ release: best.title, fills: 1, result: { ok: true, via: "roarr", message: "mock: grabbed", artistId: a.id || undefined } }], waitedMs: 900, message: "Grabbed 1 of 1 planned release(s)." };
   }
@@ -689,29 +737,35 @@ function handle(req, res) {
   if (route === "GET /api/status") return json(res, { ...appStatus(), services: { prowlarr: { configured: true, ok: true, version: "2.0", ms: 12 }, sonarr: { configured: true, ok: true, version: "4.0", ms: 20 }, radarr: { configured: true, ok: true, version: "6.0", ms: 18 }, lidarr: { configured: !!settings.settings.lidarr.url, ok: !!settings.settings.lidarr.url, version: "2.9", ms: 15 }, seerr: { configured: false, ok: false }, jellyfin: { configured: false, ok: false }, qbittorrent: { configured: true, ok: false, error: "connection refused" } } });
   if (route === "GET /api/requests") return json(res, { items: [], configured: false });
   if (/^POST \/api\/requests\/\d+\/(approve|decline)$/.test(route)) return json(res, { error: "seerr is not configured" }, 424);
-  if ((m = route.match(/^GET \/api\/profiles\/(tv|movie|music)$/)) && keepers()[m[1]] === "roarr") return json(res, { error: "roarr has no quality profiles" }, 424);
+  if ((m = route.match(/^GET \/api\/profiles\/(tv|movie|music|audiobook)$/)) && keepers()[m[1]] === "roarr") return json(res, { error: "roarr has no quality profiles" }, 424);
   if (route === "GET /api/profiles/music") return json(res, { profiles: [{ id: 1, name: "Lossless" }, { id: 2, name: "Standard" }] });
   if (/^GET \/api\/profiles\/(tv|movie)$/.test(route)) return json(res, { profiles: [{ id: 1, name: "HD-1080p" }, { id: 2, name: "Ultra-HD" }] });
-  if (route === "GET /api/discover/music") {
+  if ((m = route.match(/^GET \/api\/discover\/(music|audiobook)$/))) {
+    const kind = m[1];
     const q = (u.searchParams.get("q") ?? "").toLowerCase();
-    const hits = [...artists, ...lookupArtists].filter((a) => a.title.toLowerCase().includes(q));
-    return setTimeout(() => json(res, { results: hits.map((a) => ({ kind: "music", title: a.title, year: a.year, overview: a.overview, mbid: a.mbid, inLibrary: a.inLibrary, libraryId: a.inLibrary ? a.id : undefined })) }), 400);
+    // An author is found by its name or a book's title, and shows the books that matched.
+    const hits = creators(kind)
+      .flat()
+      .filter((a) => a.title.toLowerCase().includes(q) || (kind === "audiobook" && a.albums.some((b) => b.title.toLowerCase().includes(q))));
+    const about = (a) => (kind === "audiobook" ? a.albums.filter((b) => b.title.toLowerCase().includes(q)).slice(0, 3).map((b) => b.title).join(", ") || a.albums[0]?.title : a.overview);
+    return setTimeout(() => json(res, { results: hits.map((a) => ({ kind, title: a.title, year: a.year, overview: about(a), mbid: a.mbid, inLibrary: a.inLibrary, libraryId: a.inLibrary ? a.id : undefined })) }), 400);
   }
-  if ((m = route.match(/^GET \/api\/music\/mbid\/([^/]+)$/))) {
-    const a = artistByMbid(decodeURIComponent(m[1]));
-    return a ? json(res, a) : notFound(res, "artist not found");
+  if ((m = route.match(/^GET \/api\/(music|audiobook)\/mbid\/([^/]+)$/))) {
+    const a = creatorByMbid(m[1], decodeURIComponent(m[2]));
+    return a ? json(res, a) : notFound(res, `${m[1] === "music" ? "artist" : "author"} not found`);
   }
-  if ((m = route.match(/^(GET|PATCH|DELETE|POST) \/api\/music\/(\d+)(\/command\/(?:refresh|search))?$/))) {
-    const a = artists.find((x) => x.id === +m[2]);
+  if ((m = route.match(/^(GET|PATCH|DELETE|POST) \/api\/(music|audiobook)\/(\d+)(\/command\/(?:refresh|search))?$/))) {
+    const [, method, kind, id, command] = m;
+    const a = creatorById(kind, +id);
     if (!a) return notFound(res, "not found");
-    if (m[1] === "GET") return json(res, a);
-    if (m[1] === "PATCH") return keepers().music === "lidarr" ? json(res, { ok: true }) : json(res, { error: "roarr's own music has no monitoring or quality profile yet" }, 400);
-    if (m[1] === "DELETE") {
+    if (method === "GET") return json(res, a);
+    if (method === "PATCH") return kind === "music" && keepers().music === "lidarr" ? json(res, { ok: true }) : json(res, { error: `roarr's own ${kind} titles have no monitoring or quality profile yet` }, 400);
+    if (method === "DELETE") {
       library.items = library.items.filter((x) => x.key !== a.key);
       publish({ remove: [a.key] });
       return json(res, { ok: true });
     }
-    return json(res, { ok: true, message: `mock: ${m[3].split("/").pop()} ${a.title}` });
+    return json(res, { ok: true, message: `mock: ${command.split("/").pop()} ${a.title}` });
   }
   if (route === "GET /api/discover") return json(res, { results: [{ kind: "movie", title: "Dune", year: 2021, tmdbId: 438631, inLibrary: false }, { kind: "tv", title: "Severance", year: 2022, tmdbId: 95396, tvdbId: 70001, inLibrary: true, libraryId: 1 }, { kind: "tv", title: "Andor", year: 2022, tmdbId: 83867, tvdbId: 393189, inLibrary: false }] });
 
@@ -785,8 +839,8 @@ function handle(req, res) {
     readBody(req).then((g) =>
       json(
         res,
-        g.kind === "music"
-          ? { ok: true, via: "roarr", message: "Sent to qBittorrent; roarr imports it into the library when it finishes.", artistId: g.artistId || artistByMbid(g.mbid)?.id || undefined }
+        g.kind === "music" || g.kind === "audiobook"
+          ? { ok: true, via: "roarr", message: "Sent to qBittorrent; roarr imports it into the library when it finishes.", artistId: g.artistId || creatorByMbid(g.kind, g.mbid)?.id || undefined }
           : { ok: true, via: g.kind === "movie" ? "radarr" : "sonarr", message: "mock: grabbed", seriesId: g.seriesId || undefined, movieId: g.movieId || undefined },
       ),
     );
@@ -809,10 +863,11 @@ function handle(req, res) {
     };
     const q = u.searchParams;
     let all;
-    if (q.get("kind") === "music") {
-      const a = +q.get("id") ? artists.find((x) => x.id === +q.get("id")) : artistByMbid(q.get("mbid"));
-      if (!a) return fail("artist not found");
-      all = musicReleases(a);
+    if (q.get("kind") === "music" || q.get("kind") === "audiobook") {
+      const kind = q.get("kind");
+      const a = +q.get("id") ? creatorById(kind, +q.get("id")) : creatorByMbid(kind, q.get("mbid"));
+      if (!a) return fail(`${kind === "music" ? "artist" : "author"} not found`);
+      all = worksReleases(kind, a);
     } else if (q.get("kind") === "movie") {
       const ms = ints(q.get("tmdb")).map(movieByTmdb);
       if (!ms.length || ms.some((x) => !x)) return fail(ms.length ? "movie not found" : "tmdb ids required");

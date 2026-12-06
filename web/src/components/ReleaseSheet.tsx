@@ -190,7 +190,7 @@ export function ReleaseSheet(p: ReleaseSheetProps) {
               ))}
             </Group>
           )}
-          {p.kind !== "music" && (
+          {p.kind !== "music" && p.kind !== "audiobook" && (
             <>
             <Group label="Audio">
               <Chip on={audio === "any"} onClick={() => setAudio("any")}>
@@ -232,10 +232,10 @@ export function ReleaseSheet(p: ReleaseSheetProps) {
                 All
               </Chip>
               <Chip on={shape === "packs"} onClick={() => setShape("packs")}>
-                {p.kind === "music" ? "Discographies" : "Packs"}
+                {p.kind === "music" ? "Discographies" : p.kind === "audiobook" ? "Series" : "Packs"}
               </Chip>
               <Chip on={shape === "singles"} onClick={() => setShape("singles")}>
-                {p.kind === "music" ? "Albums" : "Singles"}
+                {p.kind === "music" ? "Albums" : p.kind === "audiobook" ? "Books" : "Singles"}
               </Chip>
             </Group>
           )}
@@ -373,15 +373,15 @@ function Th({
   );
 }
 
-/** What one covered item is called: "episode", "album". */
-const unitOf = (kind: Kind) => (kind === "music" ? "album" : "episode");
+/** What one covered item is called: "episode", "album", "book". */
+const unitOf = (kind: Kind) => (kind === "music" ? "album" : kind === "audiobook" ? "book" : "episode");
 
-/** "S01 pack", "S01–S03", "E05", "3 eps", the movie title in a collection, or the album. */
+/** "S01 pack", "S01–S03", "E05", "3 eps", the movie title in a collection, or the album or book. */
 function coverLabel(r: Release, p: ReleaseSheetProps): string {
   if (p.kind === "movie") return p.movieLabel && r.movieTmdb && p.wanted.length > 1 ? p.movieLabel(r.movieTmdb) : "";
-  if (p.kind === "music") {
+  if (p.kind === "music" || p.kind === "audiobook") {
     const c = r.covers ?? [];
-    return c.length > 1 ? `${c.length} albums` : c.length === 1 ? (p.epLabel?.(c[0]) ?? "") : "";
+    return c.length > 1 ? `${c.length} ${unitOf(p.kind)}s` : c.length === 1 ? (p.epLabel?.(c[0]) ?? "") : "";
   }
   const n = r.covers?.length ?? 0;
   const i = r.info;
@@ -474,7 +474,14 @@ function Row({
   const extras = (r.covers?.length ?? 0) - nFills;
   const cover = coverLabel(r, p);
   const m = r.music;
-  const tags = (m ? [m.format, m.bitrate, m.hiRes && "24-bit", m.source] : [resName(i.resolution), i.source, codecName(i.codec), i.hdr, i.tenBit && "10bit"]).filter(Boolean) as string[];
+  const b = r.book;
+  const tags = (
+    m
+      ? [m.format, m.bitrate, m.hiRes && "24-bit", m.source]
+      : b
+        ? [b.format, b.bitrate && `${b.bitrate}k`, b.abridged && "abridged"]
+        : [resName(i.resolution), i.source, codecName(i.codec), i.hdr, i.tenBit && "10bit"]
+  ).filter(Boolean) as string[];
   const audioBits = [i.audio, i.channels].filter(Boolean).join(" ");
   const sent = result?.ok;
   const failed = result && !result.ok;

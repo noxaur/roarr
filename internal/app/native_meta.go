@@ -37,8 +37,8 @@ func (a *App) nativeTarget(ctx context.Context, g GrabRequest) (*nativeTarget, e
 	switch g.Kind {
 	case media.Movie:
 		return a.nativeMovie(ctx, g)
-	case media.Music:
-		return a.musicTarget(ctx, g)
+	case media.Music, media.Audiobook:
+		return a.creatorTarget(ctx, g)
 	}
 	return a.nativeShow(ctx, g)
 }

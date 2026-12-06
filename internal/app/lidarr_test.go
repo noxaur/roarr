@@ -187,7 +187,7 @@ func TestLidarrArtistInLibraryAndPage(t *testing.T) {
 	ctx := context.Background()
 
 	// Before Lidarr lists the albums the page shows none, not null.
-	if d, err := a.Artist(ctx, 7); err != nil || d.Albums == nil {
+	if d, err := a.Artist(ctx, media.Music, 7); err != nil || d.Albums == nil {
 		t.Fatalf("empty page: %+v, %v", d, err)
 	}
 
@@ -198,7 +198,7 @@ func TestLidarrArtistInLibraryAndPage(t *testing.T) {
 		t.Fatalf("library item = %+v, %v", it, ok)
 	}
 
-	d, err := a.Artist(ctx, 7)
+	d, err := a.Artist(ctx, media.Music, 7)
 	if err != nil {
 		t.Fatal(err)
 	}
