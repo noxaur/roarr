@@ -72,8 +72,8 @@ by `-`, words by `_`). It costs about a fifth of the video parser.
 Scoring (`release.ScoreMusic`): lossless first, and CD-quality FLAC above
 24-bit, which is the same music at three times the size; then lossy by
 bitrate (320/V0, 256, V2/192). Seeders, preferred groups and blocked terms
-count as for video. Usenet releases are rejected: roarr downloads music
-through qBittorrent. A release under 60 MB per album (lossless) or 15 MB
+count as for video. Without Lidarr, usenet releases are rejected: roarr
+downloads music through qBittorrent. A release under 60 MB per album (lossless) or 15 MB
 (lossy) is rejected as a single, a sample or a fake. Music has no
 preferences of its own yet: adding format preferences was left until
 someone needs other than lossless.
