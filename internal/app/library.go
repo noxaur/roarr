@@ -352,7 +352,7 @@ func artistItem(ar arr.Artist, albums []arr.Album) LibraryItem {
 		Poster: arr.Poster(ar.Images), Monitored: ar.Monitored, MBID: ar.ForeignArtistID, SizeOnDisk: ar.Statistics.SizeOnDisk,
 	}
 	for _, al := range albums {
-		on := al.Statistics.TrackFileCount > 0
+		on := albumComplete(al)
 		if on {
 			it.Have++
 		}

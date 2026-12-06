@@ -254,6 +254,8 @@ type PushDecision struct {
 	Rejected        bool     `json:"rejected"`
 	Rejections      []string `json:"rejections"`
 	DownloadAllowed bool     `json:"downloadAllowed"`
+	// TemporarilyRejected is a release a delay profile holds back.
+	TemporarilyRejected bool `json:"temporarilyRejected"`
 }
 
 // Push sends a release to the decision engine. If accepted, the *arr sends it

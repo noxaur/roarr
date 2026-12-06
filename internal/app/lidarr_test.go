@@ -24,12 +24,18 @@ type fakeLidarr struct {
 	monitored []int
 	pushed    map[string]any
 	history   []map[string]any
+	// artistMonitored is set by the editor; a new artist starts unmonitored.
+	artistMonitored bool
+	// unparsable answers a push as Lidarr does when its parser fails.
+	unparsable bool
+	grabbed    map[string]any
 }
 
 var lidarrAlbums = []map[string]any{
 	{"id": 70, "artistId": 7, "title": "OK Computer", "foreignAlbumId": "rg-okc", "albumType": "Album", "secondaryTypes": []any{}, "releaseDate": "1997-05-21T00:00:00Z", "monitored": true,
 		"statistics": map[string]any{"trackFileCount": 12, "trackCount": 12, "sizeOnDisk": 400e6}},
-	{"id": 71, "artistId": 7, "title": "Kid A", "foreignAlbumId": "rg-kida", "albumType": "Album", "secondaryTypes": []any{}, "releaseDate": "2000-10-02T00:00:00Z", "monitored": false},
+	{"id": 71, "artistId": 7, "title": "Kid A", "foreignAlbumId": "rg-kida", "albumType": "Album", "secondaryTypes": []any{}, "releaseDate": "2000-10-02T00:00:00Z", "monitored": false,
+		"statistics": map[string]any{"trackFileCount": 3, "trackCount": 10, "sizeOnDisk": 90e6}},
 	{"id": 72, "artistId": 7, "title": "I Might Be Wrong", "foreignAlbumId": "rg-live", "albumType": "Album", "secondaryTypes": []any{map[string]any{"id": 6, "name": "Live"}}, "releaseDate": "2001-11-12T00:00:00Z", "monitored": true},
 	{"id": 73, "artistId": 7, "title": "Creep", "foreignAlbumId": "rg-creep", "albumType": "Single", "secondaryTypes": []any{}, "releaseDate": "1992-09-21T00:00:00Z", "monitored": false},
 }
@@ -80,7 +86,32 @@ func (f *fakeLidarr) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		send(map[string]any{})
 	case "GET /api/v1/indexer":
 		send([]any{})
+	case "PUT /api/v1/artist/editor":
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if m, ok := body["monitored"].(bool); ok {
+			f.artistMonitored = m
+		}
+		send(map[string]any{})
+	case "GET /api/v1/release":
+		if r.URL.Query().Get("albumId") != "71" {
+			http.Error(w, "bad query", 400)
+			return
+		}
+		send([]any{map[string]any{"guid": "g1", "indexerId": 2, "title": "Radiohead - Kid A (2000) [FLAC]", "rejected": true}})
+	case "POST /api/v1/release":
+		_ = json.NewDecoder(r.Body).Decode(&f.grabbed)
+		send(f.grabbed)
 	case "POST /api/v1/release/push":
+		if f.unparsable {
+			w.WriteHeader(400)
+			send([]any{map[string]any{"propertyName": "Title", "errorMessage": "Unable to parse", "attemptedValue": "Radiohead - Kid A (2000) [FLAC]"}})
+			return
+		}
+		if !f.artistMonitored {
+			send([]any{map[string]any{"approved": false, "rejected": true, "rejections": []string{"Artist is not monitored"}}})
+			return
+		}
 		_ = json.NewDecoder(r.Body).Decode(&f.pushed)
 		f.history = append(f.history, map[string]any{"id": 1, "sourceTitle": f.pushed["title"], "eventType": "grabbed", "date": time.Now().UTC()})
 		send([]any{map[string]any{"approved": true}})
@@ -127,8 +158,24 @@ func TestGrabAlbumAddsTheArtistToLidarr(t *testing.T) {
 	if !reflect.DeepEqual(f.monitored, []int{71}) {
 		t.Fatalf("monitored %v, want Lidarr's Kid A (71)", f.monitored)
 	}
-	if f.pushed["artistId"] != float64(7) {
-		t.Fatalf("pushed = %v", f.pushed)
+	if f.pushed["artistId"] != float64(7) || !f.artistMonitored {
+		t.Fatalf("pushed = %v, artist monitored %v", f.pushed, f.artistMonitored)
+	}
+}
+
+// A release name Lidarr cannot parse is grabbed from Lidarr's own album
+// search, which matches it to the album asked for.
+func TestGrabAlbumLidarrCannotParse(t *testing.T) {
+	a, f := lidarrApp(t)
+	f.added, f.listings, f.unparsable = map[string]any{}, 1, true
+
+	res, err := a.Grab(context.Background(), GrabRequest{Kind: media.Music, ArtistID: 7, AlbumIDs: []int{musicbrainz.AlbumID("rg-kida")},
+		Release: Release{Title: "Radiohead - Kid A (2000) [FLAC]", GUID: "g1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.OK || f.grabbed["guid"] != "g1" || f.grabbed["albumId"] != float64(71) {
+		t.Fatalf("grab = %+v, grabbed %v", res, f.grabbed)
 	}
 }
 
@@ -137,11 +184,16 @@ func TestGrabAlbumAddsTheArtistToLidarr(t *testing.T) {
 func TestLidarrArtistInLibraryAndPage(t *testing.T) {
 	a, f := lidarrApp(t)
 	f.added = map[string]any{}
-	f.listings = 1
 	ctx := context.Background()
+
+	// Before Lidarr lists the albums the page shows none, not null.
+	if d, err := a.Artist(ctx, 7); err != nil || d.Albums == nil {
+		t.Fatalf("empty page: %+v, %v", d, err)
+	}
 
 	a.Library.Load(ctx)
 	it, ok := a.Library.FindArtist(rhMBID)
+	// Kid A has 3 of its 10 tracks: not on disk, as Lidarr counts it.
 	if !ok || it.Key != "music:7" || it.Have != 1 || it.Total != 2 {
 		t.Fatalf("library item = %+v, %v", it, ok)
 	}
@@ -158,6 +210,12 @@ func TestLidarrArtistInLibraryAndPage(t *testing.T) {
 	var got []row
 	for _, al := range d.Albums {
 		got = append(got, row{al.ID, al.Title, al.Type, al.Studio, al.HasFile, al.Wanted, al.Queued})
+	}
+	if d.Albums[1].Tracks != 3 {
+		t.Errorf("Kid A shows %d tracks on disk, want 3", d.Albums[1].Tracks)
+	}
+	if d.QualityProfileID != 1 {
+		t.Errorf("quality profile %d, want Lidarr's 1", d.QualityProfileID)
 	}
 	want := []row{
 		{musicbrainz.AlbumID("rg-okc"), "OK Computer", "Album", true, true, true, false},

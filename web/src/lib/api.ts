@@ -185,6 +185,8 @@ export interface MusicInfo {
 export interface ArtistDetail extends LibraryItem {
   inLibrary: boolean;
   overview?: string;
+  /** Lidarr's quality profile. */
+  qualityProfileId?: number;
   albums: AlbumDetail[];
 }
 

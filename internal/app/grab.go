@@ -399,7 +399,14 @@ func (a *App) pushGrab(ctx context.Context, p arrPush, g GrabRequest, res GrabRe
 	a.pushTarget(ctx, p.cl, p.app, g.Release, &p.push)
 	grabbed := confirmGrab(ctx, p.cl, g.Release.Title)
 	decisions, err := p.cl.Push(ctx, p.push)
-	if err != nil {
+	// An app that cannot parse the release name answers 400. Its own
+	// search can still match the release to the title, so that is where
+	// it goes; another profile would not help.
+	var he *httpx.Error
+	unparsed := errors.As(err, &he) && he.Status == http.StatusBadRequest
+	if unparsed {
+		decisions = []arr.PushDecision{{Rejected: true, Rejections: []string{he.Message}}}
+	} else if err != nil {
 		return GrabResult{}, err
 	}
 	bypassed, stuck := false, ""
@@ -408,7 +415,7 @@ func (a *App) pushGrab(ctx context.Context, p arrPush, g GrabRequest, res GrabRe
 			out.Message += " " + stuck
 		}
 	}()
-	if ok, _ := approved(decisions); !ok {
+	if ok, _ := approved(decisions); !ok && !unparsed {
 		decisions, stuck, err = a.withAnyQuality(ctx, p.cl, p.profile, p.setProfile,
 			func(ctx context.Context) ([]arr.PushDecision, error) { return p.cl.Push(ctx, p.push) })
 		if err != nil {
@@ -628,7 +635,9 @@ func pushFor(r Release) arr.PushRelease {
 func approved(ds []arr.PushDecision) (bool, []string) {
 	var rej []string
 	for _, d := range ds {
-		if d.Approved || (!d.Rejected && d.DownloadAllowed) {
+		// A release held by a delay profile is not downloading: the user
+		// asked for it now.
+		if d.Approved || (!d.Rejected && !d.TemporarilyRejected && d.DownloadAllowed) {
 			return true, nil
 		}
 		rej = append(rej, d.Rejections...)

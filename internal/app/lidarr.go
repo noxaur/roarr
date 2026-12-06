@@ -47,12 +47,12 @@ func (a *App) lidarrArtist(ctx context.Context, id int) (*ArtistDetail, error) {
 		}
 	}
 	slices.SortStableFunc(albums, func(x, y arr.Album) int { return x.ReleaseDate.Compare(y.ReleaseDate) })
-	d := &ArtistDetail{LibraryItem: artistItem(ar, albums), InLibrary: true, Overview: ar.Disambiguation}
+	d := &ArtistDetail{LibraryItem: artistItem(ar, albums), InLibrary: true, Overview: ar.Disambiguation, QualityProfileID: ar.QualityProfileID, Albums: []AlbumDetail{}}
 	for _, al := range albums {
-		on := al.Statistics.TrackFileCount > 0
+		on := albumComplete(al)
 		// Albums and EPs, as roarr's own library lists; Lidarr's metadata
 		// profile may add singles and broadcasts.
-		if !on && al.AlbumType != "Album" && al.AlbumType != "EP" {
+		if al.Statistics.TrackFileCount == 0 && al.AlbumType != "Album" && al.AlbumType != "EP" {
 			continue
 		}
 		ad := AlbumDetail{ID: musicbrainz.AlbumID(al.ForeignAlbumID), MBID: al.ForeignAlbumID, Title: al.Title, Type: al.AlbumType, Studio: len(al.SecondaryTypes) == 0,
@@ -69,6 +69,15 @@ func (a *App) lidarrArtist(ctx context.Context, id int) (*ArtistDetail, error) {
 		d.Albums = append(d.Albums, ad)
 	}
 	return d, nil
+}
+
+// albumComplete reports whether every track of an album is on disk. Lidarr counts
+// an album with some tracks missing as missing, and so does roarr.
+func albumComplete(al arr.Album) bool {
+	if al.Statistics.TrackCount == 0 {
+		return al.Statistics.TrackFileCount > 0
+	}
+	return al.Statistics.TrackFileCount >= al.Statistics.TrackCount
 }
 
 // grabAlbums sends a release to Lidarr, adding the artist first when it is
@@ -121,16 +130,25 @@ func (a *App) grabAlbums(ctx context.Context, g GrabRequest) (GrabResult, error)
 		byID[musicbrainz.AlbumID(al.ForeignAlbumID)] = al.ID
 	}
 	var want []int
+	left := 0
 	for _, id := range g.AlbumIDs {
 		if l, ok := byID[id]; ok {
 			want = append(want, l)
+		} else {
+			left++
 		}
 	}
 	if len(want) == 0 {
 		return GrabResult{}, errors.New("lidarr does not list these albums for the artist; its metadata profile may leave them out")
 	}
+	// Lidarr takes a release only for a monitored artist and album. An
+	// artist added with monitor "none" is stored unmonitored; its new
+	// albums stay unmonitored (monitorNewItems "none").
 	if err := c.Lidarr.MonitorAlbums(ctx, want, true); err != nil {
-		slog.Warn("could not monitor albums", "err", err)
+		return GrabResult{}, fmt.Errorf("monitoring the albums in Lidarr: %w", err)
+	}
+	if err := c.Lidarr.SetMonitored(ctx, g.ArtistID, true); err != nil {
+		return GrabResult{}, fmt.Errorf("monitoring the artist in Lidarr: %w", err)
 	}
 	res := GrabResult{ArtistID: g.ArtistID}
 	if g.Force {
@@ -139,23 +157,27 @@ func (a *App) grabAlbums(ctx context.Context, g GrabRequest) (GrabResult, error)
 			return GrabResult{}, err
 		}
 		res.OK, res.Via, res.Hash, res.Message = true, "qbittorrent", hash, "Sent straight to qBittorrent; Lidarr will import it."
-		return res, nil
+	} else {
+		push := pushFor(g.Release)
+		push.ArtistID = g.ArtistID
+		res, err = a.pushGrab(ctx, arrPush{
+			cl: c.Lidarr.Client, app: "Lidarr", push: push,
+			profile: func(ctx context.Context) (int, error) {
+				ar, err := c.Lidarr.Artist(ctx, g.ArtistID)
+				return ar.QualityProfileID, err
+			},
+			setProfile: func(ctx context.Context, id int) error { return c.Lidarr.SetQualityProfile(ctx, g.ArtistID, id) },
+			anyway: func() (url.Values, map[string]any) {
+				// One album has its own search; more are found by the artist's.
+				if len(want) == 1 {
+					return url.Values{"albumId": {strconv.Itoa(want[0])}}, map[string]any{"artistId": g.ArtistID, "albumId": want[0]}
+				}
+				return url.Values{"artistId": {strconv.Itoa(g.ArtistID)}}, map[string]any{"artistId": g.ArtistID}
+			},
+		}, g, res)
 	}
-	push := pushFor(g.Release)
-	push.ArtistID = g.ArtistID
-	return a.pushGrab(ctx, arrPush{
-		cl: c.Lidarr.Client, app: "Lidarr", push: push,
-		profile: func(ctx context.Context) (int, error) {
-			ar, err := c.Lidarr.Artist(ctx, g.ArtistID)
-			return ar.QualityProfileID, err
-		},
-		setProfile: func(ctx context.Context, id int) error { return c.Lidarr.SetQualityProfile(ctx, g.ArtistID, id) },
-		anyway: func() (url.Values, map[string]any) {
-			// One album has its own search; more are found by the artist's.
-			if len(want) == 1 {
-				return url.Values{"albumId": {strconv.Itoa(want[0])}}, map[string]any{"artistId": g.ArtistID, "albumId": want[0]}
-			}
-			return url.Values{"artistId": {strconv.Itoa(g.ArtistID)}}, map[string]any{"artistId": g.ArtistID}
-		},
-	}, g, res)
+	if res.OK && left > 0 {
+		res.Message += fmt.Sprintf(" Lidarr does not list %d of the albums asked for (see its metadata profile), so it will not import them.", left)
+	}
+	return res, err
 }

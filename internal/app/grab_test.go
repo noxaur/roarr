@@ -401,3 +401,14 @@ func TestGrabThatAddsAMovieDropsItsCachedPage(t *testing.T) {
 		t.Fatal("the added movie's page stays cached after the grab")
 	}
 }
+
+// A release a delay profile holds back is not downloading, so it is not
+// approved: the user asked for it now.
+func TestDelayedPushIsNotApproved(t *testing.T) {
+	if ok, _ := approved([]arr.PushDecision{{DownloadAllowed: true, TemporarilyRejected: true, Rejections: []string{"Waiting for better quality"}}}); ok {
+		t.Fatal("a delayed release counted as approved")
+	}
+	if ok, _ := approved([]arr.PushDecision{{DownloadAllowed: true}}); !ok {
+		t.Fatal("an allowed release without the approved flag was refused")
+	}
+}

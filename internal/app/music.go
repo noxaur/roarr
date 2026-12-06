@@ -38,9 +38,10 @@ func (a *App) MusicEnabled() bool {
 // ArtistDetail is an artist page.
 type ArtistDetail struct {
 	LibraryItem
-	InLibrary bool          `json:"inLibrary"`
-	Overview  string        `json:"overview,omitempty"`
-	Albums    []AlbumDetail `json:"albums"`
+	InLibrary        bool          `json:"inLibrary"`
+	Overview         string        `json:"overview,omitempty"`
+	QualityProfileID int           `json:"qualityProfileId,omitempty"` // Lidarr's
+	Albums           []AlbumDetail `json:"albums"`
 }
 
 // AlbumDetail is one album on an artist page.
@@ -54,7 +55,7 @@ type AlbumDetail struct {
 	Wanted  bool   `json:"wanted,omitempty"` // asked for once: missing when not on disk
 	Cover   string `json:"cover,omitempty"`
 	HasFile bool   `json:"hasFile"`
-	Tracks  int    `json:"tracks,omitempty"`
+	Tracks  int    `json:"tracks,omitempty"` // on disk; with HasFile false, an album with tracks missing
 	Size    int64  `json:"size,omitempty"`
 	Queued  bool   `json:"queued,omitempty"`
 }
