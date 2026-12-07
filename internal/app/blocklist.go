@@ -57,7 +57,9 @@ func openBlocklist(dir string) *Blocklist {
 	if loadState(b.path, &list) {
 		for _, e := range list {
 			b.list[e.ID] = e
-			b.names[release.Normalize(e.Release)] = e.ID
+			if byName(e) {
+				b.names[release.Normalize(e.Release)] = e.ID
+			}
 		}
 	}
 	return b
@@ -78,10 +80,17 @@ func (b *Blocklist) Add(e Blocked) {
 	}
 	b.mu.Lock()
 	b.list[e.ID] = e
-	b.names[release.Normalize(e.Release)] = e.ID
+	if byName(e) {
+		b.names[release.Normalize(e.Release)] = e.ID
+	}
 	b.mu.Unlock()
 	b.save()
 }
+
+// byName reports whether an entry also blocks releases of its name. A
+// Soulseek release's name is made up by roarr and shared by every peer's
+// folder of the album, so only its peer and folder (its hash) block it.
+func byName(e Blocked) bool { return !strings.HasPrefix(e.Hash, "slsk-") }
 
 // Remove unblocks a release.
 func (b *Blocklist) Remove(id string) error {

@@ -103,6 +103,7 @@ type NativeJob struct {
 	// of a torrent; Hash is then SoulseekSource.key.
 	Soulseek *SoulseekSource `json:"soulseek,omitempty"`
 	Cleaned  bool            `json:"cleaned,omitempty"` // its Soulseek files are deleted
+	Owned    []string        `json:"owned,omitempty"`   // its files in slskd's folder, by SoulseekSource.saved
 }
 
 // NativeFile is one video in a native job and its import state.
@@ -420,7 +421,7 @@ func (n *Native) tick(ctx context.Context) {
 			}
 			if j.Soulseek != nil && !j.Cleaned {
 				j.Cleaned, changed = true, true
-				go n.removeSoulseekFiles(j.Soulseek)
+				go n.removeSoulseekFiles(append([]string(nil), j.Owned...))
 			}
 			unresolved := j.Bad && j.Replacement == "" // its torrent is still there
 			if time.Since(j.Created) > 7*24*time.Hour && !unresolved {
@@ -482,6 +483,9 @@ func (n *Native) step(ctx context.Context, c *Clients, j *NativeJob) bool {
 	}
 	if !j.Planned {
 		n.plan(qctx, c, j, files)
+	}
+	if j.Soulseek != nil {
+		n.skipRefused(j, files)
 	}
 	n.syncProgress(j, files)
 	if j.Watch {

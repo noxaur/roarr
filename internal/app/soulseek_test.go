@@ -263,3 +263,46 @@ func TestSoulseekBlocklistIsPerPeer(t *testing.T) {
 		t.Fatal("a blocklisted copy kept over a good one")
 	}
 }
+
+// A file of the same name already in slskd's folder is someone else's:
+// slskd renamed this download's, so the job fails and leaves that file be.
+func TestSoulseekLeavesAnotherDownloadsFile(t *testing.T) {
+	dir := t.TempDir()
+	fs := &fakeSlskd{dir: filepath.Join(dir, "slskd")}
+	sl := httptest.NewServer(fs)
+	defer sl.Close()
+	store, err := config.Open(filepath.Join(dir, "config"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &App{Settings: store, DataDir: filepath.Join(dir, "config"), details: map[string]cachedDetail{}, Hooks: &importer.Hooks{}}
+	a.clients = &Clients{Slskd: slskd.New(sl.URL, "k")}
+	a.Native = newNative(a, filepath.Join(dir, "config"))
+	other := filepath.Join(fs.dir, "A", "01.flac")
+	_ = os.MkdirAll(filepath.Dir(other), 0o755)
+	if err := os.WriteFile(other, []byte("another album's track"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	src := &SoulseekSource{User: "peer", Dir: `M\A`, Files: []slskd.File{{Filename: `M\A\01.flac`, Size: 9}}}
+	fs.queued = []slskd.Transfer{{ID: "a", Filename: src.Files[0].Filename, Size: 9, State: "Completed, Succeeded", BytesTransferred: 9}}
+	a.Native.Track(NativeJob{Hash: src.key(), Release: "A", Kind: media.Music, Soulseek: src})
+	ctx := context.Background()
+	a.Native.tick(ctx)
+	if j := a.Native.Jobs()[0]; j.State != "failed" || len(j.Owned) != 0 {
+		t.Fatalf("job: %+v", j)
+	}
+	a.Native.tick(ctx) // cleans up the failed job
+	time.Sleep(100 * time.Millisecond)
+	if !fileExists(other) {
+		t.Fatal("cleanup deleted another download's file")
+	}
+	// A torrent that happens to have the Soulseek release's name is not
+	// blocked by it.
+	a.Native.blocklist.Add(Blocked{Release: "Radiohead - A [FLAC]", Hash: src.key(), Reason: "refused"})
+	if r := a.Native.blocklist.annotate(Release{Title: "Radiohead - A [FLAC]"}); r.Rejected {
+		t.Fatal("a torrent blocked by a Soulseek peer's entry")
+	}
+	if hits := soulseekReleases([]slskd.Response{{Username: "x", Files: []slskd.File{{Filename: `M\..\01.flac`, Size: 9}}}}, "M"); len(hits) != 0 {
+		t.Fatalf("a path out of slskd's folder offered: %+v", hits)
+	}
+}

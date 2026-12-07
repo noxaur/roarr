@@ -205,8 +205,10 @@ Lidarr could not take the release).
   an `administrator` API key), mapped by `QBIT_PATH_MAP` when roarr mounts
   it elsewhere. slskd saves a file in a folder named after the peer's folder
   and renames one whose name is taken, so roarr deletes a download once it
-  is imported and refuses a second download that would share a folder
-  while the first runs.
+  is imported, only the files it saw to be its own at their names, and
+  refuses a second download that would share a folder while the first
+  runs. A peer's file or folder name that is not a plain name is left out,
+  so nothing roarr touches is outside slskd's folder.
 
 ## Not yet
 
