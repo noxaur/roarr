@@ -122,8 +122,11 @@ func replaceApp(t *testing.T) (*App, *swarmQBit, importer.Title) {
 	a.Native = newNative(a, filepath.Join(dir, "config"))
 	a.Library = newLibrary(a)
 	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	go a.Native.replaceLoop(ctx)
+	done := make(chan struct{})
+	go func() { a.Native.replaceLoop(ctx); close(done) }()
+	// A replacement may still be saving into the config folder when a test
+	// ends: wait for it, before the folder is removed.
+	t.Cleanup(func() { cancel(); <-done })
 	show := importer.Title{Kind: media.TV, Title: "Show", Year: 2020, TmdbID: 5, MetaAt: time.Now().UTC().Format(time.RFC3339),
 		Episodes: []importer.Episode{{Season: 1, Number: 1, AirDate: "2020-01-01"}}}
 	if err := a.Native.Store().PutTitle(show); err != nil {
