@@ -287,6 +287,7 @@ func (s *Server) statusHandler(w http.ResponseWriter, r *http.Request) {
 	add("seerr", baseOf(c.Seerr != nil, func() string { return c.Seerr.Base }), c.Seerr != nil, func() (string, error) { return c.Seerr.Status(ctx) })
 	add("jellyfin", baseOf(c.Jellyfin != nil, func() string { return c.Jellyfin.Base }), c.Jellyfin != nil, func() (string, error) { v, err := c.Jellyfin.Info(ctx); return v.Version, err })
 	add("qbittorrent", baseOf(c.QBit != nil, func() string { return c.QBit.Base }), c.QBit != nil, func() (string, error) { return c.QBit.Version(ctx) })
+	add("slskd", baseOf(c.Slskd != nil, func() string { return c.Slskd.Base }), c.Slskd != nil, func() (string, error) { return c.Slskd.Status(ctx) })
 
 	out := map[string]serviceStatus{}
 	var mu sync.Mutex

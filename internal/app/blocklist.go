@@ -57,7 +57,9 @@ func openBlocklist(dir string) *Blocklist {
 	if loadState(b.path, &list) {
 		for _, e := range list {
 			b.list[e.ID] = e
-			b.names[release.Normalize(e.Release)] = e.ID
+			if byName(e) {
+				b.names[release.Normalize(e.Release)] = e.ID
+			}
 		}
 	}
 	return b
@@ -78,10 +80,17 @@ func (b *Blocklist) Add(e Blocked) {
 	}
 	b.mu.Lock()
 	b.list[e.ID] = e
-	b.names[release.Normalize(e.Release)] = e.ID
+	if byName(e) {
+		b.names[release.Normalize(e.Release)] = e.ID
+	}
 	b.mu.Unlock()
 	b.save()
 }
+
+// byName reports whether an entry also blocks releases of its name. A
+// Soulseek release's name is made up by roarr and shared by every peer's
+// folder of the album, so only its peer and folder (its hash) block it.
+func byName(e Blocked) bool { return !strings.HasPrefix(e.Hash, "slsk-") }
 
 // Remove unblocks a release.
 func (b *Blocklist) Remove(id string) error {
@@ -133,7 +142,13 @@ func (b *Blocklist) Match(title, hash string) (Blocked, bool) {
 // annotate rejects a search result that is on the blocklist, so the
 // planner never picks it and the release list says why.
 func (b *Blocklist) annotate(rel Release) Release {
-	if e, ok := b.Match(rel.Title, rel.InfoHash); ok {
+	title, hash := rel.Title, rel.InfoHash
+	if rel.Soulseek != nil {
+		// Peers' folders share names roarr made up: only the peer's own
+		// folder is the release that failed.
+		title, hash = "", rel.Soulseek.key()
+	}
+	if e, ok := b.Match(title, hash); ok {
 		rel.Rejected = true
 		rel.Reasons = append(rel.Reasons, "blocklisted: "+e.Reason)
 	}

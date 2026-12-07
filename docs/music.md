@@ -170,6 +170,46 @@ and music is roarr's again.
   music library has no monitoring yet, so taking over would lose what
   Lidarr watches.
 
+## Soulseek
+
+Public trackers hold popular music; small, foreign and older artists are
+on Soulseek. roarr asks slskd, the Soulseek client with an HTTP API,
+beside Prowlarr, for the kinds it keeps itself (not music Lidarr keeps:
+Lidarr could not take the release).
+
+- **slskd, not the protocol in roarr.** Soulseek needs a logged-in account,
+  a listening port, peer connections and queues. slskd does all of it and
+  runs as one more container, as qBittorrent does for torrents.
+- **A peer's folder is a release.** Peers share folders, not releases, so
+  each folder with audio (and its `CD1`/`Disc 2` folders) becomes one, named
+  "Artist - Album [FORMAT]" from the folder path with the artist and dates
+  taken off the folder's name ("2021 - ingredients", "[2022.03.30]
+  chilldspot - around dusk"). The format comes from the files. Matching and
+  scoring are then the torrents': a folder that names no album of the
+  artist is rejected. Seeders stand for the peer's free slot and speed.
+- **Searches stop when answers do.** slskd lists a search's answers only
+  once it ends, and almost all arrive in the first two seconds of a search
+  that runs eight. roarr stops a search when no new peer answered for 1.5
+  seconds (about five seconds in all) and sends its releases in one batch.
+  slskd starts one search at a time, so roarr starts them in turn. Answers
+  are cached as long as indexer results.
+- **A download is a torrent to the importer.** A job reads slskd's
+  transfers as a torrent and its files, so planning, the album-at-once
+  import and replacement are shared. A file's path in the release
+  ("Album/CD1/01.flac") is kept for planning; where slskd saved it is
+  resolved apart. A track the peer refuses or a peer that sends nothing for
+  an hour fails the release, and roarr gets another, from another peer: the
+  blocklist names the peer's folder, not the made-up name other peers'
+  folders share. A cover that fails is left out.
+- **The download folder** comes from slskd (`/api/v0/options`, which needs
+  an `administrator` API key), mapped by `QBIT_PATH_MAP` when roarr mounts
+  it elsewhere. slskd saves a file in a folder named after the peer's folder
+  and renames one whose name is taken, so roarr deletes a download once it
+  is imported, only the files it saw to be its own at their names, and
+  refuses a second download that would share a folder while the first
+  runs. A peer's file or folder name that is not a plain name is left out,
+  so nothing roarr touches is outside slskd's folder.
+
 ## Not yet
 
 - **Monitoring.** Nothing searches for an artist's new albums, and the

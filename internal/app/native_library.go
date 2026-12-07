@@ -648,14 +648,13 @@ func (a *App) nativeRemoveTitle(ctx context.Context, kind media.Kind, id int, de
 		return err
 	}
 	key := t.Key()
-	c := a.C()
 	for _, j := range n.Jobs() {
 		if j.TitleKey != key {
 			continue
 		}
 		active := !j.final()
-		if (active || removeTorrent) && c.QBit != nil {
-			if err := c.QBit.Delete(ctx, j.Hash, true); err != nil {
+		if active || removeTorrent {
+			if err := n.dropDownload(ctx, j.Hash); err != nil {
 				return fmt.Errorf("removing the torrent %s: %w", j.Release, err)
 			}
 		}
@@ -756,8 +755,7 @@ func (n *Native) deleteFiles(ctx context.Context, t importer.Title, paths []stri
 // their data, unless the torrent is still downloading or other library
 // files came from it.
 func (n *Native) removeTorrents(ctx context.Context, deleted []importer.FileRecord) (removed, kept int) {
-	c := n.app.C()
-	if c.QBit == nil {
+	if c := n.app.C(); c.QBit == nil && c.Slskd == nil {
 		return 0, 0
 	}
 	hashes := map[string]bool{}
@@ -786,7 +784,7 @@ func (n *Native) removeTorrents(ctx context.Context, deleted []importer.FileReco
 			kept++
 			continue
 		}
-		if err := c.QBit.Delete(ctx, h, true); err != nil {
+		if err := n.dropDownload(ctx, h); err != nil {
 			slog.Warn("native library: could not remove torrent", "hash", h, "err", err)
 			kept++
 			continue

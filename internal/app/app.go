@@ -21,6 +21,7 @@ import (
 	"github.com/noxaur/roarr/internal/qbit"
 	"github.com/noxaur/roarr/internal/search"
 	"github.com/noxaur/roarr/internal/seerr"
+	"github.com/noxaur/roarr/internal/slskd"
 	"github.com/noxaur/roarr/internal/transcode"
 )
 
@@ -33,6 +34,7 @@ type Clients struct {
 	Seerr    *seerr.Client
 	Jellyfin *jellyfin.Client
 	QBit     *qbit.Client
+	Slskd    *slskd.Client
 	Search   *search.Engine
 }
 
@@ -100,6 +102,7 @@ type App struct {
 
 	bypassMu sync.Mutex // serializes temporary quality profile swaps
 	rootsMu  sync.Mutex // one autoRoots at a time
+	slsk     soulseekCache
 	// searchKey is the settings the current search engine was built from.
 	searchKey string
 	detailMu  sync.Mutex
@@ -180,6 +183,9 @@ func (a *App) rebuild(s config.Settings) {
 	}
 	if s.QBit.URL != "" {
 		c.QBit = qbit.New(s.QBit.URL, s.QBit.Username, s.QBit.Password)
+	}
+	if s.Slskd.URL != "" {
+		c.Slskd = slskd.New(s.Slskd.URL, s.Slskd.APIKey)
 	}
 	a.mu.Lock()
 	old := a.clients

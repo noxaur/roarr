@@ -116,7 +116,9 @@ export function useSearch(key: string, streams: Record<string, string>[], enable
               if (!cur) s.releases.set(r.key, r);
               else {
                 const indexers = Array.from(new Set([...cur.indexers, ...r.indexers]));
-                s.releases.set(r.key, r.seeders >= cur.seeders ? { ...r, indexers } : { ...cur, indexers });
+                // As the server merges: never a rejected copy over a usable one, else the healthiest swarm.
+                const better = cur.rejected !== r.rejected ? !r.rejected : r.seeders >= cur.seeders;
+                s.releases.set(r.key, better ? { ...r, indexers } : { ...cur, indexers });
               }
             }
             if (!s.firstAt && (ev.releases?.length ?? 0) > 0) s.firstAt = performance.now();
