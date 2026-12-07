@@ -321,7 +321,9 @@ func (n *Native) soulseekState(ctx context.Context, c *Clients, j *NativeJob) (t
 	src := j.Soulseek
 	dir, err := c.Slskd.DownloadDir(ctx)
 	if err != nil {
-		n.set(j, func() { j.Message = "reading slskd's download folder (its API key needs the administrator role): " + err.Error() })
+		n.set(j, func() {
+			j.Message = "reading slskd's download folder (its API key needs the administrator role): " + err.Error()
+		})
 		return t, nil, false, false
 	}
 	ts, err := c.Slskd.Downloads(ctx, src.User)
