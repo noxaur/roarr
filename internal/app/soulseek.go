@@ -6,7 +6,9 @@ import (
 	"crypto/sha1"
 	"encoding/hex"
 	"fmt"
+	"os"
 	"path"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -43,6 +45,31 @@ type SoulseekSource struct {
 func (s SoulseekSource) key() string {
 	h := sha1.Sum([]byte(s.User + "\x00" + s.Dir))
 	return "slsk-" + hex.EncodeToString(h[:8])
+}
+
+// rel is a file's path in the release, below the folder above the
+// album's ("Album/CD1/01.flac"), as planning and the library want it.
+func (s SoulseekSource) rel(f slskd.File) string {
+	below := strings.TrimPrefix(f.Filename, s.Dir+`\`)
+	return winBase(s.Dir) + "/" + strings.ReplaceAll(below, `\`, "/")
+}
+
+// saved is where slskd puts a file, below its download folder: in a
+// folder named after the peer's folder that held it ("CD1/01.flac").
+func (s SoulseekSource) saved(f slskd.File) string {
+	return winBase(winDir(f.Filename)) + "/" + winBase(f.Filename)
+}
+
+// clashes reports whether s and o would save a file at the same place.
+func (s SoulseekSource) clashes(o SoulseekSource) bool {
+	for _, f := range s.Files {
+		for _, g := range o.Files {
+			if s.saved(f) == o.saved(g) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 var (
@@ -186,9 +213,8 @@ type soulseekAnswers struct {
 	at time.Time
 }
 
-// searchSoulseek runs the queries on Soulseek and emits what they find as
-// it arrives: releases without a batch while a query runs (the page counts
-// a batch as an answered query), one batch when it ends.
+// searchSoulseek runs the queries on Soulseek and emits each one's
+// releases in one batch when it ends.
 func (a *App) searchSoulseek(ctx context.Context, c *slskd.Client, queries []string, creator string, ttl time.Duration,
 	annotate func(arr.SearchResult, *SoulseekSource) (Release, bool), send func(SearchEvent)) {
 	var wg sync.WaitGroup
@@ -197,44 +223,32 @@ func (a *App) searchSoulseek(ctx context.Context, c *slskd.Client, queries []str
 		go func(q string) {
 			defer wg.Done()
 			start := time.Now()
-			var mu sync.Mutex
-			seen := map[string]bool{}
-			emit := func(rs []slskd.Response) []Release {
-				mu.Lock()
-				defer mu.Unlock()
-				var fresh []slskd.Response
-				for _, r := range rs {
-					if !seen[r.Username] {
-						seen[r.Username] = true
-						fresh = append(fresh, r)
-					}
+			rs, cached, err := a.soulseekQuery(ctx, c, q, ttl)
+			var out []Release
+			for _, h := range soulseekReleases(rs, creator) {
+				if rel, changed := annotate(h.result, &h.src); changed {
+					out = append(out, rel)
 				}
-				var out []Release
-				for _, h := range soulseekReleases(fresh, creator) {
-					if rel, changed := annotate(h.result, &h.src); changed {
-						out = append(out, rel)
-					}
-				}
-				return out
 			}
-			rs, cached, err := a.soulseekQuery(ctx, c, q, ttl, func(rs []slskd.Response) {
-				if out := emit(rs); len(out) > 0 {
-					send(SearchEvent{Type: "batch", Releases: out})
-				}
-			})
 			b := search.Batch{IndexerID: soulseekIndexer, Indexer: "Soulseek", Label: q, MS: int(time.Since(start).Milliseconds()), Cached: cached}
 			if err != nil {
 				b.Error = err.Error()
 			}
-			send(SearchEvent{Type: "batch", Batch: &b, Releases: emit(rs)})
+			send(SearchEvent{Type: "batch", Batch: &b, Releases: out})
 		}(q)
 	}
 	wg.Wait()
 }
 
+// soulseekSettle is how long no new peer may answer before a search is
+// stopped: almost every answer comes in the first two seconds, while a
+// search runs for soulseekWait, and slskd lists answers only once a search
+// ends.
+const soulseekSettle = 1500 * time.Millisecond
+
 // soulseekQuery returns the answers to q, from the cache when fresh, else
-// from a new search that reports the answers so far to partial.
-func (a *App) soulseekQuery(ctx context.Context, c *slskd.Client, q string, ttl time.Duration, partial func([]slskd.Response)) ([]slskd.Response, bool, error) {
+// from a new search, stopped once answers stop coming.
+func (a *App) soulseekQuery(ctx context.Context, c *slskd.Client, q string, ttl time.Duration) ([]slskd.Response, bool, error) {
 	key := strings.ToLower(q)
 	a.slsk.mu.Lock()
 	if hit, ok := a.slsk.m[key]; ok && time.Since(hit.at) < ttl {
@@ -252,27 +266,47 @@ func (a *App) soulseekQuery(ctx context.Context, c *slskd.Client, q string, ttl 
 		defer cancel()
 		_ = c.DeleteSearch(dctx, id)
 	}()
-	tick := time.NewTicker(700 * time.Millisecond)
+	tick := time.NewTicker(300 * time.Millisecond)
 	defer tick.Stop()
 	deadline := time.Now().Add(soulseekWait + 5*time.Second)
-	var rs []slskd.Response
+	last, lastAt, stopped := 0, time.Now(), false
 	for {
 		select {
 		case <-ctx.Done():
-			return rs, false, ctx.Err()
+			return nil, false, ctx.Err()
 		case <-tick.C:
 		}
-		got, done, err := c.Responses(ctx, id)
+		st, err := c.State(ctx, id)
 		if err != nil {
-			return rs, false, err
+			return nil, false, err
 		}
-		rs = got
-		if done || time.Now().After(deadline) {
-			break
+		if st.ResponseCount != last {
+			last, lastAt = st.ResponseCount, time.Now()
 		}
-		partial(rs)
+		if st.IsComplete {
+			rs, err := c.Responses(ctx, id)
+			if err != nil {
+				return nil, false, err
+			}
+			// slskd may say complete before it has written the answers.
+			if len(rs) >= st.ResponseCount || time.Now().After(deadline) {
+				a.cacheSoulseek(key, rs, ttl)
+				return rs, false, nil
+			}
+			continue
+		}
+		if time.Now().After(deadline) {
+			return nil, false, fmt.Errorf("slskd did not finish the search for %q", q)
+		}
+		if !stopped && (last > 0 && time.Since(lastAt) > soulseekSettle || last >= 200) {
+			stopped = c.Stop(ctx, id) == nil
+		}
 	}
+}
+
+func (a *App) cacheSoulseek(key string, rs []slskd.Response, ttl time.Duration) {
 	a.slsk.mu.Lock()
+	defer a.slsk.mu.Unlock()
 	if a.slsk.m == nil {
 		a.slsk.m = map[string]soulseekAnswers{}
 	}
@@ -282,8 +316,6 @@ func (a *App) soulseekQuery(ctx context.Context, c *slskd.Client, q string, ttl 
 		}
 	}
 	a.slsk.m[key] = soulseekAnswers{rs: rs, at: time.Now()}
-	a.slsk.mu.Unlock()
-	return rs, false, nil
 }
 
 // soulseekQueries are the Soulseek searches for a target: the creator, and
@@ -338,8 +370,10 @@ func (n *Native) soulseekState(ctx context.Context, c *Clients, j *NativeJob) (t
 	var got, size int64
 	var speed float64
 	failed, missing, queued := "", 0, 0
+	refused := map[int]bool{}
+	pm := pathMap("QBIT_PATH_MAP", n.app.Settings.Get().Import.PathMap)
 	for i, f := range src.Files {
-		qf := qbit.File{Index: i, Name: winBase(winDir(f.Filename)) + "/" + winBase(f.Filename), Size: f.Size, Priority: qbit.PrioNormal}
+		qf := qbit.File{Index: i, Name: src.rel(f), Size: f.Size, Priority: qbit.PrioNormal}
 		size += f.Size
 		tr, ok := byName[f.Filename]
 		ended, good := tr.Done()
@@ -350,8 +384,14 @@ func (n *Native) soulseekState(ctx context.Context, c *Clients, j *NativeJob) (t
 		case good:
 			qf.Progress = 1
 			got += f.Size
+			// slskd renames a file whose name is taken; the one at the
+			// name would then be another download's.
+			if st, err := os.Stat(pm.Map(dir + "/" + src.saved(f))); err == nil && st.Size() != f.Size {
+				failed = winBase(f.Filename) + ": another file of that name is in slskd's download folder"
+			}
 		case ended && !audio:
 			qf.Progress, qf.Priority = 1, qbit.PrioSkip // a cover or a log: the album does without it
+			refused[i] = true
 		case ended:
 			failed = winBase(f.Filename) + ": " + tr.State
 		default:
@@ -383,6 +423,11 @@ func (n *Native) soulseekState(ctx context.Context, c *Clients, j *NativeJob) (t
 			j.ProgressAt = time.Now()
 		}
 		j.Seen, j.QState, j.Progress, j.Speed, j.Size = true, state, progress, t.DLSpeed, size
+		for k := range j.Files {
+			if f := &j.Files[k]; refused[f.Index] && !f.Imported && !f.Skipped {
+				f.Skipped, f.Note = true, "the peer did not send it"
+			}
+		}
 	})
 	switch {
 	case failed != "":
@@ -426,4 +471,57 @@ func (n *Native) dropDownload(ctx context.Context, hash string) error {
 		}
 	}
 	return nil
+}
+
+// resolveFor finds a file of a job on roarr's side. A Soulseek file's place
+// in the release and its place on disk differ (see SoulseekSource.saved).
+func (n *Native) resolveFor(j *NativeJob, t qbit.Torrent, rel string) string {
+	if src := j.Soulseek; src != nil {
+		for _, f := range src.Files {
+			if src.rel(f) == rel {
+				return n.resolve(t, src.saved(f))
+			}
+		}
+	}
+	return n.resolve(t, rel)
+}
+
+// soulseekClash names the active Soulseek job that saves a file where src
+// would: slskd would rename one, and either job could import the other's.
+func (n *Native) soulseekClash(src SoulseekSource) string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for _, j := range n.jobs {
+		if j.Soulseek != nil && !j.final() && j.Soulseek.key() != src.key() && j.Soulseek.clashes(src) {
+			return j.Release
+		}
+	}
+	return ""
+}
+
+// removeSoulseekFiles deletes what a finished Soulseek job downloaded: the
+// library has its own links or copies, and a file left at its name would
+// make slskd rename the next download of a folder with the same name.
+func (n *Native) removeSoulseekFiles(src *SoulseekSource) {
+	c := n.app.C()
+	if c.Slskd == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	dir, err := c.Slskd.DownloadDir(ctx)
+	if err != nil {
+		return
+	}
+	pm := pathMap("QBIT_PATH_MAP", n.app.Settings.Get().Import.PathMap)
+	folders := map[string]bool{}
+	for _, f := range src.Files {
+		p := pm.Map(dir + "/" + src.saved(f))
+		if err := os.Remove(p); err == nil {
+			folders[filepath.Dir(p)] = true
+		}
+	}
+	for d := range folders {
+		_ = os.Remove(d) // only when empty
+	}
 }

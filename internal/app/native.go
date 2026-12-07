@@ -102,6 +102,7 @@ type NativeJob struct {
 	// Soulseek is the peer's folder a job downloads through slskd instead
 	// of a torrent; Hash is then SoulseekSource.key.
 	Soulseek *SoulseekSource `json:"soulseek,omitempty"`
+	Cleaned  bool            `json:"cleaned,omitempty"` // its Soulseek files are deleted
 }
 
 // NativeFile is one video in a native job and its import state.
@@ -290,6 +291,9 @@ func (n *Native) grab(ctx context.Context, g GrabRequest) (GrabResult, error) {
 	msg := "Sent to qBittorrent; roarr imports it into the library when it finishes."
 	if slsk != nil {
 		watch, hash, msg = false, slsk.key(), "Asked "+slsk.User+" on Soulseek; roarr imports it into the library when it arrives."
+		if other := n.soulseekClash(*slsk); other != "" {
+			return GrabResult{}, fmt.Errorf("roarr is getting %s from Soulseek, which slskd saves in a folder of the same name; get this one when that is done", other)
+		}
 		if err := a.C().Slskd.Enqueue(ctx, slsk.User, slsk.Files); err != nil {
 			return GrabResult{}, err
 		}
@@ -414,6 +418,10 @@ func (n *Native) tick(ctx context.Context) {
 			if len(j.UnpackDirs) > 0 {
 				scratch, j.UnpackDirs, changed = append(scratch, j.UnpackDirs...), nil, true
 			}
+			if j.Soulseek != nil && !j.Cleaned {
+				j.Cleaned, changed = true, true
+				go n.removeSoulseekFiles(j.Soulseek)
+			}
 			unresolved := j.Bad && j.Replacement == "" // its torrent is still there
 			if time.Since(j.Created) > 7*24*time.Hour && !unresolved {
 				delete(n.jobs, j.Hash)
@@ -455,7 +463,11 @@ func (j *NativeJob) final() bool {
 
 // step advances one job; it returns true when persisted state changed.
 func (n *Native) step(ctx context.Context, c *Clients, j *NativeJob) bool {
-	qctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	wait := 20 * time.Second
+	if j.Soulseek != nil {
+		wait = 5 * time.Second // slskd is local; a hung one must not hold up the torrents
+	}
+	qctx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
 	var t qbit.Torrent
 	var files []qbit.File
@@ -778,7 +790,7 @@ func (n *Native) unpack(ctx context.Context, j *NativeJob, t qbit.Torrent) bool 
 	var src []importer.SourceFile
 	var dirs []string
 	for _, rel := range archives {
-		p := n.resolve(t, rel)
+		p := n.resolveFor(j, t, rel)
 		size, err := extract.SetSize(p)
 		if err != nil {
 			return n.fail(j, "the archive is not readable from roarr (check QBIT_PATH_MAP): "+err.Error())
@@ -968,7 +980,7 @@ func (n *Native) importReady(ctx context.Context, j *NativeJob, t qbit.Torrent, 
 				continue
 			}
 			s := f.Placement.Subtitles[k]
-			s.File.Path = n.resolve(t, s.File.Rel)
+			s.File.Path = n.resolveFor(j, t, s.File.Rel)
 			out = append(out, s)
 		}
 		return out
@@ -998,7 +1010,7 @@ func (n *Native) importReady(ctx context.Context, j *NativeJob, t qbit.Torrent, 
 			break
 		}
 		p := f.Placement
-		p.Video.Path = n.resolve(t, p.Video.Rel)
+		p.Video.Path = n.resolveFor(j, t, p.Video.Rel)
 		p.Subtitles = finishedSubs(f)
 		replace := j.Kind == media.Movie || n.wanted(j, p)
 		// Verification judges subtitles by name and size, so ones still

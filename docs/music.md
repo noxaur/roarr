@@ -187,19 +187,26 @@ Lidarr could not take the release).
   chilldspot - around dusk"). The format comes from the files. Matching and
   scoring are then the torrents': a folder that names no album of the
   artist is rejected. Seeders stand for the peer's free slot and speed.
-- **Results stream.** Answers arrive over about eight seconds; releases go
-  to the page as they come, and the query counts as answered when the
-  search ends. Answers are cached as long as indexer results.
+- **Searches stop when answers do.** slskd lists a search's answers only
+  once it ends, and almost all arrive in the first two seconds of a search
+  that runs eight. roarr stops a search when no new peer answered for 1.5
+  seconds (about five seconds in all) and sends its releases in one batch.
+  slskd starts one search at a time, so roarr starts them in turn. Answers
+  are cached as long as indexer results.
 - **A download is a torrent to the importer.** A job reads slskd's
   transfers as a torrent and its files, so planning, the album-at-once
-  import and replacement are shared. A track the peer refuses or a peer
-  that sends nothing for an hour fails the release, and roarr gets another;
-  a cover that fails does not.
+  import and replacement are shared. A file's path in the release
+  ("Album/CD1/01.flac") is kept for planning; where slskd saved it is
+  resolved apart. A track the peer refuses or a peer that sends nothing for
+  an hour fails the release, and roarr gets another, from another peer: the
+  blocklist names the peer's folder, not the made-up name other peers'
+  folders share. A cover that fails is left out.
 - **The download folder** comes from slskd (`/api/v0/options`, which needs
   an `administrator` API key), mapped by `QBIT_PATH_MAP` when roarr mounts
-  it elsewhere. slskd saves a file in a folder named after the peer's
-  folder, so two downloads of folders with the same name (two `CD1`s) at
-  once would share it.
+  it elsewhere. slskd saves a file in a folder named after the peer's folder
+  and renames one whose name is taken, so roarr deletes a download once it
+  is imported and refuses a second download that would share a folder
+  while the first runs.
 
 ## Not yet
 

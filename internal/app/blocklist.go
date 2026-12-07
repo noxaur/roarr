@@ -133,7 +133,13 @@ func (b *Blocklist) Match(title, hash string) (Blocked, bool) {
 // annotate rejects a search result that is on the blocklist, so the
 // planner never picks it and the release list says why.
 func (b *Blocklist) annotate(rel Release) Release {
-	if e, ok := b.Match(rel.Title, rel.InfoHash); ok {
+	title, hash := rel.Title, rel.InfoHash
+	if rel.Soulseek != nil {
+		// Peers' folders share names roarr made up: only the peer's own
+		// folder is the release that failed.
+		title, hash = "", rel.Soulseek.key()
+	}
+	if e, ok := b.Match(title, hash); ok {
 		rel.Rejected = true
 		rel.Reasons = append(rel.Reasons, "blocklisted: "+e.Reason)
 	}

@@ -86,12 +86,12 @@ func (f *fakeSlskd) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == http.MethodPost && p == "/api/v0/searches":
 		w.WriteHeader(http.StatusOK)
-	case r.Method == http.MethodDelete:
+	case r.Method == http.MethodDelete || r.Method == http.MethodPut:
 		w.WriteHeader(http.StatusNoContent)
 	case strings.HasSuffix(p, "/responses"):
 		_ = json.NewEncoder(w).Encode(f.resp)
 	case strings.HasPrefix(p, "/api/v0/searches/"):
-		_ = json.NewEncoder(w).Encode(map[string]any{"isComplete": true})
+		_ = json.NewEncoder(w).Encode(map[string]any{"isComplete": true, "responseCount": len(f.resp)})
 	case p == "/api/v0/options":
 		_ = json.NewEncoder(w).Encode(map[string]any{"directories": map[string]string{"downloads": f.dir}})
 	case r.Method == http.MethodPost && strings.HasPrefix(p, "/api/v0/transfers/downloads/"):
@@ -123,6 +123,7 @@ func (f *fakeSlskd) finish(t *testing.T) {
 		if err := os.WriteFile(p, []byte(tr.Filename), 0o644); err != nil {
 			t.Fatal(err)
 		}
+		_ = os.Truncate(p, tr.Size) // sparse: the size slskd reports
 		f.queued[i].State, f.queued[i].BytesTransferred = "Completed, Succeeded", tr.Size
 	}
 }
@@ -132,9 +133,10 @@ func (f *fakeSlskd) finish(t *testing.T) {
 // asks the peer for it, and roarr imports it when it arrives.
 func TestSoulseekAlbumFromSearchToLibrary(t *testing.T) {
 	dir := t.TempDir()
+	// Two discs with tracks of the same name, and a cover the peer refuses.
 	peerDir := `@@share\Music\Radiohead\1997 - OK Computer`
-	fs := &fakeSlskd{dir: filepath.Join(dir, "slskd"), resp: []slskd.Response{{Username: "peer", HasFreeUploadSlot: true, UploadSpeed: 4 << 20, Files: []slskd.File{
-		{Filename: peerDir + `\01 - Airbag.flac`, Size: 30e6}, {Filename: peerDir + `\02 - Paranoid Android.flac`, Size: 40e6},
+	fs := &fakeSlskd{dir: filepath.Join(dir, "slskd"), failFile: "cover.jpg", resp: []slskd.Response{{Username: "peer", HasFreeUploadSlot: true, UploadSpeed: 4 << 20, Files: []slskd.File{
+		{Filename: peerDir + `\CD1\01.flac`, Size: 300e6}, {Filename: peerDir + `\CD2\01.flac`, Size: 400e6},
 		{Filename: peerDir + `\cover.jpg`, Size: 1e5},
 	}}}}
 	sl := httptest.NewServer(fs)
@@ -196,13 +198,23 @@ func TestSoulseekAlbumFromSearchToLibrary(t *testing.T) {
 	fs.finish(t)
 	a.Native.tick(ctx)
 	album := filepath.Join(dir, "music", "Radiohead", "OK Computer (1997)")
-	for _, n := range []string{"01 - Airbag.flac", "02 - Paranoid Android.flac", "cover.jpg"} {
-		if _, err := os.Stat(filepath.Join(album, n)); err != nil {
-			t.Errorf("%s not imported: %v", n, err)
+	for n, size := range map[string]int64{"CD1/01.flac": 300e6, "CD2/01.flac": 400e6} {
+		if st, err := os.Stat(filepath.Join(album, n)); err != nil || st.Size() != size {
+			t.Errorf("%s not imported whole: %v", n, err)
 		}
 	}
 	if j := a.Native.Jobs()[0]; j.State != "done" {
 		t.Fatalf("job: %+v", j)
+	}
+	// Once done, the download goes: the next folder of the same name would
+	// be renamed by slskd otherwise.
+	a.Native.tick(ctx)
+	deadline := time.Now().Add(2 * time.Second)
+	for fileExists(filepath.Join(fs.dir, "CD1", "01.flac")) && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if fileExists(filepath.Join(fs.dir, "CD1", "01.flac")) {
+		t.Error("the downloaded files stayed in slskd's folder")
 	}
 }
 
@@ -228,5 +240,26 @@ func TestSoulseekRefusedTrackFailsTheRelease(t *testing.T) {
 	a.Native.tick(context.Background())
 	if j := a.Native.Jobs()[0]; j.State != "failed" || !j.Bad || !strings.Contains(j.Message, "Rejected") {
 		t.Fatalf("job: %+v", j)
+	}
+}
+
+// A peer that failed is blocklisted, not every peer whose folder has the
+// same name.
+func TestSoulseekBlocklistIsPerPeer(t *testing.T) {
+	b := openBlocklist(t.TempDir())
+	files := []slskd.File{{Filename: `M\A\01.flac`, Size: 9}}
+	bad, good := SoulseekSource{User: "a", Dir: `M\A`, Files: files}, SoulseekSource{User: "b", Dir: `M\A`, Files: files}
+	b.Add(Blocked{Release: "Radiohead - A [FLAC]", Hash: bad.key(), Reason: "refused"})
+	if r := b.annotate(Release{Title: "Radiohead - A [FLAC]", Soulseek: &good}); r.Rejected {
+		t.Fatal("another peer's folder blocklisted")
+	}
+	if r := b.annotate(Release{Title: "Radiohead - A [FLAC]", Soulseek: &bad}); !r.Rejected {
+		t.Fatal("the failed peer's folder offered again")
+	}
+	// The session keeps the copy that is not blocklisted.
+	sess := newSession()
+	sess.merge(Release{Key: "k", Seeders: 50, Rejected: true})
+	if got, _ := sess.merge(Release{Key: "k", Seeders: 3}); got.Rejected {
+		t.Fatal("a blocklisted copy kept over a good one")
 	}
 }

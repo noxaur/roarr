@@ -326,7 +326,11 @@ func (a *App) RemoveActivity(ctx context.Context, id string, blocklist bool) err
 		}
 		// Rows with no queue entry (watch-first jobs the *arr never queued)
 		// and torrents the *arr left behind: delete from the client directly.
-		if it.DownloadID != "" && c.QBit != nil {
+		if it.DownloadID != "" && it.Source == "roarr" {
+			if err := a.Native.dropDownload(ctx, it.DownloadID); err != nil {
+				slog.Warn("could not stop the download", "id", it.DownloadID, "err", err)
+			}
+		} else if it.DownloadID != "" && c.QBit != nil {
 			if err := c.QBit.Delete(ctx, it.DownloadID, true); err != nil {
 				slog.Warn("could not delete torrent from qbittorrent", "hash", it.DownloadID, "err", err)
 			}

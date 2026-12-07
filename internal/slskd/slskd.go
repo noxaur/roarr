@@ -19,8 +19,9 @@ import (
 type Client struct {
 	*httpx.Client
 
-	dirMu sync.Mutex
-	dir   string // slskd's download folder, once known
+	dirMu    sync.Mutex
+	dir      string // slskd's download folder, once known
+	searchMu sync.Mutex
 }
 
 // New returns a client for an API key with the administrator role: only
@@ -51,23 +52,52 @@ type Response struct {
 	UploadSpeed       int64  `json:"uploadSpeed"` // bytes a second
 }
 
-// Search starts a search under id that runs for at most timeout.
+// Search starts a search under id that runs for at most timeout. slskd
+// starts one search at a time and refuses another meanwhile (429), so
+// starts wait their turn here.
 func (c *Client) Search(ctx context.Context, id, text string, timeout time.Duration) error {
+	c.searchMu.Lock()
+	defer c.searchMu.Unlock()
 	body := map[string]any{"id": id, "searchText": text, "searchTimeout": timeout.Milliseconds(), "responseLimit": 200, "filterResponses": true}
-	return c.Do(ctx, http.MethodPost, "/api/v0/searches", nil, body, nil)
+	for try := 0; ; try++ {
+		err := c.Do(ctx, http.MethodPost, "/api/v0/searches", nil, body, nil)
+		if he := (*httpx.Error)(nil); try < 5 && errors.As(err, &he) && he.Status == http.StatusTooManyRequests {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(300 * time.Millisecond):
+			}
+			continue
+		}
+		return err
+	}
 }
 
-// Responses returns the answers so far and whether the search ended.
-func (c *Client) Responses(ctx context.Context, id string) ([]Response, bool, error) {
-	var st struct {
-		IsComplete bool `json:"isComplete"`
-	}
-	if err := c.Get(ctx, "/api/v0/searches/"+url.PathEscape(id), nil, &st); err != nil {
-		return nil, false, err
-	}
+// SearchState is how far a search is: whether it ended, and how many
+// peers answered so far.
+type SearchState struct {
+	IsComplete    bool `json:"isComplete"`
+	ResponseCount int  `json:"responseCount"`
+}
+
+// State reads a search's state.
+func (c *Client) State(ctx context.Context, id string) (SearchState, error) {
+	var st SearchState
+	err := c.Get(ctx, "/api/v0/searches/"+url.PathEscape(id), nil, &st)
+	return st, err
+}
+
+// Stop ends a search early. Its answers are readable once it is complete.
+func (c *Client) Stop(ctx context.Context, id string) error {
+	return c.Do(ctx, http.MethodPut, "/api/v0/searches/"+url.PathEscape(id), nil, nil, nil)
+}
+
+// Responses returns a search's answers. slskd lists them only once the
+// search is complete.
+func (c *Client) Responses(ctx context.Context, id string) ([]Response, error) {
 	var rs []Response
 	err := c.Get(ctx, "/api/v0/searches/"+url.PathEscape(id)+"/responses", nil, &rs)
-	return rs, st.IsComplete, err
+	return rs, err
 }
 
 // DeleteSearch forgets a search.

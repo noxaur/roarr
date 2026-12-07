@@ -442,8 +442,9 @@ func (s *Session) merge(r Release) (Release, bool) {
 		cur.Indexers = append(cur.Indexers, r.Indexer)
 		changed = true
 	}
-	if r.Seeders > cur.Seeders {
-		// Grab from whichever indexer reports the healthiest swarm.
+	if cur.Rejected && !r.Rejected || cur.Rejected == r.Rejected && r.Seeders > cur.Seeders {
+		// Grab from whichever indexer reports the healthiest swarm, and
+		// never a blocklisted copy when another one is fine.
 		keep := cur.Indexers
 		*cur = r
 		cur.Indexers = keep
@@ -568,9 +569,9 @@ func (a *App) Search(ctx context.Context, t Target, sc Scope, emit func(SearchEv
 				defer slsk.Done()
 				ttl := time.Duration(a.Settings.Get().Behaviour.CacheMinutes) * time.Minute
 				a.searchSoulseek(ctx, c.Slskd, qs, t.Artist.Title, ttl, func(r arr.SearchResult, src *SoulseekSource) (Release, bool) {
-					rel := a.Blocklist().annotate(a.Verify.annotate(an.annotate(r, nil)))
+					rel := a.Verify.annotate(an.annotate(r, nil))
 					rel.Soulseek = src
-					return sess.merge(rel)
+					return sess.merge(a.Blocklist().annotate(rel))
 				}, send)
 			}()
 		}
