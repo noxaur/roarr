@@ -267,6 +267,7 @@ const settings = {
     seerr: { url: "", apiKey: "" },
     jellyfin: { url: "", apiKey: "" },
     qbittorrent: { url: "http://qbit:8080", username: "admin", password: "x" },
+    slskd: { url: "", apiKey: "" },
     authMode: "none",
     jellyfinAdminOnly: true,
     prefs: { resolutions: [1080, 2160, 720], videoCodecs: ["av1", "x265", "x264"], audioCodecs: ["Opus", "DDP", "AAC"], size: "balanced", allowRemux: false, allowHdr: true, maxGbPerHour: 12, minSeeders: 1, languages: ["English"], subtitleLanguages: [], preferDualAudio: false, preferredGroups: null, blockedTerms: null },
@@ -734,7 +735,7 @@ function handle(req, res) {
     startTakeover();
     return json(res, takeoverPlan(), 202);
   }
-  if (route === "GET /api/status") return json(res, { ...appStatus(), services: { prowlarr: { configured: true, ok: true, version: "2.0", ms: 12 }, sonarr: { configured: true, ok: true, version: "4.0", ms: 20 }, radarr: { configured: true, ok: true, version: "6.0", ms: 18 }, lidarr: { configured: !!settings.settings.lidarr.url, ok: !!settings.settings.lidarr.url, version: "2.9", ms: 15 }, seerr: { configured: false, ok: false }, jellyfin: { configured: false, ok: false }, qbittorrent: { configured: true, ok: false, error: "connection refused" } } });
+  if (route === "GET /api/status") return json(res, { ...appStatus(), services: { prowlarr: { configured: true, ok: true, version: "2.0", ms: 12 }, sonarr: { configured: true, ok: true, version: "4.0", ms: 20 }, radarr: { configured: true, ok: true, version: "6.0", ms: 18 }, lidarr: { configured: !!settings.settings.lidarr.url, ok: !!settings.settings.lidarr.url, version: "2.9", ms: 15 }, seerr: { configured: false, ok: false }, jellyfin: { configured: false, ok: false }, qbittorrent: { configured: true, ok: false, error: "connection refused" }, slskd: { configured: !!settings.settings.slskd.url, ok: !!settings.settings.slskd.url, version: "0.26.2", ms: 9 } } });
   if (route === "GET /api/requests") return json(res, { items: [], configured: false });
   if (/^POST \/api\/requests\/\d+\/(approve|decline)$/.test(route)) return json(res, { error: "seerr is not configured" }, 424);
   if ((m = route.match(/^GET \/api\/profiles\/(tv|movie|music|audiobook)$/)) && keepers()[m[1]] === "roarr") return json(res, { error: "roarr has no quality profiles" }, 424);

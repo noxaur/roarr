@@ -132,7 +132,7 @@ type Import struct {
 // Services lists every upstream connection, so code that handles their
 // URLs and secrets cannot miss one.
 func (s *Settings) Services() []*Service {
-	return []*Service{&s.Sonarr, &s.Radarr, &s.Lidarr, &s.Prowlarr, &s.Seerr, &s.Jellyfin, &s.QBit}
+	return []*Service{&s.Sonarr, &s.Radarr, &s.Lidarr, &s.Prowlarr, &s.Seerr, &s.Jellyfin, &s.QBit, &s.Slskd}
 }
 
 // Native reports whether roarr imports by itself.
@@ -151,6 +151,10 @@ type Settings struct {
 	Seerr    Service `json:"seerr"`
 	Jellyfin Service `json:"jellyfin"`
 	QBit     Service `json:"qbittorrent"`
+	// Slskd is a Soulseek client roarr searches and downloads music and
+	// audiobooks through, beside Prowlarr. Its API key needs the
+	// administrator role.
+	Slskd Service `json:"slskd"`
 
 	// Auth: "none", "password", or "jellyfin".
 	AuthMode          string `json:"authMode"`
@@ -215,6 +219,8 @@ var envSpec = []struct {
 	{"QBIT_URL", func(s *Settings, v string) { s.QBit.URL = v }},
 	{"QBIT_USERNAME", func(s *Settings, v string) { s.QBit.Username = v }},
 	{"QBIT_PASSWORD", func(s *Settings, v string) { s.QBit.Password = v }},
+	{"SLSKD_URL", func(s *Settings, v string) { s.Slskd.URL = v }},
+	{"SLSKD_API_KEY", func(s *Settings, v string) { s.Slskd.APIKey = v }},
 	{"AUTH_MODE", func(s *Settings, v string) { s.AuthMode = strings.ToLower(v) }},
 	{"AUTH_PASSWORD", func(s *Settings, v string) { s.AuthPassword = v }},
 	{"TRUSTED_PROXIES", func(s *Settings, v string) { s.TrustedProxies = v }},

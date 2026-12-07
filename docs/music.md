@@ -170,6 +170,37 @@ and music is roarr's again.
   music library has no monitoring yet, so taking over would lose what
   Lidarr watches.
 
+## Soulseek
+
+Public trackers hold popular music; small, foreign and older artists are
+on Soulseek. roarr asks slskd, the Soulseek client with an HTTP API,
+beside Prowlarr, for the kinds it keeps itself (not music Lidarr keeps:
+Lidarr could not take the release).
+
+- **slskd, not the protocol in roarr.** Soulseek needs a logged-in account,
+  a listening port, peer connections and queues. slskd does all of it and
+  runs as one more container, as qBittorrent does for torrents.
+- **A peer's folder is a release.** Peers share folders, not releases, so
+  each folder with audio (and its `CD1`/`Disc 2` folders) becomes one, named
+  "Artist - Album [FORMAT]" from the folder path with the artist and dates
+  taken off the folder's name ("2021 - ingredients", "[2022.03.30]
+  chilldspot - around dusk"). The format comes from the files. Matching and
+  scoring are then the torrents': a folder that names no album of the
+  artist is rejected. Seeders stand for the peer's free slot and speed.
+- **Results stream.** Answers arrive over about eight seconds; releases go
+  to the page as they come, and the query counts as answered when the
+  search ends. Answers are cached as long as indexer results.
+- **A download is a torrent to the importer.** A job reads slskd's
+  transfers as a torrent and its files, so planning, the album-at-once
+  import and replacement are shared. A track the peer refuses or a peer
+  that sends nothing for an hour fails the release, and roarr gets another;
+  a cover that fails does not.
+- **The download folder** comes from slskd (`/api/v0/options`, which needs
+  an `administrator` API key), mapped by `QBIT_PATH_MAP` when roarr mounts
+  it elsewhere. slskd saves a file in a folder named after the peer's
+  folder, so two downloads of folders with the same name (two `CD1`s) at
+  once would share it.
+
 ## Not yet
 
 - **Monitoring.** Nothing searches for an artist's new albums, and the

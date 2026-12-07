@@ -49,6 +49,9 @@ type Release struct {
 	Rejected bool     `json:"rejected"`
 	Reasons  []string `json:"reasons,omitempty"`
 	Notes    []string `json:"notes,omitempty"`
+
+	// Soulseek is the peer's folder a Soulseek release downloads.
+	Soulseek *SoulseekSource `json:"soulseek,omitempty"`
 }
 
 // Target is what a search is for.
@@ -493,12 +496,14 @@ func (a *App) Search(ctx context.Context, t Target, sc Scope, emit func(SearchEv
 		emit(ev)
 	}
 
+	annotate := func(r arr.SearchResult, movie *MovieDetail) (Release, bool) {
+		return sess.merge(a.Blocklist().annotate(a.Verify.annotate(an.annotate(r, movie))))
+	}
 	run := func(req search.Request, movie *MovieDetail, plan func([]search.IndexerPlan)) error {
 		return c.Search.Run(ctx, req, plan, func(b search.Batch) {
 			out := make([]Release, 0, len(b.Results))
 			for _, r := range b.Results {
-				rel, changed := sess.merge(a.Blocklist().annotate(a.Verify.annotate(an.annotate(r, movie))))
-				if changed {
+				if rel, changed := annotate(r, movie); changed {
 					out = append(out, rel)
 				}
 			}
@@ -554,10 +559,26 @@ func (a *App) Search(ctx context.Context, t Target, sc Scope, emit func(SearchEv
 			return sess, firstErr
 		}
 	} else {
-		err := run(buildRequest(t, sc, nil), nil, func(ps []search.IndexerPlan) {
+		req := buildRequest(t, sc, nil)
+		var slsk sync.WaitGroup
+		if qs := a.soulseekQueries(t, req, an.torrentsOnly); len(qs) > 0 {
+			send(SearchEvent{Type: "plan", Indexers: []search.IndexerPlan{{ID: soulseekIndexer, Name: "Soulseek", Queries: len(qs)}}})
+			slsk.Add(1)
+			go func() {
+				defer slsk.Done()
+				ttl := time.Duration(a.Settings.Get().Behaviour.CacheMinutes) * time.Minute
+				a.searchSoulseek(ctx, c.Slskd, qs, t.Artist.Title, ttl, func(r arr.SearchResult, src *SoulseekSource) (Release, bool) {
+					rel := a.Blocklist().annotate(a.Verify.annotate(an.annotate(r, nil)))
+					rel.Soulseek = src
+					return sess.merge(rel)
+				}, send)
+			}()
+		}
+		err := run(req, nil, func(ps []search.IndexerPlan) {
 			send(SearchEvent{Type: "plan", Indexers: ps})
 		})
-		if err != nil {
+		slsk.Wait()
+		if err != nil && len(sess.All()) == 0 {
 			return sess, err
 		}
 	}

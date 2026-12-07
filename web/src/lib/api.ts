@@ -256,6 +256,8 @@ export interface Release {
   rejected: boolean;
   reasons?: string[];
   notes?: string[];
+  /** The peer's folder a Soulseek release downloads; sent back as it came. */
+  soulseek?: { user: string; dir: string; files: { filename: string; size: number }[] };
 }
 
 export interface IndexerPlan {
@@ -401,6 +403,7 @@ export interface Settings {
   seerr: ServiceConfig;
   jellyfin: ServiceConfig;
   qbittorrent: ServiceConfig;
+  slskd: ServiceConfig;
   authMode: string;
   authPassword?: string;
   jellyfinAdminOnly: boolean;

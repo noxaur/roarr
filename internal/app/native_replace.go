@@ -73,10 +73,8 @@ func (n *Native) Replace(ctx context.Context, hash, reason string, discard bool)
 	}
 	defer n.releaseSearch(job.TitleKey)
 	n.blocklist.Add(Blocked{Release: job.Release, Hash: hash, Indexer: job.Indexer, Kind: job.Kind, TitleKey: job.TitleKey, Title: job.TitleName, Reason: reason})
-	if c := n.app.C(); c.QBit != nil {
-		if err := c.QBit.Delete(ctx, hash, true); err != nil {
-			slog.Warn("native: could not remove a failed torrent", "release", job.Release, "err", err)
-		}
+	if err := n.dropDownload(ctx, hash); err != nil {
+		slog.Warn("native: could not remove a failed download", "release", job.Release, "err", err)
 	}
 	title, _ := n.store.Title(job.TitleKey)
 	if discard {

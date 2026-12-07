@@ -76,7 +76,8 @@ environment variable is locked there.
 | `MUSIC_ROOT` | chosen | Music library folder, as roarr sees it. Turns music on without Lidarr, in either import mode. See [Music](#music). |
 | `AUDIOBOOK_ROOT` | chosen | Audiobook library folder, as roarr sees it. Turns audiobooks on, in either import mode. See [Audiobooks](#audiobooks). |
 | `IMPORT_TRANSFER` | `hardlink` | Native mode: `hardlink` (copies when a link is impossible), `copy` or `move`. |
-| `QBIT_PATH_MAP` | — | Native mode: `qbit-path=roarr-path` pairs, comma separated, when the containers mount downloads at different paths. |
+| `QBIT_PATH_MAP` | — | Native mode: `qbit-path=roarr-path` pairs, comma separated, when the containers mount downloads at different paths. Also maps slskd's download folder. |
+| `SLSKD_URL`, `SLSKD_API_KEY` | — | [slskd](https://github.com/slskd/slskd), to get music and audiobooks from Soulseek too. The key needs the `administrator` role. See [Music](#music). |
 | `QBIT_CATEGORY` | `roarr` | Native mode: qBittorrent category for roarr's torrents. |
 | `QBIT_SAVE_PATH` | qBittorrent default | Native mode: save path for roarr's torrents. |
 | `MISSING_SEARCH_HOURS` | `24` | Native library: every N hours, search for monitored episodes and movies that aired but are not on disk, and get the best releases. `0` turns it off. New episodes are searched as they air either way. |
@@ -349,6 +350,13 @@ MUSIC_ROOT/Radiohead/OK Computer (1997)/cover.jpg
 Tracks keep their names; Jellyfin reads the tags. Lossless releases win
 over lossy ones, and a better release of an album replaces the album.
 Nothing watches an artist for new albums yet.
+
+Connect [slskd](https://github.com/slskd/slskd) (`SLSKD_URL`,
+`SLSKD_API_KEY`) and roarr searches Soulseek too, where small and foreign
+artists are that public trackers lack. Each peer's album folder is a
+release beside the torrents, and **Get** downloads it through slskd. Mount
+slskd's download folder on the same disk as the library so imports
+hardlink.
 
 With Lidarr connected, music is Lidarr's, as shows are Sonarr's: the
 library and artist pages come from Lidarr, and **Get** adds the artist
