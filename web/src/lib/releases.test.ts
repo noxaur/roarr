@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Release } from "./api";
 import { PER_GRAB, WASTE_FACTOR } from "./plan";
-import { fitScore } from "./releases";
+import { fitScore, grabWithRetries } from "./releases";
 
 const rel = (covers: number[]) => ({ score: 100, covers }) as Release;
 
@@ -15,4 +15,75 @@ describe("fitScore", () => {
   it("rejects a release that fills nothing", () => {
     expect(fitScore(rel([2]), new Set([1]), "tv")).toBe(-1);
   });
+});
+
+describe("grabWithRetries", () => {
+  const pick = (key: string, ...covers: number[]) => ({ ...rel(covers), key });
+  const failed = { ok: false, retryable: true, message: "expired" };
+  const success = { ok: true, message: "queued" };
+
+  it("splits a failed manual pack and keeps watch-first without forcing alternatives", async () => {
+    const pack = pick("pack", 1, 2, 3);
+    const all = [pack, pick("one", 1), pick("two", 2), pick("three", 3)];
+    const calls: unknown[] = [];
+    const out = await grabWithRetries([pack], all, [1, 2], "tv", { force: true, watchFirst: true }, async (r, opts) => {
+      calls.push([r.key, opts.fills, opts.watchFirst, opts.force]);
+      return r === pack ? failed : success;
+    });
+    expect(calls).toEqual([["pack", [1, 2], true, true], ["one", [1], true, false], ["two", [2], true, false]]);
+    expect(out.error).toBeUndefined();
+    expect(out.sent).toBe(2);
+  });
+
+  it("tries only alternatives for the failed movie and skips rejected releases", async () => {
+    const all = [1, 2, 2, 2].map((movieTmdb, i) => ({ ...pick(String(i)), movieTmdb, rejected: i === 2 }));
+    const calls: string[] = [];
+    const out = await grabWithRetries(all.slice(0, 2), all, [1, 2], "movie", {}, async (r) => {
+      calls.push(r.key);
+      return r.key === "1" ? failed : success;
+    });
+    expect(calls).toEqual(["0", "1", "3"]);
+    expect(out.error).toBeUndefined();
+  });
+
+  it("keeps a partial failure visible and stops on an uncertain submission", async () => {
+    const all = [pick("a", 1), pick("b", 2), pick("c", 1)];
+    const out = await grabWithRetries(all.slice(0, 2), all, [1, 2], "music", {}, async (r) =>
+      r.key === "a" ? { ok: false, message: "unknown" } : success,
+    );
+    expect(out.error?.message).toBe("unknown");
+    expect(out.sent).toBe(1);
+  });
+
+  it("stops after four attempts even when more books match", async () => {
+    const all = ["a", "b", "c", "d", "e"].map((k) => pick(k, 1));
+    const calls: string[] = [];
+    const out = await grabWithRetries([all[0]], all, [1], "audiobook", {}, async (r) => {
+      calls.push(r.key);
+      return failed;
+    });
+    expect(calls).toEqual(["a", "b", "c", "d"]);
+    expect(out.error).toEqual(failed);
+  });
+});
+
+it("does not retry an expired manual pick after losing the response for another pick of that movie", async () => {
+  const all = ["expired", "unknown", "other"].map((key) => ({ ...rel([]), key, movieTmdb: 1 }));
+  const calls: string[] = [];
+  const out = await grabWithRetries(all.slice(0, 2), all, [1], "movie", {}, async (r) => {
+    calls.push(r.key);
+    return { ok: false, retryable: r.key === "expired", message: r.key };
+  });
+  expect(calls).toEqual(["expired", "unknown"]);
+  expect(out.error?.message).toBe("unknown");
+});
+
+it("avoids a fallback pack overlapping a lost submission", async () => {
+  const all = [[1], [2], [1, 2], [2]].map((ids, i) => ({ ...rel(ids), key: String(i), score: i === 3 ? 40 : 100 }));
+  const calls: string[] = [];
+  await grabWithRetries(all.slice(0, 2), all, [1, 2], "tv", {}, async (r) => {
+    calls.push(r.key);
+    return { ok: false, retryable: r.key === "1", message: r.key };
+  });
+  expect(calls).toEqual(["0", "1", "3"]);
 });

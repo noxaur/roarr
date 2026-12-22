@@ -291,6 +291,7 @@ export interface GrabResult {
   via?: string;
   message: string;
   rejections?: string[];
+  retryable?: boolean;
   canForce?: boolean;
   seriesId?: number;
   movieId?: number;

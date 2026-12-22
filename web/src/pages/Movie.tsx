@@ -110,6 +110,7 @@ function MovieView({ d, reload }: { d: MovieDetail; reload: () => void }) {
   };
 
   const grabber = useGrabber(
+    plan.all, selArr, "movie",
     useCallback(
       async (r: Release, opts: GrabOpts) => {
         const res = await api.grab({ kind: "movie", movieId: libraryIdFor(r.movieTmdb!), tmdbId: r.movieTmdb, release: r, force: opts.force });
@@ -187,7 +188,7 @@ function MovieView({ d, reload }: { d: MovieDetail; reload: () => void }) {
       } else {
         const res = await autoGet({ kind: "movie", movies: selArr }, selArr.length === 1 ? (titles.get(selArr[0]) ?? d.title) : `${selArr.length} movies`);
         if (res) {
-          markGot(selKey);
+          if (!res.missing?.length) markGot(selKey);
           after(res.grabs?.find((g) => g.result.ok)?.result.movieId, selArr[0]);
         }
       }

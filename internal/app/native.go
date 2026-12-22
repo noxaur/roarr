@@ -293,15 +293,20 @@ func (n *Native) grab(ctx context.Context, g GrabRequest) (GrabResult, error) {
 	if slsk != nil {
 		watch, hash, msg = false, slsk.key(), "Asked "+slsk.User+" on Soulseek; roarr imports it into the library when it arrives."
 		if other := n.soulseekClash(*slsk); other != "" {
-			return GrabResult{}, fmt.Errorf("roarr is getting %s from Soulseek, which slskd saves in a folder of the same name; get this one when that is done", other)
+			return GrabResult{}, releaseError{fmt.Errorf("roarr is getting %s from Soulseek, which slskd saves in a folder of the same name; get this one when that is done", other)}
 		}
 		if err := a.C().Slskd.Enqueue(ctx, slsk.User, slsk.Files); err != nil {
-			return GrabResult{}, err
+			return GrabResult{}, submissionError(err)
 		}
 	} else {
 		var err error
 		if hash, err = a.addToQBit(ctx, qbit.Add{Category: st.Import.Category, SavePath: st.Import.SavePath, Paused: watch}, g.Release); err != nil {
-			return GrabResult{}, err
+			if hash == "" {
+				return GrabResult{}, err
+			}
+			// The add succeeded. Track the hash through the normal
+			// appearance timeout instead of starting a second download.
+			msg = err.Error() + ". roarr is tracking it."
 		}
 		if hash == "" {
 			return GrabResult{}, errors.New("qBittorrent took the release but roarr could not learn its info-hash, so it cannot import it")

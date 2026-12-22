@@ -596,7 +596,7 @@ function autoResult(body) {
     if (!a) return null;
     const best = worksReleases(body.kind, a).filter((r) => !r.rejected && r.covers.some((c) => (body.albums ?? []).includes(c))).sort((x, y) => y.score - x.score)[0];
     if (!best) return { grabs: [], missing: body.albums, waitedMs: 900, message: "Nothing grabbed." };
-    return { grabs: [{ release: best.title, fills: 1, result: { ok: true, via: "roarr", message: "mock: grabbed", artistId: a.id || undefined } }], waitedMs: 900, message: "Grabbed 1 of 1 planned release(s)." };
+    return { grabs: [{ release: best.title, fills: 1, result: { ok: true, via: "roarr", message: "mock: grabbed", artistId: a.id || undefined } }], waitedMs: 900, message: "Grabbed 1 release(s) in 1 attempt(s)." };
   }
   const targets = body.kind === "movie" ? (body.movies ?? []).map(movieByTmdb) : [series.find((x) => x.id === body.seriesId) ?? showByTvdb(body.tvdbId)];
   if (targets.some((t) => !t)) return null;
@@ -605,7 +605,7 @@ function autoResult(body) {
     const fills = t.kind === "movie" ? 1 : body.episodeIds?.length || 1;
     return { release: best.title, fills, result: { ok: true, via: t.kind === "movie" ? "radarr" : "sonarr", message: "mock: grabbed", ...(t.id ? { [t.kind === "movie" ? "movieId" : "seriesId"]: t.id } : {}) } };
   });
-  return { grabs, waitedMs: 900, message: `Grabbed ${grabs.length} of ${grabs.length} planned release(s).` };
+  return { grabs, waitedMs: 900, message: `Grabbed ${grabs.length} release(s) in ${grabs.length} attempt(s).` };
 }
 
 // MOCK_LATENCY=300 makes every answer wait like a real Sonarr does, to test
@@ -840,6 +840,7 @@ function handle(req, res) {
     readBody(req).then((g) =>
       json(
         res,
+        g.release?.downloadUrl === "mock:dead" ? { ok: false, retryable: true, message: "The download link expired." } :
         g.kind === "music" || g.kind === "audiobook"
           ? { ok: true, via: "roarr", message: "Sent to qBittorrent; roarr imports it into the library when it finishes.", artistId: g.artistId || creatorByMbid(g.kind, g.mbid)?.id || undefined }
           : { ok: true, via: g.kind === "movie" ? "radarr" : "sonarr", message: "mock: grabbed", seriesId: g.seriesId || undefined, movieId: g.movieId || undefined },

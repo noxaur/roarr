@@ -197,9 +197,10 @@ function SeriesView({ d, reload, prefs }: { d: SeriesDetail; reload: () => void;
   };
 
   const grabber = useGrabber(
+    plan.all, selArr, "tv",
     useCallback(
       async (r: Release, opts: GrabOpts) => {
-        const fills = (r.covers ?? []).filter((x) => sel.has(x));
+        const fills = opts.fills ?? [];
         const res = await api.grab({
           kind: "tv",
           seriesId: d.inLibrary ? d.id : 0,
@@ -260,7 +261,7 @@ function SeriesView({ d, reload, prefs }: { d: SeriesDetail; reload: () => void;
       } else {
         const res = await autoGet({ kind: "tv", seriesId: d.inLibrary ? d.id : 0, tvdbId: d.tvdbId, tmdbId: d.tmdbId, episodeIds: selArr }, scopeTitle);
         if (res) {
-          markGot(selArr, ctaWhat);
+          if (!res.missing?.length) markGot(selArr, ctaWhat);
           afterGrab(res.grabs?.find((g) => g.result.ok)?.result.seriesId);
         }
       }

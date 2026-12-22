@@ -6,12 +6,14 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/noxaur/roarr/internal/arr"
 	"github.com/noxaur/roarr/internal/media"
+	"github.com/noxaur/roarr/internal/qbit"
 )
 
 func TestAutoMoviesCompleteNeedsEveryMovie(t *testing.T) {
@@ -103,5 +105,115 @@ func TestAutoRefusesWhenQueueUnknown(t *testing.T) {
 	a.forget(GrabRequest{MovieID: 5})
 	if d, err := a.Movie(context.Background(), 5); err != nil || d.Queued {
 		t.Fatalf("movie page with the queue down: %+v, %v", d, err)
+	}
+}
+
+func TestGrabPlanRetriesOnlyMissingMovies(t *testing.T) {
+	rels := []Release{
+		{Key: "first", MovieID: 1, Score: 100},
+		{Key: "bad", MovieID: 2, Score: 90},
+		{Key: "blocked", MovieID: 2, Score: 80, Rejected: true},
+		{Key: "next", MovieID: 2, Score: 5},
+	}
+	var got []string
+	res := grabPlan(t.Context(), media.Movie, []int{1, 2, 3}, rels, 0, func(r Release, ids []int) (GrabResult, error) {
+		got = append(got, r.Key)
+		return GrabResult{OK: r.Key != "bad", Retryable: r.Key == "bad"}, nil
+	})
+	if !slices.Equal(got, []string{"first", "bad", "next"}) || !slices.Equal(res.Missing, []int{3}) {
+		t.Fatalf("attempts %v, missing %v", got, res.Missing)
+	}
+}
+
+func TestGrabPlanRetryLimit(t *testing.T) {
+	for _, kind := range []media.Kind{media.TV, media.Music, media.Audiobook} {
+		var rels []Release
+		for _, key := range []string{"a", "b", "c", "d", "e"} {
+			rels = append(rels, Release{Key: key, Title: key, Score: 100, Covers: []int{1}})
+		}
+		res := grabPlan(t.Context(), kind, []int{1}, rels, 0, func(r Release, ids []int) (GrabResult, error) {
+			return GrabResult{Retryable: true, Message: "dead link"}, nil
+		})
+		if len(res.Grabs) != 4 || !slices.Equal(res.Missing, []int{1}) {
+			t.Fatalf("%s: %+v", kind, res)
+		}
+	}
+}
+
+func TestFailedLinkReplansNativeGrab(t *testing.T) {
+	a, fq, show := replaceApp(t)
+	dead := httptest.NewServer(http.NotFoundHandler())
+	defer dead.Close()
+	rels := []Release{
+		{Key: "bad", Title: "Show.S01E01.1080p", Score: 100, Covers: []int{10001}, DownloadURL: dead.URL},
+		{Key: "good", Title: "Show.S01E01.720p", Score: 90, Covers: []int{10001}, MagnetURL: "magnet:?xt=urn:btih:" + goodHash},
+	}
+	res := grabPlan(t.Context(), media.TV, []int{10001}, rels, 0, func(r Release, ids []int) (GrabResult, error) {
+		return a.Grab(t.Context(), GrabRequest{Kind: media.TV, SeriesID: NativeID(show), EpisodeIDs: ids, Release: r})
+	})
+	if len(res.Grabs) != 2 || !res.Grabs[0].Result.Retryable || !res.Grabs[1].Result.OK || len(res.Missing) != 0 || !fq.has(goodHash) || len(a.Blocklist().List()) != 0 {
+		t.Fatalf("replacement: %+v", res)
+	}
+}
+
+func TestAutoReplacesQBitConflict(t *testing.T) {
+	a, fq, show := replaceApp(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v2/torrents/add" && magnetHash(r.FormValue("urls")) == deadHash {
+			http.Error(w, "Conflict", http.StatusConflict)
+			return
+		}
+		fq.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	a.clients.QBit = qbit.New(srv.URL, "", "")
+	res, err := a.Auto(t.Context(), AutoRequest{Kind: media.TV, SeriesID: NativeID(show), EpisodeIDs: []int{10001}})
+	if err != nil || len(res.Grabs) != 2 || !res.Grabs[0].Result.Retryable || !res.Grabs[1].Result.OK || len(res.Missing) != 0 || !fq.has(goodHash) || fq.has(deadHash) {
+		t.Fatalf("auto: %+v, %v", res, err)
+	}
+}
+
+func TestRetryAvoidsPackOverlappingUnknownGrab(t *testing.T) {
+	rels := []Release{
+		{Key: "a", Score: 100, Covers: []int{1}},
+		{Key: "b", Score: 100, Covers: []int{2}},
+		{Key: "pack", Score: 80, Covers: []int{1, 2}},
+		{Key: "single", Score: 40, Covers: []int{2}},
+	}
+	var got []string
+	res := grabPlan(t.Context(), media.TV, []int{1, 2}, rels, 0, func(r Release, ids []int) (GrabResult, error) {
+		got = append(got, r.Key)
+		switch r.Key {
+		case "a":
+			return GrabResult{}, errors.New("lost response")
+		case "b":
+			return GrabResult{Retryable: true}, nil
+		}
+		return GrabResult{OK: true}, nil
+	})
+	if !slices.Equal(got, []string{"a", "b", "single"}) || !slices.Equal(res.Missing, []int{1}) {
+		t.Fatalf("attempts %v, missing %v", got, res.Missing)
+	}
+}
+
+func TestAutoTracksLateTorrentInsteadOfGrabbingTwice(t *testing.T) {
+	defer func(old time.Duration) { qbitListWait = old }(qbitListWait)
+	qbitListWait = 0
+	a, fq, show := replaceApp(t)
+	var polls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v2/torrents/info" && polls.Add(1) == 1 {
+			_, _ = w.Write([]byte("[]"))
+			return
+		}
+		fq.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	a.clients.QBit = qbit.New(srv.URL, "", "")
+	res, err := a.Auto(t.Context(), AutoRequest{Kind: media.TV, SeriesID: NativeID(show), EpisodeIDs: []int{10001}})
+	a.Native.tick(t.Context())
+	jobs := a.Native.Jobs()
+	if err != nil || len(res.Grabs) != 1 || len(jobs) != 1 || !jobs[0].Seen || jobs[0].Hash != deadHash || fq.has(goodHash) {
+		t.Fatalf("auto: %+v, %v, jobs %+v", res, err, jobs)
 	}
 }

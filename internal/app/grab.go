@@ -49,12 +49,26 @@ type GrabResult struct {
 	Via        string   `json:"via,omitempty"` // sonarr | radarr | qbittorrent
 	Message    string   `json:"message"`
 	Rejections []string `json:"rejections,omitempty"`
+	Retryable  bool     `json:"retryable,omitempty"`
 	CanForce   bool     `json:"canForce,omitempty"`
 	SeriesID   int      `json:"seriesId,omitempty"`
 	MovieID    int      `json:"movieId,omitempty"`
 	ArtistID   int      `json:"artistId,omitempty"`
 	Hash       string   `json:"hash,omitempty"`
 	WatchFirst bool     `json:"watchFirst,omitempty"`
+}
+
+// A failed fetch is safe to replace. A lost response to an add may mean
+// the client is already downloading it.
+type releaseError struct{ error }
+type uncertainGrab struct{ error }
+
+func submissionError(err error) error {
+	var he *httpx.Error
+	if errors.As(err, &he) && (he.Status == http.StatusBadRequest || he.Status == http.StatusUnprocessableEntity) {
+		return releaseError{err}
+	}
+	return err
 }
 
 // Grab downloads a release through the configured Backend. With the arr
@@ -74,6 +88,14 @@ func (a *App) Grab(ctx context.Context, g GrabRequest) (GrabResult, error) {
 		res, err = b.GrabAlbums(ctx, g)
 	default:
 		err = fmt.Errorf("%w %q", ErrUnknownKind, g.Kind)
+	}
+	var bad releaseError
+	switch {
+	case errors.As(err, &bad), errors.Is(err, qbit.ErrRejected):
+		res.Message, res.Retryable = err.Error(), true
+		err = nil
+	case err == nil && !res.OK:
+		res.Retryable = !episodeLevel(res.Rejections)
 	}
 	switch {
 	case err != nil:
@@ -407,7 +429,7 @@ func (a *App) pushGrab(ctx context.Context, p arrPush, g GrabRequest, res GrabRe
 	if unparsed {
 		decisions = []arr.PushDecision{{Rejected: true, Rejections: []string{he.Message}}}
 	} else if err != nil {
-		return GrabResult{}, err
+		return GrabResult{}, submissionError(err)
 	}
 	bypassed, stuck := false, ""
 	defer func() {
@@ -417,7 +439,10 @@ func (a *App) pushGrab(ctx context.Context, p arrPush, g GrabRequest, res GrabRe
 	}()
 	if ok, _ := approved(decisions); !ok && !unparsed {
 		decisions, stuck, err = a.withAnyQuality(ctx, p.cl, p.profile, p.setProfile,
-			func(ctx context.Context) ([]arr.PushDecision, error) { return p.cl.Push(ctx, p.push) })
+			func(ctx context.Context) ([]arr.PushDecision, error) {
+				d, err := p.cl.Push(ctx, p.push)
+				return d, submissionError(err)
+			})
 		if err != nil {
 			return GrabResult{}, err
 		}
@@ -430,6 +455,10 @@ func (a *App) pushGrab(ctx context.Context, p arrPush, g GrabRequest, res GrabRe
 			return a.declined(res, p.app+" declined this release", rej, g, c), nil
 		}
 		if err := a.grabAnyway(ctx, p.cl, q, extra, g.Release); err != nil {
+			var uncertain uncertainGrab
+			if errors.As(err, &uncertain) {
+				return GrabResult{}, err
+			}
 			return a.declined(res, p.app+" declined this release and could not be made to take it ("+err.Error()+")", rej, g, c), nil
 		}
 		forced = true
@@ -516,7 +545,13 @@ func (a *App) grabAnyway(ctx context.Context, c *arr.Client, q url.Values, extra
 		return fmt.Errorf("%s's own indexers did not return this release", c.Service)
 	}
 	slog.Info("grabbing release past the decision engine", "service", c.Service, "title", hit.Title, "rejections", hit.Rejections)
-	return c.GrabCached(ctx, hit, extra)
+	if err := c.GrabCached(ctx, hit, extra); err != nil {
+		if _, rejected := submissionError(err).(releaseError); !rejected {
+			return uncertainGrab{err}
+		}
+		return err
+	}
+	return nil
 }
 
 // withAnyQuality runs push with the title moved to the permissive bypass
@@ -740,8 +775,8 @@ func (a *App) directAdd(ctx context.Context, src *arr.Client, catField string, r
 
 // addToQBit fetches the release (or uses its magnet) and adds it to
 // qBittorrent with add's category, save path and paused state. It returns
-// the info-hash once qBittorrent lists the torrent. A torrent qBittorrent
-// already has is reused.
+// a hash alongside an error only when the add succeeded but listing it
+// failed, so native import can keep tracking it.
 func (a *App) addToQBit(ctx context.Context, add qbit.Add, r Release) (string, error) {
 	c := a.C()
 	if c.QBit == nil {
@@ -754,7 +789,7 @@ func (a *App) addToQBit(ctx context.Context, add qbit.Add, r Release) (string, e
 		link = r.MagnetURL
 	}
 	if link == "" {
-		return "", errors.New("this release has no download link")
+		return "", releaseError{errors.New("this release has no download link")}
 	}
 	if strings.HasPrefix(link, "magnet:") {
 		add.URL = link
@@ -764,7 +799,7 @@ func (a *App) addToQBit(ctx context.Context, add qbit.Add, r Release) (string, e
 	} else {
 		body, magnet, err := fetchTorrent(ctx, link)
 		if err != nil {
-			return "", err
+			return "", releaseError{err}
 		}
 		if magnet != "" {
 			add.URL = magnet
@@ -775,7 +810,7 @@ func (a *App) addToQBit(ctx context.Context, add qbit.Add, r Release) (string, e
 			h, err := torrent.InfoHash(body)
 			if err != nil {
 				// An indexer error page or a login redirect, not a torrent.
-				return "", fmt.Errorf("the download link did not return a torrent file (%v)", err)
+				return "", releaseError{fmt.Errorf("the download link did not return a torrent file (%v)", err)}
 			}
 			add.Torrent, hash = body, h
 		}
@@ -783,11 +818,14 @@ func (a *App) addToQBit(ctx context.Context, add qbit.Add, r Release) (string, e
 	slog.Info("adding torrent to qbittorrent", "qbit", c.QBit.Base, "category", category, "hash", hash, "paused", paused, "file", len(add.Torrent) > 0)
 	if err := c.QBit.AddTorrent(ctx, add); err != nil {
 		if !errors.Is(err, qbit.ErrRejected) || hash == "" {
-			return "", err
+			return "", submissionError(err)
 		}
 		// Already in qBittorrent (an earlier grab): reuse it.
 		ts, terr := c.QBit.Torrents(ctx, hash)
-		if terr != nil || len(ts) == 0 {
+		if terr != nil {
+			return "", fmt.Errorf("could not check whether qBittorrent already has this torrent: %w", terr)
+		}
+		if len(ts) == 0 {
 			return "", err
 		}
 		if category != "" && ts[0].Category != category {
@@ -808,13 +846,13 @@ func (a *App) addToQBit(ctx context.Context, add qbit.Add, r Release) (string, e
 			}
 			if time.Now().After(deadline) {
 				if err != nil {
-					return "", fmt.Errorf("qBittorrent accepted the torrent but could not list it: %w", err)
+					return hash, fmt.Errorf("qBittorrent accepted the torrent but could not list it: %w", err)
 				}
-				return "", errors.New("qBittorrent accepted the torrent but it never showed up in its list")
+				return hash, errors.New("qBittorrent accepted the torrent but it has not appeared in its list yet")
 			}
 			select {
 			case <-ctx.Done():
-				return "", ctx.Err()
+				return hash, ctx.Err()
 			case <-time.After(qbitListPoll):
 			}
 		}
