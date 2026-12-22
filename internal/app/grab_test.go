@@ -412,3 +412,58 @@ func TestDelayedPushIsNotApproved(t *testing.T) {
 		t.Fatal("an allowed release without the approved flag was refused")
 	}
 }
+
+func TestNativeGrabQBitConflictAndMissingTorrent(t *testing.T) {
+	defer func(old time.Duration) { qbitListWait = old }(qbitListWait)
+	qbitListWait = 0
+	for _, tc := range []struct {
+		name      string
+		addStatus int
+		list      string
+		ok, retry bool
+	}{
+		{"conflict already present", 409, `[{"hash":"` + deadHash + `","category":"roarr"}]`, true, false},
+		{"conflict absent", 409, "[]", false, true},
+		{"slow to appear", 200, "[]", true, false},
+		{"lost list after conflict", 409, "", false, false},
+		{"lost list after acceptance", 200, "", true, false},
+		{"unknown submission", 502, "", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, _, show := replaceApp(t)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v2/torrents/add":
+					w.WriteHeader(tc.addStatus)
+				case "/api/v2/torrents/info":
+					if tc.list == "" {
+						http.Error(w, "offline", 500)
+						return
+					}
+					_, _ = w.Write([]byte(tc.list))
+				}
+			}))
+			defer srv.Close()
+			a.clients.QBit = qbit.New(srv.URL, "", "")
+			res, err := a.Grab(t.Context(), GrabRequest{Kind: media.TV, SeriesID: NativeID(show), EpisodeIDs: []int{10001}, Release: Release{Title: "Show.S01E01.1080p", MagnetURL: "magnet:?xt=urn:btih:" + deadHash}})
+			if tc.ok {
+				if jobs := a.Native.Jobs(); len(jobs) != 1 || jobs[0].Hash != deadHash {
+					t.Fatalf("untracked add: %+v", jobs)
+				}
+			}
+			if res.OK != tc.ok || res.Retryable != tc.retry || (err != nil) != (!tc.ok && !tc.retry) {
+				t.Fatalf("result %+v, error %v", res, err)
+			}
+		})
+	}
+}
+
+func TestProfileRejectionAllowsAlternative(t *testing.T) {
+	srv := httptest.NewServer(&fakeRadarr{profile: 1, alwaysReject: true})
+	defer srv.Close()
+	a := testApp(t, &Clients{Radarr: arr.NewRadarr(srv.URL, "k")})
+	res, err := a.Grab(t.Context(), GrabRequest{Kind: media.Movie, MovieID: 5, Release: Release{Title: "Movie.2024.1080p.x265.OTHER"}})
+	if err != nil || !res.Retryable || res.OK {
+		t.Fatalf("profile rejection: %+v %v", res, err)
+	}
+}

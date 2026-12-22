@@ -81,10 +81,9 @@ var errQueueUnknown = errors.New("the download queue could not be loaded, so not
 // every wanted episode is covered and the plan has not changed for a short
 // quiet period, the plan is taken. Slow indexers keep filling the cache.
 func (a *App) Auto(ctx context.Context, r AutoRequest) (AutoResult, error) {
-	start := time.Now()
 	switch r.Kind {
 	case media.Movie:
-		return a.autoMovies(ctx, r, start)
+		return a.autoMovies(ctx, r)
 	case media.Music, media.Audiobook:
 		return a.autoWorks(ctx, r)
 	case media.TV:
@@ -131,65 +130,28 @@ func (a *App) Auto(ctx context.Context, r AutoRequest) (AutoResult, error) {
 	if err != nil {
 		return AutoResult{}, err
 	}
-	rels := a.cutoff(r, sess.All())
-	byKey := map[string]Release{}
-	for _, rel := range rels {
-		byKey[rel.Key] = rel
-	}
-	res := AutoResult{Waited: waited}
-	// Grab the plan; when the *arr declines a pick (size limits, already
-	// has it, ...), mark it rejected and re-plan what it would have filled.
-	declined := map[string]bool{}
-	remaining := wanted
-	for round := 0; round < 4 && len(remaining) > 0; round++ {
-		opts := options(rels)
-		for i := range opts {
-			if declined[opts[i].Key] {
-				opts[i].Rejected = true
+	return grabPlan(ctx, r.Kind, wanted, a.cutoff(r, sess.All()), waited, func(rel Release, ids []int) (GrabResult, error) {
+		if r.Monitored {
+			ids = a.Native.stillMonitored(media.TV, d.ID, ids)
+			if len(ids) == 0 {
+				return GrabResult{}, errUnmonitored
 			}
 		}
-		plan := release.PlanEpisodes(remaining, opts)
-		res.Missing = plan.Missing
-		var retry []int
-		for _, p := range plan.Picks {
-			if r.Monitored {
-				if p.Fills = a.Native.stillMonitored(media.TV, d.ID, p.Fills); len(p.Fills) == 0 {
-					continue
-				}
-			}
-			rel := byKey[p.Key]
-			g := GrabRequest{Kind: media.TV, SeriesID: d.ID, TvdbID: d.TvdbID, TmdbID: d.TmdbID, EpisodeIDs: p.Fills, Release: rel}
-			if d.Synthetic {
-				g.SeriesID = 0
-			}
-			gr, err := a.Grab(ctx, g)
-			ag := AutoGrab{Release: rel.Title, Fills: len(p.Fills), Result: gr}
-			if err != nil {
-				ag.Error = err.Error()
-			}
-			if gr.SeriesID != 0 && d.Synthetic {
-				// The show now exists in Sonarr; switch to real episode ids.
-				if nd, err := a.Series(ctx, gr.SeriesID, true); err == nil {
-					d = nd
-				}
-			}
-			res.Grabs = append(res.Grabs, ag)
-			if !gr.OK {
-				declined[p.Key] = true
-				// Reasons about the episodes themselves (already have them,
-				// already queued) apply to every alternative too.
-				if !episodeLevel(gr.Rejections) {
-					retry = append(retry, p.Fills...)
-				}
+		g := GrabRequest{Kind: media.TV, SeriesID: d.ID, TvdbID: d.TvdbID, TmdbID: d.TmdbID, EpisodeIDs: ids, Release: rel}
+		if d.Synthetic {
+			g.SeriesID = 0
+		}
+		gr, err := a.Grab(ctx, g)
+		if gr.SeriesID != 0 && d.Synthetic {
+			if nd, err := a.Series(ctx, gr.SeriesID, true); err == nil {
+				d = nd
 			}
 		}
-		remaining = retry
-	}
-	res.Message = summarize(res)
-	return res, nil
+		return gr, err
+	}), nil
 }
 
-func (a *App) autoMovies(ctx context.Context, r AutoRequest, start time.Time) (AutoResult, error) {
+func (a *App) autoMovies(ctx context.Context, r AutoRequest) (AutoResult, error) {
 	var movies []*MovieDetail
 	for _, id := range r.MovieTmdb {
 		m, err := a.MovieByTmdb(ctx, id)
@@ -212,32 +174,20 @@ func (a *App) autoMovies(ctx context.Context, r AutoRequest, start time.Time) (A
 	if err != nil {
 		return AutoResult{}, err
 	}
-	rels := a.cutoff(r, sess.All())
-	best := pickMovies(len(movies), rels).best
-	byKey := map[string]Release{}
-	for _, rel := range rels {
-		byKey[rel.Key] = rel
-	}
-	res := AutoResult{Waited: waited}
+	ids := make([]int, 0, len(movies))
+	byID := make(map[int]*MovieDetail)
 	for _, m := range movies {
-		key, ok := best[m.TmdbID]
-		if !ok {
-			res.Missing = append(res.Missing, m.TmdbID)
-			continue
-		}
-		if r.Monitored && len(a.Native.stillMonitored(media.Movie, m.ID, []int{m.ID})) == 0 {
-			continue
-		}
-		rel := byKey[key]
-		gr, err := a.Grab(ctx, GrabRequest{Kind: media.Movie, MovieID: m.ID, TmdbID: m.TmdbID, Release: rel})
-		ag := AutoGrab{Release: rel.Title, Fills: 1, Result: gr}
-		if err != nil {
-			ag.Error = err.Error()
-		}
-		res.Grabs = append(res.Grabs, ag)
+		ids = append(ids, m.TmdbID)
+		byID[m.TmdbID] = m
 	}
-	res.Message = summarize(res)
-	return res, nil
+	rels := a.cutoff(r, sess.All())
+	return grabPlan(ctx, r.Kind, ids, rels, waited, func(rel Release, _ []int) (GrabResult, error) {
+		m := byID[rel.MovieID]
+		if r.Monitored && len(a.Native.stillMonitored(media.Movie, m.ID, []int{m.ID})) == 0 {
+			return GrabResult{}, errUnmonitored
+		}
+		return a.Grab(ctx, GrabRequest{Kind: media.Movie, MovieID: m.ID, TmdbID: m.TmdbID, Release: rel})
+	}), nil
 }
 
 func (a *App) autoWorks(ctx context.Context, r AutoRequest) (AutoResult, error) {
@@ -271,28 +221,80 @@ func (a *App) autoWorks(ctx context.Context, r AutoRequest) (AutoResult, error) 
 	if err != nil {
 		return AutoResult{}, err
 	}
-	rels := sess.All()
-	byKey := map[string]Release{}
-	for _, rel := range rels {
-		byKey[rel.Key] = rel
-	}
-	plan := release.PlanEpisodes(wanted, options(rels))
-	res := AutoResult{Waited: waited, Missing: plan.Missing}
-	for _, p := range plan.Picks {
-		rel := byKey[p.Key]
-		g := GrabRequest{Kind: r.Kind, MBID: d.MBID, AlbumIDs: p.Fills, Release: rel}
+	return grabPlan(ctx, r.Kind, wanted, sess.All(), waited, func(rel Release, ids []int) (GrabResult, error) {
+		g := GrabRequest{Kind: r.Kind, MBID: d.MBID, AlbumIDs: ids, Release: rel}
 		if d.InLibrary {
 			g.ArtistID = d.ID
 		}
-		gr, err := a.Grab(ctx, g)
-		ag := AutoGrab{Release: rel.Title, Fills: len(p.Fills), Result: gr}
-		if err != nil {
-			ag.Error = err.Error()
-		}
-		res.Grabs = append(res.Grabs, ag)
+		return a.Grab(ctx, g)
+	}), nil
+}
+
+var errUnmonitored = errors.New("selection is no longer monitored")
+
+// Replan only failed items. A pack may split into singles or vice versa.
+func grabPlan(ctx context.Context, kind media.Kind, wanted []int, rels []Release, waited int, grab func(Release, []int) (GrabResult, error)) AutoResult {
+	res := AutoResult{Waited: waited}
+	byKey := make(map[string]int, len(rels))
+	for i, rel := range rels {
+		byKey[rel.Key] = i
 	}
+	settled := make(map[int]bool)
+	for round := 0; round < 4 && len(wanted) > 0; round++ {
+		var plan release.Plan
+		if kind == media.Movie {
+			best := pickMovies(len(wanted), rels).best
+			for _, id := range wanted {
+				if key, ok := best[id]; ok {
+					plan.Picks = append(plan.Picks, release.Pick{Key: key, Fills: []int{id}})
+				} else {
+					plan.Missing = append(plan.Missing, id)
+				}
+			}
+		} else {
+			opts := options(rels)
+			for i, opt := range opts {
+				if slices.ContainsFunc(opt.Covers, func(id int) bool { return settled[id] }) {
+					opts[i].Rejected = true
+				}
+			}
+			plan = release.PlanEpisodes(wanted, opts)
+		}
+		res.Missing = append(res.Missing, plan.Missing...)
+		wanted = nil
+		for _, p := range plan.Picks {
+			i := byKey[p.Key]
+			if ctx.Err() != nil {
+				res.Missing = append(res.Missing, p.Fills...)
+				continue
+			}
+			gr, err := grab(rels[i], p.Fills)
+			rels[i].Rejected = true
+			if errors.Is(err, errUnmonitored) {
+				continue
+			}
+			ag := AutoGrab{Release: rels[i].Title, Fills: len(p.Fills), Result: gr}
+			if err != nil {
+				ag.Error = err.Error()
+			}
+			res.Grabs = append(res.Grabs, ag)
+			if gr.Retryable {
+				wanted = append(wanted, p.Fills...)
+			} else {
+				// A replacement pack also downloads its extras. Keep it
+				// away from successful and uncertain submissions.
+				for _, id := range p.Fills {
+					settled[id] = true
+				}
+				if !gr.OK {
+					res.Missing = append(res.Missing, p.Fills...)
+				}
+			}
+		}
+	}
+	res.Missing = append(res.Missing, wanted...)
 	res.Message = summarize(res)
-	return res, nil
+	return res
 }
 
 // moviePicks is the movie decision: the best release for each movie that has
@@ -321,7 +323,7 @@ func pickMovies(wanted int, rels []Release) moviePicks {
 func episodeLevel(rej []string) bool {
 	for _, r := range rej {
 		l := strings.ToLower(r)
-		for _, k := range []string{"cutoff", "not an upgrade", "already in queue", "already imported", "not monitored", "not wanted"} {
+		for _, k := range []string{"cutoff", "not an upgrade", "already in queue", "already imported", "not monitored", "episode is not wanted", "movie is not wanted"} {
 			if strings.Contains(l, k) {
 				return true
 			}
@@ -348,7 +350,7 @@ func summarize(r AutoResult) string {
 	if ok == 0 && reason != "" {
 		return "Nothing grabbed: " + reason
 	}
-	msg := fmt.Sprintf("Grabbed %d of %d planned release(s)", ok, len(r.Grabs))
+	msg := fmt.Sprintf("Grabbed %d release(s) in %d attempt(s)", ok, len(r.Grabs))
 	if len(r.Missing) > 0 {
 		msg += fmt.Sprintf("; nothing suitable for %d item(s)", len(r.Missing))
 	}

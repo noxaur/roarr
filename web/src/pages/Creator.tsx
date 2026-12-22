@@ -147,10 +147,11 @@ function ArtistView({ kind, d, reload }: { kind: CreatorKind; d: ArtistDetail; r
   };
 
   const grabber = useGrabber(
+    plan.all, selArr, kind,
     useCallback(
       async (r: Release, opts: GrabOpts) => {
         const covers = r.covers ?? [];
-        const fills = covers.filter((c) => sel.has(c));
+        const fills = opts.fills ?? [];
         const res = await api.grab({ kind, artistId: d.inLibrary ? d.id : 0, mbid: d.mbid, albumIds: fills.length ? fills : covers, release: r, force: opts.force });
         if (res.ok) after(res.artistId);
         return res;
@@ -174,7 +175,7 @@ function ArtistView({ kind, d, reload }: { kind: CreatorKind; d: ArtistDetail; r
       } else {
         const res = await autoGet({ kind, artistId: d.inLibrary ? d.id : 0, mbid: d.mbid, albums: selArr }, what);
         if (res) {
-          markGot();
+          if (!res.missing?.length) markGot();
           after(res.grabs?.find((g) => g.result.ok)?.result.artistId);
         }
       }

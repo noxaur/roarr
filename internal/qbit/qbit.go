@@ -292,7 +292,7 @@ type Add struct {
 	Paused   bool
 }
 
-// ErrRejected means qBittorrent answered "Fails." to an add: it did not take
+// ErrRejected means qBittorrent answered "Fails." or HTTP 409 to an add: it did not take
 // the torrent (bad file, unreachable link, or one it already has).
 var ErrRejected = errors.New("qBittorrent refused the torrent (invalid, unreachable link, or already added)")
 
@@ -327,6 +327,10 @@ func (c *Client) AddTorrent(ctx context.Context, a Add) error {
 	_ = w.Close()
 	var reply string
 	if err := c.do(ctx, http.MethodPost, "/api/v2/torrents/add", nil, &buf, w.FormDataContentType(), &reply); err != nil {
+		var he *httpx.Error
+		if errors.As(err, &he) && he.Status == http.StatusConflict {
+			return ErrRejected
+		}
 		return err
 	}
 	if strings.EqualFold(reply, "Fails.") {

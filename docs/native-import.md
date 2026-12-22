@@ -209,6 +209,12 @@ in the log.
 
 ## Failed downloads and the blocklist
 
+An add conflict can mean the torrent already exists. roarr reuses it when
+qBittorrent lists the hash and tries another release when the list is
+empty. Once an add succeeds, an empty list can mean the torrent is still
+arriving. Tracking the accepted hash through the normal timeout avoids
+starting two downloads. A failed list request never proves absence.
+
 When a download fails because of the release, roarr replaces it: the
 release goes on the blocklist (`/config/blocklist.json`), the torrent and
 its data leave qBittorrent, and the planner picks again for the episodes
