@@ -70,6 +70,13 @@ func (i *Info) IsPack() bool {
 	return i.FullSeason || i.Complete || len(i.Seasons) > 1 || len(i.Episodes) > 1 || len(i.Absolute) > 1
 }
 
+const (
+	seasonNumber = `S(\d{1,2})`
+	seasonRange  = `\s*(?:-|~|to)\s*S?(\d{1,2})`
+	seasonItem   = seasonNumber + `(?:` + seasonRange + `)?`
+	seasonJoin   = `(?:\s+|\s*\+\s*(?:(?:movies?|ovas?|oads?)\s*\+\s*)*)`
+)
+
 var (
 	// Separators are normalised to spaces before matching.
 	sepRe = regexp.MustCompile(`[._]+`)
@@ -78,13 +85,13 @@ var (
 	sxeRe = regexp.MustCompile(`(?i)\bS(\d{1,2})[ -]?E(\d{1,4})((?:[ -]?-?[ -]?E?\d{1,4})*)\b`)
 	// 1x02, 1x02-1x03
 	nxnRe = regexp.MustCompile(`(?i)\b(\d{1,2})x(\d{2,3})(?:-(?:\d{1,2}x)?(\d{2,3}))?\b`)
-	// S01-S06, S01-06, S01 - S06, S01.S02 (runs) — must be checked before single S01
-	multiSRe = regexp.MustCompile(`(?i)\bS(\d{1,2})(?:\s*(?:-|~|to)\s*S?(\d{1,2})|((?:\s+S\d{1,2})+))\b`)
+	// A list can mix ranges and individual seasons, with extras between them.
+	multiSRe     = regexp.MustCompile(`(?i)\b(?:` + seasonItem + `(?:` + seasonJoin + seasonItem + `)+|` + seasonNumber + seasonRange + `)\b`)
+	seasonItemRe = regexp.MustCompile(`(?i)\b` + seasonItem + `\b`)
+	singleSRe    = regexp.MustCompile(`(?i)\b` + seasonNumber + `\b`)
 	// Season 1-3, Seasons 1 to 5, Season 1 & 2, Season 1
 	seasonWordRe = regexp.MustCompile(`(?i)\bSeasons?\s*(\d{1,2})(?:\s*(?:-|~|to|&|and|\+)\s*(\d{1,2}))?\b`)
-	// lone S01 (season pack)
-	singleSRe  = regexp.MustCompile(`(?i)\bS(\d{1,2})\b`)
-	completeRe = regexp.MustCompile(`(?i)\b(complete(?:\s+series)?|integrale|the\s+complete|all\s+seasons)\b`)
+	completeRe   = regexp.MustCompile(`(?i)\b(complete(?:\s+series)?|integrale|the\s+complete|all\s+seasons)\b`)
 
 	// Anime: "[Group] Title - 05 (1080p)", "Title - 05v2", "Title - 01-28", "Title 01~12"
 	animeEpRe    = regexp.MustCompile(`(?:\s-\s|\s#|\sE|\sEp\s?)(\d{1,4})(?:v\d)?(?:\s*[-~]\s*(\d{1,4})(?:v\d)?)?(?:\s|$|\[|\()`)
@@ -336,14 +343,13 @@ func Parse(raw string) Info {
 			info.Episodes = rangeInts(first, atoi(flat[loc[6]:loc[7]]))
 		}
 		cut(loc[0])
-	} else if loc := multiSRe.FindStringSubmatchIndex(flat); loc != nil {
-		a := atoi(flat[loc[2]:loc[3]])
-		if loc[4] >= 0 {
-			info.Seasons = rangeInts(a, atoi(flat[loc[4]:loc[5]]))
-		} else {
-			info.Seasons = []int{a}
-			for _, m := range singleSRe.FindAllStringSubmatch(flat[loc[6]:loc[7]], -1) {
-				info.Seasons = append(info.Seasons, atoi(m[1]))
+	} else if loc := multiSRe.FindStringIndex(flat); loc != nil {
+		for _, item := range seasonItemRe.FindAllStringSubmatch(flat[loc[0]:loc[1]], -1) {
+			a := atoi(item[1])
+			if item[2] != "" {
+				info.Seasons = append(info.Seasons, rangeInts(a, atoi(item[2]))...)
+			} else {
+				info.Seasons = append(info.Seasons, a)
 			}
 		}
 		info.FullSeason = true
