@@ -2,6 +2,7 @@
 // without a *arr stack:  node mock/server.mjs  then  ROARR_API=http://localhost:3999 npm run dev
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
+import { pathToFileURL } from "node:url";
 
 const PORT = +(process.env.PORT || 3999);
 
@@ -614,7 +615,7 @@ function autoResult(body) {
 const LATENCY = +(process.env.MOCK_LATENCY || 0);
 const SEARCH_ERROR = process.env.MOCK_SEARCH_ERROR;
 
-const server = createServer((req, res) => (LATENCY ? setTimeout(() => handle(req, res), LATENCY) : handle(req, res)));
+export const server = createServer((req, res) => (LATENCY ? setTimeout(() => handle(req, res), LATENCY) : handle(req, res)));
 server.on("upgrade", (req, socket) => {
   const u = new URL(req.url, "http://x");
   const key = req.headers["sec-websocket-key"];
@@ -622,6 +623,7 @@ server.on("upgrade", (req, socket) => {
   const accept = createHash("sha1").update(key + WS_GUID).digest("base64");
   socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
   liveSockets.add(socket);
+  socket.on("end", () => socket.destroy());
   const forget = () => liveSockets.delete(socket);
   socket.on("close", forget);
   socket.on("error", forget);
@@ -633,7 +635,9 @@ server.on("upgrade", (req, socket) => {
   wsSend(socket, statusMessage());
   wsSend(socket, requestsMessage());
 });
-server.listen(PORT, () => console.log(`mock roarr API on http://localhost:${PORT}`));
+if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+  server.listen(PORT, () => console.log(`mock roarr API on http://localhost:${PORT}`));
+}
 
 const LANGUAGES = ["Arabic", "Chinese", "Czech", "Danish", "Dutch", "English", "Finnish", "French", "German", "Greek", "Hebrew", "Hindi", "Hungarian", "Italian", "Japanese", "Korean", "Norwegian", "Polish", "Portuguese", "Russian", "Spanish", "Swedish", "Tamil", "Telugu", "Turkish", "Ukrainian"];
 // Languages picked per title, "tv:<tvdb>" / "movie:<tmdb>" -> { audio, subtitles }, as in languages.json.
@@ -651,7 +655,7 @@ const languagesOf = (kind, id) => {
 const withLanguages = (kind, d) => ({ ...d, ...languagesOf(kind, kind === "tv" ? d.tvdbId : d.tmdbId) });
 
 // The routes of internal/server/server.go that the UI calls. Anything else is a 404.
-function handle(req, res) {
+async function handle(req, res) {
   const u = new URL(req.url, "http://x");
   const p = u.pathname;
   const route = `${req.method} ${p}`;
@@ -768,7 +772,14 @@ function handle(req, res) {
     }
     return json(res, { ok: true, message: `mock: ${command.split("/").pop()} ${a.title}` });
   }
-  if (route === "GET /api/discover") return json(res, { results: [{ kind: "movie", title: "Dune", year: 2021, tmdbId: 438631, inLibrary: false }, { kind: "tv", title: "Severance", year: 2022, tmdbId: 95396, tvdbId: 70001, inLibrary: true, libraryId: 1 }, { kind: "tv", title: "Andor", year: 2022, tmdbId: 83867, tvdbId: 393189, inLibrary: false }] });
+  if (route === "GET /api/discover") {
+    const show = showByTvdb(70001);
+    return json(res, { results: [
+      { kind: "movie", title: "Dune", year: 2021, tmdbId: 438631, inLibrary: false },
+      { kind: "tv", title: show.title, year: show.year, tmdbId: 95396, tvdbId: show.tvdbId, inLibrary: show.inLibrary, libraryId: show.inLibrary ? show.id : undefined },
+      { kind: "tv", title: "Andor", year: 2022, tmdbId: 83867, tvdbId: 393189, inLibrary: false },
+    ] });
+  }
 
   if ((m = route.match(/^GET \/api\/tv\/tvdb\/(\d+)$/))) {
     const d = showByTvdb(+m[1]);
@@ -788,27 +799,27 @@ function handle(req, res) {
   // A title of the library, and the things done to it.
   if ((m = route.match(/^(GET|PATCH|DELETE|POST) \/api\/(tv|movie)\/(\d+)(\/episodes|\/file|\/command\/(?:refresh|search))?$/))) {
     const [, method, kind, id, sub] = m;
-    const d = (kind === "tv" ? series : movieDetails).find((x) => x.id === +id);
-    if (!d) return notFound(res, `${kind === "tv" ? "series" : "movie"} not found`);
-    const item = library.items.find((x) => x.key === d.key);
     const op = `${method} ${sub ?? ""}`;
+    const body = op === "PATCH " || op === "POST /episodes" ? await readBody(req) : null;
+    const d = (kind === "tv" ? series : movieDetails).find((x) => x.id === +id);
+    const item = library.items.find((x) => x.key === d?.key);
+    if (!item) return notFound(res, `${kind === "tv" ? "series" : "movie"} not found`);
     if (op === "GET ") return json(res, withLanguages(kind, d));
     if (op === "DELETE ") {
+      d.inLibrary = false;
       library.items = library.items.filter((x) => x !== item);
       publish({ remove: [item.key] });
       return json(res, { ok: true });
     }
     if (op === "PATCH ") {
-      readBody(req).then(({ monitored, qualityProfileId, season }) => {
-        if (qualityProfileId) d.qualityProfileId = qualityProfileId;
-        if (monitored !== undefined && season !== undefined) d.seasons.find((x) => x.number === season).monitored = monitored;
-        else if (monitored !== undefined) {
-          d.monitored = item.monitored = monitored;
-          publish({ upsert: [item] });
-        }
-        json(res, { ok: true });
-      });
-      return;
+      const { monitored, qualityProfileId, season } = body;
+      if (qualityProfileId) d.qualityProfileId = qualityProfileId;
+      if (monitored !== undefined && season !== undefined) d.seasons.find((x) => x.number === season).monitored = monitored;
+      else if (monitored !== undefined) {
+        d.monitored = item.monitored = monitored;
+        publish({ upsert: [item] });
+      }
+      return json(res, { ok: true });
     }
     if (method === "POST" && sub?.startsWith("/command/")) return json(res, { ok: true, message: sub.endsWith("refresh") ? "Refresh started." : "Search started." });
     if (op === "DELETE /file" && kind === "movie") {
@@ -821,18 +832,16 @@ function handle(req, res) {
       return json(res, { ok: true, message: "Deleted the file.", count: 1 });
     }
     if (op === "POST /episodes" && kind === "tv") {
-      readBody(req).then(({ action, episodeIds = [], keepMonitored }) => {
-        let eps = d.seasons.flatMap((x) => x.episodes).filter((e) => episodeIds.includes(e.id));
-        if (action === "delete") {
-          eps = eps.filter((e) => e.hasFile);
-          for (const e of eps) (e.hasFile = false), (e.file = undefined), keepers().tv === "roarr" && !keepMonitored && (e.monitored = false);
-          item.have = d.have = d.seasons.flatMap((x) => x.episodes).filter((e) => e.aired && e.hasFile).length;
-        } else if (action === "monitor" || action === "unmonitor") for (const e of eps) e.monitored = action === "monitor";
-        else if (action !== "search") return json(res, { error: `unknown action "${action}"` }, 400);
-        if (action !== "search") publish({ upsert: [item] });
-        json(res, { ok: true, message: `mock: ${action} ${eps.length} episode(s)`, count: eps.length });
-      });
-      return;
+      const { action, episodeIds = [], keepMonitored } = body;
+      let eps = d.seasons.flatMap((x) => x.episodes).filter((e) => episodeIds.includes(e.id));
+      if (action === "delete") {
+        eps = eps.filter((e) => e.hasFile);
+        for (const e of eps) (e.hasFile = false), (e.file = undefined), keepers().tv === "roarr" && !keepMonitored && (e.monitored = false);
+        item.have = d.have = d.seasons.flatMap((x) => x.episodes).filter((e) => e.aired && e.hasFile).length;
+      } else if (action === "monitor" || action === "unmonitor") for (const e of eps) e.monitored = action === "monitor";
+      else if (action !== "search") return json(res, { error: `unknown action "${action}"` }, 400);
+      if (action !== "search") publish({ upsert: [item] });
+      return json(res, { ok: true, message: `mock: ${action} ${eps.length} episode(s)`, count: eps.length });
     }
   }
 
