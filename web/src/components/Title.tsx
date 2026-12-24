@@ -4,6 +4,8 @@ import { toast } from "sonner";
 import { api, type Kind, type TitleLanguages } from "@/lib/api";
 import { errText } from "@/lib/actions";
 import { bytes } from "@/lib/format";
+import { searchAdvice } from "@/lib/recovery";
+import type { useSearch } from "@/lib/useSearch";
 import type { LivePlan } from "@/lib/releases";
 import { Link } from "@/lib/router";
 import { cn } from "@/lib/utils";
@@ -102,6 +104,9 @@ export function GetCard({
   disabled,
   plan,
   wantedCount,
+  search,
+  units,
+  onMonitor,
   onChoose,
   chooseLabel = "Pick releases manually",
   languages,
@@ -115,11 +120,40 @@ export function GetCard({
   disabled: boolean;
   plan: LivePlan;
   wantedCount: number;
+  search: ReturnType<typeof useSearch>;
+  units: string;
+  onMonitor?: () => void;
   onChoose: () => void;
   chooseLabel?: string;
   /** The title's language pickers (useTitleLanguages). */
   languages?: { audio: ReactNode; subtitles: ReactNode };
 }) {
+  const advice = disabled ? undefined : searchAdvice(search, plan);
+  const get = { label: cta, run: onGet };
+  const choose = { label: chooseLabel, run: onChoose };
+  let primary = get;
+  let secondary = choose;
+  switch (advice?.action) {
+    case "retry":
+      primary = { label: "Retry search", run: search.retry };
+      break;
+    case "review":
+      primary = { label: "Review rejected releases", run: onChoose };
+      secondary = get;
+      break;
+    case "choose":
+      primary = choose;
+      secondary = get;
+      break;
+    case "partial":
+      primary = { label: `Get ${wantedCount - plan.missing.length} of ${wantedCount} ${units}`, run: onGet };
+      break;
+    case "empty":
+      if (onMonitor) {
+        primary = { label: "Monitor for new releases", run: onMonitor };
+        secondary = get;
+      }
+  }
   return (
     <div className="rounded-[2px] bg-card p-4">
       {options.length > 1 && (
@@ -152,15 +186,20 @@ export function GetCard({
         </div>
       )}
 
-      <Button size="lg" className="w-full justify-between" disabled={disabled || busy} onClick={onGet}>
+      {advice && (
+        <p role="status" className="mb-3 text-[13px] text-muted-foreground">
+          {advice.message}
+        </p>
+      )}
+      <Button size="lg" className="w-full justify-between" disabled={disabled || busy || search.retrying} onClick={primary.run}>
         <span className="flex min-w-0 items-center gap-2 truncate">
-          {busy && <Spinner className="size-4" />}
-          {cta}
+          {(busy || search.retrying) && <Spinner className="size-4" />}
+          {search.retrying ? "Retrying search…" : primary.label}
         </span>
-        {plan.picks.length > 0 && plan.size > 0 && <span className="font-mono text-[12px] tabular">{bytes(plan.size)}</span>}
+        {primary.run === onGet && plan.picks.length > 0 && plan.size > 0 && <span className="font-mono text-[12px] tabular">{bytes(plan.size)}</span>}
       </Button>
-      <Button variant="outline" className="mt-2 w-full justify-start" onClick={onChoose} disabled={wantedCount === 0}>
-        {chooseLabel}
+      <Button variant="outline" className="mt-2 w-full justify-start" onClick={secondary.run} disabled={wantedCount === 0 || busy}>
+        {secondary.label}
       </Button>
     </div>
   );

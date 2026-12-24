@@ -65,10 +65,11 @@ type Target struct {
 // Scope narrows a search: which seasons/episodes (TV), albums (music) or
 // books (audiobooks) to query explicitly.
 type Scope struct {
-	Seasons  []int
-	Episodes []int // episode IDs
-	Show     bool
-	Albums   []int // album or book IDs
+	RetryErrors bool
+	Seasons     []int
+	Episodes    []int // episode IDs
+	Show        bool
+	Albums      []int // album or book IDs
 }
 
 // maxAlbumQueries is how many albums or books get a query of their own;
@@ -420,8 +421,9 @@ type SearchEvent struct {
 
 // Session collects and de-duplicates releases for one search.
 type Session struct {
-	mu   sync.Mutex
-	seen map[string]*Release
+	mu            sync.Mutex
+	seen          map[string]*Release
+	indexerErrors map[int]bool
 }
 
 func newSession() *Session { return &Session{seen: map[string]*Release{}} }
@@ -501,6 +503,7 @@ func (a *App) Search(ctx context.Context, t Target, sc Scope, emit func(SearchEv
 		return sess.merge(a.Blocklist().annotate(a.Verify.annotate(an.annotate(r, movie))))
 	}
 	run := func(req search.Request, movie *MovieDetail, plan func([]search.IndexerPlan)) error {
+		req.RetryErrors = sc.RetryErrors
 		return c.Search.Run(ctx, req, plan, func(b search.Batch) {
 			out := make([]Release, 0, len(b.Results))
 			for _, r := range b.Results {

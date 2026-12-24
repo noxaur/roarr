@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useMemo, useState, type ReactNode } from "react";
-import { ArrowDown, ArrowUp, Check, ExternalLink } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, CircleHelp, ExternalLink } from "lucide-react";
 import type { GrabResult, Release } from "@/lib/api";
 import { age, bytes, epCode } from "@/lib/format";
 import { codecName, langCode, langsOf, resName } from "@/lib/langs";
@@ -99,6 +99,16 @@ export function ReleaseSheet(p: ReleaseSheetProps) {
   }, [plan.all]);
 
   const rejectedCount = plan.all.filter((r) => r.rejected).length;
+  const allRejected = state.done && rejectedCount > 0 && rejectedCount === plan.all.length;
+  useEffect(() => {
+    if (p.open && allRejected) {
+      setShowRejected(true);
+      setRes(new Set());
+      setAudio("any");
+      setSubs("any");
+      setShape("all");
+    }
+  }, [p.open, allRejected]);
   const list = useMemo(() => {
     const xs = plan.all.filter((r) => {
       if (!showRejected && r.rejected) return false;
@@ -125,6 +135,11 @@ export function ReleaseSheet(p: ReleaseSheetProps) {
     const f = by[sort.key];
     return xs.sort((a, b) => Number(a.rejected) - Number(b.rejected) || sort.dir * f(a, b));
   }, [plan.all, showRejected, res, audio, subs, shape, sort, p.kind, want]);
+
+  const firstRejected = p.open && allRejected && showRejected ? list[0]?.key : undefined;
+  useEffect(() => {
+    if (firstRejected) setExpanded(firstRejected);
+  }, [firstRejected]);
 
   const picks = useMemo(() => new Map(plan.picks.map((x) => [x.release.key, x.fills])), [plan.picks]);
   const bestScore = plan.picks.length ? Math.max(...plan.picks.map((x) => x.release.score)) : 0;
@@ -503,7 +518,9 @@ function Row({
     <span className="text-muted-foreground">Score {Math.round(r.score)}</span>
   );
 
-  const box = sent ? (
+  const box = result?.unconfirmed ? (
+    <CircleHelp className="size-4 text-miss" aria-label="Check Downloads to confirm" />
+  ) : sent ? (
     <Check className="size-4 text-have" aria-label="Sent to the download client" />
   ) : busy ? (
     <Spinner label="Sending to the download client" />

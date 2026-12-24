@@ -146,6 +146,7 @@ function ArtistView({ kind, d, reload }: { kind: CreatorKind; d: ArtistDetail; r
     }, 1200);
   };
 
+  const recovery = { review: () => setSheet(true), retry: search.retry };
   const grabber = useGrabber(
     plan.all, selArr, kind,
     useCallback(
@@ -159,6 +160,7 @@ function ArtistView({ kind, d, reload }: { kind: CreatorKind; d: ArtistDetail; r
       // eslint-disable-next-line react-hooks/exhaustive-deps
       [d, sel],
     ),
+    recovery.review,
   );
 
   const markGot = () => {
@@ -171,9 +173,9 @@ function ArtistView({ kind, d, reload }: { kind: CreatorKind; d: ArtistDetail; r
     setBusy(true);
     try {
       if (search.done && plan.picks.length) {
-        if (await grabber.grabAll(plan.picks.map((x) => x.release))) markGot();
+        if ((await grabber.grabAll(plan.picks.map((x) => x.release))) && !plan.missing.length) markGot();
       } else {
-        const res = await autoGet({ kind, artistId: d.inLibrary ? d.id : 0, mbid: d.mbid, albums: selArr }, what);
+        const res = await autoGet({ kind, artistId: d.inLibrary ? d.id : 0, mbid: d.mbid, albums: selArr }, what, recovery);
         if (res) {
           if (!res.missing?.length) markGot();
           after(res.grabs?.find((g) => g.result.ok)?.result.artistId);
@@ -241,7 +243,9 @@ function ArtistView({ kind, d, reload }: { kind: CreatorKind; d: ArtistDetail; r
             disabled={n === 0}
             plan={plan}
             wantedCount={n}
-            onChoose={() => setSheet(true)}
+            search={search}
+            units={w.many}
+            onChoose={recovery.review}
             chooseLabel={n === 1 ? "Pick release manually" : "Pick releases manually"}
           />
         }

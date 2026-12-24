@@ -5,7 +5,7 @@ describe("settleStreams", () => {
   it("is not done while a stream is open", () => {
     expect(settleStreams([])).toEqual({ done: false, errored: false });
     expect(settleStreams(["done", undefined])).toEqual({ done: false, errored: false });
-    expect(settleStreams(["error", undefined])).toEqual({ done: false, errored: false });
+    expect(settleStreams(["error", undefined])).toEqual({ done: false, errored: true });
   });
 
   it("is done when every stream finished cleanly", () => {

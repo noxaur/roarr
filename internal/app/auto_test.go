@@ -116,7 +116,7 @@ func TestGrabPlanRetriesOnlyMissingMovies(t *testing.T) {
 		{Key: "next", MovieID: 2, Score: 5},
 	}
 	var got []string
-	res := grabPlan(t.Context(), media.Movie, []int{1, 2, 3}, rels, 0, func(r Release, ids []int) (GrabResult, error) {
+	res := newSession().grabPlan(t.Context(), media.Movie, []int{1, 2, 3}, rels, 0, func(r Release, ids []int) (GrabResult, error) {
 		got = append(got, r.Key)
 		return GrabResult{OK: r.Key != "bad", Retryable: r.Key == "bad"}, nil
 	})
@@ -131,7 +131,7 @@ func TestGrabPlanRetryLimit(t *testing.T) {
 		for _, key := range []string{"a", "b", "c", "d", "e"} {
 			rels = append(rels, Release{Key: key, Title: key, Score: 100, Covers: []int{1}})
 		}
-		res := grabPlan(t.Context(), kind, []int{1}, rels, 0, func(r Release, ids []int) (GrabResult, error) {
+		res := newSession().grabPlan(t.Context(), kind, []int{1}, rels, 0, func(r Release, ids []int) (GrabResult, error) {
 			return GrabResult{Retryable: true, Message: "dead link"}, nil
 		})
 		if len(res.Grabs) != 4 || !slices.Equal(res.Missing, []int{1}) {
@@ -148,7 +148,7 @@ func TestFailedLinkReplansNativeGrab(t *testing.T) {
 		{Key: "bad", Title: "Show.S01E01.1080p", Score: 100, Covers: []int{10001}, DownloadURL: dead.URL},
 		{Key: "good", Title: "Show.S01E01.720p", Score: 90, Covers: []int{10001}, MagnetURL: "magnet:?xt=urn:btih:" + goodHash},
 	}
-	res := grabPlan(t.Context(), media.TV, []int{10001}, rels, 0, func(r Release, ids []int) (GrabResult, error) {
+	res := newSession().grabPlan(t.Context(), media.TV, []int{10001}, rels, 0, func(r Release, ids []int) (GrabResult, error) {
 		return a.Grab(t.Context(), GrabRequest{Kind: media.TV, SeriesID: NativeID(show), EpisodeIDs: ids, Release: r})
 	})
 	if len(res.Grabs) != 2 || !res.Grabs[0].Result.Retryable || !res.Grabs[1].Result.OK || len(res.Missing) != 0 || !fq.has(goodHash) || len(a.Blocklist().List()) != 0 {
@@ -181,7 +181,7 @@ func TestRetryAvoidsPackOverlappingUnknownGrab(t *testing.T) {
 		{Key: "single", Score: 40, Covers: []int{2}},
 	}
 	var got []string
-	res := grabPlan(t.Context(), media.TV, []int{1, 2}, rels, 0, func(r Release, ids []int) (GrabResult, error) {
+	res := newSession().grabPlan(t.Context(), media.TV, []int{1, 2}, rels, 0, func(r Release, ids []int) (GrabResult, error) {
 		got = append(got, r.Key)
 		switch r.Key {
 		case "a":
@@ -215,5 +215,25 @@ func TestAutoTracksLateTorrentInsteadOfGrabbingTwice(t *testing.T) {
 	jobs := a.Native.Jobs()
 	if err != nil || len(res.Grabs) != 1 || len(jobs) != 1 || !jobs[0].Seen || jobs[0].Hash != deadHash || fq.has(goodHash) {
 		t.Fatalf("auto: %+v, %v, jobs %+v", res, err, jobs)
+	}
+}
+
+func TestAutoNoPick(t *testing.T) {
+	s := Session{indexerErrors: map[int]bool{4: true, 8: true}}
+	for _, tc := range []struct {
+		kind     media.Kind
+		rel      Release
+		rejected int
+		message  string
+	}{
+		{media.TV, Release{Match: true, Rejected: true, Covers: []int{8}}, 0, "No automatic pick. 2 indexers reported errors."},
+		{media.TV, Release{Match: true, Rejected: true, Covers: []int{7}}, 1, "1 matching release was rejected."},
+		{media.Movie, Release{Match: false, Rejected: true, MovieID: 7}, 0, "No automatic pick. 2 indexers reported errors."},
+		{media.Movie, Release{Match: true, Rejected: true, MovieID: 7}, 1, "1 matching release was rejected."},
+	} {
+		res := s.grabPlan(t.Context(), tc.kind, []int{7}, []Release{tc.rel}, 0, nil)
+		if res.Rejected != tc.rejected || res.IndexerErrors != 2 || res.Message != tc.message {
+			t.Errorf("for %+v got %+v", tc.rel, res)
+		}
 	}
 }

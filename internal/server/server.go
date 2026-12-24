@@ -711,6 +711,7 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 		err = fmt.Errorf("unknown kind %q", q.Get("kind"))
 	}
 	if err == nil {
+		sc.RetryErrors = q.Get("retry") == "1"
 		_, err = s.app.Search(ctx, t, sc, func(ev app.SearchEvent) { send(ev) })
 	}
 	if err != nil && !errors.Is(err, context.Canceled) {

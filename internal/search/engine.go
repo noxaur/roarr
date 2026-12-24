@@ -45,6 +45,7 @@ type Request struct {
 	ImdbID  string
 	Anime   bool
 
+	RetryErrors     bool
 	Broad           bool     // title/id-level query (complete packs, movies)
 	BroadPriority   Priority // priority of the broad query
 	Seasons         []int    // focus seasons
@@ -396,7 +397,7 @@ func (e *Engine) Run(ctx context.Context, req Request, onPlan func([]IndexerPlan
 		wg.Add(1)
 		go func(j job) {
 			defer wg.Done()
-			b := e.fetch(ctx, j)
+			b := e.fetch(ctx, j, req.RetryErrors)
 			if ctx.Err() != nil {
 				return
 			}
@@ -416,7 +417,7 @@ func (e *Engine) Run(ctx context.Context, req Request, onPlan func([]IndexerPlan
 
 // fetch returns a cached answer, joins an identical in-flight or queued
 // query (raising its priority if needed), or queues a new one.
-func (e *Engine) fetch(ctx context.Context, j job) Batch {
+func (e *Engine) fetch(ctx context.Context, j job, retryErrors bool) Batch {
 	key := j.q.Key()
 	b := Batch{IndexerID: j.ix.ID, Indexer: j.ix.Name, Label: j.label}
 
@@ -427,7 +428,7 @@ func (e *Engine) fetch(ctx context.Context, j job) Batch {
 		case <-en.done:
 			// Failures are remembered briefly so one dead indexer does not
 			// add its full timeout to every search.
-			if time.Since(en.at) > e.TTL || (en.err != nil && time.Since(en.at) > errTTL) {
+			if time.Since(en.at) > e.TTL || (en.err != nil && (retryErrors || time.Since(en.at) > errTTL)) {
 				ok = false
 			}
 		default:

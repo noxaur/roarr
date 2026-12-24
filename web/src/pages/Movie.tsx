@@ -109,6 +109,7 @@ function MovieView({ d, reload }: { d: MovieDetail; reload: () => void }) {
     }, 1200);
   };
 
+  const recovery = { review: () => setSheet(true), retry: search.retry };
   const grabber = useGrabber(
     plan.all, selArr, "movie",
     useCallback(
@@ -120,6 +121,7 @@ function MovieView({ d, reload }: { d: MovieDetail; reload: () => void }) {
       // eslint-disable-next-line react-hooks/exhaustive-deps
       [d],
     ),
+    recovery.review,
   );
 
   const confirm = useConfirm();
@@ -127,6 +129,9 @@ function MovieView({ d, reload }: { d: MovieDetail; reload: () => void }) {
   const changed = () => {
     reload();
     reloadLibrary();
+  };
+  const monitor = async () => {
+    if (await run("Monitoring…", () => api.patchTitle("movie", d.id, { monitored: true }))) changed();
   };
   const fileSize = d.file?.size ?? d.sizeOnDisk ?? 0;
 
@@ -170,7 +175,7 @@ function MovieView({ d, reload }: { d: MovieDetail; reload: () => void }) {
 
   const replaceNow = async () => {
     if (!(await replace())) return;
-    const res = await autoGet({ kind: "movie", movies: [d.tmdbId!] }, d.title);
+    const res = await autoGet({ kind: "movie", movies: [d.tmdbId!] }, d.title, recovery);
     if (res) {
       markGot(String(d.tmdbId));
       after(d.id, d.tmdbId);
@@ -178,18 +183,19 @@ function MovieView({ d, reload }: { d: MovieDetail; reload: () => void }) {
   };
 
   const get = async () => {
-    if (d.inLibrary && d.hasFile && sel.has(d.tmdbId!)) {
+    const covered = !search.done || !plan.picks.length || !plan.missing.includes(d.tmdbId!);
+    if (covered && d.inLibrary && d.hasFile && sel.has(d.tmdbId!)) {
       if (!(await replace())) return;
     }
     setBusy(true);
     try {
       if (search.done && plan.picks.length) {
-        if (await grabber.grabAll(plan.picks.map((x) => x.release))) markGot(selKey);
+        if ((await grabber.grabAll(plan.picks.map((x) => x.release))) && !plan.missing.length) markGot(selKey);
       } else {
-        const res = await autoGet({ kind: "movie", movies: selArr }, selArr.length === 1 ? (titles.get(selArr[0]) ?? d.title) : `${selArr.length} movies`);
+        const res = await autoGet({ kind: "movie", movies: selArr }, selArr.length === 1 ? (titles.get(selArr[0]) ?? d.title) : `${selArr.length} movies`, recovery);
         if (res) {
           if (!res.missing?.length) markGot(selKey);
-          after(res.grabs?.find((g) => g.result.ok)?.result.movieId, selArr[0]);
+          after(res.grabs?.find((g) => g.result.ok)?.result.movieId, selArr.length === 1 ? selArr[0] : undefined);
         }
       }
     } finally {
@@ -287,7 +293,10 @@ function MovieView({ d, reload }: { d: MovieDetail; reload: () => void }) {
             disabled={n === 0}
             plan={plan}
             wantedCount={n}
-            onChoose={() => setSheet(true)}
+            search={search}
+            units="movies"
+            onMonitor={d.inLibrary && !d.hasFile && !d.queued && !d.monitored && n === 1 && sel.has(d.tmdbId!) ? monitor : undefined}
+            onChoose={recovery.review}
             chooseLabel={n === 1 ? "Pick release manually" : "Pick releases manually"}
             languages={langs}
           />
