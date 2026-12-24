@@ -201,6 +201,7 @@ function SeriesView({ d, reload, prefs }: { d: SeriesDetail; reload: () => void;
     }, 1200);
   };
 
+  const recovery = { review: () => setSheet(true), retry: search.retry };
   const grabber = useGrabber(
     plan.all, selArr, "tv",
     useCallback(
@@ -221,6 +222,7 @@ function SeriesView({ d, reload, prefs }: { d: SeriesDetail; reload: () => void;
       // eslint-disable-next-line react-hooks/exhaustive-deps
       [selKey, d],
     ),
+    recovery.review,
   );
 
   const label = (id: number) => {
@@ -233,10 +235,11 @@ function SeriesView({ d, reload, prefs }: { d: SeriesDetail; reload: () => void;
   // answered; until then, or when the search failed, let the server search
   // and wait for a stable plan.
   const get = async () => {
-    const have = lib ? onDisk(selArr) : [];
+    const selected = search.done && plan.picks.length ? plan.picks.flatMap((p) => p.fills) : selArr;
+    const have = lib ? onDisk(selected) : [];
     if (have.length) {
-      const rest = selArr.filter((id) => !byId.get(id)?.hasFile);
-      const all = have.length === selArr.length;
+      const rest = selected.filter((id) => !byId.get(id)?.hasFile);
+      const all = have.length === selected.length;
       const a = await confirm({
         title: all ? (have.length === 1 ? `${label(have[0].id)} is already on disk` : "These are already on disk") : `${have.length} of these are already on disk`,
         body: <p>Replacing deletes the current {have.length === 1 ? "file" : `${have.length} files`} ({bytes(sizeOf(have))}) and downloads again.</p>,
@@ -248,7 +251,7 @@ function SeriesView({ d, reload, prefs }: { d: SeriesDetail; reload: () => void;
       if (a.action === "alt") {
         tickOnly(rest);
         setBusy(true);
-        const res = await autoGet({ kind: "tv", seriesId: d.id, episodeIds: rest }, plural(rest.length, "missing episode"));
+        const res = await autoGet({ kind: "tv", seriesId: d.id, episodeIds: rest }, plural(rest.length, "missing episode"), recovery);
         setBusy(false);
         if (res) afterGrab();
         return;
@@ -262,9 +265,9 @@ function SeriesView({ d, reload, prefs }: { d: SeriesDetail; reload: () => void;
           plan.picks.map((x) => x.release),
           { watchFirst },
         );
-        if (ok) markGot(selArr, ctaWhat);
+        if (ok && !plan.missing.length) markGot(selArr, ctaWhat);
       } else {
-        const res = await autoGet({ kind: "tv", seriesId: d.inLibrary ? d.id : 0, tvdbId: d.tvdbId, tmdbId: d.tmdbId, episodeIds: selArr }, scopeTitle);
+        const res = await autoGet({ kind: "tv", seriesId: d.inLibrary ? d.id : 0, tvdbId: d.tvdbId, tmdbId: d.tmdbId, episodeIds: selArr }, scopeTitle, recovery);
         if (res) {
           if (!res.missing?.length) markGot(selArr, ctaWhat);
           afterGrab(res.grabs?.find((g) => g.result.ok)?.result.seriesId);
@@ -391,16 +394,16 @@ function SeriesView({ d, reload, prefs }: { d: SeriesDetail; reload: () => void;
       changed();
       return;
     }
-    const res = await autoGet({ kind: "tv", seriesId: d.id, episodeIds: ids }, describe(eps));
-    if (res) clearTicks();
+    const res = await autoGet({ kind: "tv", seriesId: d.id, episodeIds: ids }, describe(eps), recovery);
+    if (res && !res.missing?.length) clearTicks();
     afterGrab();
   };
 
   const getNow = async (ids: number[]) => {
     tickOnly(ids);
-    const res = await autoGet({ kind: "tv", seriesId: lib ? d.id : 0, tvdbId: d.tvdbId, tmdbId: d.tmdbId, episodeIds: ids }, ids.length === 1 ? label(ids[0]) : plural(ids.length, "episode"));
+    const res = await autoGet({ kind: "tv", seriesId: lib ? d.id : 0, tvdbId: d.tvdbId, tmdbId: d.tmdbId, episodeIds: ids }, ids.length === 1 ? label(ids[0]) : plural(ids.length, "episode"), recovery);
     if (res) {
-      clearTicks();
+      if (!res.missing?.length) clearTicks();
       afterGrab(res.grabs?.find((g) => g.result.ok)?.result.seriesId);
     }
   };
@@ -535,6 +538,7 @@ function SeriesView({ d, reload, prefs }: { d: SeriesDetail; reload: () => void;
 
   const have = allEps.filter((e) => e.season > 0 && e.hasFile).length;
   const n = selArr.length;
+  const unmonitored = allEps.filter((e) => sel.has(e.id) && !e.hasFile && !e.queued && !isMon(e)).map((e) => e.id);
   const scopeTitle =
     scope === "all" ? "the whole show" : scope === "missing" ? `${n} missing episode${n === 1 ? "" : "s"}` : n === 1 ? label(selArr[0]) : `${n} episodes of ${d.title}`;
   const sheetTitle = d.title;
@@ -608,7 +612,10 @@ function SeriesView({ d, reload, prefs }: { d: SeriesDetail; reload: () => void;
             disabled={n === 0}
             plan={plan}
             wantedCount={n}
-            onChoose={() => setSheet(true)}
+            search={search}
+            units="episodes"
+            onMonitor={d.inLibrary && d.monitored && unmonitored.length ? () => episodesDo("monitor", unmonitored, "Monitoring…") : undefined}
+            onChoose={recovery.review}
             languages={langs}
           />
         }

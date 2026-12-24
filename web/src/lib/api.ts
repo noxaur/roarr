@@ -292,6 +292,7 @@ export interface GrabResult {
   message: string;
   rejections?: string[];
   retryable?: boolean;
+  unconfirmed?: boolean;
   canForce?: boolean;
   seriesId?: number;
   movieId?: number;
@@ -685,6 +686,8 @@ export interface StatusAnswer extends AppStatus {
 }
 
 export interface AutoResult {
+  indexerErrors?: number;
+  rejected?: number;
   grabs: { release: string; fills: number; result: GrabResult; error?: string }[] | null;
   missing?: number[];
   waitedMs: number;

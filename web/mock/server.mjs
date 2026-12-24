@@ -592,11 +592,13 @@ const ints = (v) => (v ?? "").split(",").map(Number).filter(Boolean);
 
 // What Get does on the server: the best release that passes the rules, as an app.AutoResult.
 function autoResult(body) {
+  if (SEARCH_ERROR) return { grabs: [], missing: body.episodeIds ?? body.movies ?? body.albums ?? [1], indexerErrors: 1, waitedMs: 900, message: "No automatic pick. 1 indexer reported an error." };
   if (body.kind === "music" || body.kind === "audiobook") {
     const a = body.artistId ? creatorById(body.kind, body.artistId) : creatorByMbid(body.kind, body.mbid);
     if (!a) return null;
-    const best = worksReleases(body.kind, a).filter((r) => !r.rejected && r.covers.some((c) => (body.albums ?? []).includes(c))).sort((x, y) => y.score - x.score)[0];
-    if (!best) return { grabs: [], missing: body.albums, waitedMs: 900, message: "Nothing grabbed." };
+    const matches = worksReleases(body.kind, a).filter((r) => r.covers.some((c) => (body.albums ?? []).includes(c)));
+    const best = matches.filter((r) => !r.rejected).sort((x, y) => y.score - x.score)[0];
+    if (!best) return { grabs: [], missing: body.albums, rejected: matches.length, waitedMs: 900, message: matches.length ? "Matching releases were rejected." : "No suitable release found for this selection." };
     return { grabs: [{ release: best.title, fills: 1, result: { ok: true, via: "roarr", message: "mock: grabbed", artistId: a.id || undefined } }], waitedMs: 900, message: "Grabbed 1 release(s) in 1 attempt(s)." };
   }
   const targets = body.kind === "movie" ? (body.movies ?? []).map(movieByTmdb) : [series.find((x) => x.id === body.seriesId) ?? showByTvdb(body.tvdbId)];
@@ -849,6 +851,7 @@ async function handle(req, res) {
     readBody(req).then((g) =>
       json(
         res,
+        g.release?.downloadUrl === "mock:unconfirmed" ? { ok: true, unconfirmed: true, message: "Could not check download history." } :
         g.release?.downloadUrl === "mock:dead" ? { ok: false, retryable: true, message: "The download link expired." } :
         g.kind === "music" || g.kind === "audiobook"
           ? { ok: true, via: "roarr", message: "Sent to qBittorrent; roarr imports it into the library when it finishes.", artistId: g.artistId || creatorByMbid(g.kind, g.mbid)?.id || undefined }
@@ -895,7 +898,7 @@ async function handle(req, res) {
       setTimeout(() => {
         if (failed) return;
         send({ type: "batch", batch: { indexerId: i + 1, indexer: n, label: "q", ms: 300 * (i + 1), cached: false }, releases: all.filter((r) => r.indexer === n) });
-        if (SEARCH_ERROR) {
+        if (SEARCH_ERROR && q.get("retry") !== "1") {
           failed = true;
           return fail(SEARCH_ERROR);
         }

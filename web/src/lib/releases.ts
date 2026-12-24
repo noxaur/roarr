@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useState } from "react";
 import { toast } from "sonner";
 import type { GrabResult, Kind, Release } from "./api";
-import { errText } from "./actions";
+import { errText, grabFailure } from "./actions";
 import { PER_GRAB, WASTE_FACTOR, planEpisodes } from "./plan";
 import type { SearchState } from "./useSearch";
 
@@ -88,12 +88,12 @@ export async function grabWithRetries(first: Release[], all: Release[], wanted: 
       if (fills.some((id) => settled.has(id) && failed.has(id))) continue;
       tried.add(release.key);
       const result = await submit(release, { ...opts, force: round === 0 && opts.force, fills });
-      if (result.ok) {
+      if (result.ok && !result.unconfirmed) {
         last = result;
         sent++;
       }
       for (const id of fills) {
-        if (result.ok) {
+        if (result.ok && !result.unconfirmed) {
           settled.add(id);
           failed.delete(id);
         } else if (!settled.has(id)) {
@@ -108,7 +108,8 @@ export async function grabWithRetries(first: Release[], all: Release[], wanted: 
     const eligible = all.filter((r) => !tried.has(r.key) && !r.covers?.some((id) => settled.has(id)));
     picks = planFor(eligible, remaining, kind).picks;
   }
-  return { sent, last, error: failed.values().next().value };
+  const failures = [...failed.values()];
+  return { sent, last, error: failures.find((r) => !r.retryable) ?? failures[0] };
 }
 
 export interface Grabber {
@@ -119,7 +120,7 @@ export interface Grabber {
 }
 
 /** Tracks in-flight grabs and their outcomes, shared by the card and the sheet. */
-export function useGrabber(all: Release[], wanted: number[], kind: Kind, onGrab: Submit): Grabber {
+export function useGrabber(all: Release[], wanted: number[], kind: Kind, onGrab: Submit, review: () => void): Grabber {
   const [busy, setBusy] = useState<Set<string>>(new Set());
   const [results, setResults] = useState<Map<string, GrabResult>>(new Map());
 
@@ -144,11 +145,15 @@ export function useGrabber(all: Release[], wanted: number[], kind: Kind, onGrab:
         setResults((m) => new Map(m).set(r.key, out));
         return out;
       });
-      if (error) toast.error(error.message, { description: error.rejections?.join(", ") });
-      else if (last) toast.success(sent === 1 ? last.message : `Sent ${sent} releases to the download client`);
+      if (error) {
+        const { message, action } = grabFailure(error, review);
+        const notify = sent || error.unconfirmed ? toast.warning : toast.error;
+        const title = sent ? `Sent ${sent} ${sent === 1 ? "release" : "releases"}. ${message}` : message;
+        notify(title, { action, description: error.rejections?.join(", ") || error.message, duration: 12000 });
+      } else if (last) toast.success(sent === 1 ? last.message : `Sent ${sent} releases to the download client`);
       return error ? 0 : sent;
     },
-    [all, wanted, kind, onGrab, results],
+    [all, wanted, kind, onGrab, results, review],
   );
 
   return { busy, results, grab: (r, opts) => grabAll([r], opts), grabAll };

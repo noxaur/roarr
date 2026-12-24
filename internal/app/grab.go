@@ -45,17 +45,18 @@ type GrabRequest struct {
 
 // GrabResult reports what happened.
 type GrabResult struct {
-	OK         bool     `json:"ok"`
-	Via        string   `json:"via,omitempty"` // sonarr | radarr | qbittorrent
-	Message    string   `json:"message"`
-	Rejections []string `json:"rejections,omitempty"`
-	Retryable  bool     `json:"retryable,omitempty"`
-	CanForce   bool     `json:"canForce,omitempty"`
-	SeriesID   int      `json:"seriesId,omitempty"`
-	MovieID    int      `json:"movieId,omitempty"`
-	ArtistID   int      `json:"artistId,omitempty"`
-	Hash       string   `json:"hash,omitempty"`
-	WatchFirst bool     `json:"watchFirst,omitempty"`
+	OK          bool     `json:"ok"`
+	Via         string   `json:"via,omitempty"` // sonarr | radarr | qbittorrent
+	Message     string   `json:"message"`
+	Rejections  []string `json:"rejections,omitempty"`
+	Retryable   bool     `json:"retryable,omitempty"`
+	Unconfirmed bool     `json:"unconfirmed,omitempty"`
+	CanForce    bool     `json:"canForce,omitempty"`
+	SeriesID    int      `json:"seriesId,omitempty"`
+	MovieID     int      `json:"movieId,omitempty"`
+	ArtistID    int      `json:"artistId,omitempty"`
+	Hash        string   `json:"hash,omitempty"`
+	WatchFirst  bool     `json:"watchFirst,omitempty"`
 }
 
 // A failed fetch is safe to replace. A lost response to an add may mean
@@ -476,6 +477,7 @@ func (a *App) pushGrab(ctx context.Context, p arrPush, g GrabRequest, res GrabRe
 	res.OK, res.Via, res.Hash = true, strings.ToLower(p.app), strings.ToLower(g.Release.InfoHash)
 	switch {
 	case unknown != nil:
+		res.Unconfirmed = true
 		res.Message = unconfirmed(p.app, unknown)
 	case forced:
 		res.Message = p.app + " is downloading it (all " + p.app + " checks skipped)."

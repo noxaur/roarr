@@ -217,7 +217,7 @@ func TestGrabConfirmsThroughNewHistoryRow(t *testing.T) {
 		srv := httptest.NewServer(tc.f)
 		res, err := testApp(t, &Clients{Radarr: arr.NewRadarr(srv.URL, "k")}).grabMovie(context.Background(), g)
 		srv.Close()
-		if err != nil || res.OK != tc.ok || !strings.Contains(res.Message, tc.want) || (name == "history unreadable" && strings.Contains(res.Message, "is downloading")) {
+		if err != nil || res.OK != tc.ok || res.Unconfirmed != (name == "history unreadable") || !strings.Contains(res.Message, tc.want) || (name == "history unreadable" && strings.Contains(res.Message, "is downloading")) {
 			t.Errorf("%s: res=%+v err=%v, want ok=%v and %q", name, res, err, tc.ok, tc.want)
 		}
 	}

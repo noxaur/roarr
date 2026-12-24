@@ -57,10 +57,12 @@ func (a *App) cutoff(r AutoRequest, rels []Release) []Release {
 
 // AutoResult reports the plan and what was grabbed.
 type AutoResult struct {
-	Grabs   []AutoGrab `json:"grabs"`
-	Missing []int      `json:"missing,omitempty"`
-	Waited  int        `json:"waitedMs"`
-	Message string     `json:"message"`
+	IndexerErrors int        `json:"indexerErrors,omitempty"`
+	Rejected      int        `json:"rejected,omitempty"`
+	Grabs         []AutoGrab `json:"grabs"`
+	Missing       []int      `json:"missing,omitempty"`
+	Waited        int        `json:"waitedMs"`
+	Message       string     `json:"message"`
 }
 
 // AutoGrab is one grabbed release.
@@ -130,7 +132,7 @@ func (a *App) Auto(ctx context.Context, r AutoRequest) (AutoResult, error) {
 	if err != nil {
 		return AutoResult{}, err
 	}
-	return grabPlan(ctx, r.Kind, wanted, a.cutoff(r, sess.All()), waited, func(rel Release, ids []int) (GrabResult, error) {
+	return sess.grabPlan(ctx, r.Kind, wanted, a.cutoff(r, sess.All()), waited, func(rel Release, ids []int) (GrabResult, error) {
 		if r.Monitored {
 			ids = a.Native.stillMonitored(media.TV, d.ID, ids)
 			if len(ids) == 0 {
@@ -181,7 +183,7 @@ func (a *App) autoMovies(ctx context.Context, r AutoRequest) (AutoResult, error)
 		byID[m.TmdbID] = m
 	}
 	rels := a.cutoff(r, sess.All())
-	return grabPlan(ctx, r.Kind, ids, rels, waited, func(rel Release, _ []int) (GrabResult, error) {
+	return sess.grabPlan(ctx, r.Kind, ids, rels, waited, func(rel Release, _ []int) (GrabResult, error) {
 		m := byID[rel.MovieID]
 		if r.Monitored && len(a.Native.stillMonitored(media.Movie, m.ID, []int{m.ID})) == 0 {
 			return GrabResult{}, errUnmonitored
@@ -221,7 +223,7 @@ func (a *App) autoWorks(ctx context.Context, r AutoRequest) (AutoResult, error) 
 	if err != nil {
 		return AutoResult{}, err
 	}
-	return grabPlan(ctx, r.Kind, wanted, sess.All(), waited, func(rel Release, ids []int) (GrabResult, error) {
+	return sess.grabPlan(ctx, r.Kind, wanted, sess.All(), waited, func(rel Release, ids []int) (GrabResult, error) {
 		g := GrabRequest{Kind: r.Kind, MBID: d.MBID, AlbumIDs: ids, Release: rel}
 		if d.InLibrary {
 			g.ArtistID = d.ID
@@ -233,7 +235,7 @@ func (a *App) autoWorks(ctx context.Context, r AutoRequest) (AutoResult, error) 
 var errUnmonitored = errors.New("selection is no longer monitored")
 
 // Replan only failed items. A pack may split into singles or vice versa.
-func grabPlan(ctx context.Context, kind media.Kind, wanted []int, rels []Release, waited int, grab func(Release, []int) (GrabResult, error)) AutoResult {
+func (s *Session) grabPlan(ctx context.Context, kind media.Kind, wanted []int, rels []Release, waited int, grab func(Release, []int) (GrabResult, error)) AutoResult {
 	res := AutoResult{Waited: waited}
 	byKey := make(map[string]int, len(rels))
 	for i, rel := range rels {
@@ -293,6 +295,22 @@ func grabPlan(ctx context.Context, kind media.Kind, wanted []int, rels []Release
 		}
 	}
 	res.Missing = append(res.Missing, wanted...)
+	if len(res.Missing) > 0 {
+		s.mu.Lock()
+		res.IndexerErrors = len(s.indexerErrors)
+		s.mu.Unlock()
+		if len(res.Grabs) == 0 {
+			missing := make(map[int]bool, len(res.Missing))
+			for _, id := range res.Missing {
+				missing[id] = true
+			}
+			for _, r := range rels {
+				if r.Rejected && r.Match && (missing[r.MovieID] || slices.ContainsFunc(r.Covers, func(id int) bool { return missing[id] })) {
+					res.Rejected++
+				}
+			}
+		}
+	}
 	res.Message = summarize(res)
 	return res
 }
@@ -333,6 +351,20 @@ func episodeLevel(rej []string) bool {
 }
 
 func summarize(r AutoResult) string {
+	if len(r.Grabs) == 0 && len(r.Missing) > 0 {
+		switch {
+		case r.Rejected == 1:
+			return "1 matching release was rejected."
+		case r.Rejected > 1:
+			return fmt.Sprintf("%d matching releases were rejected.", r.Rejected)
+		case r.IndexerErrors == 1:
+			return "No automatic pick. 1 indexer reported an error."
+		case r.IndexerErrors > 1:
+			return fmt.Sprintf("No automatic pick. %d indexers reported errors.", r.IndexerErrors)
+		default:
+			return "No suitable release found for this selection."
+		}
+	}
 	ok := 0
 	reason := ""
 	for _, g := range r.Grabs {
@@ -418,6 +450,14 @@ func (a *App) searchUntilStable(ctx context.Context, t Target, sc Scope, decide 
 		_, err := a.Search(sctx, t, sc, func(ev SearchEvent) {
 			if ev.Type != "batch" {
 				return
+			}
+			if ev.Batch != nil && ev.Batch.Error != "" {
+				live.mu.Lock()
+				if live.indexerErrors == nil {
+					live.indexerErrors = map[int]bool{}
+				}
+				live.indexerErrors[ev.Batch.IndexerID] = true
+				live.mu.Unlock()
 			}
 			for _, r := range ev.Releases {
 				live.merge(r)

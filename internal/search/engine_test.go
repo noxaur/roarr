@@ -460,6 +460,20 @@ func TestFailuresAreRememberedBriefly(t *testing.T) {
 	if errs != 2 || f.calls != 2 {
 		t.Fatalf("want 2 errors from 2 calls, got errs=%d calls=%d", errs, f.calls)
 	}
+	f.mu.Lock()
+	f.fail = false
+	f.mu.Unlock()
+	req.RetryErrors = true
+	for range 2 {
+		e.Run(t.Context(), req, nil, func(b Batch) {
+			if b.Error != "" {
+				t.Errorf("retry returned cached error: %s", b.Error)
+			}
+		})
+	}
+	if f.calls != 4 {
+		t.Fatalf("explicit retry should refresh only failures, got %d calls", f.calls)
+	}
 }
 
 func TestEmptyIndexerListIsCached(t *testing.T) {

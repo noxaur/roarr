@@ -18,8 +18,9 @@ export interface SearchState {
   indexers: Map<number, IndexerState>;
   /** Every stream finished cleanly: the results are complete. */
   done: boolean;
-  /** The search ended, and at least one stream ended in an error: the results may be partial. */
+  /** At least one stream failed. Other streams may still be answering. */
   errored: boolean;
+  retrying?: boolean;
   error?: string;
   startedAt: number;
   firstAt?: number;
@@ -44,7 +45,7 @@ interface Stream {
  */
 export function settleStreams(ends: (StreamEnd | undefined)[]): { done: boolean; errored: boolean } {
   const ended = ends.length > 0 && ends.every(Boolean);
-  const errored = ended && ends.includes("error");
+  const errored = ends.includes("error");
   return { done: ended && !errored, errored };
 }
 
@@ -54,7 +55,10 @@ export function settleStreams(ends: (StreamEnd | undefined)[]): { done: boolean;
  * one result set. Changing `key` starts over; streams that disappear from
  * the list are closed, new ones are opened, unchanged ones keep running.
  */
-export function useSearch(key: string, streams: Record<string, string>[], enabled = true): SearchState {
+export function useSearch(key: string, streams: Record<string, string>[], enabled = true) {
+  const [attempt, setAttempt] = useState(0);
+  const searchKey = JSON.stringify([key, attempt]);
+  const retrying = useRef(false);
   const [state, setState] = useState<SearchState>(empty);
   const ref = useRef<SearchState>(state);
   const active = useRef(new Map<string, Stream>());
@@ -73,6 +77,7 @@ export function useSearch(key: string, streams: Record<string, string>[], enable
     const s = ref.current;
     const { done, errored } = settleStreams([...active.current.values()].map((x) => x.end));
     s.errored = errored;
+    if (done || errored) s.retrying = false;
     if (done && !s.done) {
       s.done = true;
       s.doneAt = performance.now();
@@ -84,11 +89,11 @@ export function useSearch(key: string, streams: Record<string, string>[], enable
 
   const streamsKey = JSON.stringify(streams);
   useEffect(() => {
-    if (keyRef.current !== key) {
+    if (keyRef.current !== searchKey) {
       for (const st of active.current.values()) st.cancel();
       active.current.clear();
-      keyRef.current = key;
-      ref.current = empty();
+      keyRef.current = searchKey;
+      ref.current = { ...empty(), retrying: retrying.current };
       setState(ref.current);
     }
     if (!enabled) return;
@@ -103,7 +108,7 @@ export function useSearch(key: string, streams: Record<string, string>[], enable
       if (active.current.has(k)) continue;
       const st: Stream = { cancel: () => {} };
       active.current.set(k, st);
-      st.cancel = streamSearch(params, (ev) => {
+      st.cancel = streamSearch(retrying.current ? { ...params, retry: "1" } : params, (ev) => {
         const s = ref.current;
         switch (ev.type) {
           case "plan":
@@ -135,10 +140,11 @@ export function useSearch(key: string, streams: Record<string, string>[], enable
         schedule();
       });
     }
+    retrying.current = false;
     settle();
     schedule();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, streamsKey, enabled]);
+  }, [searchKey, streamsKey, enabled]);
 
   useEffect(
     () => () => {
@@ -152,7 +158,11 @@ export function useSearch(key: string, streams: Record<string, string>[], enable
     [],
   );
 
-  return state;
+  const retry = () => {
+    retrying.current = true;
+    setAttempt((n) => n + 1);
+  };
+  return { ...state, retry };
 }
 
 function addPlan(s: SearchState, p: IndexerPlan) {

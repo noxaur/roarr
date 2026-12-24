@@ -87,3 +87,15 @@ it("avoids a fallback pack overlapping a lost submission", async () => {
   });
   expect(calls).toEqual(["0", "1", "3"]);
 });
+
+it("keeps an approved but unconfirmed push out of retries and the confirmed count", async () => {
+  const all = ["approved", "fallback"].map((key) => ({ ...rel([1]), key }));
+  const calls: string[] = [];
+  const out = await grabWithRetries([all[0]], all, [1], "tv", {}, async (r) => {
+    calls.push(r.key);
+    return { ok: true, unconfirmed: true, message: "history unavailable" };
+  });
+  expect(calls).toEqual(["approved"]);
+  expect(out.sent).toBe(0);
+  expect(out.error?.unconfirmed).toBe(true);
+});
