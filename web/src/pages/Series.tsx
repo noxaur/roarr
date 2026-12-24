@@ -153,6 +153,11 @@ function SeriesView({ d, reload, prefs }: { d: SeriesDetail; reload: () => void;
     return [...ids].sort((a, b) => a - b);
   }, [scope, missing, everything, seasonWanted, focusSeason, ticked]);
   const sel = useMemo(() => new Set(selArr), [selArr]);
+  const episodeDisplay = (e: EpisodeDetail) => {
+    const swept = gotSet.has(e.id);
+    const st = swept && e.aired && !e.hasFile ? "live" : epState(e);
+    return { swept, st, on: sel.has(e.id) } as const;
+  };
   const selKey = selArr.join(",");
 
   const ref: Record<string, string> = d.inLibrary ? { id: String(d.id) } : { tvdb: String(d.tvdbId ?? 0), tmdb: String(d.tmdbId ?? 0) };
@@ -683,9 +688,7 @@ function SeriesView({ d, reload, prefs }: { d: SeriesDetail; reload: () => void;
                   {s.episodes.length > 0 && (
                     <div className="mt-4 flex flex-wrap gap-x-2 gap-y-3 pl-6">
                       {s.episodes.map((e) => {
-                        const swept = gotSet.has(e.id);
-                        const st = swept && e.aired && !e.hasFile ? "live" : epState(e);
-                        const on = sel.has(e.id) && !swept;
+                        const { swept, st, on } = episodeDisplay(e);
                         const code = label(e.id);
                         const rec = checks.get(e.id);
                         const failed = !!rec && isBlocking(rec);
@@ -725,10 +728,8 @@ function SeriesView({ d, reload, prefs }: { d: SeriesDetail; reload: () => void;
                   {isOpen && s.episodes.length > 0 && (
                     <div className="mt-4 border-t">
                       {s.episodes.map((e) => {
-                        const swept = gotSet.has(e.id) && e.aired && !e.hasFile;
-                        const on = sel.has(e.id) && !swept;
+                        const { st, on } = episodeDisplay(e);
                         const code = label(e.id);
-                        const st = swept ? "live" : epState(e);
                         const live = liveOf.get(epCode(e.season, e.number));
                         return (
                           <ContextMenu key={e.id}>
