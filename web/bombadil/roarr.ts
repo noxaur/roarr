@@ -71,7 +71,9 @@ export const selectAllCoversShelf = always(() => {
 const episodes = extract(({ document }) => {
   const cells = [...document.querySelectorAll<HTMLButtonElement>("main button[aria-pressed][aria-label][title]")];
   const rows = [...document.querySelectorAll('main div[data-sel] > [role=checkbox]')];
+  const count = document.querySelector("[data-selection-bar] b");
   return {
+    countMatches: !count || !cells.some(b => b.hasAttribute("data-sel")) || Number(count.textContent) === document.querySelectorAll('main button[data-sel][aria-pressed=true]').length,
     unavailable: cells.filter(b => b.ariaLabel?.includes(": not aired")).every(b =>
       b.disabled && !b.hasAttribute("data-sel") && b.ariaPressed === "false"),
     consistent: rows.every(row => {
@@ -81,6 +83,7 @@ const episodes = extract(({ document }) => {
   };
 });
 export const unairedCannotBeSelected = always(() => episodes.current.unavailable);
+export const episodeCountMatchesStrip = always(() => episodes.current.countMatches);
 export const episodeRowsMatchStrip = always(() => episodes.current.consistent);
 
 const controls = extract(({ document }) => {

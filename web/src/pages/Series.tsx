@@ -156,7 +156,7 @@ function SeriesView({ d, reload, prefs }: { d: SeriesDetail; reload: () => void;
   const episodeDisplay = (e: EpisodeDetail) => {
     const swept = gotSet.has(e.id);
     const st = swept && e.aired && !e.hasFile ? "live" : epState(e);
-    return { swept, st, on: sel.has(e.id) && !swept } as const;
+    return { swept, st, on: sel.has(e.id) } as const;
   };
   const selKey = selArr.join(",");
 
