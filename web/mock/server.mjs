@@ -2,6 +2,7 @@
 // without a *arr stack:  node mock/server.mjs  then  ROARR_API=http://localhost:3999 npm run dev
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
+import { pathToFileURL } from "node:url";
 
 const PORT = +(process.env.PORT || 3999);
 
@@ -614,7 +615,7 @@ function autoResult(body) {
 const LATENCY = +(process.env.MOCK_LATENCY || 0);
 const SEARCH_ERROR = process.env.MOCK_SEARCH_ERROR;
 
-const server = createServer((req, res) => (LATENCY ? setTimeout(() => handle(req, res), LATENCY) : handle(req, res)));
+export const server = createServer((req, res) => (LATENCY ? setTimeout(() => handle(req, res), LATENCY) : handle(req, res)));
 server.on("upgrade", (req, socket) => {
   const u = new URL(req.url, "http://x");
   const key = req.headers["sec-websocket-key"];
@@ -622,6 +623,7 @@ server.on("upgrade", (req, socket) => {
   const accept = createHash("sha1").update(key + WS_GUID).digest("base64");
   socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
   liveSockets.add(socket);
+  socket.on("end", () => socket.destroy());
   const forget = () => liveSockets.delete(socket);
   socket.on("close", forget);
   socket.on("error", forget);
@@ -633,7 +635,9 @@ server.on("upgrade", (req, socket) => {
   wsSend(socket, statusMessage());
   wsSend(socket, requestsMessage());
 });
-server.listen(PORT, () => console.log(`mock roarr API on http://localhost:${PORT}`));
+if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+  server.listen(PORT, () => console.log(`mock roarr API on http://localhost:${PORT}`));
+}
 
 const LANGUAGES = ["Arabic", "Chinese", "Czech", "Danish", "Dutch", "English", "Finnish", "French", "German", "Greek", "Hebrew", "Hindi", "Hungarian", "Italian", "Japanese", "Korean", "Norwegian", "Polish", "Portuguese", "Russian", "Spanish", "Swedish", "Tamil", "Telugu", "Turkish", "Ukrainian"];
 // Languages picked per title, "tv:<tvdb>" / "movie:<tmdb>" -> { audio, subtitles }, as in languages.json.
@@ -789,8 +793,8 @@ function handle(req, res) {
   if ((m = route.match(/^(GET|PATCH|DELETE|POST) \/api\/(tv|movie)\/(\d+)(\/episodes|\/file|\/command\/(?:refresh|search))?$/))) {
     const [, method, kind, id, sub] = m;
     const d = (kind === "tv" ? series : movieDetails).find((x) => x.id === +id);
-    if (!d) return notFound(res, `${kind === "tv" ? "series" : "movie"} not found`);
-    const item = library.items.find((x) => x.key === d.key);
+    const item = library.items.find((x) => x.key === d?.key);
+    if (!item) return notFound(res, `${kind === "tv" ? "series" : "movie"} not found`);
     const op = `${method} ${sub ?? ""}`;
     if (op === "GET ") return json(res, withLanguages(kind, d));
     if (op === "DELETE ") {

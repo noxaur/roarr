@@ -1,6 +1,6 @@
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 
-.PHONY: build web test lab lab-down bench swarm image
+.PHONY: build web test bombadil bombadil-suite lab lab-down bench swarm image
 
 ## build: web UI + single binary into ./bin/roarr
 build: web
@@ -13,6 +13,20 @@ web:
 test:
 	go vet ./... && go test ./...
 	cd web && npx tsc -b --noEmit && npx vitest run
+
+bombadil: web
+	cd web && npm run bombadil
+
+bombadil-suite: export BOMBADIL_SUITE = 1
+bombadil-suite: web
+	cd web && npm run bombadil
+	cd web && BOMBADIL_PATH=/tv/1 npm run bombadil
+	cd web && BOMBADIL_PATH=/movie/12?pick=1 MOCK_LATENCY=250 npm run bombadil
+	cd web && BOMBADIL_PATH=/admin#connections npm run bombadil
+	cd web && BOMBADIL_PATH=/downloads MOCK_LATENCY=250 npm run bombadil -- --width 390 --height 844
+	cd web && BOMBADIL_PATH=/music/4294967301 npm run bombadil -- --width 390 --height 844
+	cd web && BOMBADIL_PATH=/audiobook/4294967400 npm run bombadil
+	cd web && BOMBADIL_PATH=/tv/3?pick=1 MOCK_SEARCH_ERROR="mock indexer failure" npm run bombadil -- --width 390 --height 844
 
 image:
 	docker build --build-arg VERSION=$(VERSION) -t roarr:$(VERSION) .
