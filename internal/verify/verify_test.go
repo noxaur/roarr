@@ -364,11 +364,14 @@ func TestRealFFmpeg(t *testing.T) {
 		}
 		return out
 	}
-	real := encode("real.mkv", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=10:duration=180",
-		"-f", "lavfi", "-i", "sine=frequency=440:duration=180", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac",
+	// Keep three minutes of seekable 720p video. One keyframe every four
+	// seconds covers the last possible sample at 95%. Scroll the pattern
+	// because testsrc2 repeats at this frame rate.
+	real := encode("real.mkv", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=1/4:duration=180,scroll=horizontal=0.01",
+		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=8000:duration=180", "-c:v", "libx264", "-g", "1", "-preset", "ultrafast", "-c:a", "aac",
 		"-metadata:s:a:0", "language=eng")
-	black := encode("black.mkv", "-f", "lavfi", "-i", "color=c=black:size=1280x720:rate=10:duration=180",
-		"-c:v", "libx264", "-preset", "ultrafast")
+	black := encode("black.mkv", "-f", "lavfi", "-i", "color=c=black:size=1280x720:rate=1/4:duration=180",
+		"-c:v", "libx264", "-g", "1", "-preset", "ultrafast")
 	srt := filepath.Join(dir, "en.srt")
 	if err := os.WriteFile(srt, []byte("1\n00:00:05,000 --> 00:00:07,000\nHello there\n\n2\n00:01:05,000 --> 00:01:07,000\nGeneral Kenobi\n"), 0o600); err != nil {
 		t.Fatal(err)
