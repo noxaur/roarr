@@ -1,0 +1,93 @@
+[
+  {
+    "name": "avoids a wasteful pack and keeps the first equally good single",
+    "wanted": [3, 3],
+    "options": [
+      { "key": "pack", "score": 80, "rejected": false, "covers": [1, 2, 3, 4, 5] },
+      { "key": "weaker", "score": 65, "rejected": false, "covers": [3] },
+      { "key": "e3", "score": 70, "rejected": false, "covers": [3] },
+      { "key": "tie", "score": 70, "rejected": false, "covers": [3] }
+    ],
+    "expected": {
+      "picks": [{ "key": "e3", "fills": [3], "extras": 0 }]
+    }
+  },
+  {
+    "name": "breaks a tie after rescoring by remaining coverage, keeping the original extras",
+    "wanted": [1, 2, 3, 4, 5],
+    "options": [
+      { "key": "first", "score": 100, "rejected": false, "covers": [1] },
+      { "key": "single", "score": 70, "rejected": false, "covers": [5] },
+      { "key": "pack", "score": 80, "rejected": false, "covers": [3, 1, 2, 9] },
+      { "key": "second", "score": 73, "rejected": false, "covers": [4] }
+    ],
+    "expected": {
+      "picks": [
+        { "key": "first", "fills": [1], "extras": 0 },
+        { "key": "second", "fills": [4], "extras": 0 },
+        { "key": "pack", "fills": [3, 2], "extras": 1 },
+        { "key": "single", "fills": [5], "extras": 0 }
+      ]
+    }
+  },
+  {
+    "name": "rescores the same pack twice before it loses by a tenth of a point",
+    "wanted": [1, 2, 3],
+    "options": [
+      { "key": "pack", "score": 80, "rejected": false, "covers": [1, 2, 3, 9] },
+      { "key": "first", "score": 100, "rejected": false, "covers": [1] },
+      { "key": "second", "score": 73, "rejected": false, "covers": [2] },
+      { "key": "third", "score": 52.1, "rejected": false, "covers": [3] }
+    ],
+    "expected": {
+      "picks": [
+        { "key": "first", "fills": [1], "extras": 0 },
+        { "key": "second", "fills": [2], "extras": 0 },
+        { "key": "third", "fills": [3], "extras": 0 }
+      ]
+    }
+  },
+  {
+    "name": "keeps input order on ties, skips used keys and stops at zero",
+    "wanted": [10, 3, 1, 1, 2, 4, 5],
+    "options": [
+      { "key": "same", "score": 100, "rejected": false, "covers": [1] },
+      { "key": "same", "score": 95, "rejected": false, "covers": [2, 3] },
+      { "key": "earlier", "score": 80, "rejected": false, "covers": [2] },
+      { "key": "later", "score": 80, "rejected": false, "covers": [1, 3] },
+      { "key": "duplicate", "score": 20, "rejected": false, "covers": [4, 4, 8, 8] },
+      { "key": "rejected", "score": 110, "rejected": true, "covers": [5, 10] },
+      { "key": "drops to zero", "score": 8, "rejected": false, "covers": [1, 5] }
+    ],
+    "expected": {
+      "picks": [
+        { "key": "same", "fills": [1], "extras": 0 },
+        { "key": "earlier", "fills": [2], "extras": 0 },
+        { "key": "later", "fills": [3], "extras": 0 },
+        { "key": "duplicate", "fills": [4, 4], "extras": 2 }
+      ],
+      "missing": [5, 10]
+    }
+  },
+  {
+    "name": "leaves gaps when alternatives are rejected, score negatively or turn unprofitable",
+    "wanted": [3, 2, 1],
+    "options": [
+      { "key": "below-cutoff", "score": 105, "rejected": true, "covers": [1, 2, 3] },
+      { "key": "upgrade", "score": 80, "rejected": false, "covers": [1] },
+      { "key": "drops below zero", "score": 7, "rejected": false, "covers": [1, 2] },
+      { "key": "negative", "score": -100, "rejected": false, "covers": [3, 4, 5, 6, 7] },
+      { "key": "unrelated", "score": 99, "rejected": false, "covers": [8] }
+    ],
+    "expected": {
+      "picks": [{ "key": "upgrade", "fills": [1], "extras": 0 }],
+      "missing": [2, 3]
+    }
+  },
+  {
+    "name": "picks nothing for an empty selection",
+    "wanted": [],
+    "options": [{ "key": "pack", "score": 95, "rejected": false, "covers": [1, 2] }],
+    "expected": {}
+  }
+]
