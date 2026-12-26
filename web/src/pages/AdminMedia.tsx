@@ -500,8 +500,12 @@ function TimeSelect({ label, value, times: base, onChange }: { label: string; va
   );
 }
 
+const ORDER: Record<string, number> = { running: 0, queued: 1, failed: 2, done: 3, skipped: 4 };
+
 function TranscodeQueue({ st, onChange }: { st: TranscodeStatus; onChange: (st: TranscodeStatus) => void }) {
-  const { jobs, counts: c } = st;
+  // Older servers ignore summary=1 and return the full queue in history order.
+  const jobs = [...(st.jobs ?? [])].sort((a, b) => ORDER[a.state] - ORDER[b.state]);
+  const c = st.counts;
   const [busy, setBusy] = useState(false);
   const hold = holdText(st);
   const toggle = () => {
@@ -530,7 +534,7 @@ function TranscodeQueue({ st, onChange }: { st: TranscodeStatus; onChange: (st: 
         <Figure value={bytes(st.bytesSaved) === "—" ? "0" : bytes(st.bytesSaved)} label="saved" tone={st.bytesSaved ? "have" : undefined} />
       </div>
       {jobs.length === 0 && <p className="meta border-t py-4">Nothing converted yet.</p>}
-      {jobs.map((j) => (
+      {jobs.slice(0, 20).map((j) => (
         <TranscodeRow key={j.id} j={j} />
       ))}
     </section>
