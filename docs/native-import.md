@@ -225,7 +225,9 @@ release goes on the blocklist (`/config/blocklist.json`), the torrent and
 its data leave qBittorrent, and the planner picks again for the episodes
 (or the movie) that are still missing. The new download shows in the
 activity feed; the replaced one leaves it. When nothing else is found, the
-failed row stays with the reason.
+failed row stays with the reason. A stalled torrent and a replacement in
+progress stay in flight because roarr is still handling them. Only a
+failure that needs a decision counts toward the Downloads badge.
 
 | Failure | When |
 |---|---|
@@ -247,7 +249,7 @@ fail for time roarr was stopped.
 - It is separate from `verify.json`: verify records are per download and
   are pruned after 30 days, and most failures have no verdict.
 - **Remove and blocklist** in the activity feed adds an entry too.
-  **Re-grab** on a verdict deletes the files the download placed, then
+  **Try another release** on a verdict deletes the files the download placed, then
   replaces it the same way.
 - Replacements run one at a time on their own loop, so a burst of dead
   torrents does not start a burst of searches. A goroutine per failure was

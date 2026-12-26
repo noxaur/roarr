@@ -4,14 +4,14 @@ import { api, type ActivityItem, type VerifyRecord, type WatchJob } from "@/lib/
 import { autoGet, errText } from "@/lib/actions";
 import { bytes, epCode, pct, speed } from "@/lib/format";
 import { Link, useRouter } from "@/lib/router";
-import { needsYou, statusText } from "@/lib/activity";
+import { downloadGroups, downloadMessages, statusText } from "@/lib/activity";
 import { useStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
-import { byHash, forActivity, headline, hrefOf, isBlocking, isFlagged, orphans } from "@/lib/verify";
+import { headline, hrefOf, isBlocking, isFlagged } from "@/lib/verify";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { useConfirm } from "@/components/Confirm";
-import { Bar, Dot, Empty, Notice, PageHeader, SectionHead } from "@/components/kit";
+import { Bar, Empty, Notice, PageHeader, SectionHead } from "@/components/kit";
 import { VerdictActions, VerdictBadge, VerdictChecks } from "@/components/Verdict";
 
 const withPick = (href: string) => `${href}${href.includes("?") ? "&" : "?"}pick=1`;
@@ -50,7 +50,7 @@ export function ActivityPage() {
   // Blocklist the stuck release, then let roarr pick again for the same title.
   const retry = async (item: ActivityItem) => {
     const a = await confirm({
-      title: `Try another release for ${item.title}?`,
+      title: `Try another release for ${[item.title, item.subtitle].filter(Boolean).join(" ")}?`,
       body: <p>Removes and blocklists this download, then roarr picks the next best release.</p>,
       confirm: "Remove and pick again",
       danger: true,
@@ -73,17 +73,7 @@ export function ActivityPage() {
     if (res) setTimeout(() => reloadLibrary(), 1500);
   };
 
-  const checks = byHash(verify);
-  const recOf = (a: ActivityItem) => forActivity(checks, a);
-  const stuck = (a: ActivityItem) => {
-    const r = recOf(a);
-    return needsYou(a) || (!!r && isBlocking(r));
-  };
-  const attention = activity.filter(stuck);
-  const rest = activity.filter((a) => !stuck(a));
-  // Failed checks whose download already left the queue.
-  const done = orphans(verify, activity);
-  const needs = attention.length + done.length;
+  const { attention, rest, done, recOf, needs } = downloadGroups(activity, verify);
 
   return (
     <div className="space-y-8">
@@ -99,7 +89,7 @@ export function ActivityPage() {
 
       {needs > 0 && (
         <section>
-          <SectionHead title="Needs you" className="mb-2" />
+          <SectionHead title="Action needed" className="mb-2" />
           {attention.map((a) => (
             <Row key={a.id} a={a} rec={recOf(a)} attention onRemove={(b) => remove(a, b)} onRetry={() => retry(a)} />
           ))}
@@ -126,6 +116,8 @@ function Row({ a, rec, attention, onRemove, onRetry }: { a: ActivityItem; rec?: 
   // A failed check decides the row: its reasons and actions replace the
   // generic stuck-download ones.
   const failed = !!rec && isBlocking(rec);
+  const label = [a.title, a.subtitle].filter(Boolean).join(" ");
+  const status = failed ? (rec.rejected ? "Replacement failed" : "Failed check") : statusText(a.status);
   const title = a.href ? (
     <Link to={a.href} title={a.release} className="rounded-[2px] outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/60">
       {a.title}
@@ -136,7 +128,7 @@ function Row({ a, rec, attention, onRemove, onRetry }: { a: ActivityItem; rec?: 
   const menu = (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button variant="ghost" size="icon-sm" className="text-muted-foreground" aria-label={`More for ${a.title}`}>
+        <Button variant="ghost" size="icon-sm" className="text-muted-foreground" aria-label={`More for ${label}`}>
           <MoreHorizontal />
         </Button>
       </DropdownMenuTrigger>
@@ -151,9 +143,11 @@ function Row({ a, rec, attention, onRemove, onRetry }: { a: ActivityItem; rec?: 
             <ListChecks /> Pick release manually
           </DropdownMenuItem>
         )}
-        <DropdownMenuItem onSelect={onRetry}>
-          <RefreshCw /> Blocklist and pick again
-        </DropdownMenuItem>
+        {a.href && !attention && a.status !== "replacing" && (
+          <DropdownMenuItem onSelect={onRetry}>
+            <RefreshCw /> Blocklist and pick again
+          </DropdownMenuItem>
+        )}
         <DropdownMenuSeparator />
         <DropdownMenuItem onSelect={() => onRemove(false)}>
           <Trash2 /> Remove
@@ -166,70 +160,54 @@ function Row({ a, rec, attention, onRemove, onRetry }: { a: ActivityItem; rec?: 
   );
 
   return (
-    <div
-      className={cn(
-        "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-3 border-t py-4 md:grid-cols-[minmax(0,1fr)_minmax(200px,280px)_auto] md:gap-x-6",
-      )}
-    >
-      <div className="flex min-w-0 gap-3">
-        {attention && <Dot tone="bad" className="mt-2 size-3" />}
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <span className="text-[14px] font-medium">{title}</span>
-            {a.subtitle && <span className="font-mono text-[12px] text-muted-foreground">{a.subtitle}</span>}
-            {!attention && statusText(a.status) && <span className="text-[12px] text-muted-foreground">{statusText(a.status)}</span>}
-            {rec && isFlagged(rec) && !failed && <VerdictBadge r={rec} />}
-          </div>
+    <div className={cn(
+      "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-3 border-t py-4 md:gap-x-5",
+      attention ? "md:grid-cols-[minmax(0,1fr)_fit-content(55%)_auto]" : "md:grid-cols-[minmax(0,1fr)_minmax(200px,280px)_auto]",
+    )}>
+      <div className="min-w-0 wrap-anywhere">
+        <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+          <span className="text-sm font-medium">{title}</span>
+          {a.subtitle && <span className="font-mono text-xs text-muted-foreground">{a.subtitle}</span>}
+          {status && <span className={cn("text-xs", attention ? "text-bad" : "text-muted-foreground")}>{status}</span>}
+          {rec && isFlagged(rec) && !failed && <VerdictBadge r={rec} />}
+        </div>
+        {failed ? (
+          <VerdictChecks r={rec} className="mt-2" />
+        ) : (
+          downloadMessages(a).map((m) => (
+            <p key={m} className="mt-1 max-w-[72ch] text-[13px] leading-5 text-muted-foreground">{m}</p>
+          ))
+        )}
+        {a.watch && <WatchStrip w={a.watch} />}
+      </div>
+      {attention ? (
+        <div className="col-span-2 md:col-span-1">
           {failed ? (
-            <VerdictChecks r={rec!} className="mt-2" />
+            <VerdictActions r={rec} />
+          ) : a.href ? (
+            <Button size="sm" variant="outline" onClick={onRetry} aria-label={`Try another release for ${label}`}>
+              Try another release
+            </Button>
           ) : (
-            a.messages?.map((m, i) => (
-              <div key={i} className="mt-1 max-w-[60ch] text-[13px] leading-5 text-muted-foreground">
-                {m}
-              </div>
-            ))
-          )}
-          {a.watch && <WatchStrip w={a.watch} />}
-          {(failed || attention) && (
-            <div className="mt-3 flex flex-wrap items-center gap-2">
-              {failed ? (
-                <VerdictActions r={rec!} />
-              ) : (
-                <>
-                  <Button size="sm" variant="outline" onClick={onRetry}>
-                    Re-grab
-                  </Button>
-                  {a.href && (
-                    <Button size="sm" variant="ghost" className="font-normal text-muted-foreground" onClick={() => navigate(withPick(a.href!))}>
-                      Pick release manually
-                    </Button>
-                  )}
-                </>
-              )}
-            </div>
+            <Button size="sm" variant="outline" onClick={() => onRemove(false)}>Remove download</Button>
           )}
         </div>
-      </div>
-      {failed || attention ? (
-        <div className="col-start-2 row-start-1 self-start md:col-start-3">{menu}</div>
-      ) : (
-        <>
-          <div className={cn("col-span-2 font-mono text-[12px] tabular md:col-span-1", a.status === "importing" ? "text-have" : a.status === "paused" ? "text-muted-foreground" : "text-live")}>
-            <div className="mb-2 flex justify-end gap-2">
-              {[pct(a.progress), a.speed ? speed(a.speed) : a.status === "queued" ? "waiting" : null, a.eta && a.status === "downloading" ? a.eta : null, a.size > 0 ? bytes(a.size) : null]
-                .filter(Boolean)
-                .map((x, i) => (
-                  <span key={i} className="whitespace-nowrap">
-                    {i > 0 && <span className="mr-2 opacity-60">·</span>}
-                    {x}
-                  </span>
-                ))}
-            </div>
-            <Bar label={a.title} value={a.progress} segments={32} stretch tone={a.status === "importing" ? "have" : "live"} />
+      ) : a.status !== "replacing" && (
+        <div className={cn("col-span-2 font-mono text-[12px] tabular md:col-span-1", a.status === "importing" ? "text-have" : a.status === "paused" ? "text-muted-foreground" : "text-live")}>
+          <div className="mb-2 flex justify-end gap-2">
+            {[pct(a.progress), a.speed ? speed(a.speed) : a.status === "queued" ? "waiting" : null, a.eta && a.status === "downloading" ? a.eta : null, a.size > 0 ? bytes(a.size) : null]
+              .filter(Boolean)
+              .map((x, i) => (
+                <span key={i} className="whitespace-nowrap">
+                  {i > 0 && <span className="mr-2 opacity-60">·</span>}
+                  {x}
+                </span>
+              ))}
           </div>
-          <div className="col-start-2 row-start-1 md:col-start-3">{menu}</div>
-        </>
+          <Bar label={a.title} value={a.progress} segments={32} stretch tone={a.status === "importing" ? "have" : "live"} />
+        </div>
       )}
+      <div className="col-start-2 row-start-1 self-start md:col-start-3 md:self-center">{menu}</div>
     </div>
   );
 }
@@ -238,9 +216,8 @@ function Row({ a, rec, attention, onRemove, onRetry }: { a: ActivityItem; rec?: 
 function CheckRow({ r }: { r: VerifyRecord }) {
   const href = hrefOf(r);
   return (
-    <div className="flex gap-3 border-t py-4">
-      <Dot tone="bad" className="mt-2 size-3" />
-      <div className="min-w-0 flex-1">
+    <div className="flex flex-col gap-3 border-t py-4 lg:flex-row lg:items-center lg:pr-13">
+      <div className="min-w-0 flex-1 wrap-anywhere">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
           <span className="text-[14px] font-medium" title={r.release}>
             {href ? (
@@ -252,23 +229,28 @@ function CheckRow({ r }: { r: VerifyRecord }) {
             )}
           </span>
           <span className="text-[12px] text-bad" title={headline(r)}>
-            {r.rejected ? "Re-grab failed" : "Failed check"}
+            {r.rejected ? "Replacement failed" : "Failed check"}
           </span>
         </div>
         <VerdictChecks r={r} className="mt-2" />
-        <VerdictActions r={r} className="mt-3" />
       </div>
+      <VerdictActions r={r} />
     </div>
   );
 }
 
 function WatchStrip({ w }: { w: WatchJob }) {
   const files = w.files ?? [];
+  const total = files.filter((f) => !f.skipped).length;
+  if (total < 2) return null;
   const focus = files.find((f) => !f.skipped && f.progress < 1);
   const imported = files.filter((f) => f.imported).length;
   return (
-    <div className="mt-2">
-      <div className="flex flex-wrap gap-2">
+    <details className="mt-1">
+      <summary className="w-fit cursor-pointer text-xs text-muted-foreground hover:text-foreground">
+        {imported} of {total} imported
+      </summary>
+      <div className="mt-2 flex flex-wrap gap-2">
         {files.map((f) => {
           const isFocus = focus?.index === f.index;
           return (
@@ -283,15 +265,11 @@ function WatchStrip({ w }: { w: WatchJob }) {
                 f.error && "bg-bad text-black/80",
               )}
             >
-              {epCode(f.season, f.episode).replace(/^S\d+/, "")}
+              {epCode(f.season, f.episode)}
             </span>
           );
         })}
       </div>
-      <div className="meta mt-1 font-mono">
-        {files.length === 0 ? "waiting for the file list" : imported > 0 ? `${imported} imported` : "first episode first"}
-        {w.message ? `, ${w.message}` : ""}
-      </div>
-    </div>
+    </details>
   );
 }

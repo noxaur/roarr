@@ -51,4 +51,9 @@ func TestActivityReusesTitlesWithCurrentQueueDetails(t *testing.T) {
 	if next[1].Subtitle != "Seasons 1–4" || next[2].Subtitle != "Complete series" {
 		t.Fatalf("partially mapped packs: %+v", next[1:])
 	}
+
+	warning := poll(`{"id":7,"downloadId":"d","title":"Show.S02","series":{},"trackedDownloadStatus":"warning","statusMessages":[{"title":"Import blocked"}]}`)
+	if len(warning) != 1 || warning[0].Status != "warning" || !slices.Equal(warning[0].Messages, []string{"Import blocked"}) {
+		t.Fatalf("warning without details: %+v", warning)
+	}
 }

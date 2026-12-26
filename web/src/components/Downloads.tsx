@@ -5,9 +5,10 @@ import { errText } from "@/lib/actions";
 import { copyText } from "@/lib/copy";
 import { bytes, pct, speed } from "@/lib/format";
 import { Link, useRouter } from "@/lib/router";
+import { downloadGroups, downloadMessages, statusText } from "@/lib/activity";
 import { needsYou, useStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
-import { byHash, forActivity, headline, hrefOf, isBlocking, orphans } from "@/lib/verify";
+import { headline, hrefOf, isBlocking } from "@/lib/verify";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuLabel, ContextMenuSeparator, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Bar } from "./kit";
@@ -27,15 +28,7 @@ export function DownloadsDrawer({ open, onOpenChange }: { open: boolean; onOpenC
   const { navigate } = useRouter();
   const confirm = useConfirm();
   const total = totalSpeed(activity);
-  const checks = byHash(verify);
-  const failedCheck = (a: ActivityItem) => {
-    const r = forActivity(checks, a);
-    return r && isBlocking(r) ? r : undefined;
-  };
-  const stuck = (a: ActivityItem) => needsYou(a) || !!failedCheck(a);
-  const attention = activity.filter(stuck);
-  const rest = activity.filter((a) => !stuck(a));
-  const done = orphans(verify, activity);
+  const { attention, rest, done, recOf, needs } = downloadGroups(activity, verify);
 
   const remove = async (a: ActivityItem, blocklist: boolean) => {
     const ok = await confirm({
@@ -73,7 +66,7 @@ export function DownloadsDrawer({ open, onOpenChange }: { open: boolean; onOpenC
               r.title
             )}
           </span>
-          <span className="font-mono text-[11px] text-bad">{r.rejected ? "re-grab failed" : "failed check"}</span>
+          <span className="font-mono text-[11px] text-bad">{r.rejected ? "Replacement failed" : "failed check"}</span>
         </div>
         <div className="mt-2 text-[12px] leading-snug text-bad">{headline(r)}</div>
         <VerdictActions r={r} size="xs" className="mt-3" />
@@ -82,7 +75,8 @@ export function DownloadsDrawer({ open, onOpenChange }: { open: boolean; onOpenC
   };
 
   const row = (a: ActivityItem) => {
-    const rec = failedCheck(a);
+    const check = recOf(a);
+    const rec = check && isBlocking(check) ? check : undefined;
     const bad = needsYou(a) || !!rec;
     return (
       <ContextMenu key={a.id}>
@@ -94,16 +88,21 @@ export function DownloadsDrawer({ open, onOpenChange }: { open: boolean; onOpenC
                 {a.subtitle && <span className="font-mono text-[12px] font-normal text-muted-foreground"> {a.subtitle}</span>}
               </span>
               <span className={cn("font-mono text-[11px]", bad ? "text-bad" : a.status === "downloading" ? "text-live" : "text-muted-foreground")}>
-                {rec ? "failed check" : a.status === "warning" ? "stuck" : a.status}
+                {rec ? "failed check" : statusText(a.status) || "Downloading"}
               </span>
             </div>
-            <Bar label={a.title} className="mt-3" value={a.progress} segments={24} stretch tone={bad ? "bad" : "live"} />
-            <div className="meta mt-2 flex justify-between font-mono tabular">
-              <span>
-                {pct(a.progress)} of {bytes(a.size)}
-              </span>
-              <span className="truncate pl-3">{rec ? "" : bad ? (a.messages?.[0] ?? "") : [speed(a.speed), a.eta].filter(Boolean).join(", ")}</span>
-            </div>
+            {!bad && a.status !== "replacing" && (
+              <>
+                <Bar label={a.title} className="mt-3" value={a.progress} segments={24} stretch tone="live" />
+                <div className="meta mt-2 flex justify-between font-mono tabular">
+                  <span>{pct(a.progress)} of {bytes(a.size)}</span>
+                  <span>{[speed(a.speed), a.eta].filter(Boolean).join(", ")}</span>
+                </div>
+              </>
+            )}
+            {!rec && downloadMessages(a).map((m) => (
+              <p key={m} className="mt-2 text-xs wrap-anywhere text-muted-foreground">{m}</p>
+            ))}
             {rec && (
               <>
                 <div className="mt-2 text-[12px] leading-snug text-bad">{headline(rec)}</div>
@@ -153,10 +152,10 @@ export function DownloadsDrawer({ open, onOpenChange }: { open: boolean; onOpenC
         </SheetHeader>
         <div className="flex-1 space-y-2 overflow-y-auto p-3">
           {activity.length === 0 && done.length === 0 && <div className="px-3 py-16 text-center text-[13px] text-muted-foreground">Nothing in flight.</div>}
-          {attention.length + done.length > 0 && <div className="label-caps px-1 pt-1">Needs you</div>}
+          {needs > 0 && <div className="label-caps px-1 pt-1">Action needed</div>}
           {attention.map(row)}
           {done.map(checkCard)}
-          {attention.length + done.length > 0 && rest.length > 0 && <div className="label-caps px-1 pt-3">In flight</div>}
+          {needs > 0 && rest.length > 0 && <div className="label-caps px-1 pt-3">In flight</div>}
           {rest.map(row)}
         </div>
         <div className="flex items-center justify-end border-t px-4 py-3 text-[12px] text-muted-foreground">

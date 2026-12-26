@@ -50,3 +50,15 @@ func TestNativeActivitySkipsHistoryAllocations(t *testing.T) {
 		t.Fatalf("activity allocated %.0f times with finished jobs, %.0f without", got, empty)
 	}
 }
+
+func TestNativeActivityExplainsClientFailures(t *testing.T) {
+	n := &Native{jobs: map[string]*NativeJob{
+		"missing": {Hash: "missing", QState: "missingFiles", Kind: media.TV, Files: []NativeFile{
+			{Placement: importer.Placement{Season: 1, Episodes: []int{8}}},
+		}},
+	}}
+	row := n.activity()[0]
+	if row.Subtitle != "S01E08" || row.Status != "failed" || !slices.Equal(row.Messages, []string{"qBittorrent cannot find the downloaded files. Check the download folder."}) {
+		t.Fatalf("missing files: %+v", row)
+	}
+}

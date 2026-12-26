@@ -12,7 +12,7 @@ import { useConfirm } from "./Confirm";
 import { Spec, Spinner, type Tone } from "./kit";
 
 // A download's check verdict where the person decides on it: the reasons,
-// then Re-check, Re-grab or Keep anyway.
+// then the choice to replace, recheck or keep it.
 
 export const verdictTone = (r: VerifyRecord): Tone => (outcome(r) === "warn" ? "miss" : outcome(r) === "checking" ? "live" : "bad");
 
@@ -49,22 +49,22 @@ export function useVerdictActions() {
 
   const regrab = async (r: VerifyRecord) => {
     const ok = await confirm({
-      title: `Re-grab ${r.title}?`,
+      title: `Try another release for ${r.title}?`,
       body: (
         <>
           <p>Removes and blocklists this download, deletes the files it imported, then gets the next best release.</p>
           <p className="font-mono text-xs break-all text-foreground/70">{r.release}</p>
         </>
       ),
-      confirm: "Re-grab",
+      confirm: "Remove and pick again",
       danger: true,
     });
     if (!ok) return;
     await go("regrab", async () => {
-      const id = toast.loading(`Re-grabbing ${r.title}…`);
+      const id = toast.loading(`Finding another release for ${r.title}…`);
       try {
         const next = await api.verifyRegrab(r.hash);
-        toast.success([next.regrab?.message || `Re-grabbed ${r.title}`, next.regrab?.note].filter(Boolean).join(" "), { id });
+        toast.success([next.regrab?.message || `Found another release for ${r.title}`, next.regrab?.note].filter(Boolean).join(" "), { id });
         reloadActivity();
         setTimeout(() => reloadLibrary(), 1500);
       } catch (e) {
@@ -105,14 +105,13 @@ export function VerdictChecks({ r, className }: { r: VerifyRecord; className?: s
   );
 }
 
-/** Re-check / Re-grab / Keep anyway. */
 export function VerdictActions({ r, size = "sm", className }: { r: VerifyRecord; size?: "sm" | "xs"; className?: string }) {
   const { busy, recheck, regrab, keep } = useVerdictActions();
   const o = outcome(r);
   return (
     <div className={cn("flex flex-wrap items-center gap-2", className)}>
       <Button size={size} variant="outline" disabled={!!busy} onClick={() => regrab(r)}>
-        {busy === "regrab" ? <Spinner /> : <RotateCcw />} Re-grab
+        {busy === "regrab" ? <Spinner /> : <RotateCcw />} Try another release
       </Button>
       {o !== "regrabFailed" && (
         <Button size={size} variant="outline" disabled={!!busy} onClick={() => recheck(r)}>

@@ -1178,12 +1178,19 @@ func (n *Native) activity() []ActivityItem {
 		it.SizeLeft = int64(float64(j.Size) * (1 - j.Progress))
 		if j.Message != "" {
 			it.Messages = append(it.Messages, j.Message)
+		} else if it.Status == "failed" {
+			switch strings.ToLower(j.QState) {
+			case "missingfiles":
+				it.Messages = append(it.Messages, "qBittorrent cannot find the downloaded files. Check the download folder.")
+			case "error":
+				it.Messages = append(it.Messages, "qBittorrent stopped the download. Check the torrent in qBittorrent for details.")
+			}
 		}
 		switch {
 		case j.Replacement != "":
 			it.Messages = append(it.Messages, j.Replacement)
 		case j.Bad:
-			it.Messages = append(it.Messages, "Blocklisting it and looking for another release…")
+			it.Status = "replacing"
 		}
 		for _, f := range j.Files {
 			if f.Error != "" {
@@ -1193,6 +1200,17 @@ func (n *Native) activity() []ActivityItem {
 		if j.Kind == media.TV {
 			it.Subtitle = describeRelease(j.Release)
 			w := j.watchView()
+			if it.Subtitle == "" {
+				var episodes [][2]int
+				for _, f := range w.Files {
+					if !f.Skipped && f.Episode > 0 {
+						episodes = append(episodes, [2]int{f.Season, f.Episode})
+					}
+				}
+				if len(episodes) > 0 {
+					it.Subtitle = describeEpisodes(episodes)
+				}
+			}
 			it.Watch = &w
 		}
 		out = append(out, it)

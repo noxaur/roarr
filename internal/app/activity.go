@@ -28,7 +28,7 @@ type ActivityItem struct {
 	Release    string     `json:"release"`
 	Poster     string     `json:"poster,omitempty"`
 	Href       string     `json:"href,omitempty"`
-	Status     string     `json:"status"` // downloading | queued | paused | importing | warning | failed | stalled
+	Status     string     `json:"status"` // downloading | queued | paused | importing | warning | failed | stalled | replacing
 	Progress   float64    `json:"progress"`
 	Size       int64      `json:"size"`
 	SizeLeft   int64      `json:"sizeLeft"`
@@ -103,7 +103,11 @@ func (a *App) Activity(ctx context.Context) ([]ActivityItem, map[string]string) 
 			}
 			g.Size, g.SizeLeft, g.ETA = int64(r.Size), int64(r.SizeLeft), r.TimeLeft
 			for _, m := range r.StatusMessages {
-				g.Messages = append(g.Messages, m.Messages...)
+				if len(m.Messages) == 0 && m.Title != "" {
+					g.Messages = append(g.Messages, m.Title)
+				} else {
+					g.Messages = append(g.Messages, m.Messages...)
+				}
 			}
 			if r.ErrorMessage != "" {
 				g.Messages = append(g.Messages, r.ErrorMessage)
