@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/noxaur/roarr/internal/config"
@@ -338,6 +339,48 @@ func TestNativeLibraryShowFlow(t *testing.T) {
 	}
 }
 
+func TestNativeSeasonMonitoring(t *testing.T) {
+	a, _, _ := nativeLibraryApp(t)
+	n := a.Native
+	show := importer.Title{Kind: media.TV, Title: "Show", TmdbID: 7, Unmonitored: true,
+		Monitor: []int{20001}, Ignore: []int{10003},
+		Episodes: []importer.Episode{{Season: 2, Number: 1}, {Season: 1, Number: 3}, {Season: 1, Number: 1}}}
+	if err := n.Store().PutTitle(show); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(n.Importer().TitleFolder(show), "Season 01")
+	pack := filepath.Join(dir, "Show - S01E01-E02.mkv")
+	writeLib(t, pack)
+	if err := n.Store().Put(importer.FileRecord{TitleKey: show.Key(), Season: 1, Episodes: []int{1, 2}, Path: pack}); err != nil {
+		t.Fatal(err)
+	}
+	writeLib(t, filepath.Join(dir, "Show - S01E04.mkv"))
+	n.Track(NativeJob{Hash: "active", Kind: media.TV, TitleKey: show.Key(), Wanted: [][2]int{{1, 3}, {1, 5}}})
+
+	seasons := n.showSeasons(show)
+	if len(seasons) != 2 || seasons[0].Number != 1 || len(seasons[0].Episodes) != 4 {
+		t.Fatalf("seasons %+v", seasons)
+	}
+	eps := seasons[0].Episodes
+	if !eps[1].HasFile || eps[1].File != nil || !eps[2].Queued || eps[2].HasFile || eps[3].ID != 10004 {
+		t.Fatalf("episode state %+v", eps)
+	}
+
+	patch := func(on bool, monitor, ignore []int) {
+		t.Helper()
+		if err := a.PatchSeries(t.Context(), 7, TitlePatch{Season: ptr(1), Monitored: &on}); err != nil {
+			t.Fatal(err)
+		}
+		saved, _ := n.Store().Title(show.Key())
+		if saved.Unmonitored || !slices.Equal(saved.Monitor, monitor) || !slices.Equal(saved.Ignore, ignore) {
+			t.Fatalf("season monitored=%v: %+v", on, saved)
+		}
+	}
+	patch(true, []int{10001, 10002, 10003, 10004, 20001}, nil)
+	writeLib(t, filepath.Join(dir, "Show - S01E06.mkv"))
+	patch(false, []int{20001}, []int{10001, 10002, 10003, 10004, 10006})
+}
+
 func TestDeleteStopsMonitoringOnlyWhatItDeleted(t *testing.T) {
 	a, _, dir := nativeLibraryApp(t)
 	ctx := context.Background()
@@ -502,6 +545,82 @@ func TestNativeTitleID(t *testing.T) {
 	if got := a.nativeTitleID(media.Movie, 0, 7); got != 0 {
 		t.Errorf("arr mode returned native movie %d", got)
 	}
+}
+
+func TestNativeLibraryRefresh(t *testing.T) {
+	a, _, dir := nativeLibraryApp(t)
+	ctx := t.Context()
+	show := importer.Title{Kind: media.TV, Title: "Show", TmdbID: 7, Added: "2020-01-01",
+		Ignore: []int{10005}, Monitor: []int{1},
+		Episodes: []importer.Episode{
+			{Season: 1, Number: 1},
+			{Season: 1, Number: 3, AirDate: "2021-01-01"},
+			{Season: 1, Number: 4, AirDate: "2021-01-02"},
+			{Season: 1, Number: 4, AirDate: "2999-01-01"},
+			{Season: 1, Number: 5, AirDate: "2021-01-03"},
+			{Season: 0, Number: 1, AirDate: "2019-01-01"},
+		}}
+	movie := importer.Title{Kind: media.Movie, Title: "Film", TmdbID: 7}
+	for _, title := range []importer.Title{show, movie} {
+		if err := a.Native.Store().PutTitle(title); err != nil {
+			t.Fatal(err)
+		}
+	}
+	season := filepath.Join(dir, "tv", "Show", "Season 1")
+	pack := filepath.Join(season, "Show.S01E99.mkv") // the record owns the numbering
+	film := filepath.Join(dir, "movies", "Film", "Film.mkv")
+	for _, p := range []string{pack, filepath.Join(season, "Show.S01E02-E03.mkv"), film} {
+		writeLib(t, p)
+	}
+	if err := a.Native.Store().Put(
+		importer.FileRecord{TitleKey: show.Key(), Path: pack, Season: 1, Episodes: []int{1, 2}, Release: "Show.S01.1080p.WEB-DL-GRP"},
+		importer.FileRecord{TitleKey: movie.Key(), Path: film, Release: "Film.1080p.WEB-DL-GRP"},
+	); err != nil {
+		t.Fatal(err)
+	}
+	check := func(key string, have, total int, size int64) {
+		t.Helper()
+		it, ok := a.Library.Find(key)
+		if !ok || it.Have != have || it.Total != total || it.SizeOnDisk != size {
+			t.Fatalf("%s = %+v, want %d/%d and %d bytes", key, it, have, total, size)
+		}
+	}
+	a.Library.Load(ctx)
+	check("tv:7", 3, 4, 10)
+	check("movie:7", 1, 1, 5)
+	d, err := a.Series(ctx, 7, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e := episode(d, 1, 1); d.Have != 3 || d.Total != 4 || d.SizeOnDisk != 10 || e.File == nil || e.File.Resolution != 1080 || e.File.Path != pack {
+		t.Fatalf("show detail %+v, file %+v", d.LibraryItem, e.File)
+	}
+
+	if err := os.Remove(pack); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(film, 8); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(filepath.Dir(film), "Film.2160p.mkv")
+	for _, p := range []string{other, filepath.Join(filepath.Dir(film), "Film-trailer.mkv")} {
+		writeLib(t, p)
+		if err := os.Truncate(p, 12); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a.Library.Load(ctx)
+	check("tv:7", 2, 3, 5)
+	check("movie:7", 1, 1, 12)
+	m, err := a.Movie(ctx, 7)
+	if err != nil || m.File == nil || m.File.Path != other || m.File.Resolution != 2160 || m.SizeOnDisk != 12 {
+		t.Fatalf("movie detail %+v, err %v", m, err)
+	}
+	if err := os.Remove(other); err != nil {
+		t.Fatal(err)
+	}
+	a.Library.Load(ctx)
+	check("movie:7", 1, 1, 8)
 }
 
 func TestNativeLibraryOnlyWithoutArr(t *testing.T) {
@@ -853,6 +972,57 @@ func TestRefreshShowsUpdatesMetadataWithoutCachingPages(t *testing.T) {
 	if len(a.details) != 0 {
 		t.Error("cached show pages survived the sweep")
 	}
+}
+
+func TestRefreshShowsPacesOnlySeerrLookups(t *testing.T) {
+	a, _, _ := nativeLibraryApp(t)
+	first := importer.Title{Kind: media.TV, TmdbID: 1, Episodes: []importer.Episode{{Season: 1, Number: 1, Title: "Stored"}}}
+	second := importer.Title{Kind: media.TV, TmdbID: 2}
+	tvdbOnly := importer.Title{Kind: media.TV, TvdbID: 10}
+	for _, show := range []importer.Title{first, second, tvdbOnly} {
+		if err := a.Native.Store().PutTitle(show); err != nil {
+			t.Fatal(err)
+		}
+	}
+	synctest.Test(t, func(t *testing.T) {
+		a.details["tv:1"] = cachedDetail{}
+		start := time.Now()
+		a.Native.refreshShows(t.Context())
+		if elapsed := time.Since(start); elapsed != 0 || len(a.details) != 0 {
+			t.Errorf("without Seerr, refresh took %v and left %d cached shows", elapsed, len(a.details))
+		}
+
+		a.clients.Seerr = seerr.New("http://seerr", "k")
+		var calls []string
+		a.clients.Seerr.HTTP.Transport = handlerTransport(func(w http.ResponseWriter, r *http.Request) {
+			calls = append(calls, r.URL.Path)
+			switch r.URL.Path {
+			case "/api/v1/tv/1":
+				http.Error(w, "unavailable", http.StatusServiceUnavailable)
+			case "/api/v1/tv/2":
+				if elapsed := time.Since(start); elapsed != missingPause {
+					t.Errorf("second lookup after %v, want %v", elapsed, missingPause)
+				}
+				w.Write([]byte(`{"seasons":[{"seasonNumber":1}]}`))
+			case "/api/v1/tv/2/season/1":
+				w.Write([]byte(`{"episodes":[{"episodeNumber":1,"name":"Pilot"}]}`))
+			}
+		})
+		start = time.Now()
+		a.Native.refreshShows(t.Context())
+		want := []string{"/api/v1/tv/1", "/api/v1/tv/2", "/api/v1/tv/2/season/1"}
+		if elapsed := time.Since(start); elapsed != 2*missingPause || !slices.Equal(calls, want) {
+			t.Fatalf("refresh took %v for %v, want %v for %v", elapsed, calls, 2*missingPause, want)
+		}
+		failed, _ := a.Native.Store().Title(first.Key())
+		updated, _ := a.Native.Store().Title(second.Key())
+		if failed.MetaAt != "" || !slices.Equal(failed.Episodes, first.Episodes) {
+			t.Errorf("failed lookup changed the stored episodes: %+v", failed)
+		}
+		if updated.MetaAt == "" || len(updated.Episodes) != 1 || updated.Episodes[0].Title != "Pilot" {
+			t.Errorf("second show not refreshed: %+v", updated)
+		}
+	})
 }
 
 func TestRefreshKeepsNumberingOfFilesTMDBDoesNotList(t *testing.T) {
