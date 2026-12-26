@@ -356,7 +356,7 @@ func pad7(n int) string {
 func (n *Native) rssWants(t importer.Title, hits []rssItem) (missing, upgrade map[int]bool, show release.Show, unknown bool) {
 	missing, upgrade = map[int]bool{}, map[int]bool{}
 	show = release.Show{Titles: append([]string{t.Title}, t.Aliases...), Year: t.Year, Anime: t.Anime}
-	for _, s := range n.showState(t).seasons {
+	for _, s := range n.showSeasons(t) {
 		for _, e := range s.Episodes {
 			show.Episodes = append(show.Episodes, release.Episode{ID: e.ID, Season: e.Season, Number: e.Number, Absolute: e.Absolute, HasFile: e.HasFile, Aired: e.Aired})
 			if e.Monitored && !e.HasFile && !e.Queued && (e.Aired || rssEarly(e.AirDate)) {

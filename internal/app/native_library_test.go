@@ -338,6 +338,48 @@ func TestNativeLibraryShowFlow(t *testing.T) {
 	}
 }
 
+func TestNativeSeasonMonitoring(t *testing.T) {
+	a, _, _ := nativeLibraryApp(t)
+	n := a.Native
+	show := importer.Title{Kind: media.TV, Title: "Show", TmdbID: 7, Unmonitored: true,
+		Monitor: []int{20001}, Ignore: []int{10003},
+		Episodes: []importer.Episode{{Season: 2, Number: 1}, {Season: 1, Number: 3}, {Season: 1, Number: 1}}}
+	if err := n.Store().PutTitle(show); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(n.Importer().TitleFolder(show), "Season 01")
+	pack := filepath.Join(dir, "Show - S01E01-E02.mkv")
+	writeLib(t, pack)
+	if err := n.Store().Put(importer.FileRecord{TitleKey: show.Key(), Season: 1, Episodes: []int{1, 2}, Path: pack}); err != nil {
+		t.Fatal(err)
+	}
+	writeLib(t, filepath.Join(dir, "Show - S01E04.mkv"))
+	n.Track(NativeJob{Hash: "active", Kind: media.TV, TitleKey: show.Key(), Wanted: [][2]int{{1, 3}, {1, 5}}})
+
+	seasons := n.showSeasons(show)
+	if len(seasons) != 2 || seasons[0].Number != 1 || len(seasons[0].Episodes) != 4 {
+		t.Fatalf("seasons %+v", seasons)
+	}
+	eps := seasons[0].Episodes
+	if !eps[1].HasFile || eps[1].File != nil || !eps[2].Queued || eps[2].HasFile || eps[3].ID != 10004 {
+		t.Fatalf("episode state %+v", eps)
+	}
+
+	patch := func(on bool, monitor, ignore []int) {
+		t.Helper()
+		if err := a.PatchSeries(t.Context(), 7, TitlePatch{Season: ptr(1), Monitored: &on}); err != nil {
+			t.Fatal(err)
+		}
+		saved, _ := n.Store().Title(show.Key())
+		if saved.Unmonitored || !slices.Equal(saved.Monitor, monitor) || !slices.Equal(saved.Ignore, ignore) {
+			t.Fatalf("season monitored=%v: %+v", on, saved)
+		}
+	}
+	patch(true, []int{10001, 10002, 10003, 10004, 20001}, nil)
+	writeLib(t, filepath.Join(dir, "Show - S01E06.mkv"))
+	patch(false, []int{20001}, []int{10001, 10002, 10003, 10004, 10006})
+}
+
 func TestDeleteStopsMonitoringOnlyWhatItDeleted(t *testing.T) {
 	a, _, dir := nativeLibraryApp(t)
 	ctx := context.Background()
