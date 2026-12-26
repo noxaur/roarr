@@ -65,9 +65,14 @@ type subscriber struct {
 type Library struct {
 	app *App
 
-	mu     sync.RWMutex
-	items  []LibraryItem
-	byKey  map[string]int
+	mu    sync.RWMutex
+	items []LibraryItem
+	byKey map[string]int
+
+	byTvdb      map[int]int
+	byTmdbShow  map[int]int
+	byTmdbMovie map[int]int
+
 	etag   string
 	at     time.Time
 	errors map[string]string
@@ -78,7 +83,7 @@ type Library struct {
 
 func newLibrary(a *App) *Library {
 	return &Library{
-		app: a, byKey: map[string]int{}, errors: map[string]string{},
+		app: a, errors: map[string]string{},
 		kick: make(chan struct{}, 1), subs: map[*subscriber]struct{}{},
 	}
 }
@@ -124,26 +129,28 @@ func (l *Library) Find(key string) (LibraryItem, bool) {
 
 // FindTvdb returns the library series with this TVDB id.
 func (l *Library) FindTvdb(id int) (LibraryItem, bool) {
-	return l.findBy(func(it LibraryItem) bool { return it.Kind == media.TV && it.TvdbID == id })
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	return l.findIDLocked(l.byTvdb, id)
 }
 
 // FindTmdbMovie returns the library movie with this TMDB id.
 func (l *Library) FindTmdbMovie(id int) (LibraryItem, bool) {
-	return l.findBy(func(it LibraryItem) bool { return it.Kind == media.Movie && it.TmdbID == id })
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	return l.findIDLocked(l.byTmdbMovie, id)
 }
 
 // FindTmdbShow returns the library series with this TMDB id.
 func (l *Library) FindTmdbShow(id int) (LibraryItem, bool) {
-	return l.findBy(func(it LibraryItem) bool { return it.Kind == media.TV && it.TmdbID == id })
-}
-
-func (l *Library) findBy(f func(LibraryItem) bool) (LibraryItem, bool) {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
-	for _, it := range l.items {
-		if f(it) {
-			return it, true
-		}
+	return l.findIDLocked(l.byTmdbShow, id)
+}
+
+func (l *Library) findIDLocked(index map[int]int, id int) (LibraryItem, bool) {
+	if i, ok := index[id]; ok {
+		return l.items[i], true
 	}
 	return LibraryItem{}, false
 }
@@ -231,10 +238,28 @@ func (l *Library) apply(items []LibraryItem, errs map[string]string) {
 		return
 	}
 	byKey := make(map[string]int, len(items))
-	for i, it := range items {
-		byKey[it.Key] = i
+	shows := 0
+	for i := range items {
+		byKey[items[i].Key] = i
+		if items[i].Kind == media.TV {
+			shows++
+		}
 	}
 	p := l.diffLocked(items, byKey, errs, etag)
+	l.byTvdb = make(map[int]int, shows)
+	l.byTmdbShow = make(map[int]int, shows)
+	l.byTmdbMovie = make(map[int]int, len(items)-shows)
+	// Index backwards so duplicate IDs (including zero) keep the first sorted match.
+	for i := len(items) - 1; i >= 0; i-- {
+		it := &items[i]
+		switch it.Kind {
+		case media.TV:
+			l.byTvdb[it.TvdbID] = i
+			l.byTmdbShow[it.TmdbID] = i
+		case media.Movie:
+			l.byTmdbMovie[it.TmdbID] = i
+		}
+	}
 	l.items, l.byKey, l.etag, l.at, l.errors = items, byKey, etag, time.Now(), errs
 	l.publishLocked(p)
 	l.mu.Unlock()

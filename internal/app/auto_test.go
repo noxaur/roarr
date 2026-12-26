@@ -76,7 +76,7 @@ func TestAutoRefusesWhenQueueUnknown(t *testing.T) {
 	defer srv.Close()
 	a := testApp(t, &Clients{Sonarr: arr.NewSonarr(srv.URL, "k"), Radarr: arr.NewRadarr(srv.URL, "k")})
 	a.Library = newLibrary(a)
-	a.Library.items = []LibraryItem{{Kind: media.Movie, ID: 5, TmdbID: 603}}
+	a.Library.apply([]LibraryItem{{Key: "movie:5", Kind: media.Movie, ID: 5, TmdbID: 603}}, nil)
 	reqs := map[string]AutoRequest{
 		"tv":    {Kind: media.TV, SeriesID: 7},
 		"movie": {Kind: media.Movie, MovieTmdb: []int{603}},

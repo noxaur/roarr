@@ -93,7 +93,7 @@ func TestRequestsSharesMetadataPerTitle(t *testing.T) {
 			t.Errorf("unexpected path %s", r.URL.Path)
 		}
 	})
-	a.Library.items = []LibraryItem{{Kind: media.TV, ID: 5, TvdbID: 101}}
+	a.Library.apply([]LibraryItem{{Key: "tv:5", Kind: media.TV, ID: 5, TvdbID: 101}}, nil)
 
 	synctest.Test(t, func(t *testing.T) {
 		want := []RequestItem{
