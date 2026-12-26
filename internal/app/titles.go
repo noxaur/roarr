@@ -425,6 +425,21 @@ func (a *App) MovieByTmdb(ctx context.Context, tmdbID int) (*MovieDetail, error)
 	return d, nil
 }
 
+// Get needs current queue and disk state, so it can't reuse MovieTarget's
+// cached search result. It can skip the collection lookup through Seerr.
+func (a *App) movieForGrab(ctx context.Context, movieID, tmdbID int) (*MovieDetail, error) {
+	if a.C().Radarr == nil {
+		if movieID > 0 && a.nativeLib(media.Movie) {
+			return a.nativeMovieDetail(ctx, movieID, false)
+		}
+		return a.movieWithoutRadarr(ctx, tmdbID, false)
+	}
+	if movieID > 0 {
+		return a.Movie(ctx, movieID)
+	}
+	return a.MovieByTmdb(ctx, tmdbID)
+}
+
 func (a *App) movieWithoutRadarr(ctx context.Context, tmdbID int, withCollection bool) (*MovieDetail, error) {
 	if it, ok := a.Library.FindTmdbMovie(tmdbID); ok {
 		if !a.nativeLib(media.Movie) {

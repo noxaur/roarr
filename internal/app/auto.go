@@ -151,7 +151,7 @@ func (a *App) Auto(ctx context.Context, r AutoRequest) (AutoResult, error) {
 func (a *App) autoMovies(ctx context.Context, r AutoRequest) (AutoResult, error) {
 	var movies []*MovieDetail
 	for _, id := range r.MovieTmdb {
-		m, err := a.MovieByTmdb(ctx, id)
+		m, err := a.movieForGrab(ctx, 0, id)
 		if err != nil {
 			return AutoResult{}, err
 		}

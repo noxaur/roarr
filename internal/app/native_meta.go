@@ -167,14 +167,7 @@ func seerrEpisodes(ctx context.Context, s *seerr.Client, tmdbID int, seasons []i
 }
 
 func (a *App) nativeMovie(ctx context.Context, g GrabRequest) (*nativeTarget, error) {
-	c := a.C()
-	var d *MovieDetail
-	var err error
-	if g.MovieID > 0 && (c.Radarr != nil || a.nativeLib(media.Movie)) {
-		d, err = a.Movie(ctx, g.MovieID)
-	} else {
-		d, err = a.MovieByTmdb(ctx, g.TmdbID)
-	}
+	d, err := a.movieForGrab(ctx, g.MovieID, g.TmdbID)
 	if err != nil {
 		return nil, fmt.Errorf("looking up the movie: %w", err)
 	}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"reflect"
 	"sync"
 	"sync/atomic"
@@ -75,15 +76,17 @@ func TestMovieTargetSkipsQueueAndCollection(t *testing.T) {
 	}
 }
 
-func TestMovieTargetSkipsSeerrCollection(t *testing.T) {
+func TestMovieTargetAndNativeGrabSkipSeerrCollection(t *testing.T) {
 	for _, tc := range []struct {
-		name          string
-		tracked, down bool
-		runtime       int
+		name            string
+		movieID, tmdbID int
+		down            bool
+		runtime         int
 	}{
-		{"preview", false, false, 136},
-		{"native", true, false, 136},
-		{"native with Seerr down", true, true, 0},
+		{"preview", 0, 603, false, 136},
+		{"native", 603, 0, false, 136},
+		{"native ID takes precedence", 603, 604, false, 136},
+		{"native with Seerr down", 603, 0, true, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var movies, collections atomic.Int32
@@ -107,7 +110,8 @@ func TestMovieTargetSkipsSeerrCollection(t *testing.T) {
 			a, _, _ := nativeLibraryApp(t)
 			a.clients.Seerr = seerr.New(srv.URL, "k")
 			want := importer.Title{Kind: media.Movie, TmdbID: 603, Title: "The Matrix", Year: 1999, ImdbID: "tt0133093", Aliases: []string{"Matrix"}}
-			if tc.tracked {
+			tracked := tc.movieID != 0
+			if tracked {
 				want.Title, want.Year, want.ImdbID, want.Aliases = "Stored", 2000, "tt1234567", []string{"Alias"}
 				if err := a.Native.Store().PutTitle(want); err != nil {
 					t.Fatal(err)
@@ -119,12 +123,20 @@ func TestMovieTargetSkipsSeerrCollection(t *testing.T) {
 			for i, calls := range []int32{1, 0} {
 				m, err := a.MovieTarget(t.Context(), 603)
 				if err != nil || m.Title != want.Title || m.Year != want.Year || m.TmdbID != 603 || m.ImdbID != want.ImdbID ||
-					!reflect.DeepEqual(m.Aliases, want.Aliases) || m.Runtime != tc.runtime || m.InLibrary != tc.tracked || m.Collection != nil {
+					!reflect.DeepEqual(m.Aliases, want.Aliases) || m.Runtime != tc.runtime || m.InLibrary != tracked || m.Collection != nil {
 					t.Fatalf("target = %+v, %v", m, err)
 				}
 				if got, cols := movies.Swap(0), collections.Swap(0); got != calls || cols != 0 {
 					t.Fatalf("search %d made %d movie and %d collection calls, want %d and 0", i+1, got, cols, calls)
 				}
+			}
+			g := GrabRequest{Kind: media.Movie, MovieID: tc.movieID, TmdbID: tc.tmdbID}
+			target, err := a.nativeTarget(t.Context(), g)
+			if err != nil || !reflect.DeepEqual(target.Title, want) || target.Href != "/movie/603" {
+				t.Fatalf("native grab target = %+v, %v", target, err)
+			}
+			if got, cols := movies.Swap(0), collections.Swap(0); got != 1 || cols != 0 {
+				t.Fatalf("native grab made %d movie and %d collection calls, want 1 and 0", got, cols)
 			}
 			if tc.down {
 				return
@@ -137,6 +149,38 @@ func TestMovieTargetSkipsSeerrCollection(t *testing.T) {
 				if got, cols := movies.Swap(0), collections.Swap(0); got != 1 || cols != 1 {
 					t.Fatalf("detail made %d movie and %d collection calls, want 1 each", got, cols)
 				}
+			}
+		})
+	}
+}
+
+func TestAutoMoviesChecksFreshAvailabilityWithoutCollection(t *testing.T) {
+	for _, state := range []string{"queued", "on disk"} {
+		t.Run(state, func(t *testing.T) {
+			a, _, _ := nativeLibraryApp(t)
+			a.clients.Seerr = seerr.New("http://seerr", "k")
+			a.clients.Seerr.HTTP.Transport = handlerTransport(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/api/v1/movie/603" {
+					t.Errorf("unexpected Seerr request %s", r.URL.Path)
+				}
+				_, _ = w.Write([]byte(`{"id":603,"collection":{"id":2344}}`))
+			})
+			m := importer.Title{Kind: media.Movie, Title: "Film", TmdbID: 603}
+			if err := a.Native.Store().PutTitle(m); err != nil {
+				t.Fatal(err)
+			}
+			a.Library.Load(t.Context())
+			if d, err := a.MovieTarget(t.Context(), 603); err != nil || d.Queued || d.HasFile {
+				t.Fatalf("initial search target = %+v, %v", d, err)
+			}
+			if state == "queued" {
+				a.Native.Track(NativeJob{Hash: "active", Kind: media.Movie, TitleKey: m.Key()})
+			} else {
+				writeLib(t, filepath.Join(a.Native.Importer().TitleFolder(m), "Film.mkv"))
+			}
+			res, err := a.Auto(t.Context(), AutoRequest{Kind: media.Movie, MovieTmdb: []int{603}})
+			if err != nil || len(res.Grabs) != 0 || res.Message != "Nothing is missing." {
+				t.Fatalf("auto = %+v, %v", res, err)
 			}
 		})
 	}
