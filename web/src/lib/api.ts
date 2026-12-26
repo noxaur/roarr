@@ -257,6 +257,7 @@ export interface WatchJob {
 }
 
 export interface ActivityItem {
+  episodeIds?: number[];
   id: string;
   source: string;
   kind: string;
@@ -687,6 +688,7 @@ export const api = {
   refreshActivity: () => call<{ ok: boolean }>("POST", "/api/activity/refresh", {}),
   /** Nudges a verify reload; the result arrives on the live socket. */
   refreshVerify: () => call<{ ok: boolean }>("POST", "/api/verify/refresh", {}),
+  replaceNative: (hash: string) => call<AutoResult>("POST", `/api/activity/${encodeURIComponent(hash)}/replace`, {}),
   removeActivity: (id: string, blocklist: boolean) =>
     call<{ ok: boolean }>("DELETE", `/api/activity/${encodeURIComponent(id)}${blocklist ? "?blocklist=1" : ""}`),
   requests: (filter: string) => call<{ items: RequestItem[]; configured: boolean }>("GET", `/api/requests?filter=${filter}`),

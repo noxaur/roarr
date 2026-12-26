@@ -118,6 +118,17 @@ func (n *Native) Replace(ctx context.Context, hash, reason string, discard bool)
 	default:
 		outcome = "Blocklisted. " + res.Message
 	}
+	if r, ok := n.app.Verify.Record(hash); ok && r.Failed() && !discard {
+		var failure string
+		if state == "failed" {
+			failure = outcome
+		}
+		n.app.Verify.update(hash, func(rec *VerifyRecord) {
+			rec.Rejected = true
+			rec.Regrab = &VerifyRegrab{At: time.Now(), Auto: true, Message: res.Message, Error: failure, Result: &res}
+		})
+		n.app.Verify.save()
+	}
 	n.mu.Lock() // not set: this job is retired, and that is what set skips
 	j.State, j.Replacement = state, outcome
 	n.mu.Unlock()

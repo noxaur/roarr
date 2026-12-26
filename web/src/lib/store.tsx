@@ -2,8 +2,7 @@ import { createContext, startTransition, useCallback, useContext, useEffect, use
 import { api, type ActivityItem, type AppStatus, type Kind, type LibraryItem, type VerifyRecord } from "./api";
 import { LiveSync } from "./liveSync";
 import { ARR_KEEPERS, appName } from "./keeper";
-import { needsYou } from "./activity";
-import { isBlocking, orphans } from "./verify";
+import { downloadGroups } from "./activity";
 
 export { isActive, needsYou } from "./activity";
 
@@ -234,7 +233,5 @@ export function useKeeper(kind: Kind): { app: string; roarr: boolean } {
 
 /** How many things wait on a person: stuck downloads and failed checks. */
 export function problemCount(activity: ActivityItem[], verify: VerifyRecord[]): number {
-  const failing = new Set(verify.filter(isBlocking).map((r) => r.hash.toLowerCase()));
-  const queued = activity.filter((a) => needsYou(a) || (!!a.downloadId && failing.has(a.downloadId.toLowerCase()))).length;
-  return queued + orphans(verify, activity).length;
+  return downloadGroups(activity, verify).needs;
 }

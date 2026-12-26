@@ -392,7 +392,7 @@ func TestNativeImportHoldsBackAFake(t *testing.T) {
 		t.Fatalf("%d file(s) queued for conversion, want none", got)
 	}
 	act := a.Native.activity()
-	if len(act) != 1 || act[0].Status != "failed" || !strings.Contains(strings.Join(act[0].Messages, "\n"), "failed verification: ") {
+	if len(act) != 1 || act[0].Status != "replacing" || !strings.Contains(strings.Join(act[0].Messages, "\n"), "failed verification: ") {
 		t.Fatalf("activity does not say why: %+v", act)
 	}
 	// Accepting the download lets the importer through.

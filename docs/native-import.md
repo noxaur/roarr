@@ -225,7 +225,9 @@ release goes on the blocklist (`/config/blocklist.json`), the torrent and
 its data leave qBittorrent, and the planner picks again for the episodes
 (or the movie) that are still missing. The new download shows in the
 activity feed; the replaced one leaves it. When nothing else is found, the
-failed row stays with the reason.
+failed row stays with the reason. A stalled torrent and a replacement in
+progress stay in flight because roarr is still handling them. Only a
+failure that needs a decision counts toward the Downloads badge.
 
 | Failure | When |
 |---|---|
@@ -247,7 +249,7 @@ fail for time roarr was stopped.
 - It is separate from `verify.json`: verify records are per download and
   are pruned after 30 days, and most failures have no verdict.
 - **Remove and blocklist** in the activity feed adds an entry too.
-  **Re-grab** on a verdict deletes the files the download placed, then
+  **Try another release** on a verdict deletes the files the download placed, then
   replaces it the same way.
 - Replacements run one at a time on their own loop, so a burst of dead
   torrents does not start a burst of searches. A goroutine per failure was
@@ -496,6 +498,7 @@ Rules for a hook:
 |---|---|
 | `POST /api/grab` | The same request. In native mode the result has `"via": "roarr"`. |
 | `GET /api/live` (activity message) | Adds rows with `"source": "roarr"` and `id` `roarr:<hash>`. TV rows have a `watch` object for each episode, in the same format as watch-first jobs. |
+| `POST /api/activity/{hash}/replace` | Reuses the native job’s selection and keeps imported files. A fresh series-wide search could pick unrelated missing episodes. |
 | `DELETE /api/activity/roarr:<hash>` | Removes the torrent and its data from qBittorrent and forgets the job. Library files stay, because they are hardlinks or copies. |
 | `GET /api/imports` | Shows the native settings, all jobs with the placement and errors of each file, the tracked titles, the imported files, the blocklist and the takeover progress. `?title=tv:tmdb:1399` shows the files of one title. |
 | `GET /api/imports?summary=1` | Admin polls every four seconds. To avoid sending the library each time, this returns `fileCount`, the 12 newest job summaries, the mode, standalone flag, blocklist and takeover progress. |
