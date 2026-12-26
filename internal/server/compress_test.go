@@ -76,7 +76,7 @@ func TestMiddlewareGzipsJSON(t *testing.T) {
 	}
 }
 
-func TestMiddlewareLeavesSearchStreamAlone(t *testing.T) {
+func TestMiddlewareSkipsGzipForSearch(t *testing.T) {
 	s := &Server{}
 	h := s.middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -87,7 +87,7 @@ func TestMiddlewareLeavesSearchStreamAlone(t *testing.T) {
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
 	if w.Header().Get("Content-Encoding") != "" {
-		t.Fatal("the search stream must not be compressed")
+		t.Fatal("the middleware must leave compression to the search handler")
 	}
 }
 

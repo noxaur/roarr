@@ -159,14 +159,7 @@ func (a *App) Activity(ctx context.Context) ([]ActivityItem, map[string]string) 
 			g.Watch = &jj
 		}
 		if g.Kind == media.TV {
-			// Sonarr maps multi-season packs to only part of what they hold,
-			// so describe those from the release title instead.
-			switch release.Classify(release.Parse(g.Release)) {
-			case release.KindMultiSeason, release.KindComplete:
-				g.Subtitle = describeRelease(g.Release)
-			default:
-				g.Subtitle = describeEpisodes(episodes[k], g.Release)
-			}
+			g.Subtitle = describeDownload(a.activityTitles.parse(g.Release), episodes[k])
 		}
 		if g.Size == 0 && g.Watch != nil {
 			for _, f := range g.Watch.Files {
@@ -190,7 +183,8 @@ func (a *App) Activity(ctx context.Context) ([]ActivityItem, map[string]string) 
 		}
 		if !seen {
 			jj := j
-			it := ActivityItem{ID: "watch:" + JobKey(j), Source: "sonarr", Kind: media.TV, Title: j.SeriesTitle, Subtitle: describeRelease(j.Title), Release: j.Title, Status: "downloading", Progress: j.Progress, Speed: j.Speed, Href: fmt.Sprintf("/tv/%d", j.SeriesID), DownloadID: j.Hash, Watch: &jj}
+			it := ActivityItem{ID: "watch:" + JobKey(j), Source: "sonarr", Kind: media.TV, Title: j.SeriesTitle, Release: j.Title, Status: "downloading", Progress: j.Progress, Speed: j.Speed, Href: fmt.Sprintf("/tv/%d", j.SeriesID), DownloadID: j.Hash, Watch: &jj}
+			it.Subtitle = describeDownload(a.activityTitles.parse(j.Title), nil)
 			for _, f := range j.Files {
 				it.Size += f.Size
 				it.SizeLeft += int64(float64(f.Size) * (1 - f.Progress))
@@ -248,10 +242,7 @@ func queueStatus(r arr.QueueRecord) string {
 	return st
 }
 
-func describeEpisodes(eps [][2]int, title string) string {
-	if len(eps) == 0 {
-		return describeRelease(title)
-	}
+func describeEpisodes(eps [][2]int) string {
 	sort.Slice(eps, func(i, j int) bool {
 		if eps[i][0] != eps[j][0] {
 			return eps[i][0] < eps[j][0]
@@ -272,8 +263,16 @@ func describeEpisodes(eps [][2]int, title string) string {
 }
 
 func describeRelease(title string) string {
-	i := release.Parse(title)
-	switch release.Classify(i) {
+	return describeDownload(release.Parse(title), nil)
+}
+
+func describeDownload(i release.Info, eps [][2]int) string {
+	// Sonarr can map a multi-season pack to only part of what it holds.
+	kind := release.Classify(i)
+	if len(eps) > 0 && kind != release.KindMultiSeason && kind != release.KindComplete {
+		return describeEpisodes(eps)
+	}
+	switch kind {
 	case release.KindComplete:
 		return "Complete series"
 	case release.KindMultiSeason:

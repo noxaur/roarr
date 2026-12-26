@@ -20,18 +20,21 @@ func (s *Server) verifyRoutes(guarded func(string, http.HandlerFunc)) {
 	guarded("POST /api/verify/{hash}/dismiss", s.verifyDismiss)
 }
 
-// verifyList: GET /api/verify[?seriesId=&movieId=&level=fail]
+// Admin asks for ?summary=1 because its counts come from the live verify feed.
 func (s *Server) verifyList(w http.ResponseWriter, r *http.Request) {
 	v := s.app.Verify
-	seriesID, _ := strconv.Atoi(r.URL.Query().Get("seriesId"))
-	movieID, _ := strconv.Atoi(r.URL.Query().Get("movieId"))
-	level := r.URL.Query().Get("level")
+	q := r.URL.Query()
 	items := []app.VerifyRecord{}
-	for _, rec := range v.Records(seriesID, movieID) {
-		if level != "" && (rec.Verdict == nil || string(rec.Verdict.Level) != level) {
-			continue
+	if q.Get("summary") != "1" {
+		seriesID, _ := strconv.Atoi(q.Get("seriesId"))
+		movieID, _ := strconv.Atoi(q.Get("movieId"))
+		level := q.Get("level")
+		for _, rec := range v.Records(seriesID, movieID) {
+			if level != "" && (rec.Verdict == nil || string(rec.Verdict.Level) != level) {
+				continue
+			}
+			items = append(items, rec)
 		}
-		items = append(items, rec)
 	}
 	out := map[string]any{"enabled": v.Enabled(), "items": items}
 	if v != nil {
