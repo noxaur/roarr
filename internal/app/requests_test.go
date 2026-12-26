@@ -17,15 +17,15 @@ import (
 	"github.com/noxaur/roarr/internal/seerr"
 )
 
-type seerrTransport http.HandlerFunc
+type handlerTransport http.HandlerFunc
 
-func (h seerrTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+func (h handlerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	w := httptest.NewRecorder()
 	h(w, r)
 	return w.Result(), nil
 }
 
-func testInbox(t *testing.T, handler seerrTransport) *App {
+func testInbox(t *testing.T, handler handlerTransport) *App {
 	old := metaCache
 	metaCache = map[titleKey]titleMeta{}
 	t.Cleanup(func() { metaCache = old })

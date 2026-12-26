@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -334,6 +335,36 @@ func (n *Native) Jobs() []NativeJob {
 		out = append(out, cp)
 	}
 	sort.Slice(out, func(i, k int) bool { return out[i].Created.After(out[k].Created) })
+	return out
+}
+
+type NativeJobSummary struct {
+	Hash      string  `json:"hash"`
+	Release   string  `json:"release"`
+	TitleName string  `json:"titleName"`
+	State     string  `json:"state"`
+	Message   string  `json:"message,omitempty"`
+	Progress  float64 `json:"progress"`
+}
+
+// RecentJobs keeps just the newest jobs for Admin without copying their files.
+func (n *Native) RecentJobs() []NativeJobSummary {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	const limit = 12
+	recent := make([]*NativeJob, 0, limit+1)
+	for _, j := range n.jobs {
+		i := sort.Search(len(recent), func(i int) bool { return recent[i].Created.Before(j.Created) })
+		if i < limit {
+			recent = slices.Insert(recent, i, j)
+			recent = recent[:min(len(recent), limit)]
+		}
+	}
+	out := make([]NativeJobSummary, len(recent))
+	for i, j := range recent {
+		out[i] = NativeJobSummary{Hash: j.Hash, Release: j.Release, TitleName: j.TitleName,
+			State: j.State, Message: j.Message, Progress: j.Progress}
+	}
 	return out
 }
 
