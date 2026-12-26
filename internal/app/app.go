@@ -90,6 +90,7 @@ type App struct {
 
 	bypassMu  sync.Mutex // serializes temporary quality profile swaps
 	searchKey string
+	parsed    titleCache
 	detailMu  sync.Mutex
 	details   map[string]cachedDetail
 }

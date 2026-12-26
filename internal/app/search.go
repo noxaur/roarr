@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -152,8 +153,66 @@ func hasAired(s SeasonDetail) bool {
 	return false
 }
 
+// Only the exact title goes into Parse. Even case can change language and
+// service tags. Keep a FIFO so hits never need the write lock.
+type titleCache struct {
+	mu      sync.RWMutex
+	byTitle map[string]release.Info
+	order   []string
+	next    int
+}
+
+const maxParsedTitles = 4096
+
+func (c *titleCache) parse(title string) release.Info {
+	if c == nil || len(title) > 512 {
+		return release.Parse(title)
+	}
+	c.mu.RLock()
+	info, ok := c.byTitle[title]
+	c.mu.RUnlock()
+	if !ok {
+		// Never hold the lock while parsing. Separate searches can
+		// occasionally parse the same new title in parallel.
+		info = release.Parse(title)
+		// A short title can expand to thousands of episode numbers.
+		if len(info.Seasons)+len(info.Episodes)+len(info.Absolute) > 128 {
+			return info
+		}
+		c.add(title, info)
+	}
+
+	// Each result owns its slices, including the first one to use a title.
+	info.Seasons = slices.Clone(info.Seasons)
+	info.Episodes = slices.Clone(info.Episodes)
+	info.Absolute = slices.Clone(info.Absolute)
+	info.Languages = slices.Clone(info.Languages)
+	info.Subtitles = slices.Clone(info.Subtitles)
+	return info
+}
+
+func (c *titleCache) add(title string, info release.Info) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, exists := c.byTitle[title]; exists {
+		return
+	}
+	if c.byTitle == nil {
+		c.byTitle = make(map[string]release.Info)
+	}
+	if len(c.order) < maxParsedTitles {
+		c.order = append(c.order, title)
+	} else {
+		delete(c.byTitle, c.order[c.next])
+		c.order[c.next] = title
+		c.next = (c.next + 1) % maxParsedTitles
+	}
+	c.byTitle[title] = info
+}
+
 // annotator scores raw results for one target.
 type annotator struct {
+	parsed     *titleCache
 	t          Target
 	show       release.Show
 	prefs      release.Prefs
@@ -209,7 +268,7 @@ func (an *annotator) annotate(r arr.SearchResult, movie *MovieDetail) Release {
 		rel.AgeHours = math.Round(time.Since(r.PublishDate).Hours()*10) / 10
 	}
 	rel.Key = releaseKey(rel)
-	rel.Info = release.Parse(r.Title)
+	rel.Info = an.parsed.parse(r.Title)
 	cand := release.Candidate{Title: r.Title, Size: r.Size, Seeders: rel.Seeders, Protocol: r.Protocol, AgeHours: rel.AgeHours, Info: rel.Info}
 
 	if movie != nil {
@@ -368,6 +427,12 @@ func (s *Session) All() []Release {
 	return out
 }
 
+func (s *Session) count() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.seen)
+}
+
 func containsStr(xs []string, s string) bool {
 	for _, x := range xs {
 		if x == s {
@@ -385,6 +450,7 @@ func (a *App) Search(ctx context.Context, t Target, sc Scope, emit func(SearchEv
 		return nil, fmt.Errorf("prowlarr %w", ErrNotConfigured)
 	}
 	an := newAnnotator(t, a.Settings.Get().Prefs, a.Languages)
+	an.parsed = &a.parsed
 	sess := newSession()
 	start := time.Now()
 	var emitMu sync.Mutex
@@ -452,7 +518,7 @@ func (a *App) Search(ctx context.Context, t Target, sc Scope, emit func(SearchEv
 			}(m)
 		}
 		wg.Wait()
-		if firstErr != nil && len(sess.All()) == 0 {
+		if firstErr != nil && sess.count() == 0 {
 			return sess, firstErr
 		}
 	} else {
@@ -463,6 +529,6 @@ func (a *App) Search(ctx context.Context, t Target, sc Scope, emit func(SearchEv
 			return sess, err
 		}
 	}
-	send(SearchEvent{Type: "done", MS: int(time.Since(start).Milliseconds()), Total: len(sess.All())})
+	send(SearchEvent{Type: "done", MS: int(time.Since(start).Milliseconds()), Total: sess.count()})
 	return sess, nil
 }
