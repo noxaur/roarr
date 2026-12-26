@@ -112,7 +112,7 @@ type Manager struct {
 
 	now func() time.Time // test hook
 
-	saveMu                  sync.Mutex              // serializes save()
+	saveMu                  sync.Mutex              // serializes submissions and saves
 	beforeSwap, afterBackup func()                  // test hooks
 	renameFn, linkFn        func(a, b string) error // test hooks (nil = os.Rename / os.Link)
 	noReplaceFn             func(a, b string) error // test hook (nil = renameNoReplace)
@@ -249,26 +249,67 @@ func pickEncoder(encoders string) (string, error) {
 // Submit queues a file. It returns false when conversion is off or the file
 // is already queued.
 func (m *Manager) Submit(it Item) bool {
+	added, _ := m.submit([]Item{it}, false)
+	return added
+}
+
+// SubmitHistory saves one source's imports in order before its cursor advances.
+// Disabled conversion and paths already in the queue consume their events too.
+func (m *Manager) SubmitHistory(items []Item) error {
+	_, err := m.submit(items, true)
+	return err
+}
+
+func (m *Manager) submit(items []Item, history bool) (bool, error) {
+	if len(items) == 0 {
+		return false, nil
+	}
+	m.saveMu.Lock()
+	defer m.saveMu.Unlock()
 	m.mu.Lock()
 	if !m.opts.Enabled {
 		m.mu.Unlock()
-		return false
+		return false, nil
+	}
+	wanted := make(map[string]bool, len(items))
+	for _, it := range items {
+		wanted[it.Path] = true
 	}
 	for _, j := range m.jobs {
-		if j.Path == it.Path && (j.State == Queued || j.State == Running) {
-			m.mu.Unlock()
-			return false
+		if j.State == Queued || j.State == Running {
+			delete(wanted, j.Path)
 		}
 	}
-	m.seq++
-	m.jobs = append(m.jobs, &Job{
-		ID: strconv.FormatInt(time.Now().UnixNano(), 36) + "-" + strconv.Itoa(m.seq), Path: it.Path, Title: it.Title,
-		Kind: it.Kind, TitleID: it.TitleID, State: Queued, QueuedAt: time.Now(),
-	})
+	pending := make([]*Job, 0, len(wanted))
+	for _, it := range items {
+		if !wanted[it.Path] {
+			continue
+		}
+		delete(wanted, it.Path)
+		if it.Title == "" {
+			it.Title = filepath.Base(it.Path)
+		}
+		m.seq++
+		now := time.Now()
+		pending = append(pending, &Job{
+			ID: strconv.FormatInt(now.UnixNano(), 36) + "-" + strconv.Itoa(m.seq), Path: it.Path, Title: it.Title,
+			Kind: it.Kind, TitleID: it.TitleID, State: Queued, QueuedAt: now,
+		})
+	}
 	m.mu.Unlock()
-	m.save()
+	if len(pending) == 0 {
+		return false, nil
+	}
+	// Workers must not start a batch that history will retry. Native imports
+	// have no history to replay, so keep them in memory even if saving fails.
+	if err := m.persist(pending); err != nil && history {
+		return false, err
+	}
+	m.mu.Lock()
+	m.jobs = append(m.jobs, pending...)
+	m.mu.Unlock()
 	m.wake()
-	return true
+	return true, nil
 }
 
 // Status returns a snapshot: running jobs, then queued, then finished
@@ -704,6 +745,11 @@ func (m *Manager) load() {
 func (m *Manager) save() {
 	m.saveMu.Lock()
 	defer m.saveMu.Unlock()
+	_ = m.persist(nil)
+}
+
+// persist writes a snapshot while saveMu keeps other submissions and saves out.
+func (m *Manager) persist(pending []*Job) error {
 	m.mu.Lock()
 	finished := 0
 	for i := len(m.jobs) - 1; i >= 0; i-- {
@@ -713,13 +759,14 @@ func (m *Manager) save() {
 			}
 		}
 	}
-	b, err := json.Marshal(state{Jobs: m.jobs, BytesSaved: m.saved, Paused: m.paused})
+	b, err := json.Marshal(state{Jobs: append(m.jobs, pending...), BytesSaved: m.saved, Paused: m.paused})
 	m.mu.Unlock()
 	if err != nil {
-		return
+		return err
 	}
 	tmp := m.path + ".tmp"
-	if os.WriteFile(tmp, b, 0o600) == nil {
-		_ = os.Rename(tmp, m.path)
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
 	}
+	return os.Rename(tmp, m.path)
 }

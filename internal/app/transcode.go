@@ -68,8 +68,8 @@ func (a *App) transcodeImports(ctx context.Context) {
 	}
 	t := time.NewTicker(time.Minute)
 	defer t.Stop()
+	retryCursor := false
 	for {
-		changed := false
 		c := a.C()
 		for _, src := range []struct {
 			name string
@@ -83,11 +83,15 @@ func (a *App) transcodeImports(ctx context.Context) {
 			fresh, next, err := newImports(func(page int) ([]arr.Import, error) {
 				return cl.RecentImports(ctx, page, importPageSize)
 			}, last, seen)
+			if ctx.Err() != nil {
+				return
+			}
 			if err != nil {
 				slog.Debug("transcode: history", "service", src.name, "err", err)
 				continue // cursor stays; the next poll retries everything
 			}
 			pm := pathMap("TRANSCODE_PATH_MAP", a.Settings.Get().Transcode.PathMap)
+			items := make([]transcode.Item, 0, len(fresh))
 			for _, im := range fresh {
 				it := transcode.Item{Path: pm.Map(im.Path), Kind: media.TV, TitleID: im.SeriesID}
 				if src.name == "radarr" {
@@ -96,16 +100,20 @@ func (a *App) transcodeImports(ctx context.Context) {
 				if l, ok := a.Library.Find(string(it.Kind) + ":" + strconv.Itoa(it.TitleID)); ok {
 					it.Title = l.Title
 				}
-				a.queueTranscode(it)
+				items = append(items, it)
 			}
-			if next != last || !seen {
+			if err := a.Transcode.SubmitHistory(items); err != nil {
+				slog.Warn("transcode: cannot save imports", "service", src.name, "err", err)
+				continue
+			}
+			if next != last || !seen || retryCursor {
 				cursor[src.name] = next
-				changed = true
-			}
-		}
-		if changed {
-			if b, err := json.Marshal(cursor); err == nil {
-				_ = writeState(cursorPath, b)
+				b, _ := json.Marshal(cursor)
+				err := writeState(cursorPath, b)
+				retryCursor = err != nil
+				if err != nil {
+					slog.Warn("transcode: cannot save cursor", "err", err)
+				}
 			}
 		}
 		select {
@@ -167,13 +175,4 @@ func radarrClient(c *Clients) *arr.Client {
 		return nil
 	}
 	return c.Radarr.Client
-}
-
-// queueTranscode offers an imported file to the converter, whoever imported
-// it. The converter takes it only while it is on.
-func (a *App) queueTranscode(it transcode.Item) {
-	if it.Title == "" {
-		it.Title = filepath.Base(it.Path)
-	}
-	a.Transcode.Submit(it)
 }

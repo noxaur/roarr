@@ -13,6 +13,43 @@ import (
 	"github.com/noxaur/roarr/internal/media"
 )
 
+func TestLibraryExternalIDs(t *testing.T) {
+	l := newLibrary(nil)
+	check := func(find func(int) (LibraryItem, bool), id int, want string) {
+		t.Helper()
+		if it, ok := find(id); it.Key != want || ok != (want != "") {
+			t.Errorf("id %d: got %q (found %v), want %q", id, it.Key, ok, want)
+		}
+	}
+	later := LibraryItem{Key: "tv:1", Kind: media.TV, Title: "A", SortTitle: "Z", TvdbID: 42, TmdbID: 7}
+	l.apply([]LibraryItem{
+		later,
+		{Key: "tv:2", Kind: media.TV, Title: "B", TvdbID: 42, TmdbID: 7},
+		{Key: "movie:1", Kind: media.Movie, Title: "D", TmdbID: 7},
+		{Key: "movie:2", Kind: media.Movie, Title: "C", TmdbID: 7},
+		{Key: "tv:3", Kind: media.TV, Title: "E"},
+		{Key: "movie:3", Kind: media.Movie, Title: "F"},
+	}, nil)
+	check(l.FindTvdb, 42, "tv:2")
+	check(l.FindTmdbShow, 7, "tv:2")
+	check(l.FindTmdbMovie, 7, "movie:2")
+	check(l.FindTvdb, 0, "tv:3")
+	check(l.FindTmdbShow, 0, "tv:3")
+	check(l.FindTmdbMovie, 0, "movie:3")
+
+	// Removing the first show moves the retained movies to new positions.
+	l.apply([]LibraryItem{later}, map[string]string{"radarr": "down"})
+	check(l.FindTvdb, 42, "tv:1")
+	check(l.FindTmdbShow, 7, "tv:1")
+	check(l.FindTmdbMovie, 7, "movie:2")
+	check(l.FindTvdb, 0, "")
+
+	l.apply(nil, nil)
+	check(l.FindTvdb, 42, "")
+	check(l.FindTmdbShow, 7, "")
+	check(l.FindTmdbMovie, 7, "")
+}
+
 func TestLibraryRefreshBurst(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
@@ -64,10 +101,10 @@ func TestLibrarySubscribePatchesChanges(t *testing.T) {
 		{Key: "tv:1", Kind: media.TV, ID: 1, Title: "A"},
 		{Key: "movie:2", Kind: media.Movie, ID: 2, Title: "B"},
 	}, nil)
-	items, etag, errs, ch, cancel := l.Subscribe()
+	snap, last, ch, cancel := l.Subscribe()
 	defer cancel()
-	if len(items) != 2 || etag == "" || len(errs) != 0 {
-		t.Fatalf("snapshot: %d items, etag %q, errors %v", len(items), etag, errs)
+	if len(snap.Items) != 2 || snap.Etag == "" || len(snap.Errors) != 0 || last.Etag != "" {
+		t.Fatalf("first load: snapshot %+v, last patch %+v", snap, last)
 	}
 
 	l.apply([]LibraryItem{
@@ -75,8 +112,8 @@ func TestLibrarySubscribePatchesChanges(t *testing.T) {
 		{Key: "movie:3", Kind: media.Movie, ID: 3, Title: "C"},
 	}, nil)
 	p := <-ch
-	if p.From != etag || p.Etag == etag || p.Etag == "" {
-		t.Fatalf("patch from %q to %q, want from %q to a new etag", p.From, p.Etag, etag)
+	if p.From != snap.Etag || p.Etag == snap.Etag || p.Etag == "" {
+		t.Fatalf("patch from %q to %q, want from %q to a new etag", p.From, p.Etag, snap.Etag)
 	}
 	if len(p.Upsert) != 2 || p.Upsert[0].Key != "tv:1" || p.Upsert[0].Title != "A2" || p.Upsert[1].Key != "movie:3" {
 		t.Fatalf("upsert = %+v", p.Upsert)
@@ -108,13 +145,13 @@ func TestLibrarySubscribePatchesChanges(t *testing.T) {
 func TestLibraryEtagCoversErrors(t *testing.T) {
 	l := newLibrary(&App{})
 	l.apply([]LibraryItem{{Key: "tv:1", Kind: media.TV, ID: 1, Title: "A"}}, nil)
-	_, etag, _, ch, cancel := l.Subscribe()
+	snap, _, ch, cancel := l.Subscribe()
 	defer cancel()
 
 	// Sonarr fails: no fresh TV side, so the previous one stays.
 	l.apply(nil, map[string]string{"sonarr": "down"})
 	p := <-ch
-	if p.Etag == etag {
+	if p.Etag == snap.Etag {
 		t.Fatal("an error-only change kept the etag")
 	}
 	if len(p.Upsert) != 0 || len(p.Remove) != 0 {
@@ -123,12 +160,42 @@ func TestLibraryEtagCoversErrors(t *testing.T) {
 	if p.Errors["sonarr"] != "down" {
 		t.Fatalf("errors = %v, want sonarr down", p.Errors)
 	}
+	if it, ok := l.FindTvdb(0); !ok || it.Key != "tv:1" {
+		t.Fatalf("lost series on error-only refresh: %+v", it)
+	}
 
 	l.apply(nil, map[string]string{"sonarr": "down"})
 	select {
 	case p := <-ch:
 		t.Fatalf("the same error sent %+v", p)
 	default:
+	}
+
+	_, last, next, stop := l.Subscribe()
+	defer stop()
+	l.apply(snap.Items, nil)
+	if !reflect.DeepEqual(last, p) {
+		t.Fatalf("reconnect got %+v, want error patch %+v", last, p)
+	}
+	if recovery := <-next; recovery.From != last.Etag || recovery.Etag != snap.Etag || !reflect.DeepEqual(recovery.Errors, map[string]string{}) {
+		t.Fatalf("recovery after reconnect = %+v", recovery)
+	}
+}
+
+func TestLibraryRetainsOnlyTheLastSmallChange(t *testing.T) {
+	l := newLibrary(&App{})
+	l.apply([]LibraryItem{{Key: "old"}}, nil)
+	var items []LibraryItem
+	for i := range 31 {
+		items = append(items, LibraryItem{Key: fmt.Sprint(i)})
+	}
+	l.apply(items, nil)
+	if len(l.last.Upsert) != 31 || len(l.last.Remove) != 1 {
+		t.Fatalf("missing 32-key patch: %+v", l.last)
+	}
+	l.apply([]LibraryItem{{Key: "new1"}, {Key: "new2"}}, nil)
+	if !reflect.DeepEqual(l.last, Patch{}) {
+		t.Fatalf("retained a patch after 33 keys changed: %+v", l.last)
 	}
 }
 
@@ -137,7 +204,7 @@ func TestLibraryEtagCoversErrors(t *testing.T) {
 func TestLibraryDropsSlowSubscriber(t *testing.T) {
 	l := newLibrary(&App{})
 	l.apply([]LibraryItem{{Key: "tv:1", Kind: media.TV, ID: 1, Title: "0"}}, nil)
-	_, _, _, ch, cancel := l.Subscribe()
+	_, _, ch, cancel := l.Subscribe()
 	defer cancel()
 	buf := cap(ch)
 
@@ -146,8 +213,10 @@ func TestLibraryDropsSlowSubscriber(t *testing.T) {
 	}
 
 	n := 0
-	for range ch {
+	var etag string
+	for p := range ch {
 		n++
+		etag = p.Etag
 	}
 	if n != buf {
 		t.Fatalf("read %d patches before close, want the buffer's %d", n, buf)
@@ -157,5 +226,10 @@ func TestLibraryDropsSlowSubscriber(t *testing.T) {
 	l.mu.RUnlock()
 	if subs != 0 {
 		t.Fatalf("%d subscribers left after the drop", subs)
+	}
+	snap, last, _, stop := l.Subscribe()
+	defer stop()
+	if last.From != etag || last.Etag != snap.Etag {
+		t.Fatalf("reconnect from %q to %q got %+v", etag, snap.Etag, last)
 	}
 }

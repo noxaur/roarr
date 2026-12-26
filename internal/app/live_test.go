@@ -1,12 +1,19 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"path/filepath"
 	"slices"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/noxaur/roarr/internal/arr"
+	"github.com/noxaur/roarr/internal/config"
+	"github.com/noxaur/roarr/internal/importer"
 )
 
 func TestFeedPollsOnlyWithSubscribers(t *testing.T) {
@@ -96,7 +103,9 @@ func TestVerifyFeedWithTiedAddedTimes(t *testing.T) {
 	if poll() == nil {
 		t.Fatal("missing initial verification list")
 	}
+	// Force a fresh sort each time. A new revision can encode to the same bytes.
 	for range 100 {
+		a.Verify.update("b", func(r *VerifyRecord) { r.State = "pending" })
 		poll()
 	}
 	a.Verify.update("b", func(r *VerifyRecord) { r.State = "checking" })
@@ -116,4 +125,120 @@ func TestVerifyFeedWithTiedAddedTimes(t *testing.T) {
 	if !slices.Equal(hashes, []string{"b", "c", "d", "a"}) || msg.Items[0].State != "checking" {
 		t.Fatalf("want b (checking), c, d, a, got %s", changed)
 	}
+}
+
+func TestVerifyFeedReusesOnlyCurrentRecords(t *testing.T) {
+	t.Setenv("VERIFY_MEDIA", "")
+	a := testApp(t, &Clients{})
+	v := newVerification(a, t.TempDir())
+	v.tools.FFprobe = "ffprobe"
+	a.Verify = v
+	f := newVerifyFeed(a)
+	load := f.load
+	loads := 0
+	f.load = func(ctx context.Context) (any, func() bool) {
+		loads++
+		return load(ctx)
+	}
+	poll := func(wantLoad bool) {
+		t.Helper()
+		before := loads
+		f.poll(t.Context())
+		want, err := json.Marshal(verifyMessage{Type: "verify", Enabled: v.Enabled(), Items: v.Records(0, 0)})
+		if err != nil || !bytes.Equal(f.value, want) {
+			t.Fatalf("want %s, got %s (err %v)", want, f.value, err)
+		}
+		if (loads != before) != wantLoad {
+			t.Fatalf("want load = %v, got %d loads", wantLoad, loads-before)
+		}
+	}
+	poll(true)
+	poll(false)
+	q := []arr.QueueRecord{{DownloadID: "ABC", EpisodeID: 1}}
+	v.learn("sonarr", q)
+	poll(true)
+	q[0].EpisodeID = 2
+	v.learn("sonarr", q)
+	poll(true)
+	if err := json.Unmarshal([]byte(`{"series":{"tvdbId":7}}`), &q[0]); err != nil {
+		t.Fatal(err)
+	}
+	v.learn("sonarr", q)
+	poll(true)
+	q[0].Status, q[0].OutputPath = "completed", filepath.Join(t.TempDir(), "fake.exe")
+	writeLib(t, q[0].OutputPath)
+	v.learn("sonarr", q)
+	v.prune()
+	poll(false) // seen and outputPath are private
+	if r, err := v.Recheck(t.Context(), "abc"); err != nil || !r.Failed() {
+		t.Fatalf("recheck = %+v, %v", r, err)
+	}
+	poll(true)
+	if r, err := v.Regrab(t.Context(), "abc", false); !errors.Is(err, ErrNotConfigured) || r.Regrab == nil {
+		t.Fatalf("regrab = %+v, %v", r, err)
+	}
+	poll(true)
+	if _, err := v.Dismiss("ABC"); err != nil {
+		t.Fatal(err)
+	}
+	poll(true)
+	v.update("abc", func(r *VerifyRecord) { r.Added = time.Now().Add(-31 * 24 * time.Hour) })
+	poll(true)
+	v.prune()
+	poll(true)
+
+	v.learn("radarr", []arr.QueueRecord{{DownloadID: "movie"}})
+	poll(true)
+	var movie arr.QueueRecord
+	if err := json.Unmarshal([]byte(`{"downloadId":"movie","movie":{"tmdbId":9}}`), &movie); err != nil {
+		t.Fatal(err)
+	}
+	v.learn("radarr", []arr.QueueRecord{movie})
+	poll(true)
+
+	// Hold the worker so the native insert is visible before any state update.
+	v.sem <- struct{}{}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := v.beforeImport(ctx, importer.Candidate{Hash: "native"}); !errors.Is(err, importer.ErrRetryLater) {
+		t.Fatal(err)
+	}
+	<-v.sem
+	poll(true)
+	if _, err := a.Settings.Update(func(s *config.Settings) { s.Verify.Enabled = ptr(false) }); err != nil {
+		t.Fatal(err)
+	}
+	poll(true)
+	poll(false)
+}
+
+func TestFeedRetriesUnpublishedValuesOnReconnect(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var calls int
+		f := newFeed(func(context.Context) (any, func() bool) {
+			current := func() bool { return true }
+			calls++
+			if calls == 1 {
+				return make(chan int), current // cannot encode
+			}
+			return struct{ N int }{calls}, current
+		}, time.Hour)
+		f.poll(t.Context())
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if f.poll(ctx) || f.value != nil {
+			t.Fatal("cancelled poll published a value")
+		}
+		_, ch, stop := f.Subscribe()
+		synctest.Wait()
+		stop()
+		if len(ch) != 1 || string(<-ch) != `{"N":3}` {
+			t.Fatal("subscriber did not receive the third poll")
+		}
+		first, _, stop := f.Subscribe()
+		defer stop()
+		if string(first) != `{"N":3}` {
+			t.Fatalf("reconnect got %s", first)
+		}
+	})
 }

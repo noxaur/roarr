@@ -1,27 +1,64 @@
 import type { DiscoverItem, LibraryItem } from "./api";
 import { fold } from "./format";
 
-/** Ranks library hits: exact > prefix > word prefix > substring. */
-export function rankLibrary(items: LibraryItem[], q: string): LibraryItem[] {
-  const f = fold(q);
-  if (!f) return [];
-  const scored: [number, LibraryItem][] = [];
-  for (const it of items) {
-    let best = 0;
-    for (const t of [it.title, ...(it.aliases ?? [])]) {
-      const ft = fold(t);
-      let s = 0;
-      if (ft === f) s = 100;
-      else if (ft.startsWith(f)) s = 80;
-      else if ((" " + ft).includes(" " + f)) s = 60;
-      else if (ft.includes(f)) s = 40;
-      else if (f.split(" ").every((w) => ft.includes(w))) s = 25;
-      best = Math.max(best, s);
-    }
-    if (best > 0) scored.push([best, it]);
+// Live patches replace changed items. Reuse the other names across patches,
+// and keep them in library order so each keystroke only needs one lookup.
+const byItem = new WeakMap<LibraryItem, string[]>();
+const byLibrary = new WeakMap<LibraryItem[], string[][]>();
+
+function foldedTitles(item: LibraryItem): string[] {
+  let titles = byItem.get(item);
+  if (!titles) {
+    titles = item.aliases?.length ? [item.title, ...item.aliases].map(fold) : [fold(item.title)];
+    byItem.set(item, titles);
   }
-  scored.sort((a, b) => b[0] - a[0] || a[1].title.localeCompare(b[1].title));
-  return scored.map((x) => x[1]);
+  return titles;
+}
+
+type Hit = { score: number; item: LibraryItem };
+const byRank = (a: Hit, b: Hit) => b.score - a.score || a.item.title.localeCompare(b.item.title);
+
+/** Ranks library hits: exact > prefix > word prefix > substring > all words. */
+export function rankLibrary(items: LibraryItem[], q: string, limit?: number): LibraryItem[] {
+  const f = fold(q);
+  if (!f || limit === 0) return [];
+  const wordPrefix = " " + f;
+  const words = f.split(" ");
+  let titles = byLibrary.get(items);
+  if (!titles) {
+    titles = items.map(foldedTitles);
+    byLibrary.set(items, titles);
+  }
+
+  const hits: Hit[] = [];
+  for (let i = 0; i < items.length; i++) {
+    let score = 0;
+    for (const title of titles[i]) {
+      if (title === f) {
+        score = 100;
+        break;
+      }
+      if (score === 80) continue;
+      const pos = title.indexOf(f);
+      if (pos === 0) score = 80;
+      else if (pos > 0) score = Math.max(score, title.includes(wordPrefix) ? 60 : 40);
+      else if (!score && words.length > 1 && words.every((w) => title.includes(w))) score = 25;
+    }
+    if (!score) continue;
+    const hit = { score, item: items[i] };
+    if (limit === undefined) {
+      hits.push(hit);
+      continue;
+    }
+    let at = hits.length;
+    while (at > 0 && byRank(hit, hits[at - 1]) < 0) at--;
+    if (at < limit) {
+      hits.splice(at, 0, hit);
+      if (hits.length > limit) hits.pop();
+    }
+  }
+  if (limit === undefined) hits.sort(byRank);
+  return hits.map((hit) => hit.item);
 }
 
 export function libraryHref(it: Pick<LibraryItem, "kind" | "id">): string {

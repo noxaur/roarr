@@ -307,7 +307,7 @@ export function ChecksTab({ s, locked, update }: Edit) {
   const { verify } = useStore();
   const [st, setSt] = useState<VerifyList | null>(null);
   useEffect(() => {
-    api.verify().then(setSt).catch(() => {});
+    api.verify({ summary: true }).then(setSt).catch(() => {});
   }, []);
   const tools = st?.tools;
   const set = (f: (x: NonNullable<Settings["verify"]>) => void) =>
