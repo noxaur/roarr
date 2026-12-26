@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -252,21 +253,15 @@ func (n *Native) grab(ctx context.Context, g GrabRequest) (GrabResult, error) {
 	if tg.Title.Poster == "" {
 		tg.Title.Poster = tg.Poster
 	}
-	if err := n.store.PutTitle(tg.Title); err != nil {
-		slog.Warn("native import: could not save library.json", "err", err)
-	}
 	// What you get is monitored, as in Sonarr/Radarr: the title, and the
 	// episodes you asked for.
 	ids := make([]int, 0, len(tg.Wanted))
 	for _, w := range tg.Wanted {
 		ids = append(ids, importer.EpisodeID(w[0], w[1]))
 	}
-	if _, err := n.store.UpdateTitle(tg.Title.Key(), func(t *importer.Title) {
+	n.store.PutGrabbedTitle(tg.Title, func(t *importer.Title) {
 		monitorEpisodes(t, ids, true)
-		t.Unmonitored = false // a movie has no episodes
-	}); err != nil {
-		slog.Warn("native import: could not save library.json", "err", err)
-	}
+	})
 	st := a.Settings.Get()
 	watch := st.Behaviour.WatchFirst
 	if g.WatchFirst != nil {
@@ -334,6 +329,36 @@ func (n *Native) Jobs() []NativeJob {
 		out = append(out, cp)
 	}
 	sort.Slice(out, func(i, k int) bool { return out[i].Created.After(out[k].Created) })
+	return out
+}
+
+type NativeJobSummary struct {
+	Hash      string  `json:"hash"`
+	Release   string  `json:"release"`
+	TitleName string  `json:"titleName"`
+	State     string  `json:"state"`
+	Message   string  `json:"message,omitempty"`
+	Progress  float64 `json:"progress"`
+}
+
+// RecentJobs keeps just the newest jobs for Admin without copying their files.
+func (n *Native) RecentJobs() []NativeJobSummary {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	const limit = 12
+	recent := make([]*NativeJob, 0, limit+1)
+	for _, j := range n.jobs {
+		i := sort.Search(len(recent), func(i int) bool { return recent[i].Created.Before(j.Created) })
+		if i < limit {
+			recent = slices.Insert(recent, i, j)
+			recent = recent[:min(len(recent), limit)]
+		}
+	}
+	out := make([]NativeJobSummary, len(recent))
+	for i, j := range recent {
+		out[i] = NativeJobSummary{Hash: j.Hash, Release: j.Release, TitleName: j.TitleName,
+			State: j.State, Message: j.Message, Progress: j.Progress}
+	}
 	return out
 }
 

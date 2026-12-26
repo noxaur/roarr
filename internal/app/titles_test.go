@@ -9,10 +9,13 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/noxaur/roarr/internal/arr"
+	"github.com/noxaur/roarr/internal/importer"
 	"github.com/noxaur/roarr/internal/media"
+	"github.com/noxaur/roarr/internal/seerr"
 )
 
 // countingRadarr has one library movie (id 5, tmdb 603) that belongs to a
@@ -75,6 +78,73 @@ func TestMovieTargetSkipsQueueAndCollection(t *testing.T) {
 	}
 	if want := map[string]int{"/api/v3/movie/5": 1, "/api/v3/movie/lookup": 1}; !reflect.DeepEqual(f.got(), want) {
 		t.Fatalf("search targets asked Radarr for %v, want %v", f.got(), want)
+	}
+}
+
+func TestMovieTargetSkipsSeerrCollection(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		tracked, down bool
+		runtime       int
+	}{
+		{"preview", false, false, 136},
+		{"native", true, false, 136},
+		{"native with Seerr down", true, true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var movies, collections atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v1/movie/603":
+					movies.Add(1)
+					if tc.down {
+						http.Error(w, "offline", http.StatusServiceUnavailable)
+						return
+					}
+					_, _ = w.Write([]byte(`{"id":603,"title":"The Matrix","originalTitle":"Matrix","releaseDate":"1999-03-31","externalIds":{"imdbId":"tt0133093"},"runtime":136,"collection":{"id":2344}}`))
+				case "/api/v1/collection/2344":
+					collections.Add(1)
+					_, _ = w.Write([]byte(`{"id":2344,"parts":[{"id":604,"title":"The Matrix Reloaded"}]}`))
+				default:
+					t.Errorf("unexpected Seerr request %s", r.URL.Path)
+				}
+			}))
+			defer srv.Close()
+			a, _, _ := nativeLibraryApp(t)
+			a.clients.Seerr = seerr.New(srv.URL, "k")
+			want := importer.Title{Kind: media.Movie, TmdbID: 603, Title: "The Matrix", Year: 1999, ImdbID: "tt0133093", Aliases: []string{"Matrix"}}
+			if tc.tracked {
+				want.Title, want.Year, want.ImdbID, want.Aliases = "Stored", 2000, "tt1234567", []string{"Alias"}
+				if err := a.Native.Store().PutTitle(want); err != nil {
+					t.Fatal(err)
+				}
+				if !tc.down { // The fallback also works before the library list catches up.
+					a.Library.Load(t.Context())
+				}
+			}
+			for i, calls := range []int32{1, 0} {
+				m, err := a.MovieTarget(t.Context(), 603)
+				if err != nil || m.Title != want.Title || m.Year != want.Year || m.TmdbID != 603 || m.ImdbID != want.ImdbID ||
+					!reflect.DeepEqual(m.Aliases, want.Aliases) || m.Runtime != tc.runtime || m.InLibrary != tc.tracked || m.Collection != nil {
+					t.Fatalf("target = %+v, %v", m, err)
+				}
+				if got, cols := movies.Swap(0), collections.Swap(0); got != calls || cols != 0 {
+					t.Fatalf("search %d made %d movie and %d collection calls, want %d and 0", i+1, got, cols, calls)
+				}
+			}
+			if tc.down {
+				return
+			}
+			for range 2 {
+				d, err := a.MovieByTmdb(t.Context(), 603)
+				if err != nil || d.Collection == nil || len(d.Collection.Movies) != 1 || d.Collection.Movies[0].TmdbID != 604 {
+					t.Fatalf("detail = %+v, %v", d, err)
+				}
+				if got, cols := movies.Swap(0), collections.Swap(0); got != 1 || cols != 1 {
+					t.Fatalf("detail made %d movie and %d collection calls, want 1 each", got, cols)
+				}
+			}
+		})
 	}
 }
 

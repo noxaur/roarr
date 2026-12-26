@@ -3,6 +3,7 @@ package importer
 import (
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
@@ -104,7 +105,28 @@ func Today() string { return time.Now().Format(time.DateOnly) }
 func (s *Store) PutTitle(t Title) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if old, ok := s.d.Titles[t.Key()]; ok {
+	s.putTitleLocked(t, nil)
+	return s.saveLocked()
+}
+
+// PutGrabbedTitle applies the grab's monitoring choices after merging the
+// title. A failed save gets one retry and never stops the download.
+func (s *Store) PutGrabbedTitle(t Title, monitor func(*Title)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.putTitleLocked(t, monitor)
+	for range 2 {
+		err := s.saveLocked()
+		if err == nil {
+			return
+		}
+		slog.Warn("native import: could not save library.json", "err", err)
+	}
+}
+
+func (s *Store) putTitleLocked(t Title, update func(*Title)) {
+	key := t.Key()
+	if old, ok := s.d.Titles[key]; ok {
 		t.Added, t.Unmonitored, t.Monitor, t.Ignore = old.Added, old.Unmonitored, old.Monitor, old.Ignore
 		if t.Folder == "" {
 			t.Folder = old.Folder
@@ -122,8 +144,10 @@ func (s *Store) PutTitle(t Title) error {
 	if t.Added == "" {
 		t.Added = Today() // local, like the air dates it is compared with
 	}
-	s.d.Titles[t.Key()] = t
-	return s.saveLocked()
+	if update != nil {
+		update(&t)
+	}
+	s.d.Titles[key] = t
 }
 
 // UpdateTitle changes a stored title in place. It returns false when the
@@ -178,6 +202,12 @@ func (s *Store) Titles() []Title {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Key() < out[j].Key() })
 	return out
+}
+
+func (s *Store) FileCount() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return len(s.d.Files)
 }
 
 // Files lists the imported files of a title (all titles for "").

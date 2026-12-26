@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -104,6 +105,60 @@ func TestWatchPlanMatchesLikeTheImporter(t *testing.T) {
 	sort.Ints(skipped)
 	if !reflect.DeepEqual(skipped, []int{0, 4, 5}) {
 		t.Errorf("skip priority on %v, want [0 4 5]", skipped)
+	}
+}
+
+func TestWatchMarkImportedBySonarr(t *testing.T) {
+	var gets atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v3/episode" || r.URL.Query().Get("seriesId") != "7" {
+			t.Errorf("unexpected %s %s", r.Method, r.URL)
+		}
+		n := gets.Add(1)
+		if n == 1 {
+			http.Error(rw, "unavailable", 503)
+			return
+		}
+		_ = json.NewEncoder(rw).Encode([]arr.Episode{{ID: 101, HasFile: true}, {ID: 102, HasFile: n >= 3}})
+	}))
+	defer srv.Close()
+	sonarr := arr.NewSonarr(srv.URL, "k")
+	a := testApp(t, &Clients{})
+	w := newWatchFirst(a, t.TempDir())
+	j := &WatchJob{SeriesID: 7, Files: []WatchFile{
+		{EpisodeIDs: []int{101, 102}},
+		{EpisodeIDs: []int{101}, Skipped: true},
+		{EpisodeIDs: []int{101}, Imported: true, ImportedAt: "earlier"},
+		{},
+	}}
+	a.details["tv:7"] = cachedDetail{at: time.Now(), series: &SeriesDetail{}}
+	check := func(stage string, want int32) {
+		t.Helper()
+		before := gets.Load()
+		w.markImportedBySonarr(t.Context(), sonarr, j)
+		got := gets.Load() - before
+		if got != want {
+			t.Errorf("%s: %d Sonarr GETs, want %d", stage, got, want)
+		}
+	}
+	for _, stage := range []string{"read failed", "only one episode on disk"} {
+		check(stage, 1)
+		if _, cached := a.details["tv:7"]; !cached || j.Files[0].Imported || j.Files[0].ImportedAt != "" {
+			t.Errorf("%s: file %+v, cached %v", stage, j.Files[0], cached)
+		}
+	}
+	check("both episodes on disk", 1)
+	if _, cached := a.details["tv:7"]; cached || !j.Files[0].Imported || j.Files[0].ImportedAt == "" {
+		t.Errorf("complete file %+v, cached %v", j.Files[0], cached)
+	}
+	check("nothing to check", 0)
+	if j.Files[1].Imported || j.Files[2].ImportedAt != "earlier" || j.Files[3].Imported {
+		t.Errorf("changed skipped, imported or unmapped files: %+v", j.Files[1:])
+	}
+	j.Files = []WatchFile{{EpisodeIDs: []int{101}, Error: "manual import failed"}}
+	check("manual import failed", 1)
+	if !j.Files[0].Imported {
+		t.Errorf("missed Sonarr import after a manual import error")
 	}
 }
 
