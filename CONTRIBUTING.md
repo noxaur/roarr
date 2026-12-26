@@ -10,6 +10,7 @@ Thank you for your help. This page tells you how to set up, check and submit a c
 ## Build and run
 
 - `make build` builds the UI into `internal/webui/dist` and embeds it in `bin/roarr`. The Go build needs that folder, so build the UI before you run `go build` by hand.
+- Local builds reuse the installed UI packages and compiled assets while their inputs and outputs match. Run `make web` after removing `web/node_modules/.roarr-deps` for a clean install and rebuild.
 - `bin/roarr` starts the server on port 3847. It reads the same environment variables as the Docker image. See the configuration table in `README.md`.
 - `cd web && ROARR_API=http://localhost:3847 npm run dev` gives hot reload against a running roarr.
 - `cd web && node mock/server.mjs` serves a fake API without a roarr or an upstream. It has a small library, a release list that exercises the language and subtitle columns, and a queue with stuck items.
