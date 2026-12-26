@@ -197,10 +197,11 @@ func (w *WatchFirst) tick(ctx context.Context) {
 		active = append(active, j)
 	}
 	w.mu.Unlock()
+	var queue watchQueue
 	changed := false
 	for _, j := range active {
 		tctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-		if w.step(tctx, c, j) {
+		if w.step(tctx, c, j, &queue) {
 			changed = true
 		}
 		cancel()
@@ -210,19 +211,30 @@ func (w *WatchFirst) tick(ctx context.Context) {
 	}
 }
 
+// Jobs waiting for a hash share one queue read, even if it fails or is
+// empty. The next tick starts fresh.
+type watchQueue struct {
+	loaded bool
+	rows   []arr.QueueRecord
+	err    error
+}
+
 // step advances one job; it returns true when persisted state changed.
-func (w *WatchFirst) step(ctx context.Context, c *Clients, j *WatchJob) bool {
+func (w *WatchFirst) step(ctx context.Context, c *Clients, j *WatchJob, queue *watchQueue) bool {
 	w.mu.Lock()
 	hash := j.Hash
 	w.mu.Unlock()
 
 	if hash == "" {
 		// Sonarr grabbed it from a .torrent link: learn the hash from its queue.
-		q, err := c.Sonarr.Queue(ctx, "")
-		if err != nil {
+		if !queue.loaded {
+			queue.rows, queue.err = c.Sonarr.Queue(ctx, "")
+			queue.loaded = true
+		}
+		if queue.err != nil || ctx.Err() != nil {
 			return false
 		}
-		for _, r := range q {
+		for _, r := range queue.rows {
 			if r.SeriesID == j.SeriesID && strings.EqualFold(r.Title, j.Title) && r.DownloadID != "" {
 				hash = strings.ToLower(r.DownloadID)
 				break

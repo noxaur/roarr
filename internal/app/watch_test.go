@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -133,25 +134,133 @@ func TestWatchConcurrentSavesKeepEveryJob(t *testing.T) {
 	}
 }
 
+func testWatch(t *testing.T, handler http.HandlerFunc) *WatchFirst {
+	t.Helper()
+	srv := httptest.NewServer(handler)
+	t.Cleanup(srv.Close)
+	a := testApp(t, &Clients{Sonarr: arr.NewSonarr(srv.URL, "k"), QBit: qbit.New(srv.URL, "", "")})
+	return newWatchFirst(a, t.TempDir())
+}
+
+func TestWatchTickSharesQueueForMissingHashes(t *testing.T) {
+	var pages, polls atomic.Int32
+	w := testWatch(t, func(rw http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v3/queue":
+			pages.Add(1)
+			switch r.URL.Query().Get("page") {
+			case "1":
+				fmt.Fprint(rw, `{"totalRecords":5,"records":[
+					{"seriesId":8,"title":"Show.S01","downloadId":"WRONG"},
+					{"seriesId":7,"title":"Show.S01","downloadId":""},
+					{"seriesId":7,"title":"SHOW.S01","downloadId":"ABC"}]}`)
+			case "2":
+				fmt.Fprint(rw, `{"totalRecords":5,"records":[
+					{"seriesId":7,"title":"Show.S01","downloadId":"LATER"},
+					{"seriesId":7,"title":"Show.S02","downloadId":"DEF"}]}`)
+			default:
+				t.Errorf("unexpected page: %s", r.URL)
+			}
+		case "/api/v2/torrents/info":
+			polls.Add(1)
+			fmt.Fprint(rw, "[]")
+		default:
+			t.Errorf("unexpected request: %s", r.URL)
+		}
+	})
+	w.Track(WatchJob{Title: "Show.S01", SeriesID: 7})
+	w.Track(WatchJob{Title: "Show.S02", SeriesID: 7})
+	w.tick(t.Context())
+	if pages.Load() != 2 || polls.Load() != 2 {
+		t.Fatalf("got %d queue pages and %d torrent polls, want 2 each", pages.Load(), polls.Load())
+	}
+	for hash, title := range map[string]string{"abc": "Show.S01", "def": "Show.S02"} {
+		if j := w.jobs[hash]; j == nil || j.Hash != hash || j.Title != title {
+			t.Fatalf("job for %s = %+v, want %s", hash, j, title)
+		}
+	}
+	w.tick(t.Context())
+	if pages.Load() != 2 || polls.Load() != 4 {
+		t.Fatalf("known hashes brought totals to %d queue pages and %d torrent polls, want 2 and 4", pages.Load(), polls.Load())
+	}
+}
+
+func TestWatchTickRetriesFailedQueueBeforeTimingOut(t *testing.T) {
+	var reads atomic.Int32
+	w := testWatch(t, func(rw http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v3/queue" {
+			t.Errorf("unexpected request: %s", r.URL)
+		}
+		if reads.Add(1) == 1 {
+			http.Error(rw, "down", http.StatusServiceUnavailable)
+			return
+		}
+		fmt.Fprint(rw, `{"totalRecords":0,"records":[]}`)
+	})
+	for _, title := range []string{"Show.S01", "Show.S02"} {
+		w.Track(WatchJob{Title: title, SeriesID: 7})
+		w.jobs["title:"+title].Created = time.Now().Add(-11 * time.Minute)
+	}
+	for tick, state := range []string{"waiting", "failed"} {
+		w.tick(t.Context())
+		if got, want := int(reads.Load()), tick+1; got != want {
+			t.Fatalf("after tick %d, got %d queue reads, want %d", tick+1, got, want)
+		}
+		jobs := w.Jobs()
+		if len(jobs) != 2 {
+			t.Fatalf("after tick %d, got %d jobs, want 2", tick+1, len(jobs))
+		}
+		for _, j := range jobs {
+			if j.State != state {
+				t.Fatalf("after tick %d, %s is %s, want %s", tick+1, j.Title, j.State, state)
+			}
+		}
+	}
+}
+
+func TestWatchTickStopsUsingQueueOnCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	w := testWatch(t, func(rw http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v3/queue":
+			fmt.Fprint(rw, `{"totalRecords":2,"records":[
+				{"seriesId":7,"title":"Show.S01","downloadId":"ABC"},
+				{"seriesId":7,"title":"Show.S02","downloadId":"DEF"}]}`)
+		case "/api/v2/torrents/info":
+			cancel()
+		default:
+			t.Errorf("unexpected request: %s", r.URL)
+		}
+	})
+	w.Track(WatchJob{Title: "Show.S01", SeriesID: 7})
+	w.Track(WatchJob{Title: "Show.S02", SeriesID: 7})
+	w.tick(ctx)
+	resolved := 0
+	for _, j := range w.Jobs() {
+		if j.Hash != "" {
+			resolved++
+		}
+	}
+	if resolved != 1 {
+		t.Fatalf("canceled at the first torrent poll, resolved %d hashes, want 1", resolved)
+	}
+}
+
 func TestWatchRemoveDuringHashLookupStaysRemoved(t *testing.T) {
 	var w *WatchFirst
-	sonarr := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+	w = testWatch(t, func(rw http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/v3/queue" {
-			http.Error(rw, "unexpected "+r.URL.Path, 404)
+			t.Errorf("unexpected request: %s", r.URL)
 			return
 		}
 		w.Remove("title:Show.S01.1080p-GRP") // the person removes it while Sonarr answers
 		_ = json.NewEncoder(rw).Encode(map[string]any{"totalRecords": 1, "records": []any{
 			map[string]any{"seriesId": 7, "title": "Show.S01.1080p-GRP", "downloadId": "ABC"},
 		}})
-	}))
-	defer sonarr.Close()
-	a := &App{details: map[string]cachedDetail{}}
-	a.clients = &Clients{Sonarr: arr.NewSonarr(sonarr.URL, "k")}
-	w = newWatchFirst(a, t.TempDir())
+	})
 	w.Track(WatchJob{Title: "Show.S01.1080p-GRP", Kind: media.TV, SeriesID: 7})
-	j := w.jobs["title:Show.S01.1080p-GRP"]
-	w.step(context.Background(), a.clients, j)
+	w.tick(t.Context())
 	if got := w.Jobs(); len(got) != 0 {
 		t.Fatalf("removed job came back: %+v", got)
 	}
@@ -175,7 +284,7 @@ func TestWatchUnreadableSeriesIsNotDone(t *testing.T) {
 	a.clients = &Clients{Sonarr: arr.NewSonarr(sonarr.URL, "k"), QBit: qbit.New(qb.URL, "", "")}
 	w := newWatchFirst(a, t.TempDir())
 	w.Track(WatchJob{Hash: "abc", Title: "Show.S01.1080p-GRP", Kind: media.TV, SeriesID: 7})
-	w.step(context.Background(), a.clients, w.jobs["abc"])
+	w.tick(t.Context())
 	got := w.Jobs()[0]
 	if got.State == "done" || got.Started {
 		t.Fatalf("job with no readable series: state %q started %v, want it waiting to plan again", got.State, got.Started)
