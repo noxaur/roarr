@@ -1,6 +1,6 @@
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 
-.PHONY: build web test bombadil bombadil-suite lab lab-down bench swarm image
+.PHONY: build web test test-go bombadil bombadil-suite lab lab-down bench swarm image
 
 ## build: web UI + single binary into ./bin/roarr
 build: web
@@ -10,9 +10,11 @@ web:
 	cd web && npm ci --no-audit --no-fund && npm run build
 	touch internal/webui/dist/.keep
 
-test:
-	go vet ./... && go test ./...
-	cd web && npx tsc -b --noEmit && npx vitest run
+test: test-go
+	cd web && npm run typecheck && npm test
+
+test-go:
+	go test -vet=all ./...
 
 bombadil: web
 	cd web && npm run bombadil

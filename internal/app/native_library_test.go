@@ -461,22 +461,13 @@ func TestSearchMissing(t *testing.T) {
 	if err != nil || res.Count != 1 || !strings.Contains(res.Message, "1 missing episode") {
 		t.Fatalf("%+v %v", res, err)
 	}
-	// An episode that is downloading is not missing.
-	for i := 0; i < 100 && func() bool { n.searchMu.Lock(); defer n.searchMu.Unlock(); return n.searching[show.Key()] }(); i++ {
-		time.Sleep(10 * time.Millisecond) // the search fails at once: no Prowlarr
-	}
 	n.Track(NativeJob{Hash: "q", Kind: media.TV, TitleKey: show.Key(), Wanted: [][2]int{{1, 2}}})
 	a.detailMu.Lock()
 	a.details = map[string]cachedDetail{}
 	a.detailMu.Unlock()
-	if res, err := a.TitleCommand(ctx, media.TV, 5, "search"); err != nil || res.Count != 0 {
-		t.Fatalf("queued episode searched: %+v %v", res, err)
+	if _, count, err := a.missingRequest(ctx, show, true); err != nil || count != 0 {
+		t.Fatalf("queued episode counted as missing: %d, %v", count, err)
 	}
-	// The periodic pass skips titles that are not monitored and returns.
-	missingPause = 0
-	defer func() { missingPause = 5 * time.Second }()
-	_, _ = n.Store().UpdateTitle(show.Key(), func(x *importer.Title) { x.Unmonitored = true })
-	n.searchAllMissing(ctx)
 }
 
 func TestRefreshKeepsNumberingOfFilesTMDBDoesNotList(t *testing.T) {

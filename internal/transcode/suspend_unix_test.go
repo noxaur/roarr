@@ -4,28 +4,40 @@ package transcode
 
 import (
 	"context"
+	"os/exec"
+	"syscall"
 	"testing"
 	"time"
 )
 
-// TestExecSuspend holds a real process and lets it go again.
 func TestExecSuspend(t *testing.T) {
-	var lines []string
-	start := time.Now()
-	err := ExecRunner{}.Run(context.Background(), 0, "sh", []string{"-c", "sleep 0.2; echo done"}, func(l string) { lines = append(lines, l) }, func(p Proc) {
-		if err := p.Suspend(); err != nil {
-			t.Error(err)
+	// cat cannot exit before we close stdin. Observe the stop directly,
+	// since a sleeping process can finish its wait while suspended.
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "cat")
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	p := execProc{cmd.Process}
+	if err := p.Suspend(); err != nil {
+		t.Error(err)
+	} else {
+		var status syscall.WaitStatus
+		if _, err := syscall.Wait4(cmd.Process.Pid, &status, syscall.WUNTRACED, nil); err != nil || !status.Stopped() {
+			t.Errorf("waiting for stop: status %v, err %v", status, err)
 		}
-		time.Sleep(400 * time.Millisecond)
 		if err := p.Resume(); err != nil {
 			t.Error(err)
 		}
-	})
-	if err != nil || len(lines) != 1 || lines[0] != "done" {
-		t.Fatalf("err %v, lines %q", err, lines)
 	}
-	if time.Since(start) < 600*time.Millisecond {
-		t.Error("process ran while suspended")
+	in.Close()
+	if err := cmd.Wait(); err != nil {
+		t.Fatal(err)
 	}
 }
 

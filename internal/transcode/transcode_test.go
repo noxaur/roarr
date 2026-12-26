@@ -98,12 +98,13 @@ func TestBuildArgsOptions(t *testing.T) {
 func TestBuildArgsMP4AndCoverArt(t *testing.T) {
 	b := `{"streams":[{"index":0,"codec_type":"video","codec_name":"h264","width":1280,"height":720,"disposition":{"attached_pic":0}},
 	 {"index":1,"codec_type":"video","codec_name":"mjpeg","width":300,"height":300,"disposition":{"attached_pic":1}},
-	 {"index":2,"codec_type":"audio","codec_name":"aac"}],"format":{"duration":"10"}}`
+	 {"index":2,"codec_type":"video","codec_name":"png","width":600,"height":900},
+	 {"index":3,"codec_type":"audio","codec_name":"aac"}],"format":{"duration":"10"}}`
 	a := BuildArgs(Options{Preset: 6}, EncSVT, mustInfo(t, []byte(b)), "/m/a.mp4", "/m/t")
 	if !has(a, "-c:s", "mov_text") || !has(a, "-f", "mp4", "/m/t") || !has(a, "-crf:v:0", "28") {
 		t.Errorf("mp4 args wrong: %v", a)
 	}
-	if has(a, "-c:v:1", "libsvtav1") {
+	if has(a, "-c:v:1", "libsvtav1") || has(a, "-c:v:2", "libsvtav1") {
 		t.Errorf("cover art must not be re-encoded: %v", a)
 	}
 }
@@ -133,6 +134,7 @@ func TestSkip(t *testing.T) {
 		{"dolby vision", "a.mkv", mustInfo(t, probeJSON("hevc", 60, 1, 0, 0, dv)), "Dolby Vision"},
 		{"avi", "a.avi", mustInfo(t, probeJSON("h264", 60, 1, 0, 0, "")), "container not supported"},
 		{"audio only", "a.mkv", mustInfo(t, []byte(`{"streams":[{"codec_type":"audio","codec_name":"flac"}],"format":{"duration":"5"}}`)), "no video"},
+		{"stream duration", "a.mkv", mustInfo(t, []byte(`{"streams":[{"codec_type":"video","codec_name":"h264","tags":{"DURATION":"00:01:40.500000000"}}]}`)), ""},
 		{"no duration", "a.mkv", mustInfo(t, probeJSON("h264", 0, 1, 0, 0, "")), "unknown duration"},
 	} {
 		got := Skip(c.info, c.path)
@@ -297,6 +299,9 @@ func TestProcessReplacesOriginal(t *testing.T) {
 	if _, err := os.Stat(tempPath(path)); !os.IsNotExist(err) {
 		t.Error("temp file left behind")
 	}
+	if _, err := os.Stat(backupPath(path)); !os.IsNotExist(err) {
+		t.Error("backup left behind")
+	}
 	if st := m.Status(); st.Counts.Done != 1 || st.BytesSaved != 600 {
 		t.Errorf("status = %+v", st)
 	}
@@ -376,16 +381,17 @@ func TestQueueRunsWithConcurrencyLimitAndPersists(t *testing.T) {
 		f.probes[p] = probeJSON("hevc", 100, 1, 0, 0, "")
 		m.Submit(Item{Path: p, Title: n})
 	}
-	m.startReady(context.Background())
-	if st := m.Status(); st.Counts.Running+st.Counts.Done > 1 {
-		t.Errorf("concurrency 1 exceeded: %+v", st.Counts)
+	release := make(chan struct{})
+	f.onRun = func() { <-release }
+	m.startReady(t.Context())
+	st := m.Status()
+	close(release)
+	m.workers.Wait()
+	if st.Counts.Running != 1 || st.Counts.Queued != 1 {
+		t.Fatalf("expected one active worker and one waiting job: %+v", st.Counts)
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) && m.Status().Counts.Done < 2 {
-		m.startReady(context.Background())
-		time.Sleep(10 * time.Millisecond)
-	}
-	m.save() // wait for the last goroutine's state before reloading
+	m.startReady(t.Context())
+	m.workers.Wait()
 	if st := m.Status(); st.Counts.Done != 2 || st.BytesSaved != 1800 {
 		t.Fatalf("status %+v", st)
 	}
@@ -441,18 +447,6 @@ func TestSwapDoesNotClobberFileAppearingInGap(t *testing.T) {
 	}
 }
 
-func TestSwapLeavesNoBackupOnSuccess(t *testing.T) {
-	f := &fakeRunner{outSize: 300, outProbe: probeJSON("av1", 100, 2, 3, 4, "")}
-	m, j, path := setup(t, f, 1000, probeJSON("hevc", 100, 2, 3, 4, ""))
-	m.process(context.Background(), j, m.opts, EncSVT)
-	if j.State != Done || size(t, path) != 300 {
-		t.Fatalf("state %s (%s)", j.State, j.Message)
-	}
-	if _, err := os.Stat(backupPath(path)); !os.IsNotExist(err) {
-		t.Error("backup left behind")
-	}
-}
-
 func TestConcurrentSavesStayValid(t *testing.T) {
 	dir := t.TempDir()
 	m := New(&fakeRunner{}, testTools, dir)
@@ -463,11 +457,9 @@ func TestConcurrentSavesStayValid(t *testing.T) {
 		go func(i int) {
 			defer wg.Done()
 			m.Submit(Item{Path: fmt.Sprintf("/a/%d.mkv", i)})
-			m.save()
 		}(i)
 	}
 	wg.Wait()
-	m.save()
 	if st := New(&fakeRunner{}, testTools, dir).Status(); st.Counts.Queued != 40 {
 		t.Errorf("reloaded %d queued jobs, want 40", st.Counts.Queued)
 	}
@@ -722,32 +714,6 @@ func TestLoopWaitsForSwap(t *testing.T) {
 	<-returned
 	if st := m.Status(); st.Counts.Done != 1 || size(t, path) != 300 {
 		t.Fatalf("the swap did not finish: %+v, size %d", st.Counts, size(t, path))
-	}
-}
-
-// The probe rules are shared with internal/verify; these pin what they mean
-// for conversion.
-func TestSharedProbeRules(t *testing.T) {
-	// Cover art without the attached_pic flag is still not video.
-	cover := mustInfo(t, []byte(`{"streams":[{"index":0,"codec_type":"video","codec_name":"h264","width":1280,"height":720},
-	 {"index":1,"codec_type":"video","codec_name":"png","width":600,"height":900},
-	 {"index":2,"codec_type":"audio","codec_name":"aac"}],"format":{"format_name":"matroska","duration":"10"}}`))
-	if v := cover.MainVideo(); len(v) != 1 || v[0].CodecName != "h264" {
-		t.Errorf("real video = %+v, want only the h264 stream", v)
-	}
-	if a := BuildArgs(Options{Preset: 6}, EncSVT, cover, "/m/a.mkv", "/m/t"); !has(a, "-c:v:0", "libsvtav1") || has(a, "-c:v:1", "libsvtav1") {
-		t.Errorf("unflagged cover art must not be re-encoded: %v", a)
-	}
-	// Any side data that names Dolby Vision counts, not one exact label.
-	dv := mustInfo(t, probeJSON("hevc", 60, 1, 0, 0, `,"side_data_list":[{"side_data_type":"Dolby Vision Metadata"}]`))
-	if got := Skip(dv, "a.mkv"); !strings.Contains(got, "Dolby Vision") {
-		t.Errorf("Skip = %q, want Dolby Vision", got)
-	}
-	// Without a container duration the longest stream's is used.
-	noFormat := mustInfo(t, []byte(`{"streams":[{"index":0,"codec_type":"video","codec_name":"h264","width":1280,"height":720,"tags":{"DURATION":"00:01:40.500000000"}},
-	 {"index":1,"codec_type":"audio","codec_name":"aac","duration":"99.0"}],"format":{"format_name":"matroska"}}`))
-	if got := Skip(noFormat, "a.mkv"); got != "" {
-		t.Errorf("Skip = %q, want a file with stream durations to be converted", got)
 	}
 }
 

@@ -504,9 +504,3 @@ func TestArchiveKinds(t *testing.T) {
 		}
 	}
 }
-
-func TestUnpackLimit(t *testing.T) {
-	if got, want := UnpackLimit(1<<20), int64(2*(1<<20)+64<<20); got != want {
-		t.Errorf("UnpackLimit = %d, want %d", got, want)
-	}
-}

@@ -1,7 +1,6 @@
 package transcode
 
 import (
-	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,7 +12,7 @@ import (
 // TestRealFFmpeg converts a generated clip with the real ffmpeg. It is
 // skipped where ffmpeg has no AV1 encoder.
 func TestRealFFmpeg(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	tools := verify.FindTools()
 	enc, err := detectEncoder(ctx, ExecRunner{}, tools)
 	if err != nil {
@@ -26,18 +25,15 @@ func TestRealFFmpeg(t *testing.T) {
 	_ = os.WriteFile(meta, []byte(";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=1000\ntitle=a\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=1000\nEND=3000\ntitle=b\n"), 0o644)
 	src := filepath.Join(dir, "clip.mkv")
 	gen := exec.Command(tools.FFmpeg, "-v", "error", "-y",
-		"-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24:duration=3",
+		"-f", "lavfi", "-i", "testsrc2=size=320x180:rate=6:duration=3",
 		"-f", "lavfi", "-i", "sine=duration=3", "-f", "lavfi", "-i", "sine=frequency=880:duration=3",
 		"-i", srt, "-i", meta, "-map", "0:v", "-map", "1:a", "-map", "2:a", "-map", "3:s", "-map_chapters", "4",
-		"-c:v", "libx264", "-crf", "12", "-c:a", "aac", "-c:s", "srt", src)
+		"-c:v", "libx264", "-preset", "ultrafast", "-crf", "12", "-c:a", "aac", "-c:s", "srt", src)
 	if out, err := gen.CombinedOutput(); err != nil {
 		t.Skipf("cannot generate a clip: %v %s", err, out)
 	}
 	m := New(ExecRunner{}, tools, t.TempDir())
 	m.SetOptions(Options{Enabled: true, Concurrency: 1, Preset: 10, MinSavings: 5, Nice: 5})
-	m.mu.Lock()
-	m.enc = enc
-	m.mu.Unlock()
 	before := size(t, src)
 	m.Submit(Item{Path: src})
 	j := m.jobs[0]
@@ -59,15 +55,15 @@ func TestRealFFmpeg(t *testing.T) {
 }
 
 func TestRealFFmpegMP4(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	tools := verify.FindTools()
 	enc, err := detectEncoder(ctx, ExecRunner{}, tools)
 	if err != nil {
 		t.Skip(err)
 	}
 	src := filepath.Join(t.TempDir(), "clip.mp4")
-	gen := exec.Command(tools.FFmpeg, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24:duration=2",
-		"-f", "lavfi", "-i", "sine=duration=2", "-c:v", "libx264", "-crf", "12", "-c:a", "aac", src)
+	gen := exec.Command(tools.FFmpeg, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=6:duration=2",
+		"-f", "lavfi", "-i", "sine=duration=2", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "12", "-c:a", "aac", src)
 	if out, err := gen.CombinedOutput(); err != nil {
 		t.Skipf("cannot generate a clip: %v %s", err, out)
 	}
