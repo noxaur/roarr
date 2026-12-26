@@ -66,10 +66,14 @@ so Settings still asks `GET /api/status` when it opens or is told to check.
 `requests` carries `pending: null` when Seerr is not set up or not
 answering, which hides Requests.
 
-A full value is enough here: the lists are small and change rarely, so a
-diff would add state for little gain. Dropping a value when a slow socket
-cannot keep up would lose it, so each subscriber keeps only the newest value
-instead. These are state, not events.
+Each subscriber keeps only the newest full value. A slow socket can skip
+an intermediate update without losing any state or needing a patch history.
+
+Verification can hold a month of checks. Comparing JSON alone would still
+copy, sort and encode that history every two seconds. The feed reuses its
+last value while the record revision and enabled setting match. Only a
+successful poll marks a revision current, so a cancelled poll cannot hide
+a change from a reconnecting tab.
 
 ## Client states
 
