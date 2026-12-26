@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import cases from "../../testdata/episode-plans.json";
 import { planEpisodes, type Option } from "./plan";
 
 const seq = (a: number, b: number) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
@@ -18,14 +19,6 @@ describe("planEpisodes", () => {
     expect(planEpisodes(seq(1, 10), opts).picks).toHaveLength(10);
   });
 
-  it("avoids a pack for a single episode", () => {
-    const p = planEpisodes([3], [
-      { key: "pack", score: 80, rejected: false, covers: seq(1, 10) },
-      { key: "e3", score: 70, rejected: false, covers: [3] },
-    ]);
-    expect(p.picks.map((x) => x.key)).toEqual(["e3"]);
-  });
-
   it("fills gaps and reports missing", () => {
     const p = planEpisodes(seq(1, 13), [
       { key: "s1", score: 70, rejected: false, covers: seq(1, 10) },
@@ -34,5 +27,9 @@ describe("planEpisodes", () => {
     ]);
     expect(p.picks.map((x) => x.key)).toEqual(["s1", "e12"]);
     expect(p.missing).toEqual([11, 13]);
+  });
+
+  it.each(cases)("$name", ({ wanted, options, expected }) => {
+    expect(planEpisodes(wanted, options)).toEqual({ picks: [], missing: [], ...expected });
   });
 });

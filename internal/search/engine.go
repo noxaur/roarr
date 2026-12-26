@@ -323,8 +323,8 @@ func cleanQuery(s string) string {
 }
 
 // Run executes the request and calls emit for every batch as soon as it is
-// known. It returns when every query finished or ctx ended. emit is never
-// called concurrently.
+// known. Calls to emit are serial and finish before Run returns. Cancellation
+// stops waiting for indexers, which can still fill the cache.
 func (e *Engine) Run(ctx context.Context, req Request, onPlan func([]IndexerPlan), emit func(Batch)) error {
 	indexers, disabled, err := e.Indexers(ctx)
 	if err != nil {
@@ -368,16 +368,13 @@ func (e *Engine) Run(ctx context.Context, req Request, onPlan func([]IndexerPlan
 				return
 			}
 			emitMu.Lock()
-			emit(b)
+			if ctx.Err() == nil {
+				emit(b)
+			}
 			emitMu.Unlock()
 		}(j)
 	}
-	done := make(chan struct{})
-	go func() { wg.Wait(); close(done) }()
-	select {
-	case <-done:
-	case <-ctx.Done():
-	}
+	wg.Wait()
 	return nil
 }
 

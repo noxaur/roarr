@@ -1,11 +1,20 @@
 package app
 
 import (
+	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/noxaur/roarr/internal/arr"
+	"github.com/noxaur/roarr/internal/media"
+	"github.com/noxaur/roarr/internal/transcode"
+	"github.com/noxaur/roarr/internal/verify"
 )
 
 func TestTranscodePathMap(t *testing.T) {
@@ -94,5 +103,67 @@ func TestNewImportsErrorKeepsCursor(t *testing.T) {
 	fresh, next, err := newImports(fetch, 10, true)
 	if err == nil || len(fresh) != 0 || next != 10 {
 		t.Errorf("got %v %d %v", fresh, next, err)
+	}
+}
+
+func TestTranscodeImportsCommitsBeforeNextSource(t *testing.T) {
+	t.Setenv("TRANSCODE_PATH_MAP", "/tv=/media")
+	sonarr := fakeArr(t, map[string]string{"/api/v3/history": `{"records":[
+		{"id":5,"seriesId":8,"data":{"importedPath":"/media/a.mkv"}},
+		{"id":4,"seriesId":8,"data":{"importedPath":"/tv/b.mkv"}},
+		{"id":3,"seriesId":7,"data":{"importedPath":"/tv/a.mkv"}}
+	]}`})
+	a := testApp(t, &Clients{Sonarr: arr.NewSonarr(sonarr, "k")})
+	a.DataDir = t.TempDir()
+	a.Library = newLibrary(a)
+	a.Library.apply([]LibraryItem{{Key: "tv:7", Title: "Show"}}, nil)
+	a.Transcode = transcode.New(nil, verify.Tools{}, a.DataDir)
+	a.Transcode.SetOptions(transcode.Options{Enabled: true})
+	cursor := filepath.Join(a.DataDir, "transcode-cursor.json")
+	if err := os.WriteFile(cursor, []byte(`{"sonarr":2,"radarr":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	poll := func(wantCursor, wantJobs int) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		// Radarr never answers. Sonarr's queue and cursor must already be safe
+		// if roarr shuts down while waiting for the second source.
+		srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+			defer cancel()
+			var cur map[string]int
+			if !loadState(cursor, &cur) || cur["sonarr"] != wantCursor || cur["radarr"] != 1 {
+				t.Errorf("cursor while waiting for Radarr: %v, want Sonarr %d", cur, wantCursor)
+			}
+			if n := a.Transcode.Status().Counts.Queued; n != wantJobs {
+				t.Errorf("%d jobs visible to workers, want %d", n, wantJobs)
+			}
+			if n := transcode.New(nil, verify.Tools{}, a.DataDir).Status().Counts.Queued; n != wantJobs {
+				t.Errorf("%d jobs on disk, want %d", n, wantJobs)
+			}
+		}))
+		defer srv.Close()
+		a.clients.Radarr = arr.NewRadarr(srv.URL, "k")
+		a.transcodeImports(ctx)
+		if ctx.Err() != context.Canceled {
+			t.Fatal("Radarr never polled")
+		}
+	}
+	tmp := filepath.Join(a.DataDir, "transcode.json.tmp")
+	if err := os.Mkdir(tmp, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	poll(2, 0)
+	if err := os.Remove(tmp); err != nil {
+		t.Fatal(err)
+	}
+	poll(5, 2)
+	a.Transcode = transcode.New(nil, verify.Tools{}, a.DataDir)
+	a.Transcode.SetOptions(transcode.Options{Enabled: true})
+	poll(5, 2)
+	jobs := a.Transcode.Status().Jobs
+	if len(jobs) != 2 || jobs[0].Path != "/media/a.mkv" || jobs[0].Title != "Show" || jobs[0].Kind != media.TV || jobs[0].TitleID != 7 ||
+		jobs[1].Path != "/media/b.mkv" || jobs[1].Title != "b.mkv" {
+		t.Errorf("reloaded jobs: %+v", jobs)
 	}
 }

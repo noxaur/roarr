@@ -90,8 +90,12 @@ type App struct {
 
 	bypassMu  sync.Mutex // serializes temporary quality profile swaps
 	searchKey string
+	parsed    titleCache
 	detailMu  sync.Mutex
 	details   map[string]cachedDetail
+
+	// Queue polls should neither evict search titles nor take the search cache lock.
+	activityTitles titleCache
 }
 
 // New builds the app and starts background loops.
@@ -130,7 +134,7 @@ func New(ctx context.Context, store *config.Store, dataDir string) *App {
 func (a *App) importHooks() {
 	a.Hooks.BeforeImport(a.Verify.beforeImport)
 	a.Hooks.AfterImport(func(_ context.Context, e importer.Event) {
-		a.queueTranscode(transcode.Item{Path: e.Path, Title: e.Title.Title, Kind: e.Title.Kind})
+		a.Transcode.Submit(transcode.Item{Path: e.Path, Title: e.Title.Title, Kind: e.Title.Kind})
 	})
 }
 

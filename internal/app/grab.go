@@ -144,8 +144,7 @@ func (a *App) ensureSeries(ctx context.Context, g *GrabRequest) (*SeriesDetail, 
 		if err != nil {
 			return nil, err
 		}
-		preview, _ := a.SeriesByTvdb(ctx, g.TvdbID, 0)
-		s, err := c.Sonarr.Add(ctx, arr.AddSeries{TvdbID: g.TvdbID, QualityProfileID: profile, RootFolder: root, Monitor: "none", Anime: preview != nil && preview.Anime})
+		s, err := c.Sonarr.Add(ctx, arr.AddSeries{TvdbID: g.TvdbID, QualityProfileID: profile, RootFolder: root, Monitor: "none"})
 		if err != nil {
 			return nil, fmt.Errorf("adding show to Sonarr: %w", err)
 		}
@@ -156,9 +155,9 @@ func (a *App) ensureSeries(ctx context.Context, g *GrabRequest) (*SeriesDetail, 
 		// Matching the release before that sees no episodes, so a pack
 		// would get no watch-first job and nothing would track it.
 		id := g.SeriesID
-		return await(ctx, func(ctx context.Context) (*SeriesDetail, error) { return a.Series(ctx, id, true) }, hasEpisodes)
+		return await(ctx, func(ctx context.Context) (*SeriesDetail, error) { return a.sonarrSeries(ctx, id, false) }, hasEpisodes)
 	}
-	return a.Series(ctx, g.SeriesID, true)
+	return a.sonarrSeries(ctx, g.SeriesID, false)
 }
 
 // How long a grab waits for an *arr app to fill in a title it just added.
