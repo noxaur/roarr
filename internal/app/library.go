@@ -310,8 +310,12 @@ func (l *Library) loop(ctx context.Context) {
 			return
 		case <-t.C:
 		case <-l.kick:
-			// Coalesce bursts of refresh requests (e.g. several grabs).
 			time.Sleep(300 * time.Millisecond)
+			// This load covers kicks during the delay. Keep any that arrive during Load.
+			select {
+			case <-l.kick:
+			default:
+			}
 		}
 		lctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		l.Load(lctx)
