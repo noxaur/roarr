@@ -1091,6 +1091,9 @@ func (n *Native) refreshShows(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
+		if t.TmdbID == 0 || n.app.C().Seerr == nil {
+			continue
+		}
 		tctx, cancel := context.WithTimeout(ctx, time.Minute)
 		if _, err := n.app.nativeSeriesDetail(tctx, NativeID(t), false); err != nil {
 			slog.Warn("native library: episode list not refreshed", "title", t.Title, "err", err)

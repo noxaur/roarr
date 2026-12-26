@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/noxaur/roarr/internal/config"
@@ -19,6 +20,7 @@ import (
 	"github.com/noxaur/roarr/internal/importer"
 	"github.com/noxaur/roarr/internal/media"
 	"github.com/noxaur/roarr/internal/qbit"
+	"github.com/noxaur/roarr/internal/seerr"
 )
 
 // deleteQBit records torrent deletions.
@@ -601,6 +603,57 @@ func TestSearchMissing(t *testing.T) {
 	defer func() { missingPause = 5 * time.Second }()
 	_, _ = n.Store().UpdateTitle(show.Key(), func(x *importer.Title) { x.Unmonitored = true })
 	n.searchAllMissing(ctx)
+}
+
+func TestRefreshShowsPacesOnlySeerrLookups(t *testing.T) {
+	a, _, _ := nativeLibraryApp(t)
+	first := importer.Title{Kind: media.TV, TmdbID: 1, Episodes: []importer.Episode{{Season: 1, Number: 1, Title: "Stored"}}}
+	second := importer.Title{Kind: media.TV, TmdbID: 2}
+	tvdbOnly := importer.Title{Kind: media.TV, TvdbID: 10}
+	for _, show := range []importer.Title{first, second, tvdbOnly} {
+		if err := a.Native.Store().PutTitle(show); err != nil {
+			t.Fatal(err)
+		}
+	}
+	synctest.Test(t, func(t *testing.T) {
+		a.details["tv:1"] = cachedDetail{}
+		start := time.Now()
+		a.Native.refreshShows(t.Context())
+		if elapsed := time.Since(start); elapsed != 0 || len(a.details) != 0 {
+			t.Errorf("without Seerr, refresh took %v and left %d cached shows", elapsed, len(a.details))
+		}
+
+		a.clients.Seerr = seerr.New("http://seerr", "k")
+		var calls []string
+		a.clients.Seerr.HTTP.Transport = handlerTransport(func(w http.ResponseWriter, r *http.Request) {
+			calls = append(calls, r.URL.Path)
+			switch r.URL.Path {
+			case "/api/v1/tv/1":
+				http.Error(w, "unavailable", http.StatusServiceUnavailable)
+			case "/api/v1/tv/2":
+				if elapsed := time.Since(start); elapsed != missingPause {
+					t.Errorf("second lookup after %v, want %v", elapsed, missingPause)
+				}
+				w.Write([]byte(`{"seasons":[{"seasonNumber":1}]}`))
+			case "/api/v1/tv/2/season/1":
+				w.Write([]byte(`{"episodes":[{"episodeNumber":1,"name":"Pilot"}]}`))
+			}
+		})
+		start = time.Now()
+		a.Native.refreshShows(t.Context())
+		want := []string{"/api/v1/tv/1", "/api/v1/tv/2", "/api/v1/tv/2/season/1"}
+		if elapsed := time.Since(start); elapsed != 2*missingPause || !slices.Equal(calls, want) {
+			t.Fatalf("refresh took %v for %v, want %v for %v", elapsed, calls, 2*missingPause, want)
+		}
+		failed, _ := a.Native.Store().Title(first.Key())
+		updated, _ := a.Native.Store().Title(second.Key())
+		if failed.MetaAt != "" || !slices.Equal(failed.Episodes, first.Episodes) {
+			t.Errorf("failed lookup changed the stored episodes: %+v", failed)
+		}
+		if updated.MetaAt == "" || len(updated.Episodes) != 1 || updated.Episodes[0].Title != "Pilot" {
+			t.Errorf("second show not refreshed: %+v", updated)
+		}
+	})
 }
 
 func TestRefreshKeepsNumberingOfFilesTMDBDoesNotList(t *testing.T) {
