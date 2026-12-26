@@ -481,7 +481,8 @@ Rules for a hook:
 | `POST /api/grab` | The same request. In native mode the result has `"via": "roarr"`. |
 | `GET /api/live` (activity message) | Adds rows with `"source": "roarr"` and `id` `roarr:<hash>`. TV rows have a `watch` object for each episode, in the same format as watch-first jobs. |
 | `DELETE /api/activity/roarr:<hash>` | Removes the torrent and its data from qBittorrent and forgets the job. Library files stay, because they are hardlinks or copies. |
-| `GET /api/imports` | New. Shows the native settings, all jobs with the placement and errors of each file, the tracked titles, the imported files, the blocklist and the takeover progress. `?title=tv:tmdb:1399` shows the files of one title. |
+| `GET /api/imports` | Shows the native settings, all jobs with the placement and errors of each file, the tracked titles, the imported files, the blocklist and the takeover progress. `?title=tv:tmdb:1399` shows the files of one title. |
+| `GET /api/imports?summary=1` | Admin polls every four seconds. To avoid sending the library each time, this returns `fileCount`, the 12 newest job summaries, the mode, standalone flag, blocklist and takeover progress. |
 | `GET /api/status` | Adds `importMode`, `standalone`, `seerrAutoFetch` and `library` (`{"tv":"roarr"\|"sonarr","movie":"roarr"\|"radarr"}`: who keeps each kind). |
 | `GET /api/blocklist`, `DELETE /api/blocklist/{id}` | New. The blocklist. |
 | `GET /api/takeover`, `POST /api/takeover` | New. See [Taking over](#taking-over-from-sonarr-and-radarr). |
