@@ -712,6 +712,7 @@ export const api = {
   verifyRegrab: (hash: string) => call<VerifyRecord>("POST", `/api/verify/${encodeURIComponent(hash)}/regrab`, {}),
   verifyDismiss: (hash: string) => call<VerifyRecord>("POST", `/api/verify/${encodeURIComponent(hash)}/dismiss`, {}),
   transcode: () => call<TranscodeStatus>("GET", "/api/transcode"),
+  transcodeFor: (kind: Kind, titleId: number) => call<TranscodeStatus>("GET", `/api/transcode?kind=${kind}&titleId=${titleId}`),
   transcodePause: (paused: boolean) => call<TranscodeStatus>("POST", `/api/transcode/${paused ? "pause" : "resume"}`, {}),
   imports: () => call<ImportsSummary>("GET", "/api/imports?summary=1"),
   blocklist: () => call<{ items: Blocked[] }>("GET", "/api/blocklist"),

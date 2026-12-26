@@ -745,7 +745,18 @@ func (s *Server) removeActivity(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) transcode(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, s.app.Transcode.Status())
+	q := r.URL.Query()
+	if !q.Has("kind") && !q.Has("titleId") {
+		writeJSON(w, 200, s.app.Transcode.Status())
+		return
+	}
+	kind, ok := media.Parse(q.Get("kind"))
+	id, err := strconv.Atoi(q.Get("titleId"))
+	if !ok || err != nil || id <= 0 {
+		writeErr(w, 400, errors.New("valid kind and positive titleId required"))
+		return
+	}
+	writeJSON(w, 200, s.app.Transcode.StatusFor(kind, id))
 }
 
 // transcodeAction pauses or resumes the AV1 queue.

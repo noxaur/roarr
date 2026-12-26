@@ -351,6 +351,28 @@ func TestProcessDiscardsResultWhenSourceChanged(t *testing.T) {
 	}
 }
 
+func TestStatusForTitle(t *testing.T) {
+	m := New(nil, testTools, t.TempDir())
+	m.SetOptions(Options{Enabled: true})
+	m.paused, m.saved = true, 1234
+	for i := range maxFinished {
+		m.jobs = append(m.jobs, &Job{Kind: media.TV, TitleID: 7, State: []string{Done, Skipped, Failed}[i%3]})
+	}
+	running := &Job{Kind: media.TV, TitleID: 7, Path: "S01E01.mkv", State: Running, Percent: 42, Paused: true}
+	first := &Job{Kind: media.TV, TitleID: 7, Path: "S01E02.mkv", State: Queued, QueuedAt: time.Unix(1, 0)}
+	second := &Job{Kind: media.TV, TitleID: 7, Path: "S01E03.mkv", State: Queued, QueuedAt: time.Unix(2, 0)}
+	m.jobs = append(m.jobs, second, &Job{Kind: media.TV, TitleID: 8, State: Running}, first, running)
+
+	st := m.StatusFor(media.TV, 7)
+	if !slices.Equal(st.Jobs, []Job{*running, *first, *second}) {
+		t.Fatalf("pending episodes: %+v", st.Jobs)
+	}
+	full := m.Status()
+	if len(full.Jobs) != maxFinished+4 || st.Counts != full.Counts || st.BytesSaved != m.saved || !st.Held || !st.Paused {
+		t.Errorf("full jobs: %d, counts: %+v, title status: %+v", len(full.Jobs), full.Counts, st)
+	}
+}
+
 func TestSubmitDedupesAndRespectsToggle(t *testing.T) {
 	m := New(&fakeRunner{}, testTools, t.TempDir())
 	if m.Submit(Item{Path: "/a.mkv"}) {
