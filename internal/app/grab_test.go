@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/noxaur/roarr/internal/arr"
@@ -389,6 +390,107 @@ func TestMagnetHash(t *testing.T) {
 	}
 	if got := magnetHash("magnet:?dn=x"); got != "" {
 		t.Fatalf("no hash = %q", got)
+	}
+}
+
+func TestEnsureSeriesReadsOnlySeriesAndEpisodes(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		seriesID int
+		polls    int
+	}{
+		{"known show", 7, 1},
+		{"new show with delayed episodes", 0, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			type reads struct{ series, episodes, files, queue int }
+			var got reads
+			sonarr := arr.NewSonarr("http://sonarr", "k")
+			sonarr.HTTP.Transport = handlerTransport(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v3/qualityprofile":
+					w.Write([]byte(`[{"id":1,"name":"HD-1080p"}]`))
+				case "/api/v3/rootfolder":
+					w.Write([]byte(`[{"path":"/tv"}]`))
+				case "/api/v3/series/lookup":
+					w.Write([]byte(`[{"title":"Show","tvdbId":42}]`))
+				case "/api/v3/series":
+					w.Write([]byte(`{"id":7,"title":"Show","tvdbId":42}`))
+				case "/api/v3/series/7":
+					time.Sleep(time.Second)
+					got.series++
+					w.Write([]byte(`{"id":7,"title":"Show","tvdbId":42}`))
+				case "/api/v3/episode":
+					time.Sleep(time.Second)
+					if r.URL.Query().Get("seriesId") != "7" {
+						t.Errorf("episode query = %s", r.URL.RawQuery)
+					}
+					got.episodes++
+					if got.episodes < tc.polls {
+						w.Write([]byte(`[]`))
+						return
+					}
+					w.Write([]byte(`[{"id":72,"seasonNumber":1,"episodeNumber":2},
+						{"id":71,"seasonNumber":1,"episodeNumber":1,"hasFile":true,"episodeFileId":9}]`))
+				case "/api/v3/episodefile":
+					time.Sleep(time.Second)
+					got.files++
+					w.Write([]byte(`[{"id":9,"relativePath":"Show.S01E01.mkv"}]`))
+				case "/api/v3/queue":
+					time.Sleep(time.Second)
+					got.queue++
+					w.Write([]byte(`{"totalRecords":1,"records":[{"seriesId":7,"episodeId":72}]}`))
+				default:
+					http.NotFound(w, r)
+				}
+			})
+			a := testApp(t, &Clients{Sonarr: sonarr})
+			a.Library = newLibrary(a)
+			synctest.Test(t, func(t *testing.T) {
+				a.details["tv:7"] = cachedDetail{at: time.Now(), series: &SeriesDetail{}}
+				g := GrabRequest{Kind: media.TV, SeriesID: tc.seriesID, TvdbID: 42,
+					EpisodeIDs: []int{SyntheticID(1, 2)}, Release: Release{Title: "Show.S01.1080p"}}
+				start := time.Now()
+				d, err := a.ensureSeries(t.Context(), &g)
+				if err != nil {
+					t.Fatal(err)
+				}
+				wanted, covers := realEpisodes(d, g)
+				if d.ID != 7 || !episode(d, 1, 1).HasFile || !reflect.DeepEqual(wanted, []int{72}) || !reflect.DeepEqual(covers, []int{71, 72}) {
+					t.Fatalf("grab detail = %+v, wanted %v, covers %v", d, wanted, covers)
+				}
+				if want := time.Duration(tc.polls)*time.Second + time.Duration(tc.polls-1)*refreshPoll; time.Since(start) != want {
+					t.Errorf("grab took %v, want %v with parallel reads", time.Since(start), want)
+				}
+				t.Logf("grab reads: %+v", got)
+				if got != (reads{series: tc.polls, episodes: tc.polls}) {
+					t.Errorf("want only series and episodes on each of %d reads", tc.polls)
+				}
+
+				// A declined grab never reaches Grab's success-only cache invalidation.
+				start = time.Now()
+				for range 2 {
+					page, err := a.Series(t.Context(), 7, false)
+					if err != nil || !episode(page, 1, 2).Queued || episode(page, 1, 1).File == nil {
+						t.Fatalf("show page = %+v, err = %v", page, err)
+					}
+				}
+				if time.Since(start) != time.Second || got != (reads{tc.polls + 1, tc.polls + 1, 1, 1}) {
+					t.Errorf("want one parallel page load, got %v, total reads %+v", time.Since(start), got)
+				}
+			})
+		})
+	}
+}
+
+func TestEnsureSeriesRequiresBothReads(t *testing.T) {
+	for _, path := range []string{"/api/v3/series/7", "/api/v3/episode"} {
+		routes := map[string]string{"/api/v3/series/7": `{"id":7}`, "/api/v3/episode": `[]`}
+		delete(routes, path)
+		a := testApp(t, &Clients{Sonarr: arr.NewSonarr(fakeArr(t, routes), "k")})
+		if _, err := a.ensureSeries(t.Context(), &GrabRequest{SeriesID: 7}); err == nil {
+			t.Errorf("grab continued after %s failed", path)
+		}
 	}
 }
 

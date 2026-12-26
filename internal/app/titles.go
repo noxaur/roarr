@@ -162,6 +162,12 @@ func (a *App) Series(ctx context.Context, id int, fresh bool) (*SeriesDetail, er
 	if a.nativeLib(media.TV) {
 		return a.nativeSeriesDetail(ctx, id, fresh)
 	}
+	return a.sonarrSeries(ctx, id, true)
+}
+
+// Grabs need fresh episode IDs and HasFile, but only full reads need file
+// metadata and the download queue.
+func (a *App) sonarrSeries(ctx context.Context, id int, full bool) (*SeriesDetail, error) {
 	c := a.C()
 	if c.Sonarr == nil {
 		return nil, fmt.Errorf("sonarr %w", ErrNotConfigured)
@@ -177,11 +183,14 @@ func (a *App) Series(ctx context.Context, id int, fresh bool) (*SeriesDetail, er
 		errF  error
 		wg    sync.WaitGroup
 	)
-	wg.Add(4)
-	go func() { defer wg.Done(); files, errF = c.Sonarr.EpisodeFiles(ctx, id) }()
+	wg.Add(2)
 	go func() { defer wg.Done(); s, errS = c.Sonarr.Series(ctx, id) }()
 	go func() { defer wg.Done(); eps, errE = c.Sonarr.Episodes(ctx, id) }()
-	go func() { defer wg.Done(); queue, errQ = c.Sonarr.Queue(ctx, "") }()
+	if full {
+		wg.Add(2)
+		go func() { defer wg.Done(); files, errF = c.Sonarr.EpisodeFiles(ctx, id) }()
+		go func() { defer wg.Done(); queue, errQ = c.Sonarr.Queue(ctx, "") }()
+	}
 	wg.Wait()
 	if errS != nil {
 		return nil, errS
@@ -221,6 +230,11 @@ func (a *App) Series(ctx context.Context, id int, fresh bool) (*SeriesDetail, er
 		d.Seasons = append(d.Seasons, SeasonDetail{Number: n, Monitored: seasonMon[n], Episodes: list})
 	}
 	sortSeasons(d.Seasons)
+	if !full {
+		// A grab may be declined, leaving the old page cached despite newer episodes.
+		a.forget(GrabRequest{SeriesID: id})
+		return d, nil
+	}
 	// The page still renders without queue state or file details, but that
 	// answer is not kept.
 	if errQ != nil || errF != nil {
@@ -228,7 +242,7 @@ func (a *App) Series(ctx context.Context, id int, fresh bool) (*SeriesDetail, er
 		return d, nil
 	}
 	a.detailMu.Lock()
-	a.details[key] = cachedDetail{at: time.Now(), series: d}
+	a.details[d.Key] = cachedDetail{at: time.Now(), series: d}
 	a.detailMu.Unlock()
 	return d, nil
 }
