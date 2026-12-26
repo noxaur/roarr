@@ -3,9 +3,14 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -122,6 +127,152 @@ func TestTakeoverSkipsFoldersItCannotSee(t *testing.T) {
 	st := a.Native.takeoverState()
 	if st.Shows != 0 || len(st.Skipped) != 1 || !strings.Contains(st.Skipped[0], "cannot see") {
 		t.Fatalf("%+v", st)
+	}
+}
+
+func TestTakeoverInterruptedDuringSonarr(t *testing.T) {
+	a, _, dir := nativeLibraryApp(t)
+	const pending = takeoverBatchSize + 1
+	var shows []arr.Series
+	for id := 1; id <= pending+1; id++ {
+		name := fmt.Sprintf("Show %d", id)
+		shows = append(shows, arr.Series{ID: id, TmdbID: id, Title: name, Path: "/tv/" + name})
+		writeLib(t, filepath.Join(dir, "tv", name, "Pilot.mkv"))
+	}
+	waiting := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v3/series":
+			_ = json.NewEncoder(w).Encode(shows)
+		case "/api/v3/rootfolder":
+			fmt.Fprint(w, `[{"path":"/tv"}]`)
+		case "/api/v3/episode":
+			if r.URL.Query().Get("seriesId") == strconv.Itoa(pending+1) {
+				close(waiting)
+				<-r.Context().Done()
+				return
+			}
+			fmt.Fprint(w, `[{"seasonNumber":1,"episodeNumber":1,"episodeFileId":1,"monitored":true}]`)
+		case "/api/v3/episodefile":
+			fmt.Fprint(w, `[{"id":1,"relativePath":"Pilot.mkv"}]`)
+		}
+	}))
+	defer srv.Close()
+	a.clients.Sonarr = arr.NewSonarr(srv.URL, "k")
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- a.runTakeover(ctx) }()
+	select {
+	case <-waiting:
+	case err := <-done:
+		t.Fatalf("stopped before the last show: %v", err)
+	}
+	reopen := func() *importer.Store {
+		t.Helper()
+		s, err := importer.OpenStore(filepath.Join(a.DataDir, "library.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	if s := reopen(); len(s.Titles()) != takeoverBatchSize || s.FileCount() != takeoverBatchSize {
+		t.Fatalf("checkpoint has %d shows and %d files", len(s.Titles()), s.FileCount())
+	}
+
+	// A normal import while Sonarr stalls must persist immediately and win
+	// over the monitoring and file still waiting in the takeover batch.
+	show := importer.Title{Kind: media.TV, TmdbID: pending, Title: shows[pending-1].Title, Ignore: []int{10001}}
+	path := filepath.Join(dir, "tv", show.Title, "Pilot.mkv")
+	if err := a.Native.Store().PutTitle(show); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Native.Store().Put(importer.FileRecord{TitleKey: show.Key(), Path: path, Hash: "keep"}); err != nil {
+		t.Fatal(err)
+	}
+	if f, ok := reopen().Record(path); !ok || f.Hash != "keep" {
+		t.Fatalf("missing concurrent import: %+v", f)
+	}
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) || a.Settings.Get().Import.Standalone {
+		t.Fatalf("cancellation: %v, standalone=%v", err, a.Settings.Get().Import.Standalone)
+	}
+	s := reopen()
+	got, _ := s.Title(show.Key())
+	rec, _ := s.Record(path)
+	if len(got.Episodes) != 1 || got.Unmonitored || !slices.Equal(got.Ignore, show.Ignore) || len(got.Monitor) != 0 || rec.Hash != "keep" {
+		t.Fatalf("interrupted batch: %+v %+v", got, rec)
+	}
+	if st := a.TakeoverState(); st.Shows != pending || st.Files != pending || len(s.Titles()) != pending {
+		t.Fatalf("progress after cancellation: %+v, %d stored", st, len(s.Titles()))
+	}
+}
+
+func TestTakeoverFailedSaveCanRetry(t *testing.T) {
+	a, _, dir := nativeLibraryApp(t)
+	db := filepath.Join(a.DataDir, "library.json")
+	writeLib(t, filepath.Join(dir, "movies", "Film", "film.mkv"))
+	a.clients.Radarr = arr.NewRadarr(fakeArr(t, map[string]string{
+		"/api/v3/rootfolder": `[{"path":"/movies"}]`,
+		"/api/v3/movie":      `[{"tmdbId":7,"title":"Film","path":"/movies/Film","movieFile":{"relativePath":"film.mkv"}}]`,
+	}), "k")
+	old := importer.Title{Kind: media.Movie, TmdbID: 7, Title: "Original"}
+	if err := a.Native.Store().PutTitle(old); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(db+".tmp", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.runTakeover(t.Context()); err == nil || a.Settings.Get().Import.Standalone {
+		t.Fatalf("save failed but takeover continued: %v", err)
+	}
+	if st := a.TakeoverState(); st.Movies != 0 || st.Files != 0 || len(st.Skipped) != 0 {
+		t.Fatalf("reported an unsaved import: %+v", st)
+	}
+	disk, err := importer.OpenStore(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []*importer.Store{a.Native.Store(), disk} {
+		if got, _ := s.Title(old.Key()); got.Title != old.Title || got.Unmonitored || s.FileCount() != 0 {
+			t.Fatalf("failed save changed library: %+v, %d files", got, s.FileCount())
+		}
+	}
+	if err := os.Rename(db+".tmp", db+".blocked"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.runTakeover(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	a.Native = newNative(a, a.DataDir)
+	if got, _ := a.Native.Store().Title(old.Key()); !got.Unmonitored || got.Title != "Film" || a.Native.Store().FileCount() != 1 || !a.Settings.Get().Import.Standalone {
+		t.Fatalf("retry did not persist the film: %+v", got)
+	}
+}
+
+func TestTakeoverSkipsSecondFolderForPendingTitle(t *testing.T) {
+	a, _, dir := nativeLibraryApp(t)
+	for _, name := range []string{"First [tmdbid-7]", "Other [tmdbid-7]"} {
+		writeLib(t, filepath.Join(dir, "movies", name, "film.mkv"))
+	}
+	a.clients.Seerr = seerr.New(fakeArr(t, map[string]string{"/api/v1/movie/7": `{"id":7,"title":"Film"}`}), "k")
+	if err := a.runTakeover(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	st := a.TakeoverState()
+	if st.Movies != 1 || st.Files != 1 || len(st.Skipped) != 1 || !strings.Contains(st.Skipped[0], "Other [tmdbid-7]: another folder") {
+		t.Fatalf("%+v", st)
+	}
+}
+
+func TestTakeoverRefusesInMemoryFallback(t *testing.T) {
+	a, _, _ := nativeLibraryApp(t)
+	if err := os.WriteFile(filepath.Join(a.DataDir, "library.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a.Native = newNative(a, a.DataDir)
+	if err := a.runTakeover(t.Context()); err == nil || a.Settings.Get().Import.Standalone {
+		t.Fatalf("switched with an unreadable library: %v", err)
 	}
 }
 

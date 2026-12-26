@@ -113,7 +113,7 @@ func Today() string { return time.Now().Format(time.DateOnly) }
 func (s *Store) PutTitle(t Title) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.putTitleLocked(t, nil)
+	s.putTitleLocked(t, false, nil)
 	return s.saveLocked()
 }
 
@@ -122,7 +122,7 @@ func (s *Store) PutTitle(t Title) error {
 func (s *Store) PutGrabbedTitle(t Title, monitor func(*Title)) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.putTitleLocked(t, monitor)
+	s.putTitleLocked(t, false, monitor)
 	for range 2 {
 		err := s.saveLocked()
 		if err == nil {
@@ -132,10 +132,14 @@ func (s *Store) PutGrabbedTitle(t Title, monitor func(*Title)) {
 	}
 }
 
-func (s *Store) putTitleLocked(t Title, update func(*Title)) {
+func (s *Store) putTitleLocked(t Title, takeover bool, update func(*Title)) {
 	key := t.Key()
 	if old, ok := s.d.Titles[key]; ok {
-		t.Added, t.Unmonitored, t.Monitor, t.Ignore = old.Added, old.Unmonitored, old.Monitor, old.Ignore
+		t.Added = old.Added
+		// Older takeovers could stop between saving a title and its monitoring.
+		if !takeover || old.Unmonitored || old.Monitor != nil || old.Ignore != nil {
+			t.Unmonitored, t.Monitor, t.Ignore = old.Unmonitored, old.Monitor, old.Ignore
+		}
 		if t.Folder == "" {
 			t.Folder = old.Folder
 		}
@@ -156,6 +160,37 @@ func (s *Store) putTitleLocked(t Title, update func(*Title)) {
 		update(&t)
 	}
 	s.d.Titles[key] = t
+}
+
+// Adopt saves a takeover batch against the current library. Files already
+// recorded by the importer keep their release, subtitles and torrent.
+func (s *Store) Adopt(titles []Title, files []FileRecord) error {
+	if s.path == "" {
+		return errors.New("cannot take over while library.json is unavailable")
+	}
+	if len(titles) == 0 {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	// Only map entries change. Keep the originals until the rename succeeds.
+	old := s.d
+	s.d.Titles = maps.Clone(old.Titles)
+	s.d.Files = maps.Clone(old.Files)
+	for _, t := range titles {
+		s.putTitleLocked(t, true, nil)
+	}
+	for _, r := range files {
+		if _, ok := s.d.Files[r.Path]; !ok {
+			s.d.Files[r.Path] = &r
+		}
+	}
+	if err := s.saveLocked(); err != nil {
+		s.d = old
+		return err
+	}
+	return nil
 }
 
 // UpdateTitle changes a stored title in place. It returns false when the
