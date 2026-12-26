@@ -315,6 +315,12 @@ func (m *Manager) submit(items []Item, history bool) (bool, error) {
 // Status returns a snapshot: running jobs, then queued, then finished
 // (newest first).
 func (m *Manager) Status() Status {
+	return m.StatusFor("", 0)
+}
+
+// StatusFor limits Jobs to one title's pending conversions when kind is set.
+// Counts and savings still describe the whole queue.
+func (m *Manager) StatusFor(kind media.Kind, titleID int) Status {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	st := Status{Enabled: m.opts.Enabled, Available: m.enc != "", Encoder: m.enc, Error: m.encErr, Concurrency: m.opts.Concurrency, BytesSaved: m.saved, Jobs: []Job{}}
@@ -344,7 +350,10 @@ func (m *Manager) Status() Status {
 		case Failed:
 			st.Counts.Failed++
 		}
-		st.Jobs = append(st.Jobs, *j)
+		pending := j.State == Queued || j.State == Running
+		if kind == "" || (pending && j.Kind == kind && j.TitleID == titleID) {
+			st.Jobs = append(st.Jobs, *j)
+		}
 	}
 	sort.SliceStable(st.Jobs, func(a, b int) bool {
 		ja, jb := st.Jobs[a], st.Jobs[b]

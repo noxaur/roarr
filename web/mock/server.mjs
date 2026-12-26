@@ -630,7 +630,19 @@ async function handle(req, res) {
     }, 900);
     return;
   }
-  if (route === "GET /api/transcode") return json(res, transcodeStatus());
+  if (route === "GET /api/transcode") {
+    const st = transcodeStatus();
+    const kind = u.searchParams.get("kind");
+    const id = u.searchParams.get("titleId");
+    if (kind !== null || id !== null) {
+      const titleId = Number(id);
+      if (!["tv", "movie"].includes(kind) || !/^\+?\d+$/.test(id) || titleId <= 0) {
+        return json(res, { error: "valid kind and positive titleId required" }, 400);
+      }
+      st.jobs = st.jobs.filter((j) => j.kind === kind && j.titleId === titleId && (j.state === "queued" || j.state === "running"));
+    }
+    return json(res, st);
+  }
   if (route === "POST /api/transcode/pause" || route === "POST /api/transcode/resume") {
     transcodePaused = p.endsWith("pause");
     return json(res, transcodeStatus());
