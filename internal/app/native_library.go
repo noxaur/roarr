@@ -181,45 +181,61 @@ type showState struct {
 }
 
 func (n *Native) showState(t importer.Title) showState {
-	files := map[[2]int]importer.LibraryFile{}
-	var st showState
-	for _, f := range n.Importer().OnDisk(t) {
-		st.size += f.Size
-		for _, e := range f.Episodes {
-			files[[2]int{f.Season, e}] = f
-		}
-	}
-	queued := n.queued(t.Key())
+	return n.scanShow(t, true)
+}
+
+func (n *Native) scanShow(t importer.Title, details bool) showState {
 	type ep struct {
 		importer.Episode
-		known bool
+		file *importer.LibraryFile
 	}
-	eps := map[[2]int]ep{}
+	eps := make(map[[2]int]ep, len(t.Episodes))
 	for _, e := range t.Episodes {
-		eps[[2]int{e.Season, e.Number}] = ep{e, true}
+		eps[[2]int{e.Season, e.Number}] = ep{Episode: e}
 	}
-	for se := range files {
-		if _, ok := eps[se]; !ok {
-			eps[se] = ep{Episode: importer.Episode{Season: se[0], Number: se[1]}}
+	var st showState
+	files := n.Importer().OnDisk(t)
+	for i := range files {
+		f := &files[i]
+		st.size += f.Size
+		for _, number := range f.Episodes {
+			se := [2]int{f.Season, number}
+			e := eps[se]
+			e.file = f
+			eps[se] = e
 		}
+	}
+	var queued map[[2]int]bool
+	if details {
+		queued = n.queued(t.Key())
 	}
 	bySeason := map[int][]EpisodeDetail{}
 	for se, e := range eps {
-		f, has := files[se]
-		title := e.Title
-		if title == "" {
-			title = fmt.Sprintf("Episode %d", e.Number)
-		}
-		d := EpisodeDetail{ID: importer.EpisodeID(se[0], se[1]), Season: se[0], Number: se[1], Absolute: e.Absolute, Title: title, AirDate: e.AirDate,
-			Aired: aired(e.AirDate) || has, HasFile: has, Monitored: episodeMonitored(t, se[0], se[1], e.AirDate), Queued: !has && queued[se]}
+		has := e.file != nil
+		isAired := has || aired(e.AirDate)
+		monitored := episodeMonitored(t, se[0], se[1], e.AirDate)
 		if has {
-			d.File = nativeFileInfo(f)
 			st.have++
 		}
-		if has || (d.Monitored && d.Aired) {
+		if has || (monitored && isAired) {
 			st.total++
 		}
+		if !details {
+			continue
+		}
+		title := e.Title
+		if title == "" {
+			title = fmt.Sprintf("Episode %d", se[1])
+		}
+		d := EpisodeDetail{ID: importer.EpisodeID(se[0], se[1]), Season: se[0], Number: se[1], Absolute: e.Absolute, Title: title, AirDate: e.AirDate,
+			Aired: isAired, HasFile: has, Monitored: monitored, Queued: !has && queued[se]}
+		if has {
+			d.File = nativeFileInfo(*e.file)
+		}
 		bySeason[se[0]] = append(bySeason[se[0]], d)
+	}
+	if !details {
+		return st
 	}
 	for num, list := range bySeason {
 		sort.Slice(list, func(i, j int) bool { return list[i].Number < list[j].Number })
@@ -273,7 +289,7 @@ func (n *Native) libraryItem(t importer.Title) LibraryItem {
 		it, _ := n.movieLibraryItem(t)
 		return it
 	}
-	return n.showState(t).libraryItem(t)
+	return n.scanShow(t, false).libraryItem(t)
 }
 
 // LibraryApp is who keeps titles of kind: "roarr" (the native library),
@@ -294,6 +310,15 @@ func (a *App) nativeTitleID(kind media.Kind, tvdbID, tmdbID int) int {
 	if !a.nativeLib(kind) || a.Native == nil || (tvdbID == 0 && tmdbID == 0) {
 		return 0
 	}
+	if tvdbID == 0 && tmdbID > 0 {
+		key := importer.Title{Kind: kind, TmdbID: tmdbID}.Key()
+		if _, ok := a.Native.store.Title(key); ok {
+			return tmdbID
+		}
+		return 0
+	}
+	// A TVDB ID can match a title keyed by TMDB. With both IDs, the
+	// first match in key order wins.
 	for _, t := range a.Native.store.Titles() {
 		if t.Kind == kind && (tmdbID != 0 && t.TmdbID == tmdbID || tvdbID != 0 && t.TvdbID == tvdbID) {
 			return NativeID(t)

@@ -284,9 +284,9 @@ function transcodeStatus() {
 
 // ---- Native import --------------------------------------------------------------
 
-function importsStatus() {
+function importsStatus(query) {
   const im = settings.settings.import;
-  return {
+  const status = {
     mode: im.mode || "arr", tvRoot: im.tvRoot || "", movieRoot: im.movieRoot || "", transfer: im.transfer || "hardlink", pathMap: im.pathMap || "", category: im.category || "roarr",
     jobs: [
       { hash: "aa01", release: "Severance.S02E07.1080p.ATVP.WEB-DL.DDP5.1.Atmos.H.264-FLUX", kind: "tv", titleKey: "tv:tvdb:70001", titleName: "Severance", href: "/tv/1", created: ago(20), state: "downloading", progress: 0.62, size: 2.9e9, files: [] },
@@ -299,6 +299,16 @@ function importsStatus() {
     standalone: !!im.standalone,
     missingSearchHours: im.missingSearchHours ?? 24,
   };
+  if (query.get("summary") === "1") {
+    const { mode, standalone, takeover, blocklist, files, jobs } = status;
+    return {
+      mode, standalone, takeover, blocklist, fileCount: files.length,
+      jobs: jobs.slice(0, 12).map(({ hash, release, titleName, state, message, progress }) => ({ hash, release, titleName, state, message, progress })),
+    };
+  }
+  const title = query.get("title");
+  if (title) status.files = status.files.filter((f) => f.titleKey === title);
+  return status;
 }
 
 // Who keeps each kind: roarr in native mode when it runs standalone or has no URL for that app.
@@ -618,7 +628,7 @@ async function handle(req, res) {
     transcodePaused = p.endsWith("pause");
     return json(res, transcodeStatus());
   }
-  if (route === "GET /api/imports") return json(res, importsStatus());
+  if (route === "GET /api/imports") return json(res, importsStatus(u.searchParams));
   if (route === "GET /api/blocklist") return json(res, { items: blocklist });
   if ((m = route.match(/^DELETE \/api\/blocklist\/([^/]+)$/))) {
     const i = blocklist.findIndex((b) => b.id === decodeURIComponent(m[1]));

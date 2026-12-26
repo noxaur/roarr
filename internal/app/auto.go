@@ -12,7 +12,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/noxaur/roarr/internal/arr"
 	"github.com/noxaur/roarr/internal/media"
 	"github.com/noxaur/roarr/internal/release"
 )
@@ -153,14 +152,6 @@ func (a *App) Auto(ctx context.Context, r AutoRequest) (AutoResult, error) {
 func (a *App) autoMovieTargets(ctx context.Context, r AutoRequest) ([]*MovieDetail, error) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	// Auto needs the queue that search targets omit, but once for the
-	// whole selection and only if a Radarr library movie needs it.
-	var load movieLoad
-	if radarr := a.C().Radarr; radarr != nil {
-		load.queue = sync.OnceValues(func() ([]arr.QueueRecord, error) {
-			return radarr.Queue(ctx, "")
-		})
-	}
 	movies := make([]*MovieDetail, len(r.MovieTmdb))
 	var next atomic.Int64
 	lookup := func() {
@@ -169,7 +160,7 @@ func (a *App) autoMovieTargets(ctx context.Context, r AutoRequest) ([]*MovieDeta
 			if i >= len(movies) {
 				return
 			}
-			m, err := a.movieByTmdb(ctx, r.MovieTmdb[i], load)
+			m, err := a.movieByTmdb(ctx, r.MovieTmdb[i], false)
 			if err != nil {
 				cancel(err)
 				return

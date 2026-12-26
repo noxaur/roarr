@@ -333,19 +333,14 @@ func (a *App) SeriesByTvdb(ctx context.Context, tvdbID, tmdbID int) (*SeriesDeta
 	return d, nil
 }
 
-type movieLoad struct {
-	page  bool                              // include queue and collection
-	queue func() ([]arr.QueueRecord, error) // Auto shares one queue across movies
-}
-
 // Movie loads a library movie with its queue state and collection.
 func (a *App) Movie(ctx context.Context, id int) (*MovieDetail, error) {
-	return a.movie(ctx, id, movieLoad{page: true})
+	return a.movie(ctx, id, true)
 }
 
-func (a *App) movie(ctx context.Context, id int, load movieLoad) (*MovieDetail, error) {
+func (a *App) movie(ctx context.Context, id int, withCollection bool) (*MovieDetail, error) {
 	if a.nativeLib(media.Movie) {
-		return a.nativeMovieDetail(ctx, id, load.page)
+		return a.nativeMovieDetail(ctx, id, withCollection)
 	}
 	key := "movie:" + strconv.Itoa(id)
 	a.detailMu.Lock()
@@ -359,25 +354,20 @@ func (a *App) movie(ctx context.Context, id int, load movieLoad) (*MovieDetail, 
 		return nil, fmt.Errorf("radarr %w", ErrNotConfigured)
 	}
 	var (
+		m     arr.Movie
+		err   error
 		errQ  error
 		queue []arr.QueueRecord
 		wg    sync.WaitGroup
 	)
-	if load.page {
-		load.queue = func() ([]arr.QueueRecord, error) { return c.Radarr.Queue(ctx, "") }
-	}
-	if load.queue != nil {
-		wg.Go(func() { queue, errQ = load.queue() })
-	}
-	m, err := c.Radarr.Movie(ctx, id)
+	wg.Add(2)
+	go func() { defer wg.Done(); m, err = c.Radarr.Movie(ctx, id) }()
+	go func() { defer wg.Done(); queue, errQ = c.Radarr.Queue(ctx, "") }()
 	wg.Wait()
 	if err != nil {
 		return nil, err
 	}
 	d := movieDetail(m, true)
-	if load.queue == nil {
-		return d, nil
-	}
 	d.queueErr = errQ
 	for _, q := range queue {
 		if q.MovieID == id {
@@ -385,8 +375,8 @@ func (a *App) movie(ctx context.Context, id int, load movieLoad) (*MovieDetail, 
 		}
 	}
 	if m.Collection != nil && m.Collection.TmdbID != 0 {
-		if !load.page {
-			return d, nil // Only cache complete pages.
+		if !withCollection {
+			return d, nil // Only cache complete movie pages.
 		}
 		d.Collection = a.collection(ctx, m.Collection.TmdbID, m.Collection.Title)
 		// The library snapshot lags right after a change; this movie is fresh.
@@ -424,36 +414,47 @@ func movieDetail(m arr.Movie, inLib bool) *MovieDetail {
 
 // MovieByTmdb returns the library movie or a lookup preview.
 func (a *App) MovieByTmdb(ctx context.Context, tmdbID int) (*MovieDetail, error) {
-	return a.movieByTmdb(ctx, tmdbID, movieLoad{page: true})
+	return a.movieByTmdb(ctx, tmdbID, true)
 }
 
-func (a *App) movieByTmdb(ctx context.Context, tmdbID int, load movieLoad) (*MovieDetail, error) {
-	if it, ok := a.Library.FindTmdbMovie(tmdbID); ok {
-		return a.movie(ctx, it.ID, load)
-	}
-	if id := a.nativeTitleID(media.Movie, 0, tmdbID); id != 0 {
-		return a.movie(ctx, id, load) // tracked, but not in the library list yet
-	}
+func (a *App) movieByTmdb(ctx context.Context, tmdbID int, withCollection bool) (*MovieDetail, error) {
 	c := a.C()
 	if c.Radarr == nil {
-		if c.Seerr == nil {
-			return nil, fmt.Errorf("radarr %w (or Seerr, for TMDB metadata)", ErrNotConfigured)
-		}
-		m, err := c.Seerr.Movie(ctx, tmdbID)
-		if err != nil {
-			return nil, err
-		}
-		return a.movieFromSeerr(ctx, m, load.page), nil
+		return a.movieWithoutRadarr(ctx, tmdbID, withCollection)
+	}
+	if it, ok := a.Library.FindTmdbMovie(tmdbID); ok {
+		return a.movie(ctx, it.ID, withCollection)
 	}
 	m, err := lookupMovie(ctx, c.Radarr, tmdbID)
 	if err != nil {
 		return nil, err
 	}
 	d := movieDetail(m, false)
-	if load.page && m.Collection != nil && m.Collection.TmdbID != 0 {
+	if withCollection && m.Collection != nil && m.Collection.TmdbID != 0 {
 		d.Collection = a.collection(ctx, m.Collection.TmdbID, m.Collection.Title)
 	}
 	return d, nil
+}
+
+func (a *App) movieWithoutRadarr(ctx context.Context, tmdbID int, withCollection bool) (*MovieDetail, error) {
+	if it, ok := a.Library.FindTmdbMovie(tmdbID); ok {
+		if !a.nativeLib(media.Movie) {
+			return a.movie(ctx, it.ID, withCollection)
+		}
+		return a.nativeMovieDetail(ctx, it.ID, withCollection)
+	}
+	if id := a.nativeTitleID(media.Movie, 0, tmdbID); id != 0 {
+		return a.nativeMovieDetail(ctx, id, withCollection) // tracked, but not in the library list yet
+	}
+	s := a.C().Seerr
+	if s == nil {
+		return nil, fmt.Errorf("radarr %w (or Seerr, for TMDB metadata)", ErrNotConfigured)
+	}
+	m, err := s.Movie(ctx, tmdbID)
+	if err != nil {
+		return nil, err
+	}
+	return a.movieFromSeerr(ctx, m, withCollection), nil
 }
 
 func lookupMovie(ctx context.Context, r *arr.Radarr, tmdbID int) (arr.Movie, error) {
@@ -478,9 +479,25 @@ func (a *App) MovieTarget(ctx context.Context, tmdbID int) (*MovieDetail, error)
 	if ok && cd.movie != nil && time.Since(cd.at) < 10*time.Minute {
 		return cd.movie, nil
 	}
-	d, err := a.movieByTmdb(ctx, tmdbID, movieLoad{})
-	if err != nil {
-		return nil, err
+	c := a.C()
+	var d *MovieDetail
+	if c.Radarr == nil {
+		var err error
+		if d, err = a.movieWithoutRadarr(ctx, tmdbID, false); err != nil {
+			return nil, err
+		}
+	} else if it, inLib := a.Library.FindTmdbMovie(tmdbID); inLib {
+		m, err := c.Radarr.Movie(ctx, it.ID)
+		if err != nil {
+			return nil, err
+		}
+		d = movieDetail(m, true)
+	} else {
+		m, err := lookupMovie(ctx, c.Radarr, tmdbID)
+		if err != nil {
+			return nil, err
+		}
+		d = movieDetail(m, false)
 	}
 	a.detailMu.Lock()
 	a.details[key] = cachedDetail{at: time.Now(), movie: d}
