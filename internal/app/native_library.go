@@ -839,7 +839,8 @@ func (a *App) touchedNative(kind media.Kind, id int) {
 // the movie when it is not on disk. all includes a movie that is not
 // monitored (a search the user asked for).
 func (a *App) missingRequest(ctx context.Context, t importer.Title, all bool) (AutoRequest, int, error) {
-	if cur, ok := a.Native.store.Title(t.Key()); ok {
+	cur, tracked := a.Native.store.Title(t.Key())
+	if tracked {
 		t = cur
 	}
 	id := NativeID(t)
@@ -852,12 +853,19 @@ func (a *App) missingRequest(ctx context.Context, t importer.Title, all bool) (A
 		}
 		return AutoRequest{Kind: media.Movie, MovieTmdb: []int{t.TmdbID}, Monitored: !all}, 1, nil
 	}
-	d, err := a.nativeSeriesDetail(ctx, id, false)
-	if err != nil {
-		return AutoRequest{}, 0, err
+	var seasons []SeasonDetail
+	if tracked && t.Kind == media.TV && id > 0 && len(t.Episodes) > 0 && !t.Partial && !metaStale(t.MetaAt) {
+		seasons = a.Native.showState(t).seasons
+	} else {
+		d, err := a.nativeSeriesDetail(ctx, id, false)
+		if err != nil {
+			return AutoRequest{}, 0, err
+		}
+		seasons = d.Seasons
+		t.TvdbID, t.TmdbID = d.TvdbID, d.TmdbID
 	}
 	var ids []int
-	for _, s := range d.Seasons {
+	for _, s := range seasons {
 		for _, e := range s.Episodes {
 			if e.Monitored && e.Aired && !e.HasFile && !e.Queued {
 				ids = append(ids, e.ID)
@@ -867,7 +875,7 @@ func (a *App) missingRequest(ctx context.Context, t importer.Title, all bool) (A
 	if len(ids) == 0 {
 		return AutoRequest{}, 0, nil
 	}
-	return AutoRequest{Kind: media.TV, SeriesID: id, TvdbID: d.TvdbID, TmdbID: d.TmdbID, EpisodeIDs: ids, Monitored: !all}, len(ids), nil
+	return AutoRequest{Kind: media.TV, SeriesID: id, TvdbID: t.TvdbID, TmdbID: t.TmdbID, EpisodeIDs: ids, Monitored: !all}, len(ids), nil
 }
 
 // SearchMissing starts a search for what a native library title misses
