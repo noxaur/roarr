@@ -402,6 +402,9 @@ func TestUnpackSafeEntriesOnly(t *testing.T) {
 }
 
 func TestUnpackSizeLimit(t *testing.T) {
+	if got := UnpackLimit(1 << 20); got != 66<<20 {
+		t.Fatalf("1 MiB archive has a %d byte allowance, want 66 MiB", got)
+	}
 	dir := t.TempDir()
 	arc := filepath.Join(dir, "bomb.zip")
 	big := strings.Repeat("0", 1<<20) // compresses to almost nothing

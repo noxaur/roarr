@@ -227,11 +227,14 @@ func TestFocusJumpsAheadOfPrefetch(t *testing.T) {
 	// Clicking season 2 promotes the queued query instead of adding another.
 	go e.Run(bg, seasonReq(2), nil, func(Batch) {})
 	waitFor(t, "focus to join prefetch", func() bool { return queuedWaiters(e, s02) == 2 })
+	const s05 = "{TvdbId:1}{Season:05}"
+	go e.Run(bg, seasonReq(5), nil, func(Batch) {})
+	waitFor(t, "fresh focus to queue", func() bool { return queuedWaiters(e, s05) == 1 })
 
-	for range 4 {
+	want := []string{s03, s02, s05, "{TvdbId:1}", s01}
+	for range want {
 		f.gate["1"] <- struct{}{}
 	}
-	want := []string{s03, s02, "{TvdbId:1}", s01}
 	waitFor(t, "the queue to drain", func() bool { return len(f.ran("1")) == len(want) })
 	got := f.ran("1")
 	if !slices.Equal(got, want) {
