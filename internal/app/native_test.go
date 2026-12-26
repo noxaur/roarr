@@ -167,98 +167,6 @@ func TestNativeImportsSeasonPackEpisodeByEpisode(t *testing.T) {
 	}
 }
 
-func TestNativeTickSavesOnlyChanges(t *testing.T) {
-	fq := &fakeQBit{
-		torrent: qbit.Torrent{Hash: "abc", State: "stalledDL", Progress: 0.2},
-		files:   []qbit.File{{Index: 0, Progress: 0.2, Priority: qbit.PrioNormal}},
-	}
-	qb := httptest.NewServer(fq)
-	defer qb.Close()
-	a := &App{clients: &Clients{QBit: qbit.New(qb.URL, "", "")}}
-	dir := t.TempDir()
-	n := newNative(a, dir)
-	n.Track(NativeJob{Hash: "abc", Kind: media.Movie, AddedPaused: true, Planned: true, Files: []NativeFile{{Index: 0}}})
-	orig := writeJobs
-	defer func() { writeJobs = orig }()
-	writes := 0
-	fail := false
-	writeJobs = func(name string, b []byte, perm os.FileMode) error {
-		writes++
-		if fail {
-			return os.ErrPermission
-		}
-		return orig(name, b, perm)
-	}
-	poll := func(want int) NativeJob {
-		t.Helper()
-		writes = 0
-		n.tick(t.Context())
-		if writes != want {
-			t.Fatalf("got %d writes, want %d", writes, want)
-		}
-		return newNative(a, dir).Jobs()[0]
-	}
-	if j := poll(1); !j.Resumed || j.ProgressAt.IsZero() || j.State != "downloading" {
-		t.Fatalf("first poll: %+v", j)
-	}
-	poll(0)
-	fq.mu.Lock()
-	fq.files[0].Priority = qbit.PrioMax
-	fq.mu.Unlock()
-	if j := poll(1); j.Files[0].Priority != qbit.PrioMax {
-		t.Fatal("lost a priority change")
-	}
-	fq.mu.Lock()
-	fq.files[0].Progress = 0.3
-	fq.mu.Unlock()
-	if j := poll(1); j.Files[0].Progress != 0.3 {
-		t.Fatal("lost file progress")
-	}
-	fq.mu.Lock()
-	fq.torrent.Progress = 0.3
-	fq.mu.Unlock()
-	fail = true
-	if j := poll(1); j.Progress != 0.2 {
-		t.Fatal("failed write lost the last good snapshot")
-	}
-	fail = false
-	if j := poll(1); j.Progress != 0.3 {
-		t.Fatal("did not retry saving torrent progress on an unchanged poll")
-	}
-	poll(0)
-	n = newNative(a, dir)
-	poll(0)
-	qb.Close()
-	if j := poll(1); j.Message == "" || j.State != "downloading" {
-		t.Fatalf("dropped connection: %+v", j)
-	}
-	poll(0)
-}
-
-func TestNativeRetriesPruningAfterFailedSave(t *testing.T) {
-	a, _, _ := nativeLibraryApp(t)
-	n := a.Native
-	n.Track(NativeJob{Hash: "abc", Kind: media.Movie})
-	j := n.jobs["abc"]
-	j.Created, j.State = time.Now().Add(-8*24*time.Hour), "done"
-	n.save()
-	// The atomic write cannot create its temporary file.
-	if err := os.Mkdir(n.path+".tmp", 0o700); err != nil {
-		t.Fatal(err)
-	}
-	n.tick(t.Context())
-	if len(n.Jobs()) != 0 || len(newNative(a, a.DataDir).Jobs()) != 1 {
-		t.Fatal("expected a pruned job in the last good snapshot only")
-	}
-	if err := os.Remove(n.path + ".tmp"); err != nil {
-		t.Fatal(err)
-	}
-	n.tick(t.Context())
-	if len(newNative(a, a.DataDir).Jobs()) != 0 {
-		t.Fatal("pruned job came back after restart")
-	}
-}
-
 func TestNativeConcurrentSavesKeepEveryJob(t *testing.T) {
 	dir := t.TempDir()
 	store, err := config.Open(dir)
@@ -544,5 +452,97 @@ func TestNativeSkipsRetiredKinds(t *testing.T) {
 	}
 	if blocked := n.blocklist.List(); len(blocked) != 1 || blocked[0].ID != "b" {
 		t.Fatalf("blocked: %+v", blocked)
+	}
+}
+
+func TestNativeTickSavesOnlyChanges(t *testing.T) {
+	fq := &fakeQBit{
+		torrent: qbit.Torrent{Hash: "abc", State: "stalledDL", Progress: 0.2},
+		files:   []qbit.File{{Index: 0, Progress: 0.2, Priority: qbit.PrioNormal}},
+	}
+	qb := httptest.NewServer(fq)
+	defer qb.Close()
+	a := &App{clients: &Clients{QBit: qbit.New(qb.URL, "", "")}}
+	dir := t.TempDir()
+	n := newNative(a, dir)
+	n.Track(NativeJob{Hash: "abc", Kind: media.Movie, AddedPaused: true, Planned: true, Files: []NativeFile{{Index: 0}}})
+	orig := writeJobs
+	defer func() { writeJobs = orig }()
+	writes := 0
+	fail := false
+	writeJobs = func(name string, b []byte, perm os.FileMode) error {
+		writes++
+		if fail {
+			return os.ErrPermission
+		}
+		return orig(name, b, perm)
+	}
+	poll := func(want int) NativeJob {
+		t.Helper()
+		writes = 0
+		n.tick(t.Context())
+		if writes != want {
+			t.Fatalf("got %d writes, want %d", writes, want)
+		}
+		return newNative(a, dir).Jobs()[0]
+	}
+	if j := poll(1); !j.Resumed || j.ProgressAt.IsZero() || j.State != "downloading" {
+		t.Fatalf("first poll: %+v", j)
+	}
+	poll(0)
+	fq.mu.Lock()
+	fq.files[0].Priority = qbit.PrioMax
+	fq.mu.Unlock()
+	if j := poll(1); j.Files[0].Priority != qbit.PrioMax {
+		t.Fatal("lost a priority change")
+	}
+	fq.mu.Lock()
+	fq.files[0].Progress = 0.3
+	fq.mu.Unlock()
+	if j := poll(1); j.Files[0].Progress != 0.3 {
+		t.Fatal("lost file progress")
+	}
+	fq.mu.Lock()
+	fq.torrent.Progress = 0.3
+	fq.mu.Unlock()
+	fail = true
+	if j := poll(1); j.Progress != 0.2 {
+		t.Fatal("failed write lost the last good snapshot")
+	}
+	fail = false
+	if j := poll(1); j.Progress != 0.3 {
+		t.Fatal("did not retry saving torrent progress on an unchanged poll")
+	}
+	poll(0)
+	n = newNative(a, dir)
+	poll(0)
+	qb.Close()
+	if j := poll(1); j.Message == "" || j.State != "downloading" {
+		t.Fatalf("dropped connection: %+v", j)
+	}
+	poll(0)
+}
+
+func TestNativeRetriesPruningAfterFailedSave(t *testing.T) {
+	a, _, _ := nativeLibraryApp(t)
+	n := a.Native
+	n.Track(NativeJob{Hash: "abc", Kind: media.Movie})
+	j := n.jobs["abc"]
+	j.Created, j.State = time.Now().Add(-8*24*time.Hour), "done"
+	n.save()
+	// The atomic write cannot create its temporary file.
+	if err := os.Mkdir(n.path+".tmp", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	n.tick(t.Context())
+	if len(n.Jobs()) != 0 || len(newNative(a, a.DataDir).Jobs()) != 1 {
+		t.Fatal("expected a pruned job in the last good snapshot only")
+	}
+	if err := os.Remove(n.path + ".tmp"); err != nil {
+		t.Fatal(err)
+	}
+	n.tick(t.Context())
+	if len(newNative(a, a.DataDir).Jobs()) != 0 {
+		t.Fatal("pruned job came back after restart")
 	}
 }
