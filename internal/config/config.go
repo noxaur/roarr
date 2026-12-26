@@ -93,18 +93,9 @@ type Import struct {
 	// Mode is "arr" (Sonarr/Radarr import, the default) or "native" (roarr
 	// sends torrents to qBittorrent and imports finished files itself).
 	Mode string `json:"mode,omitempty"`
-	// TVRoot, MovieRoot, MusicRoot and AudiobookRoot are the library
-	// folders, as roarr sees them. Music (without Lidarr) and audiobooks
-	// are roarr's own library: each is on when its root is set, whatever
-	// Mode says.
-	TVRoot        string `json:"tvRoot,omitempty"`
-	MovieRoot     string `json:"movieRoot,omitempty"`
-	MusicRoot     string `json:"musicRoot,omitempty"`
-	AudiobookRoot string `json:"audiobookRoot,omitempty"`
-	// RootsChosen lists the kinds ("music", "books") whose root was set,
-	// by the user or by roarr (app.autoRoots): roarr chooses a root only
-	// for a kind not in it, so one the user clears stays cleared.
-	RootsChosen []string `json:"rootsChosen,omitempty"`
+	// TVRoot and MovieRoot are the library folders, as roarr sees them.
+	TVRoot    string `json:"tvRoot,omitempty"`
+	MovieRoot string `json:"movieRoot,omitempty"`
 	// Transfer is hardlink (default; copies when linking is impossible),
 	// copy or move.
 	Transfer string `json:"transfer,omitempty"`
@@ -132,7 +123,7 @@ type Import struct {
 // Services lists every upstream connection, so code that handles their
 // URLs and secrets cannot miss one.
 func (s *Settings) Services() []*Service {
-	return []*Service{&s.Sonarr, &s.Radarr, &s.Lidarr, &s.Prowlarr, &s.Seerr, &s.Jellyfin, &s.QBit, &s.Slskd}
+	return []*Service{&s.Sonarr, &s.Radarr, &s.Prowlarr, &s.Seerr, &s.Jellyfin, &s.QBit}
 }
 
 // Native reports whether roarr imports by itself.
@@ -146,15 +137,10 @@ func (i Import) OwnsLibrary() bool { return i.Native() && i.Standalone }
 type Settings struct {
 	Sonarr   Service `json:"sonarr"`
 	Radarr   Service `json:"radarr"`
-	Lidarr   Service `json:"lidarr"`
 	Prowlarr Service `json:"prowlarr"`
 	Seerr    Service `json:"seerr"`
 	Jellyfin Service `json:"jellyfin"`
 	QBit     Service `json:"qbittorrent"`
-	// Slskd is a Soulseek client roarr searches and downloads music and
-	// audiobooks through, beside Prowlarr. Its API key needs the
-	// administrator role.
-	Slskd Service `json:"slskd"`
 
 	// Auth: "none", "password", or "jellyfin".
 	AuthMode          string `json:"authMode"`
@@ -208,8 +194,6 @@ var envSpec = []struct {
 	{"SONARR_API_KEY", func(s *Settings, v string) { s.Sonarr.APIKey = v }},
 	{"RADARR_URL", func(s *Settings, v string) { s.Radarr.URL = v }},
 	{"RADARR_API_KEY", func(s *Settings, v string) { s.Radarr.APIKey = v }},
-	{"LIDARR_URL", func(s *Settings, v string) { s.Lidarr.URL = v }},
-	{"LIDARR_API_KEY", func(s *Settings, v string) { s.Lidarr.APIKey = v }},
 	{"PROWLARR_URL", func(s *Settings, v string) { s.Prowlarr.URL = v }},
 	{"PROWLARR_API_KEY", func(s *Settings, v string) { s.Prowlarr.APIKey = v }},
 	{"SEERR_URL", func(s *Settings, v string) { s.Seerr.URL = v }},
@@ -219,8 +203,6 @@ var envSpec = []struct {
 	{"QBIT_URL", func(s *Settings, v string) { s.QBit.URL = v }},
 	{"QBIT_USERNAME", func(s *Settings, v string) { s.QBit.Username = v }},
 	{"QBIT_PASSWORD", func(s *Settings, v string) { s.QBit.Password = v }},
-	{"SLSKD_URL", func(s *Settings, v string) { s.Slskd.URL = v }},
-	{"SLSKD_API_KEY", func(s *Settings, v string) { s.Slskd.APIKey = v }},
 	{"AUTH_MODE", func(s *Settings, v string) { s.AuthMode = strings.ToLower(v) }},
 	{"AUTH_PASSWORD", func(s *Settings, v string) { s.AuthPassword = v }},
 	{"TRUSTED_PROXIES", func(s *Settings, v string) { s.TrustedProxies = v }},
@@ -248,8 +230,6 @@ var envSpec = []struct {
 	{"IMPORT_MODE", func(s *Settings, v string) { s.Import.Mode = strings.ToLower(v) }},
 	{"TV_ROOT", func(s *Settings, v string) { s.Import.TVRoot = v }},
 	{"MOVIES_ROOT", func(s *Settings, v string) { s.Import.MovieRoot = v }},
-	{"MUSIC_ROOT", func(s *Settings, v string) { s.Import.MusicRoot = v }},
-	{"AUDIOBOOK_ROOT", func(s *Settings, v string) { s.Import.AudiobookRoot = v }},
 	{"IMPORT_TRANSFER", func(s *Settings, v string) { s.Import.Transfer = strings.ToLower(v) }},
 	{"QBIT_PATH_MAP", func(s *Settings, v string) { s.Import.PathMap = v }},
 	{"QBIT_CATEGORY", func(s *Settings, v string) { s.Import.Category = v }},

@@ -21,12 +21,9 @@ type AutoRequest struct {
 	SeriesID   int        `json:"seriesId"`
 	TvdbID     int        `json:"tvdbId"`
 	TmdbID     int        `json:"tmdbId"`
-	EpisodeIDs []int      `json:"episodeIds"`         // empty = every missing aired episode
-	Seasons    []int      `json:"seasons"`            // alternative to EpisodeIDs
-	MovieTmdb  []int      `json:"movies"`             // one or more movies (collections)
-	ArtistID   int        `json:"artistId,omitempty"` // music, audiobooks: library id, or MBID for a creator not in it
-	MBID       string     `json:"mbid,omitempty"`
-	Albums     []int      `json:"albums,omitempty"` // empty = what is missing, else every studio album or own book
+	EpisodeIDs []int      `json:"episodeIds"` // empty = every missing aired episode
+	Seasons    []int      `json:"seasons"`    // alternative to EpisodeIDs
+	MovieTmdb  []int      `json:"movies"`     // one or more movies (collections)
 	// Upgrade grabs only releases at the quality cutoff (Prefs.AtCutoff):
 	// the episodes or movie have a file, and anything less is no upgrade.
 	Upgrade bool `json:"upgrade,omitempty"`
@@ -86,8 +83,6 @@ func (a *App) Auto(ctx context.Context, r AutoRequest) (AutoResult, error) {
 	switch r.Kind {
 	case media.Movie:
 		return a.autoMovies(ctx, r)
-	case media.Music, media.Audiobook:
-		return a.autoWorks(ctx, r)
 	case media.TV:
 	default:
 		return AutoResult{}, fmt.Errorf("%w %q", ErrUnknownKind, r.Kind)
@@ -189,46 +184,6 @@ func (a *App) autoMovies(ctx context.Context, r AutoRequest) (AutoResult, error)
 			return GrabResult{}, errUnmonitored
 		}
 		return a.Grab(ctx, GrabRequest{Kind: media.Movie, MovieID: m.ID, TmdbID: m.TmdbID, Release: rel})
-	}), nil
-}
-
-func (a *App) autoWorks(ctx context.Context, r AutoRequest) (AutoResult, error) {
-	var d *ArtistDetail
-	var err error
-	if r.ArtistID > 0 {
-		d, err = a.Artist(ctx, r.Kind, r.ArtistID)
-	} else {
-		d, err = a.ArtistByMBID(ctx, r.Kind, r.MBID)
-	}
-	if err != nil {
-		return AutoResult{}, err
-	}
-	wanted := missingAlbums(d)
-	if len(r.Albums) > 0 {
-		wanted = nil
-		for _, al := range d.Albums {
-			// An album named on disk is one to get again: the page offers it
-			// only when ticked.
-			if slices.Contains(r.Albums, al.ID) && !al.Queued {
-				wanted = append(wanted, al.ID)
-			}
-		}
-	}
-	if len(wanted) == 0 {
-		return AutoResult{Message: "Nothing is missing."}, nil
-	}
-	sess, waited, err := a.searchUntilStable(ctx, Target{Kind: r.Kind, Artist: d}, Scope{Albums: wanted}, func(rels []Release) any {
-		return release.PlanEpisodes(wanted, options(rels))
-	})
-	if err != nil {
-		return AutoResult{}, err
-	}
-	return sess.grabPlan(ctx, r.Kind, wanted, sess.All(), waited, func(rel Release, ids []int) (GrabResult, error) {
-		g := GrabRequest{Kind: r.Kind, MBID: d.MBID, AlbumIDs: ids, Release: rel}
-		if d.InLibrary {
-			g.ArtistID = d.ID
-		}
-		return a.Grab(ctx, g)
 	}), nil
 }
 

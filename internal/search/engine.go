@@ -51,7 +51,6 @@ type Request struct {
 	Seasons         []int    // focus seasons
 	PrefetchSeasons []int    // other seasons, fetched in the background
 	Episodes        []EpQuery
-	Albums          []string // music, audiobooks: album or book names to query one by one
 }
 
 // EpQuery is an episode-level query.
@@ -238,41 +237,8 @@ func (e *Engine) plan(req Request, indexers []arr.Indexer) []job {
 			jobs = append(jobs, job{ix, q, "movie", PFocus})
 		case media.TV:
 			jobs = append(jobs, tvJobs(req, ix, cats)...)
-		case media.Music, media.Audiobook:
-			jobs = append(jobs, creatorJobs(req, ix, cats)...)
 		}
 	}
-	return jobs
-}
-
-// creatorJobs builds one indexer's queries for an artist or author: the
-// creator alone (every album, discography, book and series pack it has),
-// and each work asked for. An indexer that takes the creator and work
-// fields (music: Artist, Album; book: Author, Title) gets them; trackers
-// match release names better that way than by free text.
-func creatorJobs(req Request, ix arr.Indexer, cats []int) []job {
-	typ, who, what, has := "music", "Artist", "Album", ix.MusicParam
-	if req.Kind == media.Audiobook {
-		typ, who, what, has = "book", "Author", "Title", ix.BookParam
-	}
-	hasWho, hasWhat := has(strings.ToLower(who)), has(strings.ToLower(what))
-	var jobs []job
-	add := func(artist, album, label string) {
-		q := arr.Query{IndexerID: ix.ID, Type: "search", Term: strings.TrimSpace(cleanQuery(artist) + " " + cleanQuery(album)), Categories: cats, Limit: limit(ix)}
-		if hasWho && (album == "" || hasWhat) {
-			q.Type, q.Term = typ, "{"+who+":"+cleanQuery(artist)+"}"
-			if album != "" {
-				q.Term += "{" + what + ":" + cleanQuery(album) + "}"
-			}
-		}
-		jobs = append(jobs, job{ix, q, label, PFocus})
-	}
-	for _, al := range req.Albums {
-		if cleanQuery(al) != "" { // "( )": the artist's query finds it
-			add(req.Title, al, al)
-		}
-	}
-	add(req.Title, "", strings.ToLower(who))
 	return jobs
 }
 

@@ -47,7 +47,9 @@ interface Snapshot {
 function readSnapshot(): Snapshot | null {
   try {
     const raw = localStorage.getItem(SNAPSHOT);
-    return raw ? (JSON.parse(raw) as Snapshot) : null;
+    if (!raw) return null;
+    const snapshot = JSON.parse(raw) as Snapshot;
+    return snapshot.items.every((item) => item.kind === "tv" || item.kind === "movie") ? snapshot : null;
   } catch {
     return null;
   }

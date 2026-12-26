@@ -80,11 +80,6 @@ func (s *Server) Handler() http.Handler {
 	guarded("GET /api/tv/tvdb/{tvdb}", s.seriesByTvdb)
 	guarded("GET /api/movie/{id}", s.movie)
 	guarded("GET /api/movie/tmdb/{tmdb}", s.movieByTmdb)
-	for _, k := range []media.Kind{media.Music, media.Audiobook} {
-		guarded("GET /api/"+string(k)+"/{id}", s.artist(k))
-		guarded("GET /api/"+string(k)+"/mbid/{mbid}", s.artistByMBID(k))
-		guarded("GET /api/discover/"+string(k), s.discoverCreators(k))
-	}
 	guarded("PUT /api/languages/{kind}/{id}/{which}", s.putLanguages)
 	guarded("POST /api/tv/{id}/episodes", s.seriesEpisodes)
 	guarded("PATCH /api/{kind}/{id}", s.patchTitle)
@@ -282,12 +277,10 @@ func (s *Server) statusHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	add("sonarr", baseOf(c.Sonarr != nil, func() string { return c.Sonarr.Base }), c.Sonarr != nil, func() (string, error) { v, err := c.Sonarr.Status(ctx); return v.Version, err })
 	add("radarr", baseOf(c.Radarr != nil, func() string { return c.Radarr.Base }), c.Radarr != nil, func() (string, error) { v, err := c.Radarr.Status(ctx); return v.Version, err })
-	add("lidarr", baseOf(c.Lidarr != nil, func() string { return c.Lidarr.Base }), c.Lidarr != nil, func() (string, error) { v, err := c.Lidarr.Status(ctx); return v.Version, err })
 	add("prowlarr", baseOf(c.Prowlarr != nil, func() string { return c.Prowlarr.Base }), c.Prowlarr != nil, func() (string, error) { v, err := c.Prowlarr.Status(ctx); return v.Version, err })
 	add("seerr", baseOf(c.Seerr != nil, func() string { return c.Seerr.Base }), c.Seerr != nil, func() (string, error) { return c.Seerr.Status(ctx) })
 	add("jellyfin", baseOf(c.Jellyfin != nil, func() string { return c.Jellyfin.Base }), c.Jellyfin != nil, func() (string, error) { v, err := c.Jellyfin.Info(ctx); return v.Version, err })
 	add("qbittorrent", baseOf(c.QBit != nil, func() string { return c.QBit.Base }), c.QBit != nil, func() (string, error) { return c.QBit.Version(ctx) })
-	add("slskd", baseOf(c.Slskd != nil, func() string { return c.Slskd.Base }), c.Slskd != nil, func() (string, error) { return c.Slskd.Status(ctx) })
 
 	out := map[string]serviceStatus{}
 	var mu sync.Mutex
@@ -335,8 +328,7 @@ func (s *Server) appStatus() map[string]any {
 	}
 	return map[string]any{"version": Version, "importMode": st.Mode, "standalone": st.OwnsLibrary(),
 		"library":        libraryApps,
-		"seerrAutoFetch": s.app.SeerrAutoFetch(), "languages": verify.LanguageNames(), "music": s.app.MusicEnabled(),
-		"audiobooks": s.app.AudiobooksEnabled()}
+		"seerrAutoFetch": s.app.SeerrAutoFetch(), "languages": verify.LanguageNames()}
 }
 
 func baseOf(ok bool, f func() string) string {
@@ -407,50 +399,6 @@ func (s *Server) movieByTmdb(w http.ResponseWriter, r *http.Request) {
 	cp := *d
 	cp.Languages = s.app.Languages(media.Movie, d.TmdbID)
 	writeJSON(w, 200, cp)
-}
-
-// artist is the page of an artist or author in the library.
-func (s *Server) artist(kind media.Kind) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		id, _ := strconv.Atoi(r.PathValue("id"))
-		d, err := s.app.Artist(r.Context(), kind, id)
-		if err != nil {
-			writeErr(w, statusFor(err), err)
-			return
-		}
-		writeJSON(w, 200, d)
-	}
-}
-
-// artistByMBID is the page of any artist (MusicBrainz id) or author (name).
-func (s *Server) artistByMBID(kind media.Kind) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		d, err := s.app.ArtistByMBID(r.Context(), kind, r.PathValue("mbid"))
-		if err != nil {
-			writeErr(w, statusFor(err), err)
-			return
-		}
-		writeJSON(w, 200, d)
-	}
-}
-
-// discoverCreators finds artists on MusicBrainz or authors on Audible. It
-// is its own request, so a slow source never holds up shows and movies.
-func (s *Server) discoverCreators(kind media.Kind) http.HandlerFunc {
-	find := s.app.DiscoverMusic
-	if kind == media.Audiobook {
-		find = s.app.DiscoverAudiobooks
-	}
-	return func(w http.ResponseWriter, r *http.Request) {
-		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
-		defer cancel()
-		res, err := find(ctx, r.URL.Query().Get("q"))
-		if err != nil {
-			writeErr(w, statusFor(err), err)
-			return
-		}
-		writeJSON(w, 200, map[string]any{"results": res})
-	}
 }
 
 // putLanguages: PUT /api/languages/{kind}/{id}/{audio|subtitles}
@@ -537,10 +485,6 @@ func (s *Server) patchTitle(w http.ResponseWriter, r *http.Request) {
 		err = s.app.PatchMovie(r.Context(), id, p)
 	case media.TV:
 		err = s.app.PatchSeries(r.Context(), id, p)
-	case media.Music:
-		err = s.app.PatchArtist(r.Context(), id, p)
-	default:
-		err = fmt.Errorf("%w: %s titles have no monitoring or quality profile yet", app.ErrUnknownKind, kind)
 	}
 	if err != nil {
 		writeErr(w, statusFor(err), err)
@@ -700,13 +644,6 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 			t.Series, err = s.app.SeriesByTvdb(ctx, tvdb, tmdb)
 		}
 		sc = app.Scope{Show: q.Get("show") == "1", Seasons: ints(q.Get("seasons")), Episodes: ints(q.Get("episodes"))}
-	case media.Music, media.Audiobook:
-		if id, _ := strconv.Atoi(q.Get("id")); id > 0 {
-			t.Artist, err = s.app.Artist(ctx, t.Kind, id)
-		} else {
-			t.Artist, err = s.app.ArtistByMBID(ctx, t.Kind, q.Get("mbid"))
-		}
-		sc = app.Scope{Albums: ints(q.Get("albums"))}
 	default:
 		err = fmt.Errorf("unknown kind %q", q.Get("kind"))
 	}
@@ -780,7 +717,7 @@ func (s *Server) imports(w http.ResponseWriter, r *http.Request) {
 		files = []importer.FileRecord{}
 	}
 	writeJSON(w, 200, map[string]any{
-		"mode": st.Mode, "tvRoot": st.TVRoot, "movieRoot": st.MovieRoot, "musicRoot": st.MusicRoot, "audiobookRoot": st.AudiobookRoot, "transfer": st.Transfer,
+		"mode": st.Mode, "tvRoot": st.TVRoot, "movieRoot": st.MovieRoot, "transfer": st.Transfer,
 		"pathMap": st.PathMap, "category": st.Category, "jobs": jobs, "files": files,
 		"titles": s.app.Native.Store().Titles(), "standalone": st.OwnsLibrary(), "missingSearchHours": st.MissingSearchHours,
 		"takeover": s.app.TakeoverState(), "blocklist": s.app.Blocklist().List(),

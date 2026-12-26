@@ -3,6 +3,8 @@
 // spelled in URLs, JSON and stored state.
 package media
 
+import "slices"
+
 // Kind is a kind of title. Its value is the spelling used in URLs
 // (/api/{kind}/{id}), the API and the files in /config, so it never changes.
 type Kind string
@@ -10,25 +12,18 @@ type Kind string
 const (
 	TV    Kind = "tv"
 	Movie Kind = "movie"
-	Music Kind = "music"
-	// Audiobook titles are authors; their items are books.
-	Audiobook Kind = "audiobook"
 )
 
 // Kinds lists every kind, in the order roarr shows them.
-var Kinds = []Kind{TV, Movie, Music, Audiobook}
+var Kinds = []Kind{TV, Movie}
 
-// ByCreator reports a kind whose title is a creator (an artist, an author)
-// and whose items are works (albums, books): what a release covers, the
-// way an episode is for a show.
-func (k Kind) ByCreator() bool { return k == Music || k == Audiobook }
+func (k Kind) Valid() bool { return slices.Contains(Kinds, k) }
 
 // Parse returns the kind spelled s.
 func Parse(s string) (Kind, bool) {
-	for _, k := range Kinds {
-		if string(k) == s {
-			return k, true
-		}
+	k := Kind(s)
+	if k.Valid() {
+		return k, true
 	}
 	return "", false
 }
@@ -41,14 +36,6 @@ func (k Kind) Categories() []int {
 		return []int{2000}
 	case TV:
 		return []int{5000}
-	case Music:
-		return []int{3000}
-	case Audiobook:
-		// Audio/Audiobook first, then Audio, Books and Other: public
-		// trackers file most audiobooks under Other or Books, next to
-		// ebooks. The matcher tells books from music, and ebooks are
-		// rejected by name.
-		return []int{3030, 3000, 7000, 8000}
 	}
 	return nil
 }

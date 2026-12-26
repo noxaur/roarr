@@ -64,8 +64,6 @@ const TRANSFERS = [
 export function ImportTab({ s, locked, update, onTakeover }: Edit & { onTakeover: () => void }) {
   const im = s.import ?? {};
   const native = im.mode === "native";
-  // Music and audiobooks are roarr's own library in either mode, so they need the download settings too.
-  const own = native || !!im.musicRoot || !!im.audiobookRoot;
   const [st, setSt] = usePoll(api.imports, 4000);
   const set = (f: (i: NonNullable<Settings["import"]>) => void) =>
     update((x) => {
@@ -79,20 +77,14 @@ export function ImportTab({ s, locked, update, onTakeover }: Edit & { onTakeover
       <Field label="Imported by" hint={native ? "Needs qBittorrent." : undefined}>
         <Segmented label="Imported by" value={native ? "native" : "arr"} options={MODES} disabled={locked.IMPORT_MODE} onChange={(v) => set((i) => (i.mode = v))} />
       </Field>
-      <Field label="Library roots" hint={native ? undefined : "Music and audiobooks are roarr's own library: set a folder to get them."}>
-        <div className="grid gap-2 sm:grid-cols-[60px_minmax(0,1fr)] sm:items-center">
-          {native && (
-            <>
+      {native && (
+        <>
+          <Field label="Library roots">
+            <div className="grid gap-2 sm:grid-cols-[60px_minmax(0,1fr)] sm:items-center">
               <LockedInput label="Shows" mono locked={locked.TV_ROOT} value={im.tvRoot ?? ""} placeholder="/media/tv" onChange={(v) => set((i) => (i.tvRoot = v))} />
               <LockedInput label="Movies" mono locked={locked.MOVIES_ROOT} value={im.movieRoot ?? ""} placeholder="/media/movies" onChange={(v) => set((i) => (i.movieRoot = v))} />
-            </>
-          )}
-          <LockedInput label="Music" mono locked={locked.MUSIC_ROOT} value={im.musicRoot ?? ""} placeholder="/media/music" onChange={(v) => set((i) => (i.musicRoot = v))} />
-          <LockedInput label="Books" mono locked={locked.AUDIOBOOK_ROOT} value={im.audiobookRoot ?? ""} placeholder="/media/audiobooks" onChange={(v) => set((i) => (i.audiobookRoot = v))} />
-        </div>
-      </Field>
-      {own && (
-        <>
+            </div>
+          </Field>
           <Field label="Transfer" hint={im.transfer === "move" ? "Stops seeding." : "Copies when a link is impossible."}>
             <Segmented label="Transfer" value={(im.transfer || "hardlink") as (typeof TRANSFERS)[number][0]} options={TRANSFERS} disabled={locked.IMPORT_TRANSFER} onChange={(v) => set((i) => (i.transfer = v))} />
           </Field>
@@ -105,10 +97,6 @@ export function ImportTab({ s, locked, update, onTakeover }: Edit & { onTakeover
               <LockedInput label="Save to" mono locked={locked.QBIT_SAVE_PATH} value={im.savePath ?? ""} placeholder="client default" onChange={(v) => set((i) => (i.savePath = v))} />
             </div>
           </Field>
-        </>
-      )}
-      {native && (
-        <>
           <Field label="Missing search" hint="How often roarr searches for monitored episodes and movies that are not on disk, and gets the best releases. Only for titles roarr keeps itself. New episodes are searched as they air either way. 0 turns the periodic search off.">
             <Num label="Missing search" min={0} unit="hours" value={im.missingSearchHours ?? 0} disabled={locked.MISSING_SEARCH_HOURS} onChange={(v) => set((i) => (i.missingSearchHours = v))} />
           </Field>
@@ -118,7 +106,7 @@ export function ImportTab({ s, locked, update, onTakeover }: Edit & { onTakeover
         </>
       )}
       {st && <Takeover st={st} onDone={onTakeover} refresh={() => api.imports().then(setSt)} />}
-      {st && (st.mode === "native" || !!st.musicRoot || !!st.audiobookRoot) && <ImportJobs st={st} />}
+      {st && st.mode === "native" && <ImportJobs st={st} />}
       {st && (st.mode === "native" || (st.blocklist ?? []).length > 0) && <Blocklist items={st.blocklist ?? []} onRemoved={(id) => setSt({ ...st, blocklist: st.blocklist.filter((b) => b.id !== id) })} />}
     </>
   );

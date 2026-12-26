@@ -73,8 +73,10 @@ func (n *Native) Replace(ctx context.Context, hash, reason string, discard bool)
 	}
 	defer n.releaseSearch(job.TitleKey)
 	n.blocklist.Add(Blocked{Release: job.Release, Hash: hash, Indexer: job.Indexer, Kind: job.Kind, TitleKey: job.TitleKey, Title: job.TitleName, Reason: reason})
-	if err := n.dropDownload(ctx, hash); err != nil {
-		slog.Warn("native: could not remove a failed download", "release", job.Release, "err", err)
+	if c := n.app.C(); c.QBit != nil {
+		if err := c.QBit.Delete(ctx, hash, true); err != nil {
+			slog.Warn("native: could not remove a failed torrent", "release", job.Release, "err", err)
+		}
 	}
 	title, _ := n.store.Title(job.TitleKey)
 	if discard {
@@ -133,17 +135,6 @@ func (a *App) replaceRequest(ctx context.Context, j NativeJob, t importer.Title)
 			return AutoRequest{}, errors.New("the movie has no TMDB id")
 		}
 		return AutoRequest{Kind: media.Movie, MovieTmdb: []int{t.TmdbID}}, nil
-	}
-	if j.Kind.ByCreator() {
-		// Works on disk or downloading by now are left out by autoWorks.
-		req := AutoRequest{Kind: j.Kind, ArtistID: NativeID(t)}
-		for _, w := range j.Wanted {
-			req.Albums = append(req.Albums, w[1])
-		}
-		if len(req.Albums) == 0 {
-			return AutoRequest{}, errors.New("roarr does not know which works the download was for")
-		}
-		return req, nil
 	}
 	want := map[[2]int]bool{}
 	for _, w := range j.Wanted {

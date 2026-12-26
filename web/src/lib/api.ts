@@ -1,8 +1,6 @@
 // Typed client for roarr's API. Types mirror the Go structs in internal/app.
 
-export type Kind = "tv" | "movie" | "music" | "audiobook";
-/** Kinds whose title is a creator (artist, author) and whose items are works (albums, books). */
-export type CreatorKind = "music" | "audiobook";
+export type Kind = "tv" | "movie";
 
 export interface LibraryItem {
   key: string;
@@ -21,8 +19,6 @@ export interface LibraryItem {
   tvdbId?: number;
   tmdbId?: number;
   imdbId?: string;
-  /** MusicBrainz artist id (music), or the author's name (audiobook). */
-  mbid?: string;
   aliases?: string[];
   anime?: boolean;
 }
@@ -129,10 +125,6 @@ export interface DiscoverItem {
   tmdbId?: number;
   tvdbId?: number;
   imdbId?: string;
-  /** MusicBrainz artist id (music), or the author's name (audiobook). */
-  mbid?: string;
-  /** An author's book the search found, preselected on the author's page. */
-  work?: string;
   rating?: number;
   inLibrary: boolean;
   libraryId?: number;
@@ -171,61 +163,6 @@ export interface ReleaseInfo {
   extended?: boolean;
 }
 
-export interface MusicInfo {
-  artist: string;
-  album?: string;
-  year?: number;
-  discography?: boolean;
-  yearFrom?: number;
-  yearTo?: number;
-  format?: string;
-  bitrate?: string;
-  hiRes?: boolean;
-  source?: string;
-  group?: string;
-}
-
-/** What an audiobook release is (release.Audiobook); the books it holds are its covers. */
-export interface BookInfo {
-  format?: string;
-  /** kbps */
-  bitrate?: number;
-  abridged?: boolean;
-}
-
-/** An artist or author page (app.ArtistDetail). */
-export interface ArtistDetail extends LibraryItem {
-  inLibrary: boolean;
-  overview?: string;
-  /** Lidarr's quality profile. */
-  qualityProfileId?: number;
-  albums: AlbumDetail[];
-}
-
-/** An album of an artist, or a book of an author. */
-export interface AlbumDetail {
-  id: number;
-  /** The MusicBrainz release group, or the Audible ASIN of the book. */
-  mbid: string;
-  title: string;
-  year?: number;
-  /** Album, EP, Live, Compilation, ... */
-  type?: string;
-  /** Not a compilation, live album, soundtrack or remix; a book the author wrote alone. */
-  studio: boolean;
-  /** A book's series, with its number in each ("1", "2.5", "1-3" for a box set). */
-  series?: { name: string; seq?: string }[];
-  narrators?: string[];
-  minutes?: number;
-  /** Asked for once: missing while not on disk. */
-  wanted?: boolean;
-  cover?: string;
-  hasFile: boolean;
-  tracks?: number;
-  size?: number;
-  queued?: boolean;
-}
-
 export interface Release {
   key: string;
   title: string;
@@ -244,11 +181,7 @@ export interface Release {
   infoUrl?: string;
   infoHash?: string;
   info: ReleaseInfo;
-  /** What an audio release holds. */
-  music?: MusicInfo;
-  book?: BookInfo;
   kind: string;
-  /** Episode ids (tv), album ids (music) or book ids (audiobook). */
   covers?: number[];
   movieTmdb?: number;
   match: boolean;
@@ -256,8 +189,6 @@ export interface Release {
   rejected: boolean;
   reasons?: string[];
   notes?: string[];
-  /** The peer's folder a Soulseek release downloads; sent back as it came. */
-  soulseek?: { user: string; dir: string; files: { filename: string; size: number }[] };
 }
 
 export interface IndexerPlan {
@@ -296,7 +227,6 @@ export interface GrabResult {
   canForce?: boolean;
   seriesId?: number;
   movieId?: number;
-  artistId?: number;
   hash?: string;
   watchFirst?: boolean;
 }
@@ -400,12 +330,10 @@ export interface ServiceConfig {
 export interface Settings {
   sonarr: ServiceConfig;
   radarr: ServiceConfig;
-  lidarr: ServiceConfig;
   prowlarr: ServiceConfig;
   seerr: ServiceConfig;
   jellyfin: ServiceConfig;
   qbittorrent: ServiceConfig;
-  slskd: ServiceConfig;
   authMode: string;
   authPassword?: string;
   jellyfinAdminOnly: boolean;
@@ -460,10 +388,6 @@ export interface ImportSettings {
   mode?: "arr" | "native" | string;
   tvRoot?: string;
   movieRoot?: string;
-  /** roarr gets music into it when set, in either mode. */
-  musicRoot?: string;
-  /** roarr gets audiobooks into it when set, in either mode. */
-  audiobookRoot?: string;
   transfer?: "hardlink" | "copy" | "move" | string;
   pathMap?: string;
   category?: string;
@@ -594,8 +518,6 @@ export interface ImportsStatus {
   mode: string;
   tvRoot: string;
   movieRoot: string;
-  musicRoot?: string;
-  audiobookRoot?: string;
   transfer: string;
   pathMap: string;
   category: string;
@@ -660,8 +582,6 @@ export interface TakeoverPlan {
 export interface LibraryKeepers {
   tv: "roarr" | "sonarr";
   movie: "roarr" | "radarr";
-  music?: "roarr" | "lidarr";
-  audiobook?: "roarr";
 }
 
 /** How roarr runs now; it arrives on the live socket. */
@@ -674,10 +594,6 @@ export interface AppStatus {
   seerrAutoFetch: boolean;
   /** Every audio language roarr can tell apart, by name. */
   languages: string[];
-  /** roarr gets music: MUSIC_ROOT is set or Lidarr is connected. */
-  music?: boolean;
-  /** roarr gets audiobooks: AUDIOBOOK_ROOT is set. */
-  audiobooks?: boolean;
 }
 
 /** /api/status: AppStatus and a probe of each service. */
@@ -744,10 +660,6 @@ export const api = {
   seriesByTvdb: (tvdb: number, tmdb?: number) => call<SeriesDetail>("GET", `/api/tv/tvdb/${tvdb}${tmdb ? `?tmdb=${tmdb}` : ""}`),
   movie: (id: number) => call<MovieDetail>("GET", `/api/movie/${id}`),
   movieByTmdb: (tmdb: number) => call<MovieDetail>("GET", `/api/movie/tmdb/${tmdb}`),
-  artist: (kind: CreatorKind, id: number) => call<ArtistDetail>("GET", `/api/${kind}/${id}`),
-  artistByMbid: (kind: CreatorKind, mbid: string) => call<ArtistDetail>("GET", `/api/${kind}/mbid/${encodeURIComponent(mbid)}`),
-  /** Artists on MusicBrainz, or authors on Audible. */
-  discoverCreators: (kind: CreatorKind, q: string) => call<{ results: DiscoverItem[] }>("GET", `/api/discover/${kind}?q=${encodeURIComponent(q)}`),
   grab: (body: {
     kind: Kind;
     seriesId?: number;
@@ -755,14 +667,11 @@ export const api = {
     movieId?: number;
     tmdbId?: number;
     episodeIds?: number[];
-    artistId?: number;
-    mbid?: string;
-    albumIds?: number[];
     release: Release;
     force?: boolean;
     watchFirst?: boolean;
   }) => call<GrabResult>("POST", "/api/grab", body),
-  auto: (body: { kind: Kind; seriesId?: number; tvdbId?: number; tmdbId?: number; episodeIds?: number[]; seasons?: number[]; movies?: number[]; artistId?: number; mbid?: string; albums?: number[] }) =>
+  auto: (body: { kind: Kind; seriesId?: number; tvdbId?: number; tmdbId?: number; episodeIds?: number[]; seasons?: number[]; movies?: number[] }) =>
     call<AutoResult>("POST", "/api/auto", body),
   /** Picks the audio or subtitle languages of a show (TVDB id) or movie (TMDB id); null goes back to the default. */
   setLanguages: (kind: Kind, id: number, which: "audio" | "subtitles", languages: string[] | null) =>

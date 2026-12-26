@@ -120,7 +120,7 @@ export function ReleaseSheet(p: ReleaseSheetProps) {
       if (subs === "en" && !l.subs.includes("English") && !l.subs.includes("Multi")) return false;
       if (subs === "tagged" && !l.subbed) return false;
       if (subs === "none" && l.subbed) return false;
-      if (p.kind !== "movie" && shape !== "all" && ((r.covers?.length ?? 0) > 1) !== (shape === "packs")) return false;
+      if (p.kind === "tv" && shape !== "all" && ((r.covers?.length ?? 0) > 1) !== (shape === "packs")) return false;
       return true;
     });
     const fit = new Map(sort.key === "best" ? xs.map((r) => [r.key, fitScore(r, want, p.kind)]) : []);
@@ -205,52 +205,48 @@ export function ReleaseSheet(p: ReleaseSheetProps) {
               ))}
             </Group>
           )}
-          {p.kind !== "music" && p.kind !== "audiobook" && (
-            <>
-            <Group label="Audio">
-              <Chip on={audio === "any"} onClick={() => setAudio("any")}>
-                Any
-              </Chip>
-              <Chip on={audio === "en"} onClick={() => setAudio("en")}>
-                EN
-              </Chip>
-              <Chip on={audio === "multi"} onClick={() => setAudio("multi")}>
-                Multi
-              </Chip>
-              {facets.langs
-                .filter((l) => l !== "English")
-                .map((l) => (
-                  <Chip key={l} on={audio === `lang:${l}`} onClick={() => setAudio(`lang:${l}`)}>
-                    {langCode(l)}
-                  </Chip>
-                ))}
-            </Group>
-            <Group label="Subs">
-              <Chip on={subs === "any"} onClick={() => setSubs("any")}>
-                Any
-              </Chip>
-              <Chip on={subs === "en"} onClick={() => setSubs("en")}>
-                EN
-              </Chip>
-              <Chip on={subs === "tagged"} onClick={() => setSubs("tagged")}>
-                Tagged
-              </Chip>
-              <Chip on={subs === "none"} onClick={() => setSubs("none")}>
-                None
-              </Chip>
-            </Group>
-            </>
-          )}
-          {p.kind !== "movie" && (
+          <Group label="Audio">
+            <Chip on={audio === "any"} onClick={() => setAudio("any")}>
+              Any
+            </Chip>
+            <Chip on={audio === "en"} onClick={() => setAudio("en")}>
+              EN
+            </Chip>
+            <Chip on={audio === "multi"} onClick={() => setAudio("multi")}>
+              Multi
+            </Chip>
+            {facets.langs
+              .filter((l) => l !== "English")
+              .map((l) => (
+                <Chip key={l} on={audio === `lang:${l}`} onClick={() => setAudio(`lang:${l}`)}>
+                  {langCode(l)}
+                </Chip>
+              ))}
+          </Group>
+          <Group label="Subs">
+            <Chip on={subs === "any"} onClick={() => setSubs("any")}>
+              Any
+            </Chip>
+            <Chip on={subs === "en"} onClick={() => setSubs("en")}>
+              EN
+            </Chip>
+            <Chip on={subs === "tagged"} onClick={() => setSubs("tagged")}>
+              Tagged
+            </Chip>
+            <Chip on={subs === "none"} onClick={() => setSubs("none")}>
+              None
+            </Chip>
+          </Group>
+          {p.kind === "tv" && (
             <Group label="Shape">
               <Chip on={shape === "all"} onClick={() => setShape("all")}>
                 All
               </Chip>
               <Chip on={shape === "packs"} onClick={() => setShape("packs")}>
-                {p.kind === "music" ? "Discographies" : p.kind === "audiobook" ? "Series" : "Packs"}
+                Packs
               </Chip>
               <Chip on={shape === "singles"} onClick={() => setShape("singles")}>
-                {p.kind === "music" ? "Albums" : p.kind === "audiobook" ? "Books" : "Singles"}
+                Singles
               </Chip>
             </Group>
           )}
@@ -315,11 +311,7 @@ export function ReleaseSheet(p: ReleaseSheetProps) {
         </div>
 
         <div className="flex items-center justify-end gap-4 border-t px-6 py-4">
-          {plan.missing.length > 0 && state.done && (
-            <span className="meta mr-auto">
-              {plan.missing.length === 1 ? (p.epLabel?.(plan.missing[0]) ?? `1 ${unitOf(p.kind)}`) : `${plan.missing.length} ${unitOf(p.kind)}s`} not available yet
-            </span>
-          )}
+          {plan.missing.length > 0 && state.done && <span className="meta mr-auto">{plan.missing.length === 1 ? (p.epLabel?.(plan.missing[0]) ?? "1 episode") : `${plan.missing.length} episodes`} not available yet</span>}
           <Button size="lg" className="min-w-[240px] justify-between" disabled={selected.length === 0 || grabber.busy.size > 0} onClick={() => grabber.grabAll(selected, opts)}>
             <span className="flex items-center gap-2">
               {grabber.busy.size > 0 && <Spinner className="size-4" />}
@@ -388,16 +380,9 @@ function Th({
   );
 }
 
-/** What one covered item is called: "episode", "album", "book". */
-const unitOf = (kind: Kind) => (kind === "music" ? "album" : kind === "audiobook" ? "book" : "episode");
-
-/** "S01 pack", "S01–S03", "E05", "3 eps", the movie title in a collection, or the album or book. */
+/** "S01 pack", "S01–S03", "E05", "3 eps", or the movie title in a collection. */
 function coverLabel(r: Release, p: ReleaseSheetProps): string {
   if (p.kind === "movie") return p.movieLabel && r.movieTmdb && p.wanted.length > 1 ? p.movieLabel(r.movieTmdb) : "";
-  if (p.kind === "music" || p.kind === "audiobook") {
-    const c = r.covers ?? [];
-    return c.length > 1 ? `${c.length} ${unitOf(p.kind)}s` : c.length === 1 ? (p.epLabel?.(c[0]) ?? "") : "";
-  }
   const n = r.covers?.length ?? 0;
   const i = r.info;
   switch (r.kind) {
@@ -488,15 +473,7 @@ function Row({
   const nFills = (r.covers ?? []).filter((id) => want.has(id)).length;
   const extras = (r.covers?.length ?? 0) - nFills;
   const cover = coverLabel(r, p);
-  const m = r.music;
-  const b = r.book;
-  const tags = (
-    m
-      ? [m.format, m.bitrate, m.hiRes && "24-bit", m.source]
-      : b
-        ? [b.format, b.bitrate && `${b.bitrate}k`, b.abridged && "abridged"]
-        : [resName(i.resolution), i.source, codecName(i.codec), i.hdr, i.tenBit && "10bit"]
-  ).filter(Boolean) as string[];
+  const tags = [resName(i.resolution), i.source, codecName(i.codec), i.hdr, i.tenBit && "10bit"].filter(Boolean) as string[];
   const audioBits = [i.audio, i.channels].filter(Boolean).join(" ");
   const sent = result?.ok;
   const failed = result && !result.ok;
@@ -507,12 +484,12 @@ function Row({
   ) : picked ? (
     <span className="text-foreground">
       roarr's pick, score {Math.round(r.score)}
-      {p.kind !== "movie" && fills ? `, fills ${fills.length} of ${p.wanted.length}` : ""}
+      {p.kind === "tv" && fills ? `, fills ${fills.length} of ${p.wanted.length}` : ""}
     </span>
   ) : bestScore ? (
     <span className="text-muted-foreground">
       Score {Math.round(r.score)}, the pick has {Math.round(bestScore)}
-      {p.kind !== "movie" && extras > 0 ? `. Also ${extras} ${unitOf(p.kind)}s you did not select` : ""}
+      {p.kind === "tv" && extras > 0 ? `. Also ${extras} episodes you did not select` : ""}
     </span>
   ) : (
     <span className="text-muted-foreground">Score {Math.round(r.score)}</span>
@@ -560,7 +537,7 @@ function Row({
               {v}
             </Spec>
           ))}
-          {!m && <LangSpecs r={r} />}
+          <LangSpecs r={r} />
         </span>
         <span className="text-right font-mono text-[12px] tabular">{bytes(r.size)}</span>
         <span className={cn("text-right font-mono text-[12px] tabular", r.seeders === 0 && "text-bad")}>{r.seeders}</span>
@@ -579,7 +556,7 @@ function Row({
             {tags.map((v) => (
               <Spec key={v}>{v}</Spec>
             ))}
-            {!m && <LangSpecs r={r} />}
+            <LangSpecs r={r} />
           </span>
           <span className="mt-2 flex flex-wrap gap-x-3 font-mono text-[12px] text-muted-foreground tabular">
             <span>{bytes(r.size)}</span>
@@ -593,19 +570,16 @@ function Row({
         <div className="mb-2 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-[2px] bg-card px-4 py-3 text-[13px] md:ml-8">
           <span className="mr-auto">
             {why}
-            {p.kind !== "movie" && !picked && !r.rejected && nFills > 0 && <span className="text-muted-foreground">, fills {nFills}</span>}
+            {p.kind === "tv" && !picked && !r.rejected && nFills > 0 && <span className="text-muted-foreground">, fills {nFills}</span>}
           </span>
           <span className="flex basis-full flex-wrap gap-x-4 gap-y-1 font-mono text-[12px] text-muted-foreground">
             {cover && <span>{cover}</span>}
             {audioBits && <span>{audioBits}</span>}
             {i.group && <span>{i.group}</span>}
             {(i.repack || i.proper) && <span>{i.repack ? "repack" : "proper"}</span>}
-            {m?.group && <span>{m.group}</span>}
-            {!m && (
-              <span className="inline-flex gap-1">
-                <SubSpecs r={r} />
-              </span>
-            )}
+            <span className="inline-flex gap-1">
+              <SubSpecs r={r} />
+            </span>
           </span>
           {r.notes && r.notes.length > 0 && (
             <span className="flex basis-full flex-wrap gap-1">

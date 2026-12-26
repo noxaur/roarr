@@ -99,11 +99,6 @@ type NativeJob struct {
 	Archives   []string `json:"archives,omitempty"`
 	Unpacked   bool     `json:"unpacked,omitempty"`
 	UnpackDirs []string `json:"unpackDirs,omitempty"`
-	// Soulseek is the peer's folder a job downloads through slskd instead
-	// of a torrent; Hash is then SoulseekSource.key.
-	Soulseek *SoulseekSource `json:"soulseek,omitempty"`
-	Cleaned  bool            `json:"cleaned,omitempty"` // its Soulseek files are deleted
-	Owned    []string        `json:"owned,omitempty"`   // its files in slskd's folder, by SoulseekSource.saved
 }
 
 // NativeFile is one video in a native job and its import state.
@@ -166,7 +161,9 @@ func newNative(a *App, dir string) *Native {
 	var jobs []*NativeJob
 	if loadState(n.path, &jobs) {
 		for _, j := range jobs {
-			n.jobs[j.Hash] = j
+			if j.Kind.Valid() {
+				n.jobs[j.Hash] = j
+			}
 		}
 	}
 	return n
@@ -181,7 +178,7 @@ func (n *Native) Store() *importer.Store { return n.store }
 // Importer returns an importer for the current settings.
 func (n *Native) Importer() *importer.Importer {
 	s := n.app.Settings.Get().Import
-	return importer.New(importer.Config{TVRoot: s.TVRoot, MovieRoot: s.MovieRoot, MusicRoot: s.MusicRoot, AudiobookRoot: s.AudiobookRoot, Mode: importer.ParseMode(s.Transfer)}, n.store, n.app.Hooks)
+	return importer.New(importer.Config{TVRoot: s.TVRoot, MovieRoot: s.MovieRoot, Mode: importer.ParseMode(s.Transfer)}, n.store, n.app.Hooks)
 }
 
 // keepName reuses the name and year a title was first imported under, so
@@ -232,11 +229,6 @@ func (n *Native) GrabEpisodes(ctx context.Context, g GrabRequest) (GrabResult, e
 	return n.grab(ctx, g)
 }
 
-// GrabAlbums implements Backend.
-func (n *Native) GrabAlbums(ctx context.Context, g GrabRequest) (GrabResult, error) {
-	return n.grab(ctx, g)
-}
-
 // GrabMovie implements Backend.
 func (n *Native) GrabMovie(ctx context.Context, g GrabRequest) (GrabResult, error) {
 	if n.app.Settings.Get().Import.MovieRoot == "" {
@@ -247,11 +239,7 @@ func (n *Native) GrabMovie(ctx context.Context, g GrabRequest) (GrabResult, erro
 
 func (n *Native) grab(ctx context.Context, g GrabRequest) (GrabResult, error) {
 	a := n.app
-	slsk := g.Release.Soulseek
-	switch {
-	case slsk != nil && a.C().Slskd == nil:
-		return GrabResult{}, fmt.Errorf("slskd %w (Soulseek releases download through slskd: set SLSKD_URL / SLSKD_API_KEY)", ErrNotConfigured)
-	case slsk == nil && a.C().QBit == nil:
+	if a.C().QBit == nil {
 		return GrabResult{}, fmt.Errorf("qbittorrent %w (native import downloads through qBittorrent: set QBIT_URL / QBIT_PASSWORD)", ErrNotConfigured)
 	}
 	if g.Release.Protocol == "usenet" {
@@ -268,16 +256,14 @@ func (n *Native) grab(ctx context.Context, g GrabRequest) (GrabResult, error) {
 		slog.Warn("native import: could not save library.json", "err", err)
 	}
 	// What you get is monitored, as in Sonarr/Radarr: the title, and the
-	// episodes you asked for. Music has no monitoring yet, so nothing
-	// searches for an artist on its own; Monitor only remembers the albums
-	// asked for.
+	// episodes you asked for.
 	ids := make([]int, 0, len(tg.Wanted))
 	for _, w := range tg.Wanted {
 		ids = append(ids, importer.EpisodeID(w[0], w[1]))
 	}
 	if _, err := n.store.UpdateTitle(tg.Title.Key(), func(t *importer.Title) {
 		monitorEpisodes(t, ids, true)
-		t.Unmonitored = t.Kind.ByCreator()
+		t.Unmonitored = false // a movie has no episodes
 	}); err != nil {
 		slog.Warn("native import: could not save library.json", "err", err)
 	}
@@ -290,42 +276,28 @@ func (n *Native) grab(ctx context.Context, g GrabRequest) (GrabResult, error) {
 	watch = watch && g.Kind == media.TV && info.IsPack()
 	var hash string
 	msg := "Sent to qBittorrent; roarr imports it into the library when it finishes."
-	if slsk != nil {
-		watch, hash, msg = false, slsk.key(), "Asked "+slsk.User+" on Soulseek; roarr imports it into the library when it arrives."
-		if other := n.soulseekClash(*slsk); other != "" {
-			return GrabResult{}, releaseError{fmt.Errorf("roarr is getting %s from Soulseek, which slskd saves in a folder of the same name; get this one when that is done", other)}
-		}
-		if err := a.C().Slskd.Enqueue(ctx, slsk.User, slsk.Files); err != nil {
-			return GrabResult{}, submissionError(err)
-		}
-	} else {
-		var err error
-		if hash, err = a.addToQBit(ctx, qbit.Add{Category: st.Import.Category, SavePath: st.Import.SavePath, Paused: watch}, g.Release); err != nil {
-			if hash == "" {
-				return GrabResult{}, err
-			}
-			// The add succeeded. Track the hash through the normal
-			// appearance timeout instead of starting a second download.
-			msg = err.Error() + ". roarr is tracking it."
-		}
+	if hash, err = a.addToQBit(ctx, qbit.Add{Category: st.Import.Category, SavePath: st.Import.SavePath, Paused: watch}, g.Release); err != nil {
 		if hash == "" {
-			return GrabResult{}, errors.New("qBittorrent took the release but roarr could not learn its info-hash, so it cannot import it")
+			return GrabResult{}, err
 		}
+		// The add succeeded. Track the hash through the normal
+		// appearance timeout instead of starting a second download.
+		msg = err.Error() + ". roarr is tracking it."
+	}
+	if hash == "" {
+		return GrabResult{}, errors.New("qBittorrent took the release but roarr could not learn its info-hash, so it cannot import it")
 	}
 	n.Track(NativeJob{Hash: hash, Release: g.Release.Title, Kind: tg.Title.Kind, TitleKey: tg.Title.Key(), TitleName: tg.Title.Title,
-		Href: tg.Href, Poster: tg.Poster, ArrID: tg.ArrID, Wanted: tg.Wanted, Watch: watch, AddedPaused: watch, Indexer: g.Release.Indexer, Soulseek: slsk})
+		Href: tg.Href, Poster: tg.Poster, ArrID: tg.ArrID, Wanted: tg.Wanted, Watch: watch, AddedPaused: watch, Indexer: g.Release.Indexer})
 	n.forgetShows()
 	res := GrabResult{OK: true, Via: "roarr", Hash: hash, WatchFirst: watch, Message: msg}
 	libID := tg.ArrID
 	if a.nativeLib(tg.Title.Kind) {
 		libID = NativeID(tg.Title) // the title is in roarr's library now
 	}
-	switch g.Kind {
-	case media.Movie:
+	if g.Kind == media.Movie {
 		res.MovieID = libID
-	case media.Music, media.Audiobook:
-		res.ArtistID = libID
-	default:
+	} else {
 		res.SeriesID = libID
 	}
 	if watch {
@@ -410,7 +382,7 @@ func (n *Native) loop(ctx context.Context) {
 
 func (n *Native) tick(ctx context.Context) {
 	c := n.app.C()
-	if c.QBit == nil && c.Slskd == nil {
+	if c.QBit == nil {
 		return
 	}
 	n.mu.Lock()
@@ -423,10 +395,6 @@ func (n *Native) tick(ctx context.Context) {
 			// unpacked files no more: the library holds its own copies.
 			if len(j.UnpackDirs) > 0 {
 				scratch, j.UnpackDirs, changed = append(scratch, j.UnpackDirs...), nil, true
-			}
-			if j.Soulseek != nil && !j.Cleaned {
-				j.Cleaned, changed = true, true
-				go n.removeSoulseekFiles(append([]string(nil), j.Owned...))
 			}
 			unresolved := j.Bad && j.Replacement == "" // its torrent is still there
 			if time.Since(j.Created) > 7*24*time.Hour && !unresolved {
@@ -469,28 +437,47 @@ func (j *NativeJob) final() bool {
 
 // step advances one job; it returns true when persisted state changed.
 func (n *Native) step(ctx context.Context, c *Clients, j *NativeJob) bool {
-	wait := 20 * time.Second
-	if j.Soulseek != nil {
-		wait = 5 * time.Second // slskd is local; a hung one must not hold up the torrents
-	}
-	qctx, cancel := context.WithTimeout(ctx, wait)
+	qctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	var t qbit.Torrent
-	var files []qbit.File
-	var ok, changed bool
-	if j.Soulseek != nil {
-		t, files, ok, changed = n.soulseekState(qctx, c, j)
-	} else {
-		t, files, ok, changed = n.torrentState(qctx, c, j)
+	ts, err := c.QBit.Torrents(qctx, j.Hash)
+	if err != nil {
+		n.set(j, func() { j.Message = err.Error() })
+		return false
 	}
-	if !ok {
-		return changed
+	if len(ts) == 0 {
+		if j.Seen {
+			return n.fail(j, "the torrent was removed from qBittorrent before everything was imported")
+		}
+		return n.failAfter(j, 10*time.Minute, "the torrent never appeared in qBittorrent", true)
+	}
+	t := ts[0]
+	files, err := c.QBit.Files(qctx, j.Hash)
+	n.set(j, func() {
+		if t.Progress > j.Progress || j.ProgressAt.IsZero() {
+			j.ProgressAt = time.Now()
+		}
+		j.Seen, j.QState, j.Progress, j.Speed, j.Size = true, t.State, t.Progress, t.DLSpeed, t.Size
+	})
+	if t.Progress < 1 && strings.HasPrefix(t.State, "stalledDL") && n.since(j.ProgressAt) > stallAfter {
+		return n.failRelease(j, fmt.Sprintf("no data arrived for %s: nobody seeds this release", stallAfter))
+	}
+	if err != nil {
+		// qBittorrent did not answer: say so and ask again next tick. Only
+		// an answer with no files means the metadata is missing.
+		n.set(j, func() { j.Message = err.Error() })
+		return false
+	}
+	if len(files) == 0 {
+		// A magnet has no file list until peers send the metadata, and a
+		// stopped torrent never asks for it.
+		if st := strings.ToLower(t.State); j.AddedPaused && !j.Resumed && (strings.Contains(st, "stopped") || strings.Contains(st, "paused")) {
+			_ = c.QBit.Start(qctx, j.Hash)
+		}
+		n.set(j, func() { j.Message = "waiting for torrent metadata from peers" })
+		return n.failAfter(j, 30*time.Minute, "no peer ever sent the torrent's metadata", true)
 	}
 	if !j.Planned {
 		n.plan(qctx, c, j, files)
-	}
-	if j.Soulseek != nil {
-		n.skipRefused(j, files)
 	}
 	n.syncProgress(j, files)
 	if j.Watch {
@@ -554,53 +541,6 @@ func (n *Native) step(ctx context.Context, c *Clients, j *NativeJob) bool {
 		j.State = "downloading"
 	}
 	return true
-}
-
-// torrentState reads a job's torrent and its files from qBittorrent. ok is
-// false when there is nothing to plan or import yet; changed then says
-// whether the job's persisted state changed.
-func (n *Native) torrentState(qctx context.Context, c *Clients, j *NativeJob) (t qbit.Torrent, files []qbit.File, ok, changed bool) {
-	if c.QBit == nil {
-		return t, nil, false, false
-	}
-	ts, err := c.QBit.Torrents(qctx, j.Hash)
-	if err != nil {
-		n.set(j, func() { j.Message = err.Error() })
-		return t, nil, false, false
-	}
-	if len(ts) == 0 {
-		if j.Seen {
-			return t, nil, false, n.fail(j, "the torrent was removed from qBittorrent before everything was imported")
-		}
-		return t, nil, false, n.failAfter(j, 10*time.Minute, "the torrent never appeared in qBittorrent", true)
-	}
-	t = ts[0]
-	files, err = c.QBit.Files(qctx, j.Hash)
-	n.set(j, func() {
-		if t.Progress > j.Progress || j.ProgressAt.IsZero() {
-			j.ProgressAt = time.Now()
-		}
-		j.Seen, j.QState, j.Progress, j.Speed, j.Size = true, t.State, t.Progress, t.DLSpeed, t.Size
-	})
-	if t.Progress < 1 && strings.HasPrefix(t.State, "stalledDL") && n.since(j.ProgressAt) > stallAfter {
-		return t, nil, false, n.failRelease(j, fmt.Sprintf("no data arrived for %s: nobody seeds this release", stallAfter))
-	}
-	if err != nil {
-		// qBittorrent did not answer: say so and ask again next tick. Only
-		// an answer with no files means the metadata is missing.
-		n.set(j, func() { j.Message = err.Error() })
-		return t, nil, false, false
-	}
-	if len(files) == 0 {
-		// A magnet has no file list until peers send the metadata, and a
-		// stopped torrent never asks for it.
-		if st := strings.ToLower(t.State); j.AddedPaused && !j.Resumed && (strings.Contains(st, "stopped") || strings.Contains(st, "paused")) {
-			_ = c.QBit.Start(qctx, j.Hash)
-		}
-		n.set(j, func() { j.Message = "waiting for torrent metadata from peers" })
-		return t, nil, false, n.failAfter(j, 30*time.Minute, "no peer ever sent the torrent's metadata", true)
-	}
-	return t, files, true, false
 }
 
 // set changes a job the loop is stepping. It does nothing once the job is
@@ -704,9 +644,6 @@ func (n *Native) plan(ctx context.Context, c *Clients, j *NativeJob, files []qbi
 			skipIdx = append(skipIdx, f.Index)
 		}
 	}
-	if j.Soulseek != nil {
-		skipIdx, subs = nil, nil // slskd fetches the whole folder
-	}
 	if len(skipIdx) > 0 {
 		if err := c.QBit.SetFilePriority(ctx, j.Hash, skipIdx, qbit.PrioSkip); err != nil {
 			slog.Warn("native: could not skip files", "err", err)
@@ -750,12 +687,9 @@ func (n *Native) placements(j *NativeJob, title importer.Title, src []importer.S
 	}
 	var ps []importer.Placement
 	var skips []importer.Skip
-	switch j.Kind {
-	case media.Movie:
+	if j.Kind == media.Movie {
 		ps, skips = importer.PlanMovie(src, j.Release, title)
-	case media.Music, media.Audiobook:
-		ps, skips = importer.PlanWorks(src, j.Release, title)
-	default:
+	} else {
 		ps, skips = importer.PlanTV(src, j.Release, title)
 	}
 	im := n.Importer()
@@ -765,7 +699,7 @@ func (n *Native) placements(j *NativeJob, title importer.Title, src []importer.S
 		for _, s := range p.Subtitles {
 			f.SubIndexes = append(f.SubIndexes, idx(s.File.Rel))
 		}
-		if j.Kind != media.Movie && !n.wanted(j, p) {
+		if j.Kind == media.TV && !n.wanted(j, p) {
 			need := false
 			for _, e := range p.Episodes {
 				if len(im.Existing(title, p.Season, []int{e})) == 0 {
@@ -799,7 +733,7 @@ func (n *Native) unpack(ctx context.Context, j *NativeJob, t qbit.Torrent) bool 
 	var src []importer.SourceFile
 	var dirs []string
 	for _, rel := range archives {
-		p := n.resolveFor(j, t, rel)
+		p := n.resolve(t, rel)
 		size, err := extract.SetSize(p)
 		if err != nil {
 			return n.fail(j, "the archive is not readable from roarr (check QBIT_PATH_MAP): "+err.Error())
@@ -956,21 +890,9 @@ func (n *Native) importReady(ctx context.Context, j *NativeJob, t qbit.Torrent, 
 		progress[f.Index] = f.Progress
 	}
 	n.mu.Lock()
-	// An album is imported once all of it is here: its first track
-	// replaces every file of the album on disk, so a download that stalls
-	// halfway would otherwise leave half an album.
-	unfinished := map[int]bool{}
-	if j.Kind.ByCreator() {
-		for _, f := range j.Files {
-			if !f.Skipped && f.Error == "" && f.Progress < 1 {
-				unfinished[f.Placement.Episodes[0]] = true
-			}
-		}
-	}
 	var ready, subsDue []int
 	for i, f := range j.Files {
 		switch {
-		case j.Kind.ByCreator() && unfinished[f.Placement.Episodes[0]]:
 		case !f.Skipped && !f.Imported && f.Error == "" && f.Progress >= 1:
 			ready = append(ready, i)
 		case f.waitingForSubs():
@@ -989,7 +911,7 @@ func (n *Native) importReady(ctx context.Context, j *NativeJob, t qbit.Torrent, 
 				continue
 			}
 			s := f.Placement.Subtitles[k]
-			s.File.Path = n.resolveFor(j, t, s.File.Rel)
+			s.File.Path = n.resolve(t, s.File.Rel)
 			out = append(out, s)
 		}
 		return out
@@ -1019,7 +941,7 @@ func (n *Native) importReady(ctx context.Context, j *NativeJob, t qbit.Torrent, 
 			break
 		}
 		p := f.Placement
-		p.Video.Path = n.resolveFor(j, t, p.Video.Rel)
+		p.Video.Path = n.resolve(t, p.Video.Rel)
 		p.Subtitles = finishedSubs(f)
 		replace := j.Kind == media.Movie || n.wanted(j, p)
 		// Verification judges subtitles by name and size, so ones still

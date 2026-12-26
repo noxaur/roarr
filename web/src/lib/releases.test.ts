@@ -48,17 +48,17 @@ describe("grabWithRetries", () => {
 
   it("keeps a partial failure visible and stops on an uncertain submission", async () => {
     const all = [pick("a", 1), pick("b", 2), pick("c", 1)];
-    const out = await grabWithRetries(all.slice(0, 2), all, [1, 2], "music", {}, async (r) =>
+    const out = await grabWithRetries(all.slice(0, 2), all, [1, 2], "tv", {}, async (r) =>
       r.key === "a" ? { ok: false, message: "unknown" } : success,
     );
     expect(out.error?.message).toBe("unknown");
     expect(out.sent).toBe(1);
   });
 
-  it("stops after four attempts even when more books match", async () => {
+  it("stops after four attempts even when more releases match", async () => {
     const all = ["a", "b", "c", "d", "e"].map((k) => pick(k, 1));
     const calls: string[] = [];
-    const out = await grabWithRetries([all[0]], all, [1], "audiobook", {}, async (r) => {
+    const out = await grabWithRetries([all[0]], all, [1], "tv", {}, async (r) => {
       calls.push(r.key);
       return failed;
     });
