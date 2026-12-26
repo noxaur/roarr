@@ -94,6 +94,58 @@ func episode(d *SeriesDetail, season, number int) EpisodeDetail {
 	return EpisodeDetail{}
 }
 
+func TestNativeLibraryShowCounts(t *testing.T) {
+	a, _, _ := nativeLibraryApp(t)
+	n := a.Native
+	show := importer.Title{Kind: media.TV, Title: "Show", TmdbID: 7, Added: "2019-01-01",
+		Ignore: []int{10002, 10003}, Monitor: []int{10007},
+		Episodes: []importer.Episode{
+			{Season: 1, Number: 1, AirDate: "2020-01-01"},
+			{Season: 1, Number: 2, AirDate: "2020-01-08"}, // ignored, on disk
+			{Season: 1, Number: 3, AirDate: "2020-01-15"}, // ignored, missing
+			{Season: 1, Number: 4, AirDate: "2020-01-22"}, // queued, missing
+			{Season: 1, Number: 6, AirDate: "2999-01-01"},
+			{Season: 1, Number: 7}, // monitored, no air date
+		}}
+	if err := n.Store().PutTitle(show); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(n.Importer().TitleFolder(show), "Season 01")
+	pack := filepath.Join(dir, "Show - S01E01-E02.mkv")
+	writeLib(t, pack)
+	if err := n.Store().Put(
+		importer.FileRecord{TitleKey: show.Key(), Season: 1, Episodes: []int{1, 2}, Path: pack},
+		importer.FileRecord{TitleKey: show.Key(), Season: 1, Episodes: []int{4}, Path: filepath.Join(dir, "gone.mkv"), Size: 100},
+	); err != nil {
+		t.Fatal(err)
+	}
+	n.Track(NativeJob{Hash: "active", Kind: media.TV, TitleKey: show.Key(), Wanted: [][2]int{{1, 4}}})
+
+	a.Library.Load(t.Context())
+	it, ok := a.Library.Find("tv:7")
+	if !ok || it.Have != 2 || it.Total != 3 || it.SizeOnDisk != 5 {
+		t.Fatalf("library item %+v (found %v)", it, ok)
+	}
+
+	writeLib(t, filepath.Join(dir, "Show - S01E01.mkv")) // another copy
+	writeLib(t, filepath.Join(dir, "Show - S01E05.mkv")) // no record or metadata
+	a.Library.Load(t.Context())
+	it, ok = a.Library.Find("tv:7")
+	if !ok || it.Have != 3 || it.Total != 4 || it.SizeOnDisk != 15 {
+		t.Fatalf("library item %+v (found %v)", it, ok)
+	}
+	d, err := a.Series(t.Context(), 7, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Have != it.Have || d.Total != it.Total || d.SizeOnDisk != it.SizeOnDisk {
+		t.Fatalf("show detail %+v, library item %+v", d.LibraryItem, it)
+	}
+	if e := episode(d, 1, 5); !e.HasFile || e.Title != "Episode 5" || !episode(d, 1, 4).Queued {
+		t.Fatalf("show episodes %+v", d.Seasons)
+	}
+}
+
 func TestNativeLibraryShowFlow(t *testing.T) {
 	a, fq, dir := nativeLibraryApp(t)
 	ctx := context.Background()
