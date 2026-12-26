@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/noxaur/roarr/internal/arr"
@@ -270,6 +271,33 @@ func TestWatchTickRetriesFailedQueueBeforeTimingOut(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestWatchQueueMissBeforeDeadlineCannotTimeOutJob(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		reads := 0
+		sonarr := arr.NewSonarr("http://sonarr", "k")
+		sonarr.HTTP.Transport = handlerTransport(func(rw http.ResponseWriter, r *http.Request) {
+			reads++
+			fmt.Fprint(rw, `{"records":[]}`)
+		})
+		c := &Clients{Sonarr: sonarr}
+		w := newWatchFirst(testApp(t, c), t.TempDir())
+		first := &WatchJob{Title: "Show.S01", Created: time.Now(), State: "waiting"}
+		second := &WatchJob{Title: "Show.S02", Created: time.Now(), State: "waiting"}
+		var queue watchQueue
+		time.Sleep(9*time.Minute + 55*time.Second)
+		w.step(t.Context(), c, first, &queue)
+		time.Sleep(10 * time.Second) // Another job held up the tick.
+		w.step(t.Context(), c, second, &queue)
+		if second.State != "waiting" || reads != 1 {
+			t.Fatalf("pre-deadline snapshot: state %s, reads %d, want waiting and 1", second.State, reads)
+		}
+		w.step(t.Context(), c, second, &watchQueue{})
+		if second.State != "failed" || reads != 2 {
+			t.Fatalf("fresh miss: state %s, reads %d, want failed and 2", second.State, reads)
+		}
+	})
 }
 
 func TestWatchTickStopsUsingQueueOnCancel(t *testing.T) {
