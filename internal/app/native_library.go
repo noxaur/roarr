@@ -313,6 +313,22 @@ func (n *Native) libraryItems(kind media.Kind) []LibraryItem {
 	return out
 }
 
+func (a *App) nativeSeriesMeta(ctx context.Context, t importer.Title, fresh bool) (importer.Title, *seerr.TV) {
+	c := a.C()
+	if c.Seerr == nil || t.TmdbID == 0 {
+		return t, nil
+	}
+	tv, err := c.Seerr.TV(ctx, t.TmdbID)
+	if err != nil {
+		slog.Warn("native library: TMDB lookup failed; using stored metadata", "title", t.Title, "err", err)
+		return t, nil
+	}
+	if fresh || len(t.Episodes) == 0 || t.Partial || metaStale(t.MetaAt) {
+		t = a.refreshShowMeta(ctx, t, &tv)
+	}
+	return t, &tv
+}
+
 // nativeSeriesDetail is the show page of a native library show.
 func (a *App) nativeSeriesDetail(ctx context.Context, id int, fresh bool) (*SeriesDetail, error) {
 	n := a.Native
@@ -320,18 +336,7 @@ func (a *App) nativeSeriesDetail(ctx context.Context, id int, fresh bool) (*Seri
 	if err != nil {
 		return nil, err
 	}
-	c := a.C()
-	var tv *seerr.TV
-	if c.Seerr != nil && t.TmdbID != 0 {
-		if x, err := c.Seerr.TV(ctx, t.TmdbID); err == nil {
-			tv = &x
-		} else {
-			slog.Warn("native library: TMDB lookup failed; using stored metadata", "title", t.Title, "err", err)
-		}
-	}
-	if tv != nil && (fresh || len(t.Episodes) == 0 || t.Partial || metaStale(t.MetaAt)) {
-		t = a.refreshShowMeta(ctx, t, tv)
-	}
+	t, tv := a.nativeSeriesMeta(ctx, t, fresh)
 	st := n.showState(t)
 	d := &SeriesDetail{LibraryItem: st.libraryItem(t), InLibrary: true, Seasons: st.seasons, Path: n.Importer().TitleFolder(t)}
 	if tv != nil {
@@ -1067,8 +1072,8 @@ func (n *Native) refreshShows(ctx context.Context) {
 			return
 		}
 		tctx, cancel := context.WithTimeout(ctx, time.Minute)
-		if _, err := n.app.nativeSeriesDetail(tctx, NativeID(t), false); err != nil {
-			slog.Warn("native library: episode list not refreshed", "title", t.Title, "err", err)
+		if current, ok := n.store.Title(t.Key()); ok {
+			n.app.nativeSeriesMeta(tctx, current, false)
 		}
 		cancel()
 		select {

@@ -19,6 +19,7 @@ import (
 	"github.com/noxaur/roarr/internal/importer"
 	"github.com/noxaur/roarr/internal/media"
 	"github.com/noxaur/roarr/internal/qbit"
+	"github.com/noxaur/roarr/internal/seerr"
 )
 
 // deleteQBit records torrent deletions.
@@ -508,6 +509,57 @@ func TestSearchMissing(t *testing.T) {
 	defer func() { missingPause = 5 * time.Second }()
 	_, _ = n.Store().UpdateTitle(show.Key(), func(x *importer.Title) { x.Unmonitored = true })
 	n.searchAllMissing(ctx)
+}
+
+func TestRefreshShowsUpdatesMetadataWithoutCachingPages(t *testing.T) {
+	a, _, _ := nativeLibraryApp(t)
+	n := a.Native
+	pause := missingPause
+	missingPause = 0
+	defer func() { missingPause = pause }()
+	first := importer.Title{Kind: media.TV, TmdbID: 1}
+	second := importer.Title{Kind: media.TV, TmdbID: 2, Episodes: []importer.Episode{{Season: 1, Number: 1}}}
+	for _, show := range []importer.Title{first, second} {
+		if err := n.Store().PutTitle(show); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a.details["tv:2"] = cachedDetail{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/tv/1":
+			// Another refresh finishes before the second show's turn.
+			if _, err := n.Store().UpdateTitle(second.Key(), func(x *importer.Title) {
+				x.MetaAt = time.Now().UTC().Format(time.RFC3339)
+			}); err != nil {
+				t.Error(err)
+			}
+			w.Write([]byte(`{"seasons":[{"seasonNumber":1}]}`))
+		case "/api/v1/tv/1/season/1":
+			w.Write([]byte(`{"episodes":[{"episodeNumber":1,"name":"Pilot"}]}`))
+		case "/api/v1/tv/2":
+			a.detailMu.Lock()
+			_, cached := a.details["tv:1"]
+			a.detailMu.Unlock()
+			if cached {
+				t.Error("background refresh cached a show page")
+			}
+			w.Write([]byte(`{"seasons":[{"seasonNumber":1}]}`))
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	a.clients.Seerr = seerr.New(srv.URL, "k")
+	n.refreshShows(t.Context())
+	got, _ := n.Store().Title(first.Key())
+	if metaStale(got.MetaAt) || len(got.Episodes) != 1 || got.Episodes[0].Title != "Pilot" {
+		t.Fatalf("show metadata not refreshed: %+v", got)
+	}
+	if len(a.details) != 0 {
+		t.Error("cached show pages survived the sweep")
+	}
 }
 
 func TestRefreshKeepsNumberingOfFilesTMDBDoesNotList(t *testing.T) {
