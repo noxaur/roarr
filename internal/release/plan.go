@@ -35,6 +35,40 @@ const (
 	wasteFactor = 0.35
 )
 
+type rankedOption struct {
+	index, count, extras int
+	rate                 float64
+}
+
+func planRate(score float64, count, extras int) float64 {
+	n := float64(count)
+	return (score*n - wasteFactor*score*float64(extras) - perGrab) / n
+}
+
+func (a rankedOption) better(b rankedOption) bool {
+	if a.rate != b.rate {
+		return a.rate > b.rate
+	}
+	if a.count != b.count {
+		return a.count > b.count
+	}
+	return a.index < b.index
+}
+
+func siftDown(heap []rankedOption, i int) {
+	for 2*i+1 < len(heap) {
+		child := 2*i + 1
+		if child+1 < len(heap) && heap[child+1].better(heap[child]) {
+			child++
+		}
+		if !heap[child].better(heap[i]) {
+			break
+		}
+		heap[i], heap[child] = heap[child], heap[i]
+		i = child
+	}
+}
+
 // PlanEpisodes chooses releases that cover the wanted episodes with the
 // best quality per episode, preferring fewer releases when quality ties.
 // It is the greedy weighted set-cover heuristic: repeatedly take the release
@@ -44,47 +78,76 @@ func PlanEpisodes(wanted []int, opts []Option) Plan {
 	for _, id := range wanted {
 		remaining[id] = true
 	}
-	want := make(map[int]bool, len(wanted))
-	for _, id := range wanted {
-		want[id] = true
+	if len(remaining) == 0 {
+		return Plan{}
 	}
+
+	// Extras stay fixed and fills can only shrink. Each rate is an upper
+	// bound, so only the leader of the max-heap needs to be checked again.
+	var heap []rankedOption
+	if len(remaining) > 1 {
+		heap = make([]rankedOption, 0, len(opts))
+	}
+	for i, o := range opts {
+		if o.Rejected || o.Score <= 0 {
+			continue
+		}
+		count := 0
+		for _, id := range o.Covers {
+			if remaining[id] {
+				count++
+			}
+		}
+		if count == 0 {
+			continue
+		}
+		extras := len(o.Covers) - count
+		rate := planRate(o.Score, count, extras)
+		if rate <= 0 {
+			continue
+		}
+		candidate := rankedOption{index: i, count: count, extras: extras, rate: rate}
+		if len(remaining) == 1 && len(heap) > 0 {
+			if candidate.better(heap[0]) {
+				heap[0] = candidate
+			}
+		} else {
+			heap = append(heap, candidate)
+		}
+	}
+	for i := len(heap)/2 - 1; i >= 0; i-- {
+		siftDown(heap, i)
+	}
+
 	used := make(map[string]bool)
 	var plan Plan
-	for len(remaining) > 0 {
-		best := -1
-		bestRate := 0.0
-		var bestFills []int
-		bestExtras := 0
-		for idx, o := range opts {
-			if o.Rejected || used[o.Key] || o.Score <= 0 {
-				continue
-			}
-			var fills []int
-			extras := 0
+	for len(remaining) > 0 && len(heap) > 0 && heap[0].rate > 0 {
+		best := &heap[0]
+		o := opts[best.index]
+		var fills []int
+		if !used[o.Key] {
 			for _, id := range o.Covers {
 				if remaining[id] {
 					fills = append(fills, id)
-				} else if !want[id] {
-					extras++
 				}
 			}
-			if len(fills) == 0 {
-				continue
+		}
+		if len(fills) > 0 && len(fills) < best.count {
+			best.count = len(fills)
+			best.rate = planRate(o.Score, best.count, best.extras)
+			siftDown(heap, 0)
+			continue
+		}
+		if len(fills) > 0 {
+			used[o.Key] = true
+			for _, id := range fills {
+				delete(remaining, id)
 			}
-			n := float64(len(fills))
-			rate := (o.Score*n - wasteFactor*o.Score*float64(extras) - perGrab) / n
-			if best < 0 || rate > bestRate || (rate == bestRate && len(fills) > len(bestFills)) {
-				best, bestRate, bestFills, bestExtras = idx, rate, fills, extras
-			}
+			plan.Picks = append(plan.Picks, Pick{Key: o.Key, Fills: fills, Extras: best.extras})
 		}
-		if best < 0 || bestRate <= 0 {
-			break
-		}
-		used[opts[best].Key] = true
-		for _, id := range bestFills {
-			delete(remaining, id)
-		}
-		plan.Picks = append(plan.Picks, Pick{Key: opts[best].Key, Fills: bestFills, Extras: bestExtras})
+		heap[0] = heap[len(heap)-1]
+		heap = heap[:len(heap)-1]
+		siftDown(heap, 0)
 	}
 	for id := range remaining {
 		plan.Missing = append(plan.Missing, id)
