@@ -59,19 +59,22 @@ type subscriber struct {
 type Library struct {
 	app *App
 
-	mu     sync.RWMutex
-	items  []LibraryItem
-	byKey  map[string]int
-	etag   string
-	at     time.Time
-	errors map[string]string
-	kick   chan struct{}
-	subs   map[*subscriber]struct{}
+	mu          sync.RWMutex
+	items       []LibraryItem
+	byKey       map[string]int
+	byTvdb      map[int]int
+	byTmdbShow  map[int]int
+	byTmdbMovie map[int]int
+	etag        string
+	at          time.Time
+	errors      map[string]string
+	kick        chan struct{}
+	subs        map[*subscriber]struct{}
 }
 
 func newLibrary(a *App) *Library {
 	return &Library{
-		app: a, byKey: map[string]int{}, errors: map[string]string{},
+		app: a, errors: map[string]string{},
 		kick: make(chan struct{}, 1), subs: map[*subscriber]struct{}{},
 	}
 }
@@ -116,26 +119,28 @@ func (l *Library) Find(key string) (LibraryItem, bool) {
 
 // FindTvdb returns the library series with this TVDB id.
 func (l *Library) FindTvdb(id int) (LibraryItem, bool) {
-	return l.findBy(func(it LibraryItem) bool { return it.Kind == media.TV && it.TvdbID == id })
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	return l.findIDLocked(l.byTvdb, id)
 }
 
 // FindTmdbMovie returns the library movie with this TMDB id.
 func (l *Library) FindTmdbMovie(id int) (LibraryItem, bool) {
-	return l.findBy(func(it LibraryItem) bool { return it.Kind == media.Movie && it.TmdbID == id })
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	return l.findIDLocked(l.byTmdbMovie, id)
 }
 
 // FindTmdbShow returns the library series with this TMDB id.
 func (l *Library) FindTmdbShow(id int) (LibraryItem, bool) {
-	return l.findBy(func(it LibraryItem) bool { return it.Kind == media.TV && it.TmdbID == id })
-}
-
-func (l *Library) findBy(f func(LibraryItem) bool) (LibraryItem, bool) {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
-	for _, it := range l.items {
-		if f(it) {
-			return it, true
-		}
+	return l.findIDLocked(l.byTmdbShow, id)
+}
+
+func (l *Library) findIDLocked(index map[int]int, id int) (LibraryItem, bool) {
+	if i, ok := index[id]; ok {
+		return l.items[i], true
 	}
 	return LibraryItem{}, false
 }
@@ -216,17 +221,35 @@ func (l *Library) apply(items []LibraryItem, errs map[string]string) {
 		}
 	}
 	sort.Slice(items, func(i, j int) bool { return sortKey(items[i]) < sortKey(items[j]) })
-	byKey := make(map[string]int, len(items))
-	for i, it := range items {
-		byKey[it.Key] = i
-	}
 	etag := etagOf(items, errs)
 	if etag == l.etag {
 		l.at = time.Now()
 		l.mu.Unlock()
 		return
 	}
-	p := l.diffLocked(items, errs, etag)
+	byKey := make(map[string]int, len(items))
+	shows := 0
+	for i := range items {
+		byKey[items[i].Key] = i
+		if items[i].Kind == media.TV {
+			shows++
+		}
+	}
+	p := l.diffLocked(items, byKey, errs, etag)
+	l.byTvdb = make(map[int]int, shows)
+	l.byTmdbShow = make(map[int]int, shows)
+	l.byTmdbMovie = make(map[int]int, len(items)-shows)
+	// Index backwards so duplicate IDs (including zero) keep the first sorted match.
+	for i := len(items) - 1; i >= 0; i-- {
+		it := &items[i]
+		switch it.Kind {
+		case media.TV:
+			l.byTvdb[it.TvdbID] = i
+			l.byTmdbShow[it.TmdbID] = i
+		case media.Movie:
+			l.byTmdbMovie[it.TmdbID] = i
+		}
+	}
 	l.items, l.byKey, l.etag, l.at, l.errors = items, byKey, etag, time.Now(), errs
 	l.publishLocked(p)
 	l.mu.Unlock()
@@ -241,21 +264,15 @@ func etagOf(items []LibraryItem, errs map[string]string) string {
 	return `"` + hex.EncodeToString(h.Sum(nil)[:8]) + `"`
 }
 
-func (l *Library) diffLocked(items []LibraryItem, errs map[string]string, etag string) Patch {
+func (l *Library) diffLocked(items []LibraryItem, byKey map[string]int, errs map[string]string, etag string) Patch {
 	p := Patch{From: l.etag, Etag: etag, Upsert: []LibraryItem{}, Remove: []string{}, Errors: cloneErrors(errs)}
-	old := make(map[string]LibraryItem, len(l.items))
-	for _, it := range l.items {
-		old[it.Key] = it
-	}
-	seen := make(map[string]bool, len(items))
 	for _, it := range items {
-		seen[it.Key] = true
-		if o, ok := old[it.Key]; !ok || !reflect.DeepEqual(o, it) {
+		if i, ok := l.byKey[it.Key]; !ok || !reflect.DeepEqual(l.items[i], it) {
 			p.Upsert = append(p.Upsert, it)
 		}
 	}
 	for _, it := range l.items {
-		if !seen[it.Key] {
+		if _, ok := byKey[it.Key]; !ok {
 			p.Remove = append(p.Remove, it.Key)
 		}
 	}

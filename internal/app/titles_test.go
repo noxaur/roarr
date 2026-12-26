@@ -55,7 +55,7 @@ func TestMovieTargetSkipsQueueAndCollection(t *testing.T) {
 	defer srv.Close()
 	a := testApp(t, &Clients{Radarr: arr.NewRadarr(srv.URL, "k")})
 	a.Library = newLibrary(a)
-	a.Library.items = []LibraryItem{{Kind: media.Movie, ID: 5, TmdbID: 603}}
+	a.Library.apply([]LibraryItem{{Key: "movie:5", Kind: media.Movie, ID: 5, TmdbID: 603}}, nil)
 	ctx := context.Background()
 
 	// A collection page searches each movie, twice here.
@@ -78,7 +78,7 @@ func TestMovieDetailIsCachedUntilAGrab(t *testing.T) {
 	defer srv.Close()
 	a := testApp(t, &Clients{Radarr: arr.NewRadarr(srv.URL, "k")})
 	a.Library = newLibrary(a)
-	a.Library.items = []LibraryItem{{Kind: media.Movie, ID: 5, TmdbID: 603}}
+	a.Library.apply([]LibraryItem{{Key: "movie:5", Kind: media.Movie, ID: 5, TmdbID: 603}}, nil)
 	ctx := context.Background()
 
 	for range 2 {
