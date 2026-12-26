@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useMemo, useState, type ComponentType } from "react";
 import { api, setUnauthorizedHandler } from "./lib/api";
 import { Router, match, useRouter } from "./lib/router";
-import { StoreProvider, forgetLocalCopy } from "./lib/store";
+import { StoreProvider, forgetLocalCopy, lastMe, rememberMe, type Me } from "./lib/store";
 import { pages, warmPages, type Chunk } from "./lib/prefetch";
 import { Toaster } from "./components/ui/sonner";
 import { TooltipProvider } from "./components/ui/tooltip";
@@ -35,19 +35,6 @@ function page<M, P extends object>(c: Chunk<M>, pick: (m: M) => ComponentType<P>
   };
 }
 
-type Me = { authMode: string; authenticated: boolean; user?: string };
-
-// The last answer to /api/me. A returning visitor gets the app on the first
-// frame instead of a blank page for one round trip; /api/me then confirms it.
-const ME = "roarr.me"; // forgetLocalCopy clears it too
-function lastMe(): Me | null {
-  try {
-    const m = JSON.parse(localStorage.getItem(ME) ?? "null") as Me | null;
-    return m?.authenticated ? m : null;
-  } catch {
-    return null;
-  }
-}
 const firstMe = api.me();
 
 export function App() {
@@ -56,13 +43,8 @@ export function App() {
   const check = (req = api.me()) =>
     req
       .then((m) => {
+        rememberMe(m);
         setMe(m);
-        try {
-          if (m.authenticated) localStorage.setItem(ME, JSON.stringify({ authMode: m.authMode, authenticated: true, user: m.user }));
-          else forgetLocalCopy();
-        } catch {
-          /* blocked */
-        }
       })
       .catch(() => setMe((m) => m ?? { authMode: "none", authenticated: true }));
   useEffect(() => {
@@ -78,7 +60,7 @@ export function App() {
     <TooltipProvider delayDuration={300}>
       {me.authenticated ? (
         <Router>
-          <StoreProvider user={me.user}>
+          <StoreProvider key={me.user} user={me.user}>
             <ConfirmProvider>
               <Shell authMode={me.authMode} />
             </ConfirmProvider>

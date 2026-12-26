@@ -320,7 +320,7 @@ func (w *WatchFirst) step(ctx context.Context, c *Clients, j *WatchJob, queue *w
 	if t.Progress >= 1 {
 		// The *arr's own completed-download handling may have imported the
 		// rest already; count those as done.
-		w.markImportedBySonarr(ctx, j)
+		w.markImportedBySonarr(ctx, c.Sonarr, j)
 		w.mu.Lock()
 		if j.CompletedAt.IsZero() {
 			j.CompletedAt = time.Now()
@@ -346,22 +346,30 @@ func (w *WatchFirst) step(ctx context.Context, c *Clients, j *WatchJob, queue *w
 }
 
 // markImportedBySonarr flags files whose episodes Sonarr already has.
-func (w *WatchFirst) markImportedBySonarr(ctx context.Context, j *WatchJob) {
-	d, err := w.app.Series(ctx, j.SeriesID, true)
+func (w *WatchFirst) markImportedBySonarr(ctx context.Context, sonarr *arr.Sonarr, j *WatchJob) {
+	eligible := func(f WatchFile) bool {
+		return !f.Imported && !f.Skipped && len(f.EpisodeIDs) > 0
+	}
+	w.mu.Lock()
+	needed := slices.ContainsFunc(j.Files, eligible)
+	w.mu.Unlock()
+	if !needed {
+		return
+	}
+
+	episodes, err := sonarr.Episodes(ctx, j.SeriesID)
 	if err != nil {
 		return
 	}
-	has := map[int]bool{}
-	for _, s := range d.Seasons {
-		for _, e := range s.Episodes {
-			has[e.ID] = e.HasFile
-		}
+	has := make(map[int]bool, len(episodes))
+	for _, e := range episodes {
+		has[e.ID] = e.HasFile
 	}
+	imported := false
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	for i := range j.Files {
 		f := &j.Files[i]
-		if f.Imported || f.Skipped || len(f.EpisodeIDs) == 0 {
+		if !eligible(*f) {
 			continue
 		}
 		all := true
@@ -371,7 +379,12 @@ func (w *WatchFirst) markImportedBySonarr(ctx context.Context, j *WatchJob) {
 		if all {
 			f.Imported = true
 			f.ImportedAt = time.Now().Format(time.RFC3339)
+			imported = true
 		}
+	}
+	w.mu.Unlock()
+	if imported {
+		w.app.forget(GrabRequest{SeriesID: j.SeriesID})
 	}
 }
 

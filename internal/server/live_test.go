@@ -1,10 +1,14 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -28,9 +32,8 @@ type liveMessage struct {
 	Pending    *int              `json:"pending"`
 }
 
-// The live socket opens with a snapshot and the activity, verify, status and
-// requests feeds, then sends a patch for the next load that changes the library.
-func TestLiveSnapshotThenPatch(t *testing.T) {
+func newLiveTestServer(t *testing.T) (*app.App, *httptest.Server) {
+	t.Helper()
 	for _, k := range []string{"SONARR_URL", "RADARR_URL", "SONARR_API_KEY", "RADARR_API_KEY", "PROWLARR_URL", "SEERR_URL", "JELLYFIN_URL", "QBIT_URL", "QBIT_PASSWORD", "AUTH_MODE", "AUTH_PASSWORD", "IMPORT_MODE", "TRANSCODE"} {
 		t.Setenv(k, "")
 	}
@@ -44,26 +47,91 @@ func TestLiveSnapshotThenPatch(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	a := app.New(ctx, store, filepath.Join(dir, "config"))
-	a.Library.Load(ctx)
+	a := app.New(t.Context(), store, filepath.Join(dir, "config"))
+	a.Library.Load(t.Context())
 
 	s, err := New(a, fstest.MapFS{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	roarr := httptest.NewServer(s.Handler())
-	defer roarr.Close()
+	t.Cleanup(roarr.Close)
+	return a, roarr
+}
 
-	wsURL := "ws" + strings.TrimPrefix(roarr.URL, "http") + "/api/live"
-	conn, _, err := websocket.Dial(ctx, wsURL, nil)
-	if err != nil {
-		t.Fatal(err)
+func TestLiveCompression(t *testing.T) {
+	a, roarr := newLiveTestServer(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	for id := 1; id <= 20; id++ {
+		if err := a.Native.Store().PutTitle(importer.Title{Kind: media.Movie, Title: "The Movie", TmdbID: id}); err != nil {
+			t.Fatal(err)
+		}
 	}
-	defer conn.Close(websocket.StatusNormalClosure, "")
+	a.Library.Load(ctx)
 
-	read := func(v any) {
+	snapshot := func(mode websocket.CompressionMode) ([]byte, string) {
+		t.Helper()
+		conn, resp, err := websocket.Dial(ctx, roarr.URL+"/api/live", &websocket.DialOptions{
+			CompressionMode: mode,
+			HTTPHeader:      http.Header{"Origin": {roarr.URL}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.CloseNow()
+		typ, b, err := conn.Read(ctx)
+		if err != nil || typ != websocket.MessageText {
+			t.Fatalf("read snapshot: type %v, error %v", typ, err)
+		}
+		return b, resp.Header.Get("Sec-WebSocket-Extensions")
+	}
+	plain, ext := snapshot(websocket.CompressionDisabled)
+	if ext != "" {
+		t.Fatalf("unexpected extension without an offer: %q", ext)
+	}
+	got, ext := snapshot(websocket.CompressionContextTakeover)
+	for _, want := range []string{"permessage-deflate", "server_no_context_takeover", "client_no_context_takeover"} {
+		if !strings.Contains(ext, want) {
+			t.Fatalf("negotiated %q, want %s", ext, want)
+		}
+	}
+	if len(plain) < 1024 || !bytes.Equal(got, plain) {
+		t.Fatalf("want identical large snapshots, got %d and %d bytes", len(plain), len(got))
+	}
+}
+
+func TestLiveRejectsCrossOrigin(t *testing.T) {
+	_, roarr := newLiveTestServer(t)
+	conn, resp, err := websocket.Dial(t.Context(), roarr.URL+"/api/live", &websocket.DialOptions{
+		CompressionMode: websocket.CompressionContextTakeover,
+		HTTPHeader:      http.Header{"Origin": {"https://other.example"}},
+	})
+	if err == nil {
+		conn.CloseNow()
+		t.Fatal("accepted a cross-origin connection")
+	}
+	if resp == nil || resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("want 403 for cross-origin request, got %v", err)
+	}
+}
+
+// The live socket opens with a snapshot and the activity, verify, status and
+// requests feeds, then sends a patch for the next load that changes the library.
+func TestLiveSnapshotThenPatch(t *testing.T) {
+	a, roarr := newLiveTestServer(t)
+	ctx := t.Context()
+	wsURL := "ws" + strings.TrimPrefix(roarr.URL, "http") + "/api/live"
+	dial := func(since string) *websocket.Conn {
+		t.Helper()
+		c, _, err := websocket.Dial(ctx, wsURL+"?since="+url.QueryEscape(since), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { c.CloseNow() })
+		return c
+	}
+	read := func(conn *websocket.Conn, v any) {
 		t.Helper()
 		rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
@@ -72,8 +140,9 @@ func TestLiveSnapshotThenPatch(t *testing.T) {
 		}
 	}
 
+	conn := dial("")
 	var snap librarySnapshot
-	read(&snap)
+	read(conn, &snap)
 	if snap.Type != "snapshot" || snap.Etag == "" {
 		t.Fatalf("first message = %+v, want a snapshot", snap)
 	}
@@ -84,7 +153,7 @@ func TestLiveSnapshotThenPatch(t *testing.T) {
 	seen := map[string]bool{}
 	for len(seen) < 4 {
 		var m liveMessage
-		read(&m)
+		read(conn, &m)
 		switch m.Type {
 		case "activity":
 			if string(m.Items) == "null" || m.Errors == nil {
@@ -118,7 +187,7 @@ func TestLiveSnapshotThenPatch(t *testing.T) {
 
 	for i := 0; i < 5; i++ {
 		var p libraryPatch
-		read(&p)
+		read(conn, &p)
 		if p.Type != "patch" || p.From != snap.Etag {
 			continue
 		}
@@ -127,6 +196,25 @@ func TestLiveSnapshotThenPatch(t *testing.T) {
 		}
 		if p.Remove == nil || p.Errors == nil {
 			t.Fatalf("patch arrays are null: remove %v errors %v", p.Remove, p.Errors)
+		}
+		conn.CloseNow()
+		// Reconnect with the last saved etag, as if the patch never arrived.
+		var replay libraryPatch
+		read(dial(snap.Etag), &replay)
+		if !reflect.DeepEqual(replay, p) {
+			t.Fatalf("reconnect got %+v, want %+v", replay, p)
+		}
+		var current libraryCurrent
+		read(dial(p.Etag), &current)
+		if current.Type != "current" || current.Etag != p.Etag {
+			t.Fatalf("current etag got %+v", current)
+		}
+		for _, since := range []string{"", "older"} {
+			var full librarySnapshot
+			read(dial(since), &full)
+			if full.Type != "snapshot" || full.Etag != p.Etag || !reflect.DeepEqual(full.Items, p.Upsert) {
+				t.Fatalf("since %q got %+v, want full snapshot", since, full)
+			}
 		}
 		return
 	}

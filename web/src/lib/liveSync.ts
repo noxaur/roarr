@@ -41,6 +41,51 @@ export function sortLibrary(items: LibraryItem[]): LibraryItem[] {
   });
 }
 
+function patchItems(items: LibraryItem[], upsert: LibraryItem[], remove: string[]): LibraryItem[] {
+  const count = upsert.length + remove.length;
+  if (count === 0) return items;
+  if (count > 1) {
+    const byKey = new Map(items.map((i) => [i.key, i]));
+    for (const item of upsert) byKey.set(item.key, item);
+    for (const key of remove) byKey.delete(key);
+    return sortLibrary([...byKey.values()]);
+  }
+
+  if (remove.length) {
+    const index = items.findIndex((i) => i.key === remove[0]);
+    if (index === -1) return items;
+    const next = items.slice();
+    next.splice(index, 1);
+    return next;
+  }
+
+  // Most updates keep their sort key. Look for the item among just those ties.
+  const item = upsert[0];
+  const target = sortKey(item);
+  let lo = 0;
+  let hi = items.length;
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (sortKey(items[mid]) < target) lo = mid + 1;
+    else hi = mid;
+  }
+  const next = items.slice();
+  let end = lo;
+  while (end < items.length && sortKey(items[end]) === target) {
+    if (items[end].key === item.key) {
+      next[end] = item;
+      return next;
+    }
+    end++;
+  }
+
+  // A rename from earlier stays before the ties. Later and new items go after them.
+  const old = items.findIndex((i) => i.key === item.key);
+  if (old !== -1) next.splice(old, 1);
+  next.splice(old !== -1 && old < lo ? lo - 1 : end, 0, item);
+  return next;
+}
+
 /** Applies one server message. `resync` means the held copy is stale: reconnect with its etag. */
 export function applyMessage(state: SyncState, msg: LibraryMessage): { state: SyncState; changed: boolean; resync: boolean } {
   switch (msg.type) {
@@ -50,11 +95,8 @@ export function applyMessage(state: SyncState, msg: LibraryMessage): { state: Sy
       return { state: { etag: msg.etag, items: sortLibrary(msg.items), errors: msg.errors ?? {} }, changed: true, resync: false };
     case "patch": {
       if (msg.from !== state.etag) return { state, changed: false, resync: true };
-      const items = new Map(state.items.map((i) => [i.key, i]));
-      for (const item of msg.upsert) items.set(item.key, item);
-      for (const key of msg.remove) items.delete(key);
       return {
-        state: { etag: msg.etag, items: sortLibrary([...items.values()]), errors: msg.errors ?? state.errors },
+        state: { etag: msg.etag, items: patchItems(state.items, msg.upsert, msg.remove), errors: msg.errors ?? state.errors },
         changed: true,
         resync: false,
       };
