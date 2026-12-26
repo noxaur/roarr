@@ -9,7 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -315,27 +315,45 @@ func (m *Manager) submit(items []Item, history bool) (bool, error) {
 // Status returns a snapshot: running jobs, then queued, then finished
 // (newest first).
 func (m *Manager) Status() Status {
-	return m.StatusFor("", 0)
+	return m.status("", 0, false)
 }
 
 // StatusFor limits Jobs to one title's pending conversions when kind is set.
 // Counts and savings still describe the whole queue.
 func (m *Manager) StatusFor(kind media.Kind, titleID int) Status {
+	return m.status(kind, titleID, false)
+}
+
+// Summary keeps the whole queue's counts but only the 20 rows Admin shows.
+// Among finished jobs Admin shows failures first, then conversions, then skips.
+func (m *Manager) Summary() Status {
+	return m.status("", 0, true)
+}
+
+func (m *Manager) status(kind media.Kind, titleID int, summary bool) Status {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	st := Status{Enabled: m.opts.Enabled, Available: m.enc != "", Encoder: m.enc, Error: m.encErr, Concurrency: m.opts.Concurrency, BytesSaved: m.saved, Jobs: []Job{}}
+	st := Status{Enabled: m.opts.Enabled, Available: m.enc != "", Encoder: m.enc, Error: m.encErr, Concurrency: m.opts.Concurrency, BytesSaved: m.saved}
 	st.Paused, st.Held, st.Scheduled = m.paused, m.heldLocked(), len(m.opts.Schedule) > 0
 	now := m.now()
 	st.NextChange = NextChange(m.opts.Schedule, now)
 	st.Zone, st.ZoneOffset = now.Zone()
 	rank := func(s string) int {
-		switch s {
-		case Running:
+		switch {
+		case s == Running:
 			return 0
-		case Queued:
+		case s == Queued:
 			return 1
+		case summary && s == Done:
+			return 3
+		case summary && s == Skipped:
+			return 4
 		}
 		return 2
+	}
+	var jobs []*Job
+	if kind == "" {
+		jobs = make([]*Job, 0, len(m.jobs))
 	}
 	for _, j := range m.jobs {
 		switch j.State {
@@ -352,19 +370,25 @@ func (m *Manager) StatusFor(kind media.Kind, titleID int) Status {
 		}
 		pending := j.State == Queued || j.State == Running
 		if kind == "" || (pending && j.Kind == kind && j.TitleID == titleID) {
-			st.Jobs = append(st.Jobs, *j)
+			jobs = append(jobs, j)
 		}
 	}
-	sort.SliceStable(st.Jobs, func(a, b int) bool {
-		ja, jb := st.Jobs[a], st.Jobs[b]
-		if ra, rb := rank(ja.State), rank(jb.State); ra != rb {
-			return ra < rb
+	slices.SortStableFunc(jobs, func(a, b *Job) int {
+		if d := rank(a.State) - rank(b.State); d != 0 {
+			return d
 		}
-		if ja.State == Queued {
-			return ja.QueuedAt.Before(jb.QueuedAt)
+		if a.State == Queued {
+			return a.QueuedAt.Compare(b.QueuedAt)
 		}
-		return ja.FinishedAt.After(jb.FinishedAt)
+		return b.FinishedAt.Compare(a.FinishedAt)
 	})
+	if summary {
+		jobs = jobs[:min(len(jobs), 20)]
+	}
+	st.Jobs = make([]Job, len(jobs))
+	for i, j := range jobs {
+		st.Jobs[i] = *j
+	}
 	return st
 }
 
