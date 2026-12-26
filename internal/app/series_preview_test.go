@@ -131,3 +131,47 @@ func TestSeriesByTvdbRequiresMatchingPreviewIDs(t *testing.T) {
 		})
 	}
 }
+
+func TestSeriesByTvdbRetriesMissingSeasonAfterDiscovery(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{"offline", http.StatusServiceUnavailable, "offline"},
+		{"incomplete", http.StatusOK, `{"episodes":[]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var seasons atomic.Int32
+			a := previewApp(t, "native", func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v1/tv/123":
+					fmt.Fprint(w, `{"id":123,"externalIds":{"tvdbId":456},"seasons":[{"seasonNumber":1,"episodeCount":1,"airDate":"2021-01-01"}]}`)
+				case "/api/v1/tv/123/season/1":
+					if seasons.Add(1) == 1 {
+						w.WriteHeader(tc.status)
+						fmt.Fprint(w, tc.body)
+						return
+					}
+					fmt.Fprint(w, `{"episodes":[{"episodeNumber":1,"name":"Pilot","airDate":"2021-01-01"}]}`)
+				default:
+					t.Errorf("unexpected request %s", r.URL)
+				}
+			})
+
+			page, err := a.SeriesByTvdb(t.Context(), 0, 123)
+			if err != nil || page.TvdbID != 456 || episode(page, 1, 1).Aired {
+				t.Fatalf("preview without season data = %+v, %v", page, err)
+			}
+			for range 2 {
+				d, err := a.SeriesByTvdb(t.Context(), page.TvdbID, page.TmdbID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if e := episode(d, 1, 1); !e.Aired || e.Title != "Pilot" || seasons.Load() != 2 {
+					t.Fatalf("after recovery got %+v, season requests = %d, want aired Pilot and 2 requests", e, seasons.Load())
+				}
+			}
+		})
+	}
+}

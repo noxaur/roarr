@@ -94,6 +94,8 @@ type SeriesDetail struct {
 	// Synthetic is true when episodes come from TMDB counts rather than
 	// Sonarr (title not in the library yet). Episode IDs are then negative.
 	Synthetic bool `json:"synthetic,omitempty"`
+	// A search with the resolved IDs should retry missing Seerr episodes.
+	incompleteSeasons bool
 	// queueErr is set when the queue could not be loaded: Queued is then
 	// unknown, not false.
 	queueErr error
@@ -302,7 +304,7 @@ func (a *App) SeriesByTvdb(ctx context.Context, tvdbID, tmdbID int) (*SeriesDeta
 		entry := cachedDetail{at: time.Now(), series: d}
 		a.details[key] = entry
 		// Discovery can supply only TMDB. The page searches with both IDs.
-		if resolved && d.TvdbID == tvdbID && d.TmdbID == tmdbID {
+		if resolved && !d.incompleteSeasons && d.TvdbID == tvdbID && d.TmdbID == tmdbID {
 			a.details[previewKey(tvdbID)] = entry
 		}
 		return d
