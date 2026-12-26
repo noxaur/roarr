@@ -78,7 +78,7 @@ export function SearchPalette({ open, onOpenChange, commands = [] }: { open: boo
     };
   }, [q]);
 
-  const local = useMemo(() => rankLibrary(library, q).slice(0, 6), [library, q]);
+  const local = useMemo(() => rankLibrary(library, q, 6), [library, q]);
   const rows = useMemo(() => {
     const libKeys = new Set(local.map((l) => `${l.kind}:${l.id}`));
     const a: Row[] = local.map((l) => ({ key: `lib:${l.key}`, href: libraryHref(l), lib: l }));

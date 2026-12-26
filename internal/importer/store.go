@@ -44,6 +44,8 @@ type Store struct {
 	path string
 	mu   sync.RWMutex
 	d    storeData
+
+	upgradeChecksPending bool
 }
 
 // OpenStore loads (or starts) the store at path.
@@ -93,7 +95,11 @@ func (s *Store) saveLocked() error {
 	if err := os.WriteFile(tmp, b, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, s.path)
+	if err := os.Rename(tmp, s.path); err != nil {
+		return err
+	}
+	s.upgradeChecksPending = false
+	return nil
 }
 
 // Today is the local date, the form of Title.Added and Episode.AirDate.
@@ -162,6 +168,33 @@ func (s *Store) UpdateTitle(key string, fn func(*Title)) (bool, error) {
 	fn(&t)
 	s.d.Titles[key] = t
 	return true, s.saveLocked()
+}
+
+// BeginUpgradeCheck marks the current title unless it was removed,
+// unmonitored or checked since the pass took its snapshot. Any library
+// save includes the time, even if another operation saves first.
+func (s *Store) BeginUpgradeCheck(key, previous string) (Title, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t, ok := s.d.Titles[key]
+	if !ok || t.Unmonitored || t.UpgradeAt != previous {
+		return Title{}, false
+	}
+	t.UpgradeAt = time.Now().UTC().Format(time.RFC3339)
+	s.d.Titles[key] = t
+	s.upgradeChecksPending = s.path != ""
+	return t, true
+}
+
+// FlushUpgradeChecks saves the check times still pending since the last
+// successful write. A failed write leaves them pending for the next save.
+func (s *Store) FlushUpgradeChecks() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.upgradeChecksPending {
+		return nil
+	}
+	return s.saveLocked()
 }
 
 // RemoveTitle stops tracking a title. Its file records stay until the

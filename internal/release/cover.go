@@ -1,6 +1,9 @@
 package release
 
-import "sort"
+import (
+	"sort"
+	"strings"
+)
 
 // Episode is the minimum the coverage logic needs to know about an episode.
 type Episode struct {
@@ -29,19 +32,27 @@ func TitleMatches(parsed string, titles []string, year int) bool {
 		return false
 	}
 	for _, t := range titles {
-		n := Normalize(t)
-		if n == "" {
-			continue
-		}
-		if p == n {
-			return true
-		}
-		// "Severance 2022" style suffix that the parser kept in the title.
-		if year > 0 && (p == n+" "+itoa(year) || n == p+" "+itoa(year)) {
+		if SameNormalizedTitle(p, Normalize(t), year) {
 			return true
 		}
 	}
 	return false
+}
+
+// SameNormalizedTitle compares two results of Normalize. Either title
+// may include the year, as in "Severance 2022".
+func SameNormalizedTitle(a, b string, year int) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	if len(a) == len(b) {
+		return a == b
+	}
+	if len(a) < len(b) {
+		a, b = b, a
+	}
+	suffix, ok := strings.CutPrefix(a, b)
+	return ok && year > 0 && suffix == " "+itoa(year)
 }
 
 func itoa(n int) string {

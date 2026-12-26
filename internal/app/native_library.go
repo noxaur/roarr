@@ -68,10 +68,12 @@ func NativeID(t importer.Title) int {
 // titleByID finds a tracked title by its library id.
 func (n *Native) titleByID(kind media.Kind, id int) (importer.Title, error) {
 	if id > 0 {
-		for _, t := range n.store.Titles() {
-			if t.Kind == kind && NativeID(t) == id {
-				return t, nil
-			}
+		t, ok := n.store.Title(importer.Title{Kind: kind, TmdbID: id}.Key())
+		if !ok && id > tvdbIDBase {
+			t, ok = n.store.Title(importer.Title{Kind: kind, TvdbID: id - tvdbIDBase}.Key())
+		}
+		if ok && t.Kind == kind && NativeID(t) == id {
+			return t, nil
 		}
 	}
 	return importer.Title{}, fmt.Errorf("%s %d is not in roarr's library: %w", kind, id, ErrNotFound)
@@ -954,14 +956,20 @@ func (n *Native) missingLoop(ctx context.Context) {
 func (n *Native) searchAllMissing(ctx context.Context) {
 	a := n.app
 	slog.Info("missing search: start")
+	flush := func() {
+		if err := n.store.FlushUpgradeChecks(); err != nil {
+			slog.Warn("native library: could not save upgrade checks", "err", err)
+		}
+	}
 	for _, t := range n.store.Titles() {
 		if ctx.Err() != nil {
-			return
+			break
 		}
 		if t.Unmonitored || NativeID(t) == 0 || !a.nativeLib(t.Kind) {
 			continue
 		}
 		run := func(req AutoRequest) {
+			flush()
 			tctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 			defer cancel()
 			if n.claimSearch(t.Key()) {
@@ -981,15 +989,24 @@ func (n *Native) searchAllMissing(ctx context.Context) {
 		} else if count > 0 {
 			run(req)
 		}
+		if ctx.Err() != nil {
+			break
+		}
 		if at, err := time.Parse(time.RFC3339, t.UpgradeAt); err == nil && time.Since(at) < upgradeEvery {
 			continue
 		}
-		_, _ = n.store.UpdateTitle(t.Key(), func(x *importer.Title) { x.UpgradeAt = time.Now().UTC().Format(time.RFC3339) })
-		if req, count := a.upgradeRequest(t); count > 0 {
+		cur, ok := n.store.BeginUpgradeCheck(t.Key(), t.UpgradeAt)
+		if !ok {
+			continue
+		}
+		if req, count := a.upgradeRequest(cur); count > 0 {
 			run(req)
 		}
 	}
-	slog.Info("missing search: done")
+	flush()
+	if ctx.Err() == nil {
+		slog.Info("missing search: done")
+	}
 }
 
 // upgradeEvery is how often a title is searched for upgrades. Upgrades

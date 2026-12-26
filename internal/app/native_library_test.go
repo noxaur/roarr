@@ -147,6 +147,64 @@ func TestNativeLibraryShowCounts(t *testing.T) {
 	}
 }
 
+func TestNativeTitleByID(t *testing.T) {
+	dir := t.TempDir()
+	const library = `{"titles":{
+		"movie:tmdb:7":{"kind":"movie","title":"Movie","tmdbId":7},
+		"tv:tmdb:7":{"kind":"tv","title":"Show","tmdbId":7,"tvdbId":70},
+		"tv:tvdb:8":{"kind":"tv","title":"TVDB only","tvdbId":8},
+		"tv:tvdb:9":{"kind":"tv","title":"Overlapping TVDB","tvdbId":9},
+		"tv:tmdb:10":{"kind":"movie","tmdbId":10},
+		"tv:tmdb:11":{"kind":"tv","tmdbId":12}
+	}}`
+	if err := os.WriteFile(filepath.Join(dir, "library.json"), []byte(library), 0600); err != nil {
+		t.Fatal(err)
+	}
+	n := newNative(&App{}, dir)
+	// A TMDB id takes precedence even when it overlaps an offset TVDB id.
+	if err := n.store.PutTitle(importer.Title{Kind: media.TV, Title: "High TMDB", TmdbID: tvdbIDBase + 9}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		kind media.Kind
+		id   int
+		want string
+	}{
+		{media.Movie, 7, "Movie"},
+		{media.TV, 7, "Show"},
+		{media.TV, tvdbIDBase + 8, "TVDB only"},
+		{media.TV, tvdbIDBase + 9, "High TMDB"},
+	} {
+		if got, err := n.titleByID(tc.kind, tc.id); err != nil || got.Title != tc.want {
+			t.Errorf("%s %d: got %q, %v, want %q", tc.kind, tc.id, got.Title, err, tc.want)
+		}
+	}
+	for _, id := range []int{-1, 0, 8, 10, 11, tvdbIDBase, tvdbIDBase + 70} {
+		if got, err := n.titleByID(media.TV, id); !errors.Is(err, ErrNotFound) {
+			t.Errorf("tv %d: got %+v, %v, want ErrNotFound", id, got, err)
+		}
+	}
+}
+
+func BenchmarkNativeTitleByID(b *testing.B) {
+	store, err := importer.OpenStore("")
+	if err != nil {
+		b.Fatal(err)
+	}
+	n := &Native{store: store}
+	for id := 1; id <= 10_000; id++ {
+		if err := store.PutTitle(importer.Title{Kind: media.Movie, TmdbID: id}); err != nil {
+			b.Fatal(err)
+		}
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		if got, err := n.titleByID(media.Movie, 10_000); err != nil || got.TmdbID != 10_000 {
+			b.Fatalf("got %+v, %v", got, err)
+		}
+	}
+}
+
 func TestNativeLibraryShowFlow(t *testing.T) {
 	a, fq, dir := nativeLibraryApp(t)
 	ctx := context.Background()
