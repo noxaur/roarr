@@ -352,6 +352,47 @@ func TestNativeLibraryMovieFlow(t *testing.T) {
 	}
 }
 
+func TestNativeTitleID(t *testing.T) {
+	a, _, _ := nativeLibraryApp(t)
+	for _, title := range []importer.Title{
+		{Kind: media.Movie, TmdbID: 7},
+		{Kind: media.Movie, TmdbID: 9},
+		{Kind: media.TV, TmdbID: 7, TvdbID: 70},
+		{Kind: media.TV, TmdbID: 8, TvdbID: 80},
+		{Kind: media.TV, TvdbID: 90},
+	} {
+		if err := a.Native.Store().PutTitle(title); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		kind             media.Kind
+		tvdb, tmdb, want int
+	}{
+		{media.Movie, 0, 7, 7},
+		{media.TV, 0, 7, 7},
+		{media.Movie, 0, 8, 0},
+		{media.TV, 0, 9, 0},
+		{media.TV, 0, 90, 0},
+		{media.TV, 70, 8, 7}, // Both match different shows. The first key wins.
+		{media.TV, 80, 7, 7},
+		{media.TV, 80, 0, 8},
+		{media.TV, 90, 9, tvdbIDBase + 90},
+		{media.TV, 90, 0, tvdbIDBase + 90},
+	} {
+		if got := a.nativeTitleID(c.kind, c.tvdb, c.tmdb); got != c.want {
+			t.Errorf("nativeTitleID(%s, %d, %d) = %d, want %d", c.kind, c.tvdb, c.tmdb, got, c.want)
+		}
+	}
+
+	if _, err := a.Settings.Update(func(s *config.Settings) { s.Import.Mode = "arr" }); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.nativeTitleID(media.Movie, 0, 7); got != 0 {
+		t.Errorf("arr mode returned native movie %d", got)
+	}
+}
+
 func TestNativeLibraryOnlyWithoutArr(t *testing.T) {
 	a, _, _ := nativeLibraryApp(t)
 	if !a.nativeLib(media.TV) || !a.nativeLib(media.Movie) {

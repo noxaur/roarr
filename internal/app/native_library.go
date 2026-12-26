@@ -294,6 +294,15 @@ func (a *App) nativeTitleID(kind media.Kind, tvdbID, tmdbID int) int {
 	if !a.nativeLib(kind) || a.Native == nil || (tvdbID == 0 && tmdbID == 0) {
 		return 0
 	}
+	if tvdbID == 0 && tmdbID > 0 {
+		key := importer.Title{Kind: kind, TmdbID: tmdbID}.Key()
+		if _, ok := a.Native.store.Title(key); ok {
+			return tmdbID
+		}
+		return 0
+	}
+	// A TVDB ID can match a title keyed by TMDB. With both IDs, the
+	// first match in key order wins.
 	for _, t := range a.Native.store.Titles() {
 		if t.Kind == kind && (tmdbID != 0 && t.TmdbID == tmdbID || tvdbID != 0 && t.TvdbID == tvdbID) {
 			return NativeID(t)
