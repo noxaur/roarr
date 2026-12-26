@@ -189,7 +189,7 @@ func (a *App) sonarrSeries(ctx context.Context, id int, full bool) (*SeriesDetai
 	if full {
 		wg.Add(2)
 		go func() { defer wg.Done(); files, errF = c.Sonarr.EpisodeFiles(ctx, id) }()
-		go func() { defer wg.Done(); queue, errQ = c.Sonarr.Queue(ctx, "") }()
+		go func() { defer wg.Done(); queue, errQ = c.Sonarr.SeriesQueue(ctx, id) }()
 	}
 	wg.Wait()
 	if errS != nil {
@@ -381,7 +381,7 @@ func (a *App) movie(ctx context.Context, id int, withCollection bool, batch *mov
 	)
 	wg.Go(func() {
 		queue, errQ = movieRequest(ctx, batch, func() ([]arr.QueueRecord, error) {
-			q, err := c.Radarr.Queue(ctx, "")
+			q, err := c.Radarr.MovieQueue(ctx, id)
 			if err != nil && batch != nil {
 				return nil, fmt.Errorf("%w: %w", errQueueUnknown, err)
 			}
