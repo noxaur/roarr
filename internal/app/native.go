@@ -322,10 +322,20 @@ func (n *Native) Track(j NativeJob) {
 
 // Jobs returns a snapshot of all jobs, newest first.
 func (n *Native) Jobs() []NativeJob {
+	return n.jobSnapshot(false)
+}
+
+func (n *Native) jobSnapshot(activityOnly bool) []NativeJob {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	out := make([]NativeJob, 0, len(n.jobs))
+	var out []NativeJob
+	if !activityOnly {
+		out = make([]NativeJob, 0, len(n.jobs))
+	}
 	for _, j := range n.jobs {
+		if activityOnly && (j.State == "done" || j.State == "replaced") {
+			continue
+		}
 		cp := *j
 		cp.Files = append([]NativeFile(nil), j.Files...)
 		out = append(out, cp)
@@ -1162,10 +1172,7 @@ func (n *Native) refreshTitle(t importer.Title, arrID int, full bool) {
 // stay until removed, so the reason is visible.
 func (n *Native) activity() []ActivityItem {
 	var out []ActivityItem
-	for _, j := range n.Jobs() {
-		if j.State == "done" || j.State == "replaced" {
-			continue
-		}
+	for _, j := range n.jobSnapshot(true) {
 		it := ActivityItem{ID: "roarr:" + j.Hash, Source: "roarr", Kind: j.Kind, Title: j.TitleName, Release: j.Release, Poster: j.Poster, Href: j.Href,
 			Status: nativeStatus(j), Progress: j.Progress, Speed: j.Speed, Size: j.Size, DownloadID: j.Hash, Client: "qBittorrent"}
 		it.SizeLeft = int64(float64(j.Size) * (1 - j.Progress))
