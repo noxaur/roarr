@@ -1158,6 +1158,9 @@ func (n *Native) refreshShows(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
+		if t.TmdbID == 0 || n.app.C().Seerr == nil {
+			continue
+		}
 		tctx, cancel := context.WithTimeout(ctx, time.Minute)
 		if current, ok := n.store.Title(t.Key()); ok {
 			n.app.nativeSeriesMeta(tctx, current, false)
