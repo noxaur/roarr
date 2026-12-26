@@ -80,6 +80,22 @@ describe("applyMessage", () => {
     });
   });
 
+  it("preserves object identity only for unchanged shelf items", () => {
+    const a = item("tv:1", "Andor");
+    const b = item("tv:2", "Severance");
+    const r = applyMessage(state({ items: [a, b] }), {
+      type: "patch",
+      from: "1",
+      etag: "2",
+      upsert: [{ ...b, have: 1 }],
+      remove: [],
+      errors: {},
+    });
+    expect(r.state.items[0]).toBe(a);
+    expect(r.state.items[1]).not.toBe(b);
+    expect(r.state.items[1].have).toBe(1);
+  });
+
   it("resyncs and keeps the copy when a patch names another etag", () => {
     const s = state({ items: [item("tv:1", "Severance")] });
     const r = applyMessage(s, { type: "patch", from: "0", etag: "2", upsert: [item("tv:2", "Andor")], remove: [], errors: {} });

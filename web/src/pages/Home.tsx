@@ -1,4 +1,4 @@
-import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { Check, ChevronDown, Copy, Download, ExternalLink, Eye, FolderSync, LayoutGrid, List, ListChecks, Pin, Radar, Search, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
 import { api, type LibraryItem } from "@/lib/api";
@@ -58,6 +58,7 @@ const SORTS: [Sort, string][] = [
 ];
 const MIN: Record<Size, number> = { s: 124, m: 164, l: 224 };
 
+const itemKey = (e: MouseEvent) => (e.target as HTMLElement).closest<HTMLElement>("[data-sel]")?.dataset.sel;
 const missingOf = (it: LibraryItem) => Math.max(0, it.total - it.have);
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
 
@@ -298,18 +299,17 @@ export function Home({ kind }: { kind?: Kind }) {
   const selectAll = () => setSelected(new Set(items.map((i) => i.key)));
   const invert = () => setSelected(new Set(items.filter((i) => !selected.has(i.key)).map((i) => i.key)));
 
-  const onItemClick = (e: MouseEvent, it: LibraryItem) => {
+  // Handle selection before Link decides whether to navigate.
+  const onClickCapture = (e: MouseEvent) => {
+    const key = itemKey(e);
+    if (!key) return;
     if (pointer.swallowClick()) return e.preventDefault();
     const tick = (e.target as HTMLElement).closest("[data-tick]");
-    if (e.shiftKey) {
+    if (e.shiftKey || e.metaKey || e.ctrlKey || tick || selected.size > 0) {
       e.preventDefault();
-      return toggle(it.key, true);
+      return toggle(key, e.shiftKey);
     }
-    if (e.metaKey || e.ctrlKey || tick || selected.size > 0) {
-      e.preventDefault();
-      return toggle(it.key);
-    }
-    setCursor(it.key);
+    setCursor(key);
   };
 
   // ---------- keyboard ----------
@@ -406,9 +406,9 @@ export function Home({ kind }: { kind?: Kind }) {
   const menuTargets = menuFor ? targetsOf(menuFor) : [];
   const menuOne = menuTargets.length === 1 ? menuTargets[0] : null;
   const onMenuCapture = (e: MouseEvent) => {
-    const el = (e.target as HTMLElement).closest<HTMLElement>("[data-sel]");
-    setMenuFor(el?.dataset.sel ?? null);
-    if (el?.dataset.sel) setCursor(el.dataset.sel);
+    const key = itemKey(e);
+    setMenuFor(key ?? null);
+    if (key) setCursor(key);
   };
 
   const titleMenu = (
@@ -536,12 +536,18 @@ export function Home({ kind }: { kind?: Kind }) {
   );
 
   // ---------- render ----------
-  const status = (it: LibraryItem): [string, Tone] => {
-    if (isDownloading(it)) return ["Downloading", "live"];
-    const miss = missingOf(it);
-    if (miss > 0) return [it.kind === "movie" ? "Missing" : `${miss} missing`, it.monitored ? "miss" : "none"];
-    return ["On disk", "have"];
-  };
+  const titles = items.map((it) => (
+    <ShelfItem
+      key={it.key}
+      it={it}
+      view={view}
+      active={cursor === it.key}
+      selected={selected.has(it.key)}
+      pinned={pinned.has(it.key)}
+      progress={progress.get(libraryHref(it))}
+      onFocus={setCursor}
+    />
+  ));
   const selItems = targetsOf(null);
 
   return (
@@ -639,7 +645,7 @@ export function Home({ kind }: { kind?: Kind }) {
 
       <ContextMenu onOpenChange={(o) => !o && setMenuFor(null)}>
         <ContextMenuTrigger asChild>
-          <div ref={shelf} onMouseDown={pointer.onMouseDown} onContextMenuCapture={onMenuCapture} className="min-h-[50vh] select-none">
+          <div ref={shelf} onMouseDown={pointer.onMouseDown} onClickCapture={onClickCapture} onContextMenuCapture={onMenuCapture} className="min-h-[50vh] select-none">
             {!libraryLoaded ? (
               <Grid min={MIN[size]}>
                 {Array.from({ length: 12 }, (_, i) => (
@@ -673,48 +679,8 @@ export function Home({ kind }: { kind?: Kind }) {
                 )}
               </Empty>
             ) : view === "grid" ? (
-              <Grid min={MIN[size]}>
-                {items.map((it) => {
-                  const sel = selected.has(it.key);
-                  const p = progress.get(libraryHref(it));
-                  return (
-                    <Link
-                      key={it.key}
-                      to={libraryHref(it)}
-                      data-sel={it.key}
-                      draggable={false}
-                      onClick={(e) => onItemClick(e, it)}
-                      onFocus={() => setCursor(it.key)}
-                      className={cn("group -m-2 block min-w-0 rounded-[2px] p-2 outline-none focus-visible:ring-2 focus-visible:ring-ring/60", cursor === it.key && "bg-card")}
-                    >
-                      <div className={cn("relative aspect-[2/3] overflow-hidden rounded-[2px] bg-muted", sel && "ring-2 ring-white ring-offset-2 ring-offset-background")}>
-                        <PosterImg src={it.poster} title={it.title} year={it.year} />
-                        <span
-                          data-tick
-                          aria-hidden
-                          className={cn(
-                            "absolute top-2 right-2 grid size-5 place-items-center rounded-[2px] border-2 border-white/80 bg-black/40 text-transparent opacity-0 transition-opacity group-hover:opacity-100",
-                            selected.size > 0 && "opacity-100",
-                            sel && "border-white bg-white text-black opacity-100",
-                          )}
-                        >
-                          <Check className="size-3" strokeWidth={3} />
-                        </span>
-                        {pinned.has(it.key) && (
-                          <span className="absolute top-2 left-2 grid size-5 place-items-center rounded-[2px] bg-black/60 text-white" title="Pinned">
-                            <Pin className="size-3" fill="currentColor" />
-                          </span>
-                        )}
-                        {p !== undefined && <Bar label="Downloading" value={Math.max(0.05, p)} segments={12} stretch className="absolute inset-x-2 bottom-2" />}
-                      </div>
-                      <div className="mt-2 truncate text-[14px] font-medium" title={it.title}>
-                        {it.title}
-                      </div>
-                      <CellStrip cells={libraryCells(it, p !== undefined, 26)} className="mt-2" />
-                      {sel && <span className="sr-only">, selected</span>}
-                    </Link>
-                  );
-                })}
+              <Grid min={MIN[size]} selecting={selected.size > 0}>
+                {titles}
               </Grid>
             ) : (
               <div role="table" className="border-t">
@@ -726,50 +692,7 @@ export function Home({ kind }: { kind?: Kind }) {
                   <span>Size</span>
                   <span>Status</span>
                 </div>
-                {items.map((it) => {
-                  const [label, dot] = status(it);
-                  const sel = selected.has(it.key);
-                  return (
-                    <Link
-                      key={it.key}
-                      to={libraryHref(it)}
-                      data-sel={it.key}
-                      draggable={false}
-                      aria-selected={sel}
-                      role="row"
-                      onClick={(e) => onItemClick(e, it)}
-                      onFocus={() => setCursor(it.key)}
-                      className={cn(
-                        "grid h-12 grid-cols-[minmax(0,1fr)_112px] items-center gap-4 border-b px-3 outline-none hover:bg-card focus-visible:bg-accent sm:grid-cols-[minmax(0,1fr)_80px_60px_200px_100px_148px]",
-                        cursor === it.key && "bg-accent",
-                        sel && "bg-card",
-                      )}
-                    >
-                      <span className="flex min-w-0 items-center gap-3">
-                        <span
-                          data-tick
-                          aria-hidden
-                          className={cn("grid size-4 shrink-0 place-items-center rounded-[2px] border border-muted-foreground/70 text-transparent", sel && "border-white bg-white text-black")}
-                        >
-                          <Check className="size-3" strokeWidth={3} />
-                        </span>
-                        <span className="h-8 w-5 shrink-0 overflow-hidden rounded-[2px] bg-muted">
-                          <PosterImg src={it.poster} title={it.title} />
-                        </span>
-                        <span className="truncate text-sm font-medium">{it.title}</span>
-                        {pinned.has(it.key) && <Pin className="size-3 shrink-0 text-muted-foreground" fill="currentColor" />}
-                      </span>
-                      <span className="hidden text-[13px] text-muted-foreground sm:block">{it.kind === "tv" ? "Show" : "Movie"}</span>
-                      <span className="hidden font-mono text-xs text-muted-foreground sm:block">{it.year ?? ""}</span>
-                      <CellStrip cells={libraryCells(it, isDownloading(it), 16)} className="hidden sm:flex" />
-                      <span className="hidden font-mono text-xs text-muted-foreground tabular sm:block">{bytes(it.sizeOnDisk ?? 0)}</span>
-                      <span className="flex items-center gap-2 text-[13px] text-muted-foreground">
-                        <Dot tone={dot} />
-                        <span className="truncate">{label}</span>
-                      </span>
-                    </Link>
-                  );
-                })}
+                {titles}
               </div>
             )}
           </div>
@@ -803,7 +726,7 @@ export function Home({ kind }: { kind?: Kind }) {
       <QuickLook
         item={peek}
         onClose={() => setPeek(null)}
-        status={peek ? status(peek) : undefined}
+        status={peek ? statusOf(peek, isDownloading(peek)) : undefined}
         downloading={peek ? isDownloading(peek) : false}
         onGet={(it) => {
           setPeek(null);
@@ -814,9 +737,104 @@ export function Home({ kind }: { kind?: Kind }) {
   );
 }
 
-function Grid({ min, children }: { min: number; children: ReactNode }) {
+function statusOf(it: LibraryItem, downloading: boolean): [string, Tone] {
+  if (downloading) return ["Downloading", "live"];
+  const miss = missingOf(it);
+  if (miss > 0) return [it.kind === "movie" ? "Missing" : `${miss} missing`, it.monitored ? "miss" : "none"];
+  return ["On disk", "have"];
+}
+
+interface ShelfItemProps {
+  it: LibraryItem;
+  view: View;
+  active: boolean;
+  selected: boolean;
+  pinned: boolean;
+  progress?: number;
+  onFocus: (key: string) => void;
+}
+
+const ShelfItem = memo(function ShelfItem({ it, view, active, selected, pinned, progress, onFocus }: ShelfItemProps) {
+  const link = { to: libraryHref(it), "data-sel": it.key, draggable: false, onFocus: () => onFocus(it.key) };
+  const downloading = progress !== undefined;
+  if (view === "grid") {
+    return (
+      <Link
+        {...link}
+        className={cn("group -m-2 block min-w-0 rounded-[2px] p-2 outline-none focus-visible:ring-2 focus-visible:ring-ring/60", active && "bg-card")}
+      >
+        <div className={cn("relative aspect-[2/3] overflow-hidden rounded-[2px] bg-muted", selected && "ring-2 ring-white ring-offset-2 ring-offset-background")}>
+          <PosterImg src={it.poster} title={it.title} year={it.year} />
+          <span
+            data-tick
+            aria-hidden
+            className={cn(
+              "absolute top-2 right-2 grid size-5 place-items-center rounded-[2px] border-2 border-white/80 bg-black/40 text-transparent opacity-0 transition-opacity group-hover:opacity-100",
+              selected && "border-white bg-white text-black opacity-100",
+            )}
+          >
+            <Check className="size-3" strokeWidth={3} />
+          </span>
+          {pinned && (
+            <span className="absolute top-2 left-2 grid size-5 place-items-center rounded-[2px] bg-black/60 text-white" title="Pinned">
+              <Pin className="size-3" fill="currentColor" />
+            </span>
+          )}
+          {downloading && <Bar label="Downloading" value={Math.max(0.05, progress)} segments={12} stretch className="absolute inset-x-2 bottom-2" />}
+        </div>
+        <div className="mt-2 truncate text-[14px] font-medium" title={it.title}>
+          {it.title}
+        </div>
+        <CellStrip cells={libraryCells(it, downloading, 26)} className="mt-2" />
+        {selected && <span className="sr-only">, selected</span>}
+      </Link>
+    );
+  }
+
+  const [label, dot] = statusOf(it, downloading);
   return (
-    <div className="grid gap-x-6 gap-y-8" style={{ gridTemplateColumns: `repeat(auto-fill, minmax(min(${min}px, 42vw), 1fr))` }}>
+    <Link
+      {...link}
+      aria-selected={selected}
+      role="row"
+      className={cn(
+        "grid h-12 grid-cols-[minmax(0,1fr)_112px] items-center gap-4 border-b px-3 outline-none hover:bg-card focus-visible:bg-accent sm:grid-cols-[minmax(0,1fr)_80px_60px_200px_100px_148px]",
+        active && "bg-accent",
+        selected && "bg-card",
+      )}
+    >
+      <span className="flex min-w-0 items-center gap-3">
+        <span
+          data-tick
+          aria-hidden
+          className={cn("grid size-4 shrink-0 place-items-center rounded-[2px] border border-muted-foreground/70 text-transparent", selected && "border-white bg-white text-black")}
+        >
+          <Check className="size-3" strokeWidth={3} />
+        </span>
+        <span className="h-8 w-5 shrink-0 overflow-hidden rounded-[2px] bg-muted">
+          <PosterImg src={it.poster} title={it.title} />
+        </span>
+        <span className="truncate text-sm font-medium">{it.title}</span>
+        {pinned && <Pin className="size-3 shrink-0 text-muted-foreground" fill="currentColor" />}
+      </span>
+      <span className="hidden text-[13px] text-muted-foreground sm:block">{it.kind === "tv" ? "Show" : "Movie"}</span>
+      <span className="hidden font-mono text-xs text-muted-foreground sm:block">{it.year ?? ""}</span>
+      <CellStrip cells={libraryCells(it, downloading, 16)} className="hidden sm:flex" />
+      <span className="hidden font-mono text-xs text-muted-foreground tabular sm:block">{bytes(it.sizeOnDisk ?? 0)}</span>
+      <span className="flex items-center gap-2 text-[13px] text-muted-foreground">
+        <Dot tone={dot} />
+        <span className="truncate">{label}</span>
+      </span>
+    </Link>
+  );
+});
+
+function Grid({ min, selecting, children }: { min: number; selecting?: boolean; children: ReactNode }) {
+  return (
+    <div
+      className={cn("grid gap-x-6 gap-y-8", selecting && "[&_[data-tick]]:opacity-100")}
+      style={{ gridTemplateColumns: `repeat(auto-fill, minmax(min(${min}px, 42vw), 1fr))` }}
+    >
       {children}
     </div>
   );
