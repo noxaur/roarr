@@ -4,28 +4,47 @@ package transcode
 
 import (
 	"context"
+	"os"
+	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 )
 
 // TestExecSuspend holds a real process and lets it go again.
 func TestExecSuspend(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	// The shell cannot finish before Suspend, even if it starts first.
+	release := filepath.Join(t.TempDir(), "release")
+	args := []string{"-c", `while [ ! -f "$1" ]; do :; done; echo done`, "sh", release}
 	var lines []string
-	start := time.Now()
-	err := ExecRunner{}.Run(context.Background(), 0, "sh", []string{"-c", "sleep 0.2; echo done"}, func(l string) { lines = append(lines, l) }, func(p Proc) {
+	err := ExecRunner{}.Run(ctx, 0, "sh", args, func(l string) { lines = append(lines, l) }, func(p Proc) {
 		if err := p.Suspend(); err != nil {
 			t.Error(err)
+			cancel()
+			return
 		}
-		time.Sleep(400 * time.Millisecond)
+		var status syscall.WaitStatus
+		for {
+			_, err := syscall.Wait4(p.(execProc).p.Pid, &status, syscall.WUNTRACED, nil)
+			if err == syscall.EINTR {
+				continue
+			}
+			if err != nil || status.Exited() || status.Signaled() {
+				t.Errorf("waiting for stopped child: status %v, err %v", status, err)
+			}
+			break
+		}
+		if err := os.WriteFile(release, nil, 0o600); err != nil {
+			t.Error(err)
+		}
 		if err := p.Resume(); err != nil {
 			t.Error(err)
 		}
 	})
 	if err != nil || len(lines) != 1 || lines[0] != "done" {
 		t.Fatalf("err %v, lines %q", err, lines)
-	}
-	if time.Since(start) < 600*time.Millisecond {
-		t.Error("process ran while suspended")
 	}
 }
 
