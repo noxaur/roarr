@@ -2,71 +2,77 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
-// sse serves the events in order, each after its delay, then holds the
-// connection open like a client that never hangs up would see.
-func sse(t *testing.T, events ...string) string {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/event-stream")
-		w.WriteHeader(200)
-		fl := w.(http.Flusher)
-		fl.Flush()
+// Keep the body open after the last event. streamSearch must return on
+// "done" without waiting for EOF. A pipe lets synctest advance the clock.
+type eventStream []string
+
+func (events eventStream) RoundTrip(req *http.Request) (*http.Response, error) {
+	r, w := io.Pipe()
+	go func() {
+		defer w.Close()
 		for _, ev := range events {
 			time.Sleep(100 * time.Millisecond)
-			fmt.Fprint(w, ev)
-			fl.Flush()
+			if _, err := io.WriteString(w, ev); err != nil {
+				return
+			}
 		}
-		<-r.Context().Done()
-	}))
-	t.Cleanup(srv.Close)
-	return srv.URL
+		<-req.Context().Done()
+	}()
+	return &http.Response{StatusCode: http.StatusOK, Body: r}, nil
 }
 
 func TestStreamSearchTimesEachBatch(t *testing.T) {
-	u := sse(t,
-		`data: {"type":"plan","indexers":[{"id":1}]}`+"\n\n",
-		`data: {"type":"batch","batch":{"indexer":"swiftbay","cached":true},"releases":[{"key":"a"},{"key":"b"}]}`+"\n\n",
-		": ping\n\n",
-		`data: {"type":"batch","batch":{"indexer":"deadpool","error":"timeout"}}`+"\n\n",
-		// "a" again: a second indexer has it, so it is not a new result.
-		`data: {"type":"batch","batch":{"indexer":"eztvish"},"releases":[{"key":"a"},{"key":"c"},{"key":"d"},{"key":"e"},{"key":"f"},{"key":"g"},{"key":"h"},{"key":"i"},{"key":"j"}]}`+"\n\n",
-		`data: {"type":"done","ms":500,"total":10}`+"\n\n",
-	)
-	a := &arrival{start: time.Now()}
-	cached, failed, err := streamSearch(u, a)
-	all := time.Since(a.start)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var r result
-	a.summarize(&r)
-	if cached != 1 || failed != 1 || r.Count != 10 {
-		t.Errorf("cached=%d failed=%d count=%d, want 1, 1, 10", cached, failed, r.Count)
-	}
-	// Events land at 100 ms steps: first releases at 200, 90% at 500, done at 600.
-	for _, c := range []struct {
-		name     string
-		got      time.Duration
-		min, max int
-	}{{"first", r.First, 200, 400}, {"p90", r.P90, 500, 600}, {"done", all, 600, 2000}} {
-		if c.got < time.Duration(c.min)*time.Millisecond || c.got >= time.Duration(c.max)*time.Millisecond {
-			t.Errorf("%s = %v, want [%d ms, %d ms)", c.name, c.got, c.min, c.max)
+	synctest.Test(t, func(t *testing.T) {
+		old := client
+		defer func() { client = old }()
+		client = &http.Client{Timeout: time.Second, Transport: eventStream{
+			`data: {"type":"plan","indexers":[{"id":1}]}` + "\n\n",
+			`data: {"type":"batch","batch":{"indexer":"swiftbay","cached":true},"releases":[{"key":"a"},{"key":"b"}]}` + "\n\n",
+			": ping\n\n",
+			`data: {"type":"batch","batch":{"indexer":"deadpool","error":"timeout"}}` + "\n\n",
+			// "a" again: a second indexer has it, so it is not a new result.
+			`data: {"type":"batch","batch":{"indexer":"eztvish"},"releases":[{"key":"a"},{"key":"c"},{"key":"d"},{"key":"e"},{"key":"f"},{"key":"g"},{"key":"h"},{"key":"i"},{"key":"j"}]}` + "\n\n",
+			`data: {"type":"done","ms":500,"total":10}` + "\n\n",
+		}}
+		a := &arrival{start: time.Now()}
+		cached, failed, err := streamSearch("http://roarr/api/search", a)
+		all := time.Since(a.start)
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
+		var r result
+		a.summarize(&r)
+		if cached != 1 || failed != 1 || r.Count != 10 {
+			t.Errorf("cached=%d failed=%d count=%d, want 1, 1, 10", cached, failed, r.Count)
+		}
+		if r.First != 200*time.Millisecond || r.P90 != 500*time.Millisecond || all != 600*time.Millisecond {
+			t.Errorf("first=%v p90=%v done=%v, want 200ms, 500ms, 600ms", r.First, r.P90, all)
+		}
+	})
 }
 
 func TestStreamSearchReportsFailure(t *testing.T) {
-	for name, events := range map[string][]string{
-		"error event": {`data: {"type":"error","error":"prowlarr not configured"}` + "\n\n"},
-		"bad json":    {"data: {\n\n"},
+	for name, event := range map[string]string{
+		"error event": `data: {"type":"error","error":"prowlarr not configured"}` + "\n\n",
+		"bad json":    "data: {\n\n",
 	} {
-		if _, _, err := streamSearch(sse(t, events...), &arrival{start: time.Now()}); err == nil {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, event)
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+		}))
+		defer srv.Close()
+		if _, _, err := streamSearch(srv.URL, &arrival{start: time.Now()}); err == nil {
 			t.Errorf("%s: no error", name)
 		}
 	}
