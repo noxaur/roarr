@@ -64,3 +64,19 @@ describe("api feed refreshes", () => {
     expect(f.mock.calls.map((c) => `${c[1]?.method} ${c[0]}`)).toEqual(["POST /api/activity/refresh", "POST /api/verify/refresh"]);
   });
 });
+
+it("requests the AV1 queue summary for polls and both actions without changing the default", async () => {
+  const f = stub(answer(200, { jobs: [] }));
+  await api.transcode();
+  await api.transcodeSummary();
+  await api.transcodePause(true, { summary: true });
+  await api.transcodePause(false, { summary: true });
+  await api.transcodePause(false);
+  expect(f.mock.calls.map(([url, init]) => [init?.method, url])).toEqual([
+    ["GET", "/api/transcode"],
+    ["GET", "/api/transcode?summary=1"],
+    ["POST", "/api/transcode/pause?summary=1"],
+    ["POST", "/api/transcode/resume?summary=1"],
+    ["POST", "/api/transcode/resume"],
+  ]);
+});

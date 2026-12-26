@@ -747,7 +747,7 @@ func (s *Server) removeActivity(w http.ResponseWriter, r *http.Request) {
 func (s *Server) transcode(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	if !q.Has("kind") && !q.Has("titleId") {
-		writeJSON(w, 200, s.app.Transcode.Status())
+		s.writeTranscodeStatus(w, q.Get("summary") == "1")
 		return
 	}
 	kind, ok := media.Parse(q.Get("kind"))
@@ -757,6 +757,14 @@ func (s *Server) transcode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, s.app.Transcode.StatusFor(kind, id))
+}
+
+func (s *Server) writeTranscodeStatus(w http.ResponseWriter, summary bool) {
+	if summary {
+		writeJSON(w, 200, s.app.Transcode.Summary())
+	} else {
+		writeJSON(w, 200, s.app.Transcode.Status())
+	}
 }
 
 // transcodeAction pauses or resumes the AV1 queue.
@@ -770,7 +778,7 @@ func (s *Server) transcodeAction(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, errors.New("unknown action"))
 		return
 	}
-	writeJSON(w, 200, s.app.Transcode.Status())
+	s.writeTranscodeStatus(w, r.URL.Query().Get("summary") == "1")
 }
 
 func (s *Server) requests(w http.ResponseWriter, r *http.Request) {
