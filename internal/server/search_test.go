@@ -73,6 +73,32 @@ func testSearchStalledReader(t *testing.T, enc string) {
 	})
 }
 
+type failingSearchFlush struct {
+	*httptest.ResponseRecorder
+	flushesLeft, sizeAtFailure int
+}
+
+func (w *failingSearchFlush) FlushError() error {
+	w.flushesLeft--
+	if w.flushesLeft == 0 {
+		w.sizeAtFailure = w.Body.Len()
+		return io.ErrClosedPipe
+	}
+	return nil
+}
+
+func TestSearchStopsWritingAfterFlushError(t *testing.T) {
+	for _, n := range []int{1, 2} { // headers, then the first event
+		w := &failingSearchFlush{ResponseRecorder: httptest.NewRecorder(), flushesLeft: n}
+		r := httptest.NewRequest("GET", "/api/search", nil)
+		r.Header.Set("Accept-Encoding", "zstd")
+		(&Server{}).search(w, r)
+		if w.flushesLeft != 0 || w.Body.Len() != w.sizeAtFailure {
+			t.Errorf("flush %d failed at %d bytes, stream ended at %d", n, w.sizeAtFailure, w.Body.Len())
+		}
+	}
+}
+
 func TestSearchEncoding(t *testing.T) {
 	s := &Server{}
 	h := s.middleware(http.HandlerFunc(s.search))

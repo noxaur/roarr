@@ -577,12 +577,15 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithCancel(r.Context())
 	var ping sync.WaitGroup
+	var writeFailed bool
 	defer func() {
 		cancel()
 		ping.Wait()
 		if enc != nil {
-			_ = rc.SetWriteDeadline(time.Now().Add(liveWriteTime))
-			_ = enc.Close()
+			if !writeFailed && r.Context().Err() == nil {
+				_ = rc.SetWriteDeadline(time.Now().Add(liveWriteTime))
+				_ = enc.Close()
+			}
 			enc.Reset(nil)
 			zstdPool.Put(enc)
 		}
@@ -603,6 +606,7 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 			err = enc.Flush()
 		}
 		if err != nil || rc.Flush() != nil {
+			writeFailed = true
 			cancel()
 			return
 		}
