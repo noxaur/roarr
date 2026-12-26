@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/noxaur/roarr/internal/media"
@@ -148,19 +149,69 @@ func (a *App) Auto(ctx context.Context, r AutoRequest) (AutoResult, error) {
 	}), nil
 }
 
+// A library movie needs two parallel Radarr requests. Count both against
+// the selection's limit and stop the other as soon as either fails.
+type movieBatch struct {
+	slots  chan struct{}
+	cancel context.CancelCauseFunc
+}
+
+func movieRequest[T any](ctx context.Context, batch *movieBatch, get func() (T, error)) (T, error) {
+	if batch == nil {
+		return get()
+	}
+	select {
+	case batch.slots <- struct{}{}:
+		defer func() { <-batch.slots }()
+	case <-ctx.Done():
+		var zero T
+		return zero, ctx.Err()
+	}
+	result, err := get()
+	if err != nil {
+		batch.cancel(err)
+	}
+	return result, err
+}
+
+func (a *App) autoMovieTargets(ctx context.Context, r AutoRequest) ([]*MovieDetail, error) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	batch := &movieBatch{slots: make(chan struct{}, 4), cancel: cancel}
+	movies := make([]*MovieDetail, len(r.MovieTmdb))
+	var next atomic.Int64
+	lookup := func() {
+		for ctx.Err() == nil {
+			i := int(next.Add(1)) - 1
+			if i >= len(movies) {
+				return
+			}
+			m, err := a.movieByTmdb(ctx, r.MovieTmdb[i], false, batch)
+			if err != nil {
+				cancel(err)
+				return
+			}
+			movies[i] = m
+		}
+	}
+	var wg sync.WaitGroup
+	for i := 1; i < min(cap(batch.slots), len(movies)); i++ {
+		wg.Go(lookup)
+	}
+	lookup()
+	wg.Wait()
+	if err := context.Cause(ctx); err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(movies, func(m *MovieDetail) bool {
+		return m.Queued || m.HasFile && !r.Upgrade
+	}), nil
+}
+
 func (a *App) autoMovies(ctx context.Context, r AutoRequest) (AutoResult, error) {
-	var movies []*MovieDetail
-	for _, id := range r.MovieTmdb {
-		m, err := a.MovieByTmdb(ctx, id)
-		if err != nil {
-			return AutoResult{}, err
-		}
-		if m.queueErr != nil {
-			return AutoResult{}, fmt.Errorf("%w: %w", errQueueUnknown, m.queueErr)
-		}
-		if (!m.HasFile || r.Upgrade) && !m.Queued {
-			movies = append(movies, m)
-		}
+	movies, err := a.autoMovieTargets(ctx, r)
+	if err != nil {
+		return AutoResult{}, err
 	}
 	if len(movies) == 0 {
 		return AutoResult{Message: "Nothing is missing."}, nil
