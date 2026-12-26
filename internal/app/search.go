@@ -408,12 +408,6 @@ func (s *Session) merge(r Release) (Release, bool) {
 	return *cur, changed
 }
 
-func (s *Session) count() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return len(s.seen)
-}
-
 // All returns every release seen so far.
 func (s *Session) All() []Release {
 	s.mu.Lock()
@@ -429,6 +423,12 @@ func (s *Session) All() []Release {
 		return out[i].Score > out[j].Score
 	})
 	return out
+}
+
+func (s *Session) count() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.seen)
 }
 
 func containsStr(xs []string, s string) bool {
