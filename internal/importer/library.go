@@ -41,9 +41,6 @@ func (im *Importer) OnDisk(t Title) []LibraryFile {
 		return out
 	}
 	add := func(p string, season int, eps []int) {
-		if seen[p] {
-			return
-		}
 		st, err := os.Stat(p)
 		if err != nil {
 			return
@@ -53,7 +50,7 @@ func (im *Importer) OnDisk(t Title) []LibraryFile {
 	}
 	if t.Kind == media.Movie {
 		for _, p := range videosIn(dir) {
-			if Classify(filepath.Base(p)) == ClassVideo {
+			if !seen[p] && Classify(filepath.Base(p)) == ClassVideo {
 				add(p, 0, nil)
 			}
 		}
@@ -65,6 +62,9 @@ func (im *Importer) OnDisk(t Title) []LibraryFile {
 			continue
 		}
 		for _, p := range videosIn(filepath.Join(dir, e.Name())) {
+			if seen[p] {
+				continue
+			}
 			i := release.Parse(filepath.Base(p))
 			if len(i.Seasons) == 0 || len(i.Episodes) == 0 {
 				continue
