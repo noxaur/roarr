@@ -87,6 +87,71 @@ describe("applyMessage", () => {
   });
 });
 
+describe("single-item library patches", () => {
+  const patch = (items: LibraryItem[], upsert: LibraryItem[], remove: string[] = []) =>
+    applyMessage(state({ items }), { type: "patch", from: "1", etag: "2", upsert, remove, errors: {} }).state.items;
+
+  it("replaces an item in a tie without changing the previous snapshot", () => {
+    const a = item("tv:1", "Andor");
+    const b = item("tv:2", "Andor");
+    const before = [a, b];
+    const updated = { ...b, sortTitle: "Andor", have: 1 };
+    const next = patch(before, [updated]);
+    expect(next[0]).toBe(a);
+    expect(next[1]).toBe(updated);
+    expect(before).toEqual([a, b]);
+    expect(b.have).toBe(0);
+  });
+
+  it("keeps prior order on either side of a tie and puts new entries last", () => {
+    const a = item("tv:1", "A");
+    const b = item("tv:2", "B");
+    const c = item("tv:3", "C");
+    const before = [a, b, c];
+    const first = { ...a, sortTitle: "C" };
+    const last = { ...c, title: "A" };
+    const added = item("tv:4", "B");
+    const movie = item("movie:5", "B", { kind: "movie" });
+    expect(patch(before, [first])).toEqual([b, first, c]);
+    expect(patch(before, [last])).toEqual([a, last, b]);
+    expect(patch(before, [added])).toEqual([a, b, added, c]);
+    expect(patch(before, [movie])).toEqual([a, movie, b, c]);
+  });
+
+  it("removes just the named key and leaves the previous array intact", () => {
+    const a = item("tv:1", "Andor");
+    const b = item("tv:2", "Severance");
+    const before = [a, b];
+    expect(patch(before, [], [a.key])).toEqual([b]);
+    expect(patch(before, [], ["tv:3"])).toBe(before);
+    expect(before).toEqual([a, b]);
+  });
+
+  it("matches a full stable sort over a repeatable sequence of changes", () => {
+    let seed = 42;
+    const random = (n: number) => {
+      seed = (seed * 16807) % 2147483647;
+      return seed % n;
+    };
+    let items: LibraryItem[] = [];
+    for (let i = 0; i < 500; i++) {
+      const id = random(24);
+      const kind = id % 2 ? "tv" : "movie";
+      const key = `${kind}:${id}`;
+      const changed = item(key, String(random(5)), { kind, id, sortTitle: random(2) ? String(random(5)) : "", have: random(2) });
+      const expected = new Map(items.map((it) => [it.key, it]));
+      if (random(4) === 0) {
+        expected.delete(key);
+        items = patch(items, [], [key]);
+      } else {
+        expected.set(key, changed);
+        items = patch(items, [changed]);
+      }
+      expect(items).toEqual(sortLibrary([...expected.values()]));
+    }
+  });
+});
+
 class FakeSocket implements SocketLike {
   onopen: (() => void) | null = null;
   onmessage: ((e: { data: unknown }) => void) | null = null;
@@ -162,6 +227,18 @@ describe("LiveSync", () => {
     sockets[0].message({ type: "current", etag: "1" });
     expect(states).toEqual([]);
     expect(synced).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the array on an error-only patch and reconnects with its new etag", () => {
+    const { sync, sockets, states } = setup();
+    sync.start();
+    const before = sync.state.items;
+    const etag = '"0123456789abcdef"';
+    sockets[0].message({ type: "patch", from: "1", etag, upsert: [], remove: [], errors: { sonarr: "down" } });
+    expect(states[0].items).toBe(before);
+    expect(states[0].errors).toEqual({ sonarr: "down" });
+    sockets[0].message({ type: "patch", from: "1", etag: "3", upsert: [], remove: [], errors: {} });
+    expect(sockets[1].url).toBe(`/live?since=${etag}`);
   });
 
   it("reconnects at once with the held etag when a patch does not follow it", () => {
