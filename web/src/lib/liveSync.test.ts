@@ -226,6 +226,21 @@ describe("LiveSync", () => {
     expect(sockets).toHaveLength(2);
   });
 
+  it("goes live from a missed patch and keeps applying changes after reconnect", () => {
+    vi.useFakeTimers();
+    const { sync, sockets, synced } = setup();
+    sync.start();
+    sockets[0].fail();
+    sync.wake();
+    expect(sockets[1].url).toBe("/live?since=1");
+    const show = item("tv:2", "Andor");
+    sockets[1].message({ type: "patch", from: "1", etag: "2", upsert: [show], remove: ["tv:1"], errors: { radarr: "down" } });
+    expect(sync.status).toBe("live");
+    expect(synced).toHaveBeenCalledWith(state({ etag: "2", items: [show], errors: { radarr: "down" } }));
+    sockets[1].message({ type: "patch", from: "2", etag: "3", upsert: [], remove: [], errors: {} });
+    expect(sync.state).toEqual(state({ etag: "3", items: [show] }));
+  });
+
   it("shows a local edit until the server's next change, then resyncs", () => {
     const { sync, sockets, states } = setup();
     sync.start();
@@ -237,6 +252,8 @@ describe("LiveSync", () => {
     sockets[0].message({ type: "patch", from: "1", etag: "2", upsert: [item("tv:2", "Andor")], remove: [], errors: {} });
     expect(sockets).toHaveLength(2);
     expect(sockets[1].url).toBe("/live?since=");
+    sockets[1].message({ type: "snapshot", etag: "2", items: [item("tv:1", "Severance")], errors: {} });
+    expect(sync.state).toEqual(state({ etag: "2", items: [item("tv:1", "Severance")] }));
   });
 
   it("delivers the feeds without touching the library copy", () => {

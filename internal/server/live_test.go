@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -57,13 +59,16 @@ func TestLiveSnapshotThenPatch(t *testing.T) {
 	defer roarr.Close()
 
 	wsURL := "ws" + strings.TrimPrefix(roarr.URL, "http") + "/api/live"
-	conn, _, err := websocket.Dial(ctx, wsURL, nil)
-	if err != nil {
-		t.Fatal(err)
+	dial := func(since string) *websocket.Conn {
+		t.Helper()
+		c, _, err := websocket.Dial(ctx, wsURL+"?since="+url.QueryEscape(since), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { c.CloseNow() })
+		return c
 	}
-	defer conn.Close(websocket.StatusNormalClosure, "")
-
-	read := func(v any) {
+	read := func(conn *websocket.Conn, v any) {
 		t.Helper()
 		rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
@@ -72,8 +77,9 @@ func TestLiveSnapshotThenPatch(t *testing.T) {
 		}
 	}
 
+	conn := dial("")
 	var snap librarySnapshot
-	read(&snap)
+	read(conn, &snap)
 	if snap.Type != "snapshot" || snap.Etag == "" {
 		t.Fatalf("first message = %+v, want a snapshot", snap)
 	}
@@ -84,7 +90,7 @@ func TestLiveSnapshotThenPatch(t *testing.T) {
 	seen := map[string]bool{}
 	for len(seen) < 4 {
 		var m liveMessage
-		read(&m)
+		read(conn, &m)
 		switch m.Type {
 		case "activity":
 			if string(m.Items) == "null" || m.Errors == nil {
@@ -118,7 +124,7 @@ func TestLiveSnapshotThenPatch(t *testing.T) {
 
 	for i := 0; i < 5; i++ {
 		var p libraryPatch
-		read(&p)
+		read(conn, &p)
 		if p.Type != "patch" || p.From != snap.Etag {
 			continue
 		}
@@ -127,6 +133,25 @@ func TestLiveSnapshotThenPatch(t *testing.T) {
 		}
 		if p.Remove == nil || p.Errors == nil {
 			t.Fatalf("patch arrays are null: remove %v errors %v", p.Remove, p.Errors)
+		}
+		conn.CloseNow()
+		// Reconnect with the last saved etag, as if the patch never arrived.
+		var replay libraryPatch
+		read(dial(snap.Etag), &replay)
+		if !reflect.DeepEqual(replay, p) {
+			t.Fatalf("reconnect got %+v, want %+v", replay, p)
+		}
+		var current libraryCurrent
+		read(dial(p.Etag), &current)
+		if current.Type != "current" || current.Etag != p.Etag {
+			t.Fatalf("current etag got %+v", current)
+		}
+		for _, since := range []string{"", "older"} {
+			var full librarySnapshot
+			read(dial(since), &full)
+			if full.Type != "snapshot" || full.Etag != p.Etag || !reflect.DeepEqual(full.Items, p.Upsert) {
+				t.Fatalf("since %q got %+v, want full snapshot", since, full)
+			}
 		}
 		return
 	}

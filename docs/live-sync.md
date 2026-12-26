@@ -1,9 +1,9 @@
 # Live sync
 
 The browser holds one copy of the library and keeps it current over
-`GET /api/live?since=<etag>` (WebSocket). The server pushes a snapshot on
-connect and a patch for each later change; the client never polls. The
-activity, verify, status and requests feeds ride the same socket.
+`GET /api/live?since=<etag>` (WebSocket). The server brings the copy up to
+date on connect and pushes a patch for each later change. The activity,
+verify, status and requests feeds ride the same socket.
 
 ## Etag
 
@@ -15,8 +15,8 @@ went down while the items stayed the same.
 ## Messages
 
 - `current`: the client's `since` equals the current etag. Nothing to send.
-- `snapshot`: the whole library and errors, for a client with no etag or an
-  old one.
+- `snapshot`: the whole library and errors, for a client with no etag or a
+  gap the server cannot fill.
 - `patch`: the changed and new items (`upsert`), the removed keys (`remove`),
   and the full current error map. `from` is the etag the client must already
   hold.
@@ -27,14 +27,18 @@ finds nothing different sends nothing.
 ## Recovery
 
 Each subscriber has a small buffered channel. If a load cannot queue its patch
-without blocking, the subscriber is dropped (its channel closes) and the load
-goes on. The client reconnects with the etag it holds: the same etag gets
-`current`, an old one gets a `snapshot`.
+without blocking, the server closes that channel and continues. The client
+reconnects with the etag it holds.
 
-That is the whole recovery story. There is no replay log: keeping patches
-around would add a second source of truth and unbounded memory for a client
-that may never return, while a reconnect already rebuilds the state from the
-snapshot it needs.
+To avoid sending the whole library for one missed edit, the server keeps
+only the latest patch, and only if it changed at most 32 keys across upserts
+and removals. A larger change clears it. This covers short disconnects without
+keeping a previous library or a growing history.
+
+A reconnect gets that patch only when its nonempty `since` matches `from`.
+The server captures the snapshot and patch under the same lock that registers
+the subscriber, so a concurrent load is either in the first reply or queued
+after it.
 
 ## Rejected alternatives
 
@@ -73,11 +77,10 @@ instead. These are state, not events.
 
 ## Client states
 
-`connecting → live` on `current` or `snapshot`. A closed socket goes to
-`backoff` (1 s doubling to 30 s, reset once live) and back to `connecting`;
-`online` or the tab becoming visible skips the wait. A patch whose `from` is
-not the held etag means one was missed, so the client reconnects with `since`
-and takes the snapshot.
+`connecting → live` on `current`, `snapshot` or a matching `patch`. A closed
+socket goes to `backoff` (1 s doubling to 30 s, reset once live) and back to
+`connecting`. Going online or making the tab visible skips the wait. A patch
+whose `from` differs from the held etag triggers an immediate reconnect.
 
 Before its first load the server has no etag and sends nothing on connect: an
 empty snapshot would blank a cached shelf. The first patch (`from: ""`) then
