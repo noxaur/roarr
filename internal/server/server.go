@@ -121,8 +121,7 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 				return
 			}
 		}
-		// JSON answers go out gzipped. Streaming answers are left alone: they
-		// flush small events and the WebSocket needs the raw connection.
+		// Search handles compression per event. The WebSocket needs the raw connection.
 		stream := r.URL.Path == "/api/search" || r.URL.Path == "/api/live"
 		if strings.HasPrefix(r.URL.Path, "/api/") && !stream {
 			h.Add("Vary", "Accept-Encoding")
@@ -570,14 +569,28 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, errors.New("streaming unsupported"))
 		return
 	}
+	rc := http.NewResponseController(w)
+	out := io.Writer(w)
+	enc := searchEncoder(w, r)
+	if enc != nil {
+		out = enc
+	}
 	ctx, cancel := context.WithCancel(r.Context())
 	var ping sync.WaitGroup
+	var writeFailed bool
 	defer func() {
 		cancel()
 		ping.Wait()
+		if enc != nil {
+			if !writeFailed && r.Context().Err() == nil {
+				_ = rc.SetWriteDeadline(time.Now().Add(liveWriteTime))
+				_ = enc.Close()
+			}
+			enc.Reset(nil)
+			zstdPool.Put(enc)
+		}
 	}()
 
-	rc := http.NewResponseController(w)
 	var wmu sync.Mutex
 	write := func(format string, args ...any) {
 		wmu.Lock()
@@ -588,7 +601,12 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 		// A client can stop reading without disconnecting. Bound each
 		// write and flush, leaving the wait between indexers unrestricted.
 		_ = rc.SetWriteDeadline(time.Now().Add(liveWriteTime))
-		if _, err := fmt.Fprintf(w, format, args...); err != nil || rc.Flush() != nil {
+		_, err := fmt.Fprintf(out, format, args...)
+		if err == nil && enc != nil {
+			err = enc.Flush()
+		}
+		if err != nil || rc.Flush() != nil {
+			writeFailed = true
 			cancel()
 			return
 		}
