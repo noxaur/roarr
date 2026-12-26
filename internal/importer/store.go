@@ -5,10 +5,12 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"time"
+
+	"github.com/noxaur/roarr/internal/media"
 )
 
 // FileRecord is one video roarr placed in the library.
@@ -58,6 +60,17 @@ func OpenStore(path string) (*Store, error) {
 		if s.d.Files == nil {
 			s.d.Files = map[string]*FileRecord{}
 		}
+		for path, file := range s.d.Files {
+			kind, _, _ := strings.Cut(file.TitleKey, ":")
+			if _, ok := media.Parse(kind); !ok {
+				delete(s.d.Files, path)
+			}
+		}
+		for key, title := range s.d.Titles {
+			if !title.Kind.Valid() {
+				delete(s.d.Titles, key)
+			}
+		}
 	case !errors.Is(err, os.ErrNotExist):
 		return nil, err
 	}
@@ -104,14 +117,6 @@ func (s *Store) PutTitle(t Title) error {
 		}
 		if t.MetaAt == "" {
 			t.MetaAt = old.MetaAt
-		}
-		// An album or book that left the metadata keeps its place when it
-		// has files or was asked for; the rest go (a book in a language
-		// no longer wanted).
-		for _, a := range old.Albums {
-			if _, ok := t.Album(a.ID); !ok && (slices.Contains(old.Monitor, a.ID) || len(s.forEpisodeLocked(t.Key(), 0, a.ID)) > 0) {
-				t.Albums = append(t.Albums, a)
-			}
 		}
 	}
 	if t.Added == "" {
@@ -193,10 +198,6 @@ func (s *Store) Files(titleKey string) []FileRecord {
 func (s *Store) ForEpisode(titleKey string, season, episode int) []FileRecord {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.forEpisodeLocked(titleKey, season, episode)
-}
-
-func (s *Store) forEpisodeLocked(titleKey string, season, episode int) []FileRecord {
 	var out []FileRecord
 	for _, f := range s.d.Files {
 		if f.TitleKey != titleKey || f.Season != season {

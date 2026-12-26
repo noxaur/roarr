@@ -34,7 +34,7 @@ export async function autoGet(body: AutoBody, what: string, recovery?: { review:
     } else if (!grabs.length && !missing) {
       toast.info(res.message, { id });
     } else {
-      const libraryId = body.seriesId || body.artistId;
+      const libraryId = body.seriesId;
       const href = discoverHref({ ...body, title: what, tmdbId: body.movies?.[0] ?? body.tmdbId, inLibrary: !!libraryId, libraryId });
       const review = recovery?.review ?? (() => location.assign(href + (href.includes("?") ? "&" : "?") + "pick=1"));
       const action = res.rejected

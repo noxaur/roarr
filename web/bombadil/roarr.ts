@@ -29,7 +29,7 @@ const interactions = weighted([
   [5, libraryKeys],
   [3, shortcuts],
   [1, { PressKey: { code: 75, ctrl: true } }],
-  [4, actions(() => [{ TypeText: { text: { Regexp: "Dune|Andor|Severance|2023|Radiohead|missing" } } }]).when(editing)],
+  [4, actions(() => [{ TypeText: { text: { Regexp: "Dune|Andor|Severance|2023|missing" } } }]).when(editing)],
 ]);
 
 export const explore = weighted([
@@ -39,7 +39,7 @@ export const explore = weighted([
 
 const shelf = extract(({ document }) => {
   const heading = document.querySelector("main h1")?.textContent ?? "";
-  const kinds: Record<string, string> = { Shows: "tv", Movies: "movie", Music: "music", Audiobooks: "audiobook" };
+  const kinds: Record<string, string> = { Shows: "tv", Movies: "movie" };
   const links = [...document.querySelectorAll<HTMLAnchorElement>("main a[data-sel]")];
   const keys = links.map(a => a.dataset.sel!);
   const selected = links.filter(a => a.ariaSelected === "true" || a.textContent?.endsWith(", selected")).length;
@@ -89,7 +89,7 @@ export const episodeRowsMatchStrip = always(() => episodes.current.consistent);
 const controls = extract(({ document }) => {
   const buttons = [...document.querySelectorAll("button")];
   return {
-    empty: buttons.filter(b => /^Select (episodes|albums|books|movies|releases)$/.test(b.firstElementChild?.textContent?.trim() ?? "")).every(b => b.disabled),
+    empty: buttons.filter(b => /^Select (episodes|movies|releases)$/.test(b.firstElementChild?.textContent?.trim() ?? "")).every(b => b.disabled),
     cancel: [...document.querySelectorAll('[role=alertdialog][data-state=open]')].every(dialog =>
       dialog.querySelector('[data-slot=alert-dialog-cancel]:not(:disabled)') !== null),
     locked: [...document.querySelectorAll("main b")].filter(b => b.textContent === "Prowlarr").every(b =>
@@ -121,26 +121,3 @@ const waiting = extract(({ document }) =>
     /^(\d+)\/(\d+|…) indexers$/.test(span.textContent ?? "") && span.previousElementSibling?.classList.contains("animate-spin"))
 );
 export const searchFinishesOrCloses = always(eventually(() => !waiting.current).within(6, "seconds"));
-
-const works = extract(({ document, window }) => {
-  const kind = window.location.pathname.split("/")[1];
-  if (kind !== "music" && kind !== "audiobook") return null;
-  const pick = [...document.querySelectorAll("main button")].find(b =>
-    b.checkVisibility() && /^Pick releases? manually$/.test(b.textContent?.trim() ?? ""));
-  if (!pick) return null;
-  const selected = [...document.querySelectorAll('main label [role=checkbox][aria-checked=true]')];
-  return {
-    selected: selected.map(b => b.ariaLabel),
-    unit: kind === "music" ? "albums" : "books",
-    get: pick.previousElementSibling?.firstElementChild?.textContent?.trim() ?? "",
-    pickDisabled: pick.hasAttribute("disabled"),
-  };
-});
-export const creatorActionsMatchSelection = always(() => {
-  const page = works.current;
-  if (!page) return true;
-  const { selected, unit, get, pickDisabled } = page;
-  if (!selected.length) return pickDisabled && get === `Select ${unit}`;
-  const target = selected.length === 1 ? selected[0] : `${selected.length} ${unit}`;
-  return !pickDisabled && (get === `Get ${target}` || get === `Got ${target}`);
-});

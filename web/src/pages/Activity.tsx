@@ -62,20 +62,13 @@ export function ActivityPage() {
       toast.error(errText(e));
       return;
     }
-    const m = item.href?.match(/^\/(tv|movie|music|audiobook)\/(\d+)/);
+    const m = item.href?.match(/^\/(tv|movie)\/(\d+)/);
     if (!m) {
       reloadActivity();
       return;
     }
     const it = library.find((x) => x.kind === m[1] && x.id === +m[2]);
-    const res =
-      m[1] === "tv"
-        ? await autoGet({ kind: "tv", seriesId: +m[2] }, item.title)
-        : m[1] === "music" || m[1] === "audiobook"
-          ? await autoGet({ kind: m[1], artistId: +m[2] }, item.title)
-          : it?.tmdbId
-            ? await autoGet({ kind: "movie", movies: [it.tmdbId] }, item.title)
-            : null;
+    const res = m[1] === "tv" ? await autoGet({ kind: "tv", seriesId: +m[2] }, item.title) : it?.tmdbId ? await autoGet({ kind: "movie", movies: [it.tmdbId] }, item.title) : null;
     reloadActivity();
     if (res) setTimeout(() => reloadLibrary(), 1500);
   };

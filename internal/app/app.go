@@ -12,16 +12,13 @@ import (
 	"time"
 
 	"github.com/noxaur/roarr/internal/arr"
-	"github.com/noxaur/roarr/internal/audible"
 	"github.com/noxaur/roarr/internal/config"
 	"github.com/noxaur/roarr/internal/importer"
 	"github.com/noxaur/roarr/internal/jellyfin"
 	"github.com/noxaur/roarr/internal/media"
-	"github.com/noxaur/roarr/internal/musicbrainz"
 	"github.com/noxaur/roarr/internal/qbit"
 	"github.com/noxaur/roarr/internal/search"
 	"github.com/noxaur/roarr/internal/seerr"
-	"github.com/noxaur/roarr/internal/slskd"
 	"github.com/noxaur/roarr/internal/transcode"
 )
 
@@ -29,30 +26,26 @@ import (
 type Clients struct {
 	Sonarr   *arr.Sonarr
 	Radarr   *arr.Radarr
-	Lidarr   *arr.Lidarr
 	Prowlarr *arr.Prowlarr
 	Seerr    *seerr.Client
 	Jellyfin *jellyfin.Client
 	QBit     *qbit.Client
-	Slskd    *slskd.Client
 	Search   *search.Engine
 }
 
 // Arr is the *arr app that keeps titles of a kind (Sonarr for shows,
-// Radarr for movies, Lidarr for music), nil when it is not there.
+// Radarr for movies), nil when it is not there.
 func (c *Clients) Arr(k media.Kind) *arr.Client {
 	switch {
 	case k == media.TV && c.Sonarr != nil:
 		return c.Sonarr.Client
 	case k == media.Movie && c.Radarr != nil:
 		return c.Radarr.Client
-	case k == media.Music && c.Lidarr != nil:
-		return c.Lidarr.Client
 	}
 	return nil
 }
 
-// App is the *arr app named source ("sonarr", "radarr", "lidarr"), nil
+// App is the *arr app named source ("sonarr", "radarr"), nil
 // when it is not there.
 func (c *Clients) App(source string) *arr.Client {
 	for _, k := range media.Kinds {
@@ -70,8 +63,6 @@ func (c *Clients) rescan(ctx context.Context, k media.Kind, id int) error {
 		return c.Sonarr.RescanSeries(ctx, id)
 	case k == media.Movie && c.Radarr != nil:
 		return c.Radarr.RefreshMovie(ctx, id)
-	case k == media.Music && c.Lidarr != nil:
-		return c.Lidarr.RefreshArtist(ctx, id)
 	}
 	return nil
 }
@@ -93,17 +84,11 @@ type App struct {
 	Transcode    *transcode.Manager
 	// Native is roarr's own download + import backend (IMPORT_MODE=native).
 	Native *Native
-	// MusicBrainz is shared by every request, as its rate limit is.
-	MusicBrainz *musicbrainz.Client
-	Audible     *audible.Client
 	// Hooks run around every native import; importHooks registers them.
 	Hooks *importer.Hooks
 	langs *titleLanguages
 
-	bypassMu sync.Mutex // serializes temporary quality profile swaps
-	rootsMu  sync.Mutex // one autoRoots at a time
-	slsk     soulseekCache
-	// searchKey is the settings the current search engine was built from.
+	bypassMu  sync.Mutex // serializes temporary quality profile swaps
 	searchKey string
 	detailMu  sync.Mutex
 	details   map[string]cachedDetail
@@ -116,7 +101,6 @@ func New(ctx context.Context, store *config.Store, dataDir string) *App {
 	store.Subscribe(func(s config.Settings) {
 		a.rebuild(s)
 		a.Library.Refresh(context.Background())
-		go a.autoRoots(ctx)
 	})
 	a.Library = newLibrary(a)
 	a.Watch = newWatchFirst(a, dataDir)
@@ -125,8 +109,6 @@ func New(ctx context.Context, store *config.Store, dataDir string) *App {
 	a.VerifyLive = newVerifyFeed(a)
 	a.RequestsLive = newRequestsFeed(a)
 	a.Native = newNative(a, dataDir)
-	a.MusicBrainz = musicbrainz.New(musicbrainz.Base)
-	a.Audible = audible.New(audible.Base)
 	a.startTranscode(ctx)
 	a.importHooks()
 	go a.Library.loop(ctx)
@@ -139,7 +121,6 @@ func New(ctx context.Context, store *config.Store, dataDir string) *App {
 	go a.Native.replaceLoop(ctx)
 	go a.sweepLoop(ctx)
 	go a.seerrLoop(ctx)
-	go a.autoRoots(ctx)
 	return a
 }
 
@@ -149,9 +130,7 @@ func New(ctx context.Context, store *config.Store, dataDir string) *App {
 func (a *App) importHooks() {
 	a.Hooks.BeforeImport(a.Verify.beforeImport)
 	a.Hooks.AfterImport(func(_ context.Context, e importer.Event) {
-		if !e.Title.Kind.ByCreator() { // AV1 is a video codec
-			a.queueTranscode(transcode.Item{Path: e.Path, Title: e.Title.Title, Kind: e.Title.Kind})
-		}
+		a.queueTranscode(transcode.Item{Path: e.Path, Title: e.Title.Title, Kind: e.Title.Kind})
 	})
 }
 
@@ -163,11 +142,6 @@ func (a *App) rebuild(s config.Settings) {
 	if s.Radarr.URL != "" && !s.Import.OwnsLibrary() {
 		c.Radarr = arr.NewRadarr(s.Radarr.URL, s.Radarr.APIKey)
 	}
-	if s.Lidarr.URL != "" && !s.Import.OwnsLibrary() {
-		c.Lidarr = arr.NewLidarr(s.Lidarr.URL, s.Lidarr.APIKey)
-	}
-	// A change that leaves Prowlarr and search as they were keeps the
-	// engine, so a running search and its cache live through it.
 	searchKey := fmt.Sprint(s.Prowlarr, s.Behaviour.IndexerTimeout, s.Behaviour.CacheMinutes)
 	if s.Prowlarr.URL != "" {
 		c.Prowlarr = arr.NewProwlarr(s.Prowlarr.URL, s.Prowlarr.APIKey)
@@ -183,9 +157,6 @@ func (a *App) rebuild(s config.Settings) {
 	}
 	if s.QBit.URL != "" {
 		c.QBit = qbit.New(s.QBit.URL, s.QBit.Username, s.QBit.Password)
-	}
-	if s.Slskd.URL != "" {
-		c.Slskd = slskd.New(s.Slskd.URL, s.Slskd.APIKey)
 	}
 	a.mu.Lock()
 	old := a.clients
@@ -251,7 +222,7 @@ func discoverOnce(orig *Clients, s config.Settings) (*Clients, bool) {
 	cp := *orig
 	c := &cp
 	changed, retry := false, false
-	if c.Prowlarr != nil && (c.Sonarr == nil || c.Radarr == nil || c.Lidarr == nil) && !s.Import.OwnsLibrary() {
+	if c.Prowlarr != nil && (c.Sonarr == nil || c.Radarr == nil) && !s.Import.OwnsLibrary() {
 		apps, err := c.Prowlarr.Applications(ctx)
 		if err != nil {
 			retry = true
@@ -274,12 +245,6 @@ func discoverOnce(orig *Clients, s config.Settings) (*Clients, bool) {
 					c.Radarr = arr.NewRadarr(config.NormalizeURL(base), key)
 					changed = true
 					slog.Info("discovered Radarr via Prowlarr", "url", base)
-				}
-			case "Lidarr":
-				if c.Lidarr == nil {
-					c.Lidarr = arr.NewLidarr(config.NormalizeURL(base), key)
-					changed = true
-					slog.Info("discovered Lidarr via Prowlarr", "url", base)
 				}
 			}
 		}

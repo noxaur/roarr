@@ -19,11 +19,9 @@ import (
 
 // Config is where the library lives and how files get there.
 type Config struct {
-	TVRoot        string
-	MovieRoot     string
-	MusicRoot     string
-	AudiobookRoot string
-	Mode          Mode
+	TVRoot    string
+	MovieRoot string
+	Mode      Mode
 }
 
 // Root returns the library folder of a kind, and the setting that names it.
@@ -33,10 +31,6 @@ func (c Config) Root(k media.Kind) (dir, setting string) {
 		return c.TVRoot, "TV_ROOT"
 	case media.Movie:
 		return c.MovieRoot, "MOVIES_ROOT"
-	case media.Music:
-		return c.MusicRoot, "MUSIC_ROOT"
-	case media.Audiobook:
-		return c.AudiobookRoot, "AUDIOBOOK_ROOT"
 	}
 	return "", ""
 }
@@ -104,11 +98,6 @@ func (im *Importer) Destination(t Title, p Placement) (string, error) {
 	switch t.Kind {
 	case media.Movie:
 		return filepath.Join(im.TitleFolder(t), TitleWithYear(t.Title, t.Year)) + ext, nil
-	case media.Music, media.Audiobook:
-		if dest, ok := im.workDestination(t, p); ok {
-			return dest, nil
-		}
-		return "", errors.New("the file is not mapped to any " + workName(t.Kind))
 	case media.TV:
 	default:
 		return "", fmt.Errorf("cannot import a %q title", t.Kind)
@@ -151,14 +140,6 @@ func (im *Importer) Existing(t Title, season int, episodes []int) []string {
 		}
 	}
 	key := t.Key()
-	if t.Kind.ByCreator() {
-		for _, id := range episodes {
-			for _, f := range im.store.ForEpisode(key, 0, id) {
-				add(f.Path)
-			}
-		}
-		return out
-	}
 	if t.Kind == media.Movie {
 		for _, f := range im.store.Files(key) {
 			add(f.Path)
@@ -236,16 +217,6 @@ func (im *Importer) Import(ctx context.Context, req Request) (Result, error) {
 		newRank = QualityRank(req.Release)
 	}
 	existing := im.Existing(t, p.Season, p.Episodes)
-	if t.Kind.ByCreator() {
-		// A track's name says nothing about quality; its release does. A file
-		// already at its path that roarr did not place counts as well.
-		if newRank = workRank(t.Kind, req.Release); newRank == 0 {
-			newRank = -1
-		}
-		if _, err := os.Stat(dest); err == nil && !slices.Contains(existing, dest) {
-			existing = append(existing, dest)
-		}
-	}
 	var replace []string
 	var keeps string // a file left alone because it holds more episodes
 	for _, old := range existing {
@@ -321,7 +292,7 @@ func (im *Importer) Import(ctx context.Context, req Request) (Result, error) {
 	for _, old := range replace {
 		// Sidecars follow only a video that holds the same episodes: E01's
 		// subtitle must not become the subtitle of a new E01-E02 file.
-		if t.Kind == media.Movie || t.Kind == media.TV && im.sameEpisodes(old, p.Season, p.Episodes) {
+		if t.Kind == media.Movie || im.sameEpisodes(old, p.Season, p.Episodes) {
 			keepSidecars(old, destBase)
 		}
 	}

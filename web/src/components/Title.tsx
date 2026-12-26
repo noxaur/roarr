@@ -27,13 +27,10 @@ export function TitleLayout({ head, aside, body }: { head: ReactNode; aside: Rea
   );
 }
 
-export type Section = "Shows" | "Movies" | "Music" | "Audiobooks";
-const sectionPath: Record<Section, string> = { Shows: "/shows", Movies: "/movies", Music: "/music", Audiobooks: "/audiobooks" };
-
-export function Crumbs({ section }: { section: Section }) {
+export function Crumbs({ section }: { section: "Shows" | "Movies" }) {
   return (
     <nav className="mb-6 flex items-center gap-2 text-[13px] text-muted-foreground">
-      <Link to={sectionPath[section]} className="inline-flex items-center gap-2 rounded-[2px] outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60">
+      <Link to={section === "Shows" ? "/shows" : "/movies"} className="inline-flex items-center gap-2 rounded-[2px] outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60">
         <ArrowLeft className="size-4" /> Library
       </Link>
       <span>/</span>
@@ -238,7 +235,7 @@ export function useTitleLanguages(kind: Kind, id: number | undefined, d: TitleLa
  * the poster and the name, so they appear at once, in the place the page puts
  * them; only the parts that wait on Sonarr or Radarr are placeholders.
  */
-export function TitleSkeleton({ section, known }: { section: Section; known?: { poster?: string; title: string; year?: number } }) {
+export function TitleSkeleton({ section, known }: { section: "Shows" | "Movies"; known?: { poster?: string; title: string; year?: number } }) {
   return (
     <>
       <Crumbs section={section} />

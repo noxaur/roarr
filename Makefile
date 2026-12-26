@@ -24,8 +24,6 @@ bombadil-suite: web
 	cd web && BOMBADIL_PATH=/movie/12?pick=1 MOCK_LATENCY=250 npm run bombadil
 	cd web && BOMBADIL_PATH=/admin#connections npm run bombadil
 	cd web && BOMBADIL_PATH=/downloads MOCK_LATENCY=250 npm run bombadil -- --width 390 --height 844
-	cd web && BOMBADIL_PATH=/music/4294967301 npm run bombadil -- --width 390 --height 844
-	cd web && BOMBADIL_PATH=/audiobook/4294967400 npm run bombadil
 	cd web && BOMBADIL_PATH=/tv/3?pick=1 MOCK_SEARCH_ERROR="mock indexer failure" npm run bombadil -- --width 390 --height 844
 
 image:

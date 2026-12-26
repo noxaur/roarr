@@ -34,11 +34,8 @@ type nativeTarget struct {
 }
 
 func (a *App) nativeTarget(ctx context.Context, g GrabRequest) (*nativeTarget, error) {
-	switch g.Kind {
-	case media.Movie:
+	if g.Kind == media.Movie {
 		return a.nativeMovie(ctx, g)
-	case media.Music, media.Audiobook:
-		return a.creatorTarget(ctx, g)
 	}
 	return a.nativeShow(ctx, g)
 }

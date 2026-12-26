@@ -15,48 +15,6 @@ import { CellStrip, Spinner, State, libraryCells } from "./kit";
 
 type Row = { key: string; href: string; lib?: LibraryItem; remote?: DiscoverItem };
 
-// Loaders keep one identity, so a lookup that fails is not tried again on every render.
-const findArtists = (q: string) => api.discoverCreators("music", q);
-const findAuthors = (q: string) => api.discoverCreators("audiobook", q);
-
-const KIND_LABEL = { tv: "show", movie: "film", music: "artist", audiobook: "author" } as const;
-
-/** A debounced, cached lookup of a term; null results while there is no answer. */
-function useLookup(term: string, prefix: string, load: ((q: string) => Promise<{ results: DiscoverItem[] }>) | null) {
-  const [results, setResults] = useState<DiscoverItem[] | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    setError(null);
-    if (!load || term.length < 2) {
-      setResults(null);
-      setLoading(false);
-      return;
-    }
-    // A term seen before (backspace, retyping) answers from the cache at once.
-    const key = `${prefix}:${term.toLowerCase()}`;
-    const hit = peek<{ results: DiscoverItem[] }>(key);
-    if (hit) {
-      setResults(hit.results);
-      setLoading(false);
-      return;
-    }
-    setLoading(true);
-    let alive = true;
-    const t = setTimeout(() => {
-      cached(key, () => load(term), 5 * 60_000)
-        .then((r) => alive && setResults(r.results))
-        .catch((e) => alive && setError(String(e.message ?? e)))
-        .finally(() => alive && setLoading(false));
-    }, 150);
-    return () => {
-      alive = false;
-      clearTimeout(t);
-    };
-  }, [term, prefix, load]);
-  return { results, loading, error };
-}
-
 export interface Command {
   id: string;
   label: string;
@@ -70,47 +28,70 @@ export interface Command {
  * fetched straight from here with ⌘↵.
  */
 export function SearchPalette({ open, onOpenChange, commands = [] }: { open: boolean; onOpenChange: (o: boolean) => void; commands?: Command[] }) {
-  const { library, reloadActivity, reloadLibrary, appStatus } = useStore();
+  const { library, reloadActivity, reloadLibrary } = useStore();
   const { navigate } = useRouter();
   const [q, setQ] = useState("");
+  const [remote, setRemote] = useState<DiscoverItem[] | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState("");
   const [getting, setGetting] = useState<Set<string>>(new Set());
 
   useEffect(() => {
-    if (!open) setQ("");
+    if (!open) {
+      setQ("");
+      setRemote(null);
+      setError(null);
+    }
   }, [open]);
 
-  // Shows and movies, artists when roarr gets music, authors when it gets
-  // audiobooks: a request each, so a slow MusicBrainz or Audible never holds
-  // up the others.
-  const term = q.trim();
-  const video = useLookup(term, "discover", api.discover);
-  const music = useLookup(term, "discover-music", appStatus?.music ? findArtists : null);
-  const books = useLookup(term, "discover-audiobook", appStatus?.audiobooks ? findAuthors : null);
-  const remote = video.results;
-  const loading = video.loading || music.loading || books.loading;
-  const error = video.error ?? music.error ?? books.error;
+  useEffect(() => {
+    const term = q.trim();
+    if (term.length < 2) {
+      setRemote(null);
+      setLoading(false);
+      return;
+    }
+    setError(null);
+    // A term seen before (backspace, retyping) answers from the cache at once.
+    const key = `discover:${term.toLowerCase()}`;
+    const hit = peek<{ results: DiscoverItem[] }>(key);
+    if (hit) {
+      setRemote(hit.results);
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    let alive = true;
+    const t = setTimeout(() => {
+      cached(key, () => api.discover(term), 5 * 60_000)
+        .then((r) => {
+          if (!alive) return;
+          setRemote(r.results);
+        })
+        .catch((e) => alive && setError(String(e.message ?? e)))
+        .finally(() => alive && setLoading(false));
+    }, 150);
+    return () => {
+      alive = false;
+      clearTimeout(t);
+    };
+  }, [q]);
 
   const local = useMemo(() => rankLibrary(library, q).slice(0, 6), [library, q]);
   const rows = useMemo(() => {
     const libKeys = new Set(local.map((l) => `${l.kind}:${l.id}`));
-    const notShown = (r: DiscoverItem) => !(r.inLibrary && libKeys.has(`${r.kind}:${r.libraryId}`));
     const a: Row[] = local.map((l) => ({ key: `lib:${l.key}`, href: libraryHref(l), lib: l }));
     const b: Row[] = (remote ?? [])
-      .filter(notShown)
+      .filter((r) => !(r.inLibrary && libKeys.has(`${r.kind}:${r.libraryId}`)))
       .slice(0, 12)
       .map((r) => ({ key: `tmdb:${r.kind}:${r.tmdbId ?? r.tvdbId}`, href: discoverHref(r), remote: r }));
-    const creators = (rs: DiscoverItem[] | null) =>
-      (rs ?? [])
-        .filter(notShown)
-        .slice(0, 6)
-        .map((r): Row => ({ key: `${r.kind}:mbid:${r.mbid}`, href: discoverHref(r), remote: r }));
-    return { a, b, c: creators(music.results), d: creators(books.results) };
-  }, [local, remote, music.results, books.results]);
+    return { a, b };
+  }, [local, remote]);
 
   // The highlighted row is the likely pick: fetch its page while the user decides.
   useEffect(() => {
-    const row = [...rows.a, ...rows.b, ...rows.c, ...rows.d].find((r) => r.key === selected);
+    const row = [...rows.a, ...rows.b].find((r) => r.key === selected);
     if (!open || !row) return;
     const t = setTimeout(() => prefetch(row.href), 120);
     return () => clearTimeout(t);
@@ -140,14 +121,14 @@ export function SearchPalette({ open, onOpenChange, commands = [] }: { open: boo
 
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (e.key !== "Enter" || !(e.metaKey || e.ctrlKey)) return;
-    const row = [...rows.a, ...rows.b, ...rows.c, ...rows.d].find((r) => r.key === selected);
+    const row = [...rows.a, ...rows.b].find((r) => r.key === selected);
     if (row && canGet(row.remote)) {
       e.preventDefault();
       get(row);
     }
   };
 
-  const things = ["show", "movie", appStatus?.music && "artist", appStatus?.audiobooks && "book"].filter((x): x is string => !!x);
+  const term = q.trim();
   const cmds = commands.filter((c) => !term || fold(c.label).includes(fold(term)));
   const runCmd = (c: Command) => {
     onOpenChange(false);
@@ -164,13 +145,13 @@ export function SearchPalette({ open, onOpenChange, commands = [] }: { open: boo
             <CommandPrimitive.Input
               value={q}
               onValueChange={setQ}
-              placeholder={`Find a ${things.slice(0, -1).join(", ")} or ${things[things.length - 1]}`}
+              placeholder="Find a show or movie"
               className="h-full flex-1 bg-transparent text-[16px] outline-none placeholder:text-muted-foreground/70"
             />
             {loading && <Spinner label="Searching" />}
           </div>
           <CommandPrimitive.List className="max-h-[min(60vh,520px)] overflow-y-auto p-2">
-            {term.length > 0 && !loading && rows.a.length + rows.b.length + rows.c.length + rows.d.length + cmds.length === 0 && (
+            {term.length > 0 && !loading && rows.a.length + rows.b.length + cmds.length === 0 && (
               <CommandPrimitive.Empty className="px-3 py-8 text-center text-sm text-muted-foreground">{error ?? `No match for “${term}”.`}</CommandPrimitive.Empty>
             )}
             {rows.a.length > 0 && (
@@ -179,7 +160,7 @@ export function SearchPalette({ open, onOpenChange, commands = [] }: { open: boo
                   const it = row.lib!;
                   return (
                     <Item key={row.key} value={row.key} onSelect={() => go(row.href)}>
-                      <Meta title={it.title} sub={[it.year, KIND_LABEL[it.kind]]} />
+                      <Meta title={it.title} sub={[it.year, it.kind === "tv" ? "show" : "film"]} />
                       <CellStrip cells={libraryCells(it, false, 24)} className="max-w-[288px] justify-end" />
                     </Item>
                   );
@@ -192,7 +173,7 @@ export function SearchPalette({ open, onOpenChange, commands = [] }: { open: boo
                   const r = row.remote!;
                   return (
                     <Item key={row.key} value={row.key} onSelect={() => go(row.href)}>
-                      <Meta title={r.title} sub={[r.year, KIND_LABEL[r.kind], r.requested ? "requested" : null]} />
+                      <Meta title={r.title} sub={[r.year, r.kind === "tv" ? "show" : "film", r.requested ? "requested" : null]} />
                       {r.inLibrary ? (
                         <State tone="have">In library</State>
                       ) : canGet(r) ? (
@@ -218,25 +199,6 @@ export function SearchPalette({ open, onOpenChange, commands = [] }: { open: boo
                 })}
               </CommandPrimitive.Group>
             )}
-            {([["Artists", rows.c], ["Authors", rows.d]] as const).map(([heading, group]) => group.length > 0 && (
-              <CommandPrimitive.Group key={heading} heading={heading} className="**:[[cmdk-group-heading]]:label-caps **:[[cmdk-group-heading]]:px-3 **:[[cmdk-group-heading]]:py-2">
-                {group.map((row) => {
-                  const r = row.remote!;
-                  return (
-                    <Item key={row.key} value={row.key} onSelect={() => go(row.href)}>
-                      <Meta title={r.title} sub={[r.overview, r.year && `since ${r.year}`]} />
-                      {r.inLibrary ? (
-                        <State tone="have">In library</State>
-                      ) : (
-                        <Button size="sm" variant="outline" tabIndex={-1}>
-                          Open
-                        </Button>
-                      )}
-                    </Item>
-                  );
-                })}
-              </CommandPrimitive.Group>
-            ))}
             {cmds.length > 0 && (
               <CommandPrimitive.Group heading="Go to" className="**:[[cmdk-group-heading]]:label-caps **:[[cmdk-group-heading]]:px-3 **:[[cmdk-group-heading]]:py-2">
                 {cmds.map((c) => (

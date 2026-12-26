@@ -47,8 +47,6 @@ func (f *fakeQBit) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.prio[r.Form.Get("id")] = r.Form.Get("priority")
 	case "/api/v2/torrents/toggleSequentialDownload":
 		f.sequenal = !f.sequenal
-	case "/api/v2/torrents/add":
-		_, _ = w.Write([]byte("Ok."))
 	}
 }
 
@@ -93,7 +91,7 @@ func TestNativeImportsSeasonPackEpisodeByEpisode(t *testing.T) {
 	a := &App{Settings: store, DataDir: filepath.Join(dir, "config"), details: map[string]cachedDetail{}, Hooks: &importer.Hooks{}}
 	a.clients = &Clients{QBit: qbit.New(srv.URL, "admin", "x")}
 	a.Native = newNative(a, filepath.Join(dir, "config"))
-	if a.Backend(media.TV).Name() != "native" {
+	if a.Backend().Name() != "native" {
 		t.Fatal("IMPORT_MODE=native did not select the native backend")
 	}
 	var events []importer.Event
@@ -424,5 +422,31 @@ func TestImportGateNeedsAVerificationRecord(t *testing.T) {
 	err := a.Verify.beforeImport(context.Background(), importer.Candidate{Hash: "abc", Source: video, Release: "The.Movie.2021.1080p.WEB-DL-GRP", Title: importer.Title{Kind: media.Movie}})
 	if !errors.Is(err, importer.ErrRetryLater) {
 		t.Fatalf("a file with no verification record was let through: %v", err)
+	}
+}
+
+func TestNativeSkipsRetiredKinds(t *testing.T) {
+	dir := t.TempDir()
+	for name, data := range map[string]string{
+		"library.json":   `{"titles":{"retired:id:1":{"kind":"retired"},"tv:tvdb:2":{"kind":"tv"}},"files":{"a":{"titleKey":"retired:id:1"},"b":{"titleKey":"tv:tvdb:2"},"c":{"titleKey":"retired:id:3"}}}`,
+		"native.json":    `[{"hash":"a","kind":"retired"},{"hash":"b","kind":"tv"}]`,
+		"blocklist.json": `[{"id":"a","kind":"retired"},{"id":"b","kind":"tv"}]`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	n := newNative(&App{}, dir)
+	if titles := n.store.Titles(); len(titles) != 1 || titles[0].Kind != media.TV {
+		t.Fatalf("titles: %+v", titles)
+	}
+	if files := n.store.Files(""); len(files) != 1 || files[0].TitleKey != "tv:tvdb:2" {
+		t.Fatalf("files: %+v", files)
+	}
+	if jobs := n.Jobs(); len(jobs) != 1 || jobs[0].Hash != "b" {
+		t.Fatalf("jobs: %+v", jobs)
+	}
+	if blocked := n.blocklist.List(); len(blocked) != 1 || blocked[0].ID != "b" {
+		t.Fatalf("blocked: %+v", blocked)
 	}
 }

@@ -126,17 +126,15 @@ func TestGrabPlanRetriesOnlyMissingMovies(t *testing.T) {
 }
 
 func TestGrabPlanRetryLimit(t *testing.T) {
-	for _, kind := range []media.Kind{media.TV, media.Music, media.Audiobook} {
-		var rels []Release
-		for _, key := range []string{"a", "b", "c", "d", "e"} {
-			rels = append(rels, Release{Key: key, Title: key, Score: 100, Covers: []int{1}})
-		}
-		res := newSession().grabPlan(t.Context(), kind, []int{1}, rels, 0, func(r Release, ids []int) (GrabResult, error) {
-			return GrabResult{Retryable: true, Message: "dead link"}, nil
-		})
-		if len(res.Grabs) != 4 || !slices.Equal(res.Missing, []int{1}) {
-			t.Fatalf("%s: %+v", kind, res)
-		}
+	var rels []Release
+	for _, key := range []string{"a", "b", "c", "d", "e"} {
+		rels = append(rels, Release{Key: key, Title: key, Score: 100, Covers: []int{1}})
+	}
+	res := newSession().grabPlan(t.Context(), media.TV, []int{1}, rels, 0, func(r Release, ids []int) (GrabResult, error) {
+		return GrabResult{Retryable: true, Message: "dead link"}, nil
+	})
+	if len(res.Grabs) != 4 || !slices.Equal(res.Missing, []int{1}) {
+		t.Fatalf("%+v", res)
 	}
 }
 

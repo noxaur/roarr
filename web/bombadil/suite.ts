@@ -7,11 +7,10 @@ export * from "./roarr.ts";
 // A mounted shell alone doesn't establish that the fixture reached the UI.
 const ready = extract(({ document, window }) => {
   const heading = document.querySelector("main h1")?.textContent;
-  const checked = [...document.querySelectorAll('main label [role=checkbox][aria-checked=true]')];
   const dialog = document.querySelector('[role=dialog][data-state=open]');
   switch (window.location.pathname) {
     case "/":
-      return heading === "Library" && ["tv:1", "movie:12", "music:4294967301", "audiobook:4294967400"]
+      return heading === "Library" && ["tv:1", "movie:12"]
         .every(key => document.querySelector(`main a[data-sel="${key}"]`));
     case "/tv/1":
       return heading === "Severance" && [...document.querySelectorAll("main button")].some(b =>
@@ -23,10 +22,6 @@ const ready = extract(({ document, window }) => {
       return heading === "Admin" && [...document.querySelectorAll("main b")].some(b => b.textContent === "Prowlarr");
     case "/downloads":
       return heading === "Downloads" && !!document.querySelector('main [role=progressbar][aria-label=Severance][aria-valuenow="62"]');
-    case "/music/4294967301":
-      return heading === "Radiohead" && checked.length === 1 && checked[0].ariaLabel === "Kid A";
-    case "/audiobook/4294967400":
-      return heading === "Brandon Sanderson" && checked.length === 1 && checked[0].ariaLabel === "The Well of Ascension";
     case "/tv/3":
       return heading === "Sousou no Frieren" && dialog?.textContent?.includes("mock indexer failure") === true &&
         dialog.textContent.includes("1/4 indexers");

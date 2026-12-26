@@ -57,7 +57,6 @@ func (a *App) Activity(ctx context.Context) ([]ActivityItem, map[string]string) 
 	}{
 		{c.Arr(media.TV), "includeSeries,includeEpisode", nil},
 		{c.Arr(media.Movie), "includeMovie", nil},
-		{c.Arr(media.Music), "includeArtist,includeAlbum", nil},
 	}
 	for i := range queues {
 		q := &queues[i]
@@ -81,7 +80,6 @@ func (a *App) Activity(ctx context.Context) ([]ActivityItem, map[string]string) 
 
 	groups := map[string]*ActivityItem{}
 	episodes := map[string][][2]int{}
-	albums := map[string][]string{}
 	var order []string
 	add := func(source string, r arr.QueueRecord) {
 		id := r.DownloadID
@@ -99,8 +97,6 @@ func (a *App) Activity(ctx context.Context) ([]ActivityItem, map[string]string) 
 				if r.Movie.Year > 0 {
 					g.Subtitle = fmt.Sprint(r.Movie.Year)
 				}
-			} else if r.Artist != nil {
-				g.Kind, g.Title, g.Poster, g.Href = media.Music, r.Artist.ArtistName, arr.Poster(r.Artist.Images), fmt.Sprintf("/music/%d", r.Artist.ID)
 			} else {
 				// Not a kind: the app's name, as the feed has always sent it.
 				g.Kind, g.Title = media.Kind(source), r.Title
@@ -118,9 +114,6 @@ func (a *App) Activity(ctx context.Context) ([]ActivityItem, map[string]string) 
 		g.QueueIDs = append(g.QueueIDs, r.ID)
 		if r.Episode != nil {
 			episodes[key] = append(episodes[key], [2]int{r.Episode.SeasonNumber, r.Episode.EpisodeNumber})
-		}
-		if r.Album != nil {
-			albums[key] = append(albums[key], r.Album.Title)
 		}
 	}
 	for _, q := range queues {
@@ -173,12 +166,6 @@ func (a *App) Activity(ctx context.Context) ([]ActivityItem, map[string]string) 
 			default:
 				g.Subtitle = describeEpisodes(episodes[k], g.Release)
 			}
-		}
-		switch al := albums[k]; {
-		case len(al) == 1:
-			g.Subtitle = al[0]
-		case len(al) > 1:
-			g.Subtitle = plural(len(al), "album")
 		}
 		if g.Size == 0 && g.Watch != nil {
 			for _, f := range g.Watch.Files {
@@ -326,11 +313,7 @@ func (a *App) RemoveActivity(ctx context.Context, id string, blocklist bool) err
 		}
 		// Rows with no queue entry (watch-first jobs the *arr never queued)
 		// and torrents the *arr left behind: delete from the client directly.
-		if it.DownloadID != "" && it.Source == "roarr" {
-			if err := a.Native.dropDownload(ctx, it.DownloadID); err != nil {
-				slog.Warn("could not stop the download", "id", it.DownloadID, "err", err)
-			}
-		} else if it.DownloadID != "" && c.QBit != nil {
+		if it.DownloadID != "" && c.QBit != nil {
 			if err := c.QBit.Delete(ctx, it.DownloadID, true); err != nil {
 				slog.Warn("could not delete torrent from qbittorrent", "hash", it.DownloadID, "err", err)
 			}

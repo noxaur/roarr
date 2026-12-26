@@ -32,9 +32,6 @@ type GrabRequest struct {
 	MovieID    int        `json:"movieId"` // Radarr id, 0 when not in the library yet
 	TmdbID     int        `json:"tmdbId"`
 	EpisodeIDs []int      `json:"episodeIds"`
-	ArtistID   int        `json:"artistId,omitempty"` // music: library id, 0 when not in the library yet
-	MBID       string     `json:"mbid,omitempty"`     // music: the artist's MusicBrainz id
-	AlbumIDs   []int      `json:"albumIds,omitempty"`
 	Release    Release    `json:"release"`
 	// Force skips the *arr decision engine and hands the release straight to
 	// qBittorrent (the *arr still imports it). For "I know what I want".
@@ -54,7 +51,6 @@ type GrabResult struct {
 	CanForce    bool     `json:"canForce,omitempty"`
 	SeriesID    int      `json:"seriesId,omitempty"`
 	MovieID     int      `json:"movieId,omitempty"`
-	ArtistID    int      `json:"artistId,omitempty"`
 	Hash        string   `json:"hash,omitempty"`
 	WatchFirst  bool     `json:"watchFirst,omitempty"`
 }
@@ -79,14 +75,12 @@ func submissionError(err error) error {
 func (a *App) Grab(ctx context.Context, g GrabRequest) (GrabResult, error) {
 	var res GrabResult
 	var err error
-	b := a.Backend(g.Kind)
+	b := a.Backend()
 	switch g.Kind {
 	case media.Movie:
 		res, err = b.GrabMovie(ctx, g)
 	case media.TV:
 		res, err = b.GrabEpisodes(ctx, g)
-	case media.Music, media.Audiobook:
-		res, err = b.GrabAlbums(ctx, g)
 	default:
 		err = fmt.Errorf("%w %q", ErrUnknownKind, g.Kind)
 	}
@@ -115,9 +109,6 @@ func (a *App) Grab(ctx context.Context, g GrabRequest) (GrabResult, error) {
 		if res.MovieID != 0 {
 			g.MovieID = res.MovieID
 		}
-		if res.ArtistID != 0 {
-			g.ArtistID = res.ArtistID
-		}
 		a.forget(g)
 	}
 	return res, err
@@ -131,9 +122,6 @@ func (a *App) forget(g GrabRequest) {
 	}
 	if g.MovieID != 0 {
 		delete(a.details, fmt.Sprintf("movie:%d", g.MovieID))
-	}
-	if g.ArtistID != 0 {
-		delete(a.details, fmt.Sprintf("music:%d", g.ArtistID))
 	}
 }
 
@@ -422,14 +410,7 @@ func (a *App) pushGrab(ctx context.Context, p arrPush, g GrabRequest, res GrabRe
 	a.pushTarget(ctx, p.cl, p.app, g.Release, &p.push)
 	grabbed := confirmGrab(ctx, p.cl, g.Release.Title)
 	decisions, err := p.cl.Push(ctx, p.push)
-	// Lidarr answers 400 to a release name it cannot parse. Its own
-	// search can still match the release to the album, so that is where
-	// it goes; another profile would not help.
-	var he *httpx.Error
-	unparsed := p.cl.Service == "lidarr" && errors.As(err, &he) && he.Status == http.StatusBadRequest
-	if unparsed {
-		decisions = []arr.PushDecision{{Rejected: true, Rejections: []string{he.Message}}}
-	} else if err != nil {
+	if err != nil {
 		return GrabResult{}, submissionError(err)
 	}
 	bypassed, stuck := false, ""
@@ -438,7 +419,7 @@ func (a *App) pushGrab(ctx context.Context, p arrPush, g GrabRequest, res GrabRe
 			out.Message += " " + stuck
 		}
 	}()
-	if ok, _ := approved(decisions); !ok && !unparsed {
+	if ok, _ := approved(decisions); !ok {
 		decisions, stuck, err = a.withAnyQuality(ctx, p.cl, p.profile, p.setProfile,
 			func(ctx context.Context) ([]arr.PushDecision, error) {
 				d, err := p.cl.Push(ctx, p.push)

@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"math"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -37,21 +36,16 @@ type Release struct {
 	InfoURL     string    `json:"infoUrl,omitempty"`
 	InfoHash    string    `json:"infoHash,omitempty"`
 
-	Info    release.Info       `json:"info"`
-	Music   *release.Music     `json:"music,omitempty"` // what an audio release holds
-	Book    *release.Audiobook `json:"book,omitempty"`
-	Kind    string             `json:"kind"`
-	Covers  []int              `json:"covers,omitempty"`    // episode IDs (tv), album IDs (music)
-	MovieID int                `json:"movieTmdb,omitempty"` // which movie (movie searches)
-	Match   bool               `json:"match"`
+	Info    release.Info `json:"info"`
+	Kind    string       `json:"kind"`
+	Covers  []int        `json:"covers,omitempty"`    // episode IDs (tv)
+	MovieID int          `json:"movieTmdb,omitempty"` // which movie (movie searches)
+	Match   bool         `json:"match"`
 
 	Score    float64  `json:"score"`
 	Rejected bool     `json:"rejected"`
 	Reasons  []string `json:"reasons,omitempty"`
 	Notes    []string `json:"notes,omitempty"`
-
-	// Soulseek is the peer's folder a Soulseek release downloads.
-	Soulseek *SoulseekSource `json:"soulseek,omitempty"`
 }
 
 // Target is what a search is for.
@@ -59,39 +53,20 @@ type Target struct {
 	Kind   media.Kind
 	Series *SeriesDetail
 	Movies []*MovieDetail
-	Artist *ArtistDetail
 }
 
-// Scope narrows a search: which seasons/episodes (TV), albums (music) or
-// books (audiobooks) to query explicitly.
+// Scope narrows a TV search: which seasons/episodes to query explicitly.
 type Scope struct {
 	RetryErrors bool
 	Seasons     []int
 	Episodes    []int // episode IDs
 	Show        bool
-	Albums      []int // album or book IDs
 }
-
-// maxAlbumQueries is how many albums or books get a query of their own;
-// the artist's or author's query brings the rest.
-const maxAlbumQueries = 3
 
 // buildRequest turns a target + scope into the indexer request. The exact
 // scope runs first on every indexer; the rest of the show is prefetched
 // behind it so switching scope later is instant.
 func buildRequest(t Target, sc Scope, movie *MovieDetail) search.Request {
-	if t.Kind.ByCreator() {
-		d := t.Artist
-		req := search.Request{Kind: t.Kind, Title: d.Title, Aliases: d.Aliases, Broad: true}
-		if len(sc.Albums) <= maxAlbumQueries {
-			for _, al := range d.Albums {
-				if slices.Contains(sc.Albums, al.ID) {
-					req.Albums = append(req.Albums, al.Title)
-				}
-			}
-		}
-		return req
-	}
 	if t.Kind == media.Movie {
 		m := movie
 		return search.Request{Kind: media.Movie, Title: m.Title, Aliases: m.Aliases, Year: m.Year, TmdbID: m.TmdbID, ImdbID: m.ImdbID, Broad: true}
@@ -179,15 +154,12 @@ func hasAired(s SeasonDetail) bool {
 
 // annotator scores raw results for one target.
 type annotator struct {
-	t      Target
-	show   release.Show
-	artist release.Artist
-	// torrentsOnly: roarr downloads this title itself, through qBittorrent.
-	torrentsOnly bool
-	prefs        release.Prefs
-	runtime      float64 // minutes per episode
-	movies       map[int]*MovieDetail
-	movieLangs   map[int]Languages // per movie (TMDB id)
+	t          Target
+	show       release.Show
+	prefs      release.Prefs
+	runtime    float64 // minutes per episode
+	movies     map[int]*MovieDetail
+	movieLangs map[int]Languages // per movie (TMDB id)
 }
 
 // newAnnotator scores with prefs, and with the languages langs returns for
@@ -204,9 +176,6 @@ func newAnnotator(t Target, prefs release.Prefs, langs func(kind media.Kind, id 
 				a.runtime = 24
 			}
 		}
-	}
-	if t.Artist != nil {
-		a.artist = artistForMatching(t.Artist)
 	}
 	for _, m := range t.Movies {
 		a.movies[m.TmdbID] = m
@@ -240,12 +209,6 @@ func (an *annotator) annotate(r arr.SearchResult, movie *MovieDetail) Release {
 		rel.AgeHours = math.Round(time.Since(r.PublishDate).Hours()*10) / 10
 	}
 	rel.Key = releaseKey(rel)
-	switch an.t.Kind {
-	case media.Music:
-		return an.annotateMusic(rel)
-	case media.Audiobook:
-		return an.annotateBook(rel)
-	}
 	rel.Info = release.Parse(r.Title)
 	cand := release.Candidate{Title: r.Title, Size: r.Size, Seeders: rel.Seeders, Protocol: r.Protocol, AgeHours: rel.AgeHours, Info: rel.Info}
 
@@ -299,75 +262,6 @@ func (an *annotator) annotate(r arr.SearchResult, movie *MovieDetail) Release {
 		rel.Reasons = append(rel.Reasons, "episodes not recognised")
 	}
 	return rel
-}
-
-// annotateMusic scores an audio release: which of the artist's albums it
-// holds, and how good it is.
-func (an *annotator) annotateMusic(rel Release) Release {
-	m := release.ParseMusic(rel.Title)
-	rel.Music, rel.Kind = &m, "album"
-	if m.Discography {
-		rel.Kind = "discography"
-	}
-	rel.Match = an.artist.ArtistMatches(m)
-	if rel.Match {
-		rel.Covers = an.artist.AlbumsOf(m)
-	}
-	cand := release.Candidate{Title: rel.Title, Size: rel.Size, Seeders: rel.Seeders, Protocol: rel.Protocol, AgeHours: rel.AgeHours}
-	v := release.ScoreMusic(cand, m, an.prefs, len(rel.Covers))
-	rel.Score, rel.Rejected, rel.Reasons, rel.Notes = v.Score, v.Rejected, v.Reasons, v.Notes
-	switch {
-	case !rel.Match:
-		rel.Rejected = true
-		rel.Reasons = append(rel.Reasons, "different artist")
-	case len(rel.Covers) == 0:
-		rel.Rejected = true
-		rel.Reasons = append(rel.Reasons, "album not recognised")
-	}
-	an.rejectUsenet(&rel)
-	return rel
-}
-
-// annotateBook scores an audiobook release: which of the author's books it
-// holds, and how good it is.
-func (an *annotator) annotateBook(rel Release) Release {
-	b := release.ParseAudiobook(rel.Title)
-	rel.Book, rel.Kind = &b, "book"
-	rel.Match = an.artist.AuthorIn(rel.Title)
-	if rel.Match {
-		rel.Covers = an.artist.BooksIn(rel.Title)
-	}
-	if len(rel.Covers) > 1 {
-		rel.Kind = "series"
-	}
-	cand := release.Candidate{Title: rel.Title, Size: rel.Size, Seeders: rel.Seeders, Protocol: rel.Protocol, AgeHours: rel.AgeHours}
-	var minutes []int
-	for _, al := range an.t.Artist.Albums {
-		if slices.Contains(rel.Covers, al.ID) {
-			minutes = append(minutes, al.Minutes)
-		}
-	}
-	v := release.ScoreAudiobook(cand, b, an.prefs, minutes)
-	rel.Score, rel.Rejected, rel.Reasons, rel.Notes = v.Score, v.Rejected, v.Reasons, v.Notes
-	switch {
-	case !rel.Match:
-		rel.Rejected = true
-		rel.Reasons = append(rel.Reasons, "different author")
-	case len(rel.Covers) == 0:
-		rel.Rejected = true
-		rel.Reasons = append(rel.Reasons, "book not recognised")
-	}
-	an.rejectUsenet(&rel)
-	return rel
-}
-
-// rejectUsenet rejects a usenet release when roarr downloads it: roarr's
-// own libraries go through qBittorrent.
-func (an *annotator) rejectUsenet(rel *Release) {
-	if an.torrentsOnly && rel.Protocol == "usenet" {
-		rel.Rejected = true
-		rel.Reasons = append(rel.Reasons, "usenet: roarr downloads its own library through qBittorrent")
-	}
 }
 
 // rejectSubtitles rejects a release whose name tags subtitles, none of them
@@ -489,7 +383,6 @@ func (a *App) Search(ctx context.Context, t Target, sc Scope, emit func(SearchEv
 		return nil, fmt.Errorf("prowlarr %w", ErrNotConfigured)
 	}
 	an := newAnnotator(t, a.Settings.Get().Prefs, a.Languages)
-	an.torrentsOnly = t.Kind.ByCreator() && a.Backend(t.Kind) == Backend(a.Native)
 	sess := newSession()
 	start := time.Now()
 	var emitMu sync.Mutex
@@ -499,15 +392,13 @@ func (a *App) Search(ctx context.Context, t Target, sc Scope, emit func(SearchEv
 		emit(ev)
 	}
 
-	annotate := func(r arr.SearchResult, movie *MovieDetail) (Release, bool) {
-		return sess.merge(a.Blocklist().annotate(a.Verify.annotate(an.annotate(r, movie))))
-	}
 	run := func(req search.Request, movie *MovieDetail, plan func([]search.IndexerPlan)) error {
 		req.RetryErrors = sc.RetryErrors
 		return c.Search.Run(ctx, req, plan, func(b search.Batch) {
 			out := make([]Release, 0, len(b.Results))
 			for _, r := range b.Results {
-				if rel, changed := annotate(r, movie); changed {
+				rel, changed := sess.merge(a.Blocklist().annotate(a.Verify.annotate(an.annotate(r, movie))))
+				if changed {
 					out = append(out, rel)
 				}
 			}
@@ -563,26 +454,10 @@ func (a *App) Search(ctx context.Context, t Target, sc Scope, emit func(SearchEv
 			return sess, firstErr
 		}
 	} else {
-		req := buildRequest(t, sc, nil)
-		var slsk sync.WaitGroup
-		if qs := a.soulseekQueries(t, req, an.torrentsOnly); len(qs) > 0 {
-			send(SearchEvent{Type: "plan", Indexers: []search.IndexerPlan{{ID: soulseekIndexer, Name: "Soulseek", Queries: len(qs)}}})
-			slsk.Add(1)
-			go func() {
-				defer slsk.Done()
-				ttl := time.Duration(a.Settings.Get().Behaviour.CacheMinutes) * time.Minute
-				a.searchSoulseek(ctx, c.Slskd, qs, t.Artist.Title, ttl, func(r arr.SearchResult, src *SoulseekSource) (Release, bool) {
-					rel := a.Verify.annotate(an.annotate(r, nil))
-					rel.Soulseek = src
-					return sess.merge(a.Blocklist().annotate(rel))
-				}, send)
-			}()
-		}
-		err := run(req, nil, func(ps []search.IndexerPlan) {
+		err := run(buildRequest(t, sc, nil), nil, func(ps []search.IndexerPlan) {
 			send(SearchEvent{Type: "plan", Indexers: ps})
 		})
-		slsk.Wait()
-		if err != nil && len(sess.All()) == 0 {
+		if err != nil {
 			return sess, err
 		}
 	}

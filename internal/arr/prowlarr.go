@@ -17,7 +17,7 @@ func NewProwlarr(base, key string) *Prowlarr {
 }
 
 // Category is a top-level Newznab category an indexer carries. Prowlarr
-// nests subcategories (Audio/Audiobook 3030) under it.
+// nests subcategories under it.
 type Category struct {
 	ID int `json:"id"`
 }
@@ -36,8 +36,6 @@ type Indexer struct {
 		SearchParams      []string   `json:"searchParams"`
 		TvSearchParams    []string   `json:"tvSearchParams"`
 		MovieSearchParams []string   `json:"movieSearchParams"`
-		MusicSearchParams []string   `json:"musicSearchParams"`
-		BookSearchParams  []string   `json:"bookSearchParams"`
 		LimitsDefault     int        `json:"limitsDefault"`
 		LimitsMax         int        `json:"limitsMax"`
 		Categories        []Category `json:"categories"`
@@ -47,8 +45,7 @@ type Indexer struct {
 // SupportsTV reports tv-search support.
 func (i Indexer) SupportsTV() bool { return len(i.Capabilities.TvSearchParams) > 0 }
 
-// Carries reports whether the indexer has the group (Audio, Books, ...) of
-// any of cats: Audio/Audiobook (3030) is in Audio (3000).
+// Carries reports whether the indexer carries any requested category group.
 func (i Indexer) Carries(cats []int) bool {
 	if len(i.Capabilities.Categories) == 0 {
 		return true
@@ -68,12 +65,6 @@ func (i Indexer) TVParam(p string) bool { return hasFold(i.Capabilities.TvSearch
 
 // MovieParam reports whether a movie-search parameter is supported.
 func (i Indexer) MovieParam(p string) bool { return hasFold(i.Capabilities.MovieSearchParams, p) }
-
-// MusicParam reports whether a music-search parameter is supported.
-func (i Indexer) MusicParam(p string) bool { return hasFold(i.Capabilities.MusicSearchParams, p) }
-
-// BookParam reports whether a book-search parameter is supported.
-func (i Indexer) BookParam(p string) bool { return hasFold(i.Capabilities.BookSearchParams, p) }
 
 func hasFold(list []string, s string) bool {
 	for _, x := range list {
