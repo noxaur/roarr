@@ -19,6 +19,7 @@ import (
 	"github.com/noxaur/roarr/internal/importer"
 	"github.com/noxaur/roarr/internal/media"
 	"github.com/noxaur/roarr/internal/qbit"
+	"github.com/noxaur/roarr/internal/seerr"
 )
 
 // deleteQBit records torrent deletions.
@@ -477,6 +478,101 @@ func TestNativeRarReleasePlanned(t *testing.T) {
 	defer fq.mu.Unlock()
 	if len(fq.prio) != 0 {
 		t.Errorf("the RAR volumes were skipped: %v", fq.prio)
+	}
+}
+
+func TestMissingRequestStoredEpisodes(t *testing.T) {
+	a, _, dir := nativeLibraryApp(t)
+	calls := 0
+	a.clients.Seerr = seerr.New("http://seerr", "k")
+	a.clients.Seerr.HTTP.Transport = seerrTransport(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		_, _ = w.Write([]byte(`{"overview":"Show overview"}`))
+	})
+	show := importer.Title{Kind: media.TV, Title: "Show", TmdbID: 7, TvdbID: 70, MetaAt: time.Now().Format(time.RFC3339),
+		Added: "2019-01-01", Ignore: []int{10003}, Episodes: []importer.Episode{
+			{Season: 1, Number: 1, AirDate: "2020-01-01"},
+			{Season: 1, Number: 2, AirDate: "2020-01-08"},
+			{Season: 1, Number: 3, AirDate: "2020-01-15"},
+			{Season: 1, Number: 4, AirDate: "2020-01-22"},
+			{Season: 1, Number: 5, AirDate: "2999-01-01"},
+		}}
+	if err := a.Native.Store().PutTitle(show); err != nil {
+		t.Fatal(err)
+	}
+	writeLib(t, filepath.Join(dir, "tv", "Show", "Season 01", "Show - S01E01.mkv"))
+	a.Native.Track(NativeJob{Hash: "q", Kind: media.TV, TitleKey: show.Key(), Wanted: [][2]int{{1, 2}}})
+
+	for _, manual := range []bool{false, true} {
+		req, count, err := a.missingRequest(t.Context(), importer.Title{Kind: media.TV, TmdbID: 7}, manual)
+		if err != nil || count != 1 || !slices.Equal(req.EpisodeIDs, []int{10004}) || req.Monitored != !manual ||
+			req.Kind != media.TV || req.SeriesID != 7 || req.TmdbID != 7 || req.TvdbID != 70 {
+			t.Fatalf("manual=%v: missing %+v, count %d, err %v", manual, req, count, err)
+		}
+	}
+	if calls != 0 {
+		t.Errorf("two missing checks made %d Seerr calls, want 0", calls)
+	}
+	if d, err := a.Series(t.Context(), 7, false); err != nil || d.Overview != "Show overview" {
+		t.Fatalf("show page after missing checks: %+v, %v", d, err)
+	}
+}
+
+func TestMissingRequestRefreshesEpisodes(t *testing.T) {
+	now := time.Now()
+	eps := []importer.Episode{{Season: 1, Number: 1, AirDate: "2020-01-01"}}
+	for _, tc := range []struct {
+		name     string
+		at       time.Time
+		partial  bool
+		episodes []importer.Episode
+	}{
+		{"stale", now.Add(-metaMaxAge - time.Minute), false, eps},
+		{"partial", now, true, eps},
+		{"empty", now, false, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, _, _ := nativeLibraryApp(t)
+			var calls []string
+			a.clients.Seerr = seerr.New("http://seerr", "k")
+			a.clients.Seerr.HTTP.Transport = seerrTransport(func(w http.ResponseWriter, r *http.Request) {
+				calls = append(calls, r.URL.Path)
+				switch r.URL.Path {
+				case "/api/v1/tv/7":
+					_, _ = w.Write([]byte(`{"externalIds":{"tvdbId":70},"seasons":[{"seasonNumber":1}]}`))
+				case "/api/v1/tv/7/season/1":
+					_, _ = w.Write([]byte(`{"episodes":[{"episodeNumber":2,"airDate":"2020-01-08"}]}`))
+				}
+			})
+			show := importer.Title{Kind: media.TV, TmdbID: 7, MetaAt: tc.at.Format(time.RFC3339), Partial: tc.partial,
+				Episodes: tc.episodes, Monitor: []int{10002}}
+			if err := a.Native.Store().PutTitle(show); err != nil {
+				t.Fatal(err)
+			}
+			req, count, err := a.missingRequest(t.Context(), show, false)
+			if !slices.Equal(calls, []string{"/api/v1/tv/7", "/api/v1/tv/7/season/1"}) {
+				t.Errorf("Seerr calls %v, want one show and one season", calls)
+			}
+			if err != nil || count != 1 || !slices.Equal(req.EpisodeIDs, []int{10002}) || req.TvdbID != 70 || req.TmdbID != 7 {
+				t.Fatalf("missing after refresh: %+v, count %d, err %v", req, count, err)
+			}
+		})
+	}
+}
+
+func TestMissingRequestRequiresTrackedShowID(t *testing.T) {
+	a, _, _ := nativeLibraryApp(t)
+	show := importer.Title{Kind: media.TV, TmdbID: 7, MetaAt: time.Now().Format(time.RFC3339),
+		Monitor: []int{10001}, Episodes: []importer.Episode{{Season: 1, Number: 1, AirDate: "2020-01-01"}}}
+	if _, _, err := a.missingRequest(t.Context(), show, false); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("untracked show: %v", err)
+	}
+	show.TmdbID = 0
+	if err := a.Native.Store().PutTitle(show); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := a.missingRequest(t.Context(), show, false); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("show without a library ID: %v", err)
 	}
 }
 
