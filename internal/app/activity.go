@@ -137,8 +137,9 @@ func (a *App) Activity(ctx context.Context) ([]ActivityItem, map[string]string) 
 			}
 		}
 	}
+	jobs := a.Watch.Jobs()
 	watch := map[string]WatchJob{}
-	for _, j := range a.Watch.Jobs() {
+	for _, j := range jobs {
 		if j.Hash != "" {
 			watch[j.Hash] = j
 		}
@@ -177,7 +178,7 @@ func (a *App) Activity(ctx context.Context) ([]ActivityItem, map[string]string) 
 	}
 	// Watch-first jobs whose download already left the queue still show
 	// until they are done, so the per-episode import trail stays visible.
-	for _, j := range a.Watch.Jobs() {
+	for _, j := range jobs {
 		if j.State == "done" || j.State == "failed" {
 			continue
 		}
