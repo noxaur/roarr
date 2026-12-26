@@ -458,7 +458,7 @@ func (a *App) refreshShowMeta(ctx context.Context, t importer.Title, tv *seerr.T
 }
 
 // nativeMovieDetail is the movie page of a native library movie.
-func (a *App) nativeMovieDetail(ctx context.Context, id int) (*MovieDetail, error) {
+func (a *App) nativeMovieDetail(ctx context.Context, id int, withCollection bool) (*MovieDetail, error) {
 	n := a.Native
 	t, err := n.titleByID(media.Movie, id)
 	if err != nil {
@@ -468,7 +468,7 @@ func (a *App) nativeMovieDetail(ctx context.Context, id int) (*MovieDetail, erro
 	d := &MovieDetail{}
 	if c.Seerr != nil && t.TmdbID != 0 {
 		if m, err := c.Seerr.Movie(ctx, t.TmdbID); err == nil {
-			d = a.movieFromSeerr(ctx, m)
+			d = a.movieFromSeerr(ctx, m, withCollection)
 			if t.Poster == "" && d.Poster != "" {
 				_, _ = n.store.UpdateTitle(t.Key(), func(x *importer.Title) { x.Poster = d.Poster })
 			}
