@@ -75,7 +75,7 @@ export function useConverting(kind: Kind, titleId: number): Map<string, Transcod
     let t: ReturnType<typeof setTimeout> | undefined;
     const tick = () =>
       api
-        .transcode()
+        .transcodeFor(kind, titleId)
         .then((st) => {
           if (stop) return;
           const m = pendingFor(st, kind, titleId);

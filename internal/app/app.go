@@ -90,8 +90,12 @@ type App struct {
 
 	bypassMu  sync.Mutex // serializes temporary quality profile swaps
 	searchKey string
+	parsed    titleCache
 	detailMu  sync.Mutex
 	details   map[string]cachedDetail
+
+	// Queue polls should neither evict search titles nor take the search cache lock.
+	activityTitles titleCache
 }
 
 // New builds the app and starts background loops.

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/noxaur/roarr/internal/arr"
@@ -40,6 +41,12 @@ func (f *fakeProwlarr) ran(ix string) []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return slices.Clone(f.order[ix])
+}
+
+func (f *fakeProwlarr) RoundTrip(r *http.Request) (*http.Response, error) {
+	w := httptest.NewRecorder()
+	f.ServeHTTP(w, r)
+	return w.Result(), nil
 }
 
 func (f *fakeProwlarr) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -251,6 +258,93 @@ func TestStuckIndexerDoesNotBlockOthers(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("indexer 1 waited for stuck indexer 2")
+	}
+}
+
+func TestCanceledRunWaitsForCallbackButNotStuckIndexer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		gate := make(chan struct{})
+		f := &fakeProwlarr{order: map[string][]string{}, gate: map[string]chan struct{}{"2": gate}}
+		p := arr.NewProwlarr("http://prowlarr", "k")
+		p.HTTP.Transport = f
+		e := NewEngine(p)
+		defer e.Close()
+
+		ctx, cancel := context.WithCancel(t.Context())
+		release := make(chan struct{})
+		done := make(chan struct{})
+		var calls int
+		go func() {
+			defer close(done)
+			if err := e.Run(ctx, seasonReq(1), nil, func(Batch) {
+				calls++
+				<-release
+			}); err != nil {
+				t.Error(err)
+			}
+		}()
+		synctest.Wait()
+		cancel()
+		synctest.Wait()
+		if calls != 1 {
+			t.Errorf("got %d batches while indexer 2 was stuck, want 1", calls)
+		}
+		if isClosed(done) {
+			t.Error("Run returned while the callback was blocked")
+		}
+
+		var got []Batch
+		go func() {
+			if err := e.Run(t.Context(), seasonReq(1), nil, func(b Batch) { got = append(got, b) }); err != nil {
+				t.Error(err)
+			}
+		}()
+		synctest.Wait()
+		if len(got) != 1 || got[0].IndexerID != 1 || !got[0].Cached {
+			t.Errorf("immediate reconnect got %+v, want the fast cached batch", got)
+		}
+		close(release)
+		synctest.Wait()
+		if !isClosed(done) {
+			t.Error("canceled Run waited for the stuck indexer")
+		}
+		close(gate)
+		synctest.Wait()
+		if calls != 1 || len(got) != 2 || got[1].IndexerID != 2 || f.calls != 2 {
+			t.Errorf("old stream got %d batches, reconnect got %+v, upstream calls = %d", calls, got, f.calls)
+		}
+	})
+}
+
+func TestCanceledRunDropsReadyBatches(t *testing.T) {
+	e := newTestEngine(t, &fakeProwlarr{order: map[string][]string{}})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	calls := make(chan Batch, 2)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if err := e.Run(ctx, seasonReq(1), nil, func(b Batch) {
+			calls <- b
+			<-ctx.Done()
+		}); err != nil {
+			t.Error(err)
+		}
+	}()
+	waitFor(t, "both fetches to finish with the first callback blocked", func() bool {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		for _, en := range e.cache {
+			if en.waiters != 0 {
+				return false
+			}
+		}
+		return len(e.cache) == 2 && len(calls) == 1
+	})
+	cancel()
+	<-done
+	if len(calls) != 1 {
+		t.Errorf("got %d batches, want only the one in progress at cancellation", len(calls))
 	}
 }
 

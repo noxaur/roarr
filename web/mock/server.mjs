@@ -254,7 +254,7 @@ const publishFeed = (message) => {
 const t0 = Date.now();
 let transcodePaused = false;
 const epPath = (showId, season, n) => series.find((x) => x.id === showId).seasons[season - 1].episodes[n - 1].file.path;
-function transcodeStatus() {
+function transcodeStatus(summary) {
   const running = Math.min(99, ((Date.now() - t0) / 1000) % 100);
   const jobs = [
     { id: "t1", path: epPath(1, 1, 3), title: "Severance S01E03", kind: "tv", titleId: 1, state: "running", paused: transcodePaused, percent: running, speed: "1.8x", srcBytes: 1.36e9, crf: 30, encoder: "libsvtav1", queuedAt: ago(14), startedAt: ago(9) },
@@ -266,6 +266,11 @@ function transcodeStatus() {
   ];
   const counts = { queued: 0, running: 0, done: 0, skipped: 0, failed: 0 };
   for (const j of jobs) counts[j.state]++;
+  if (summary) {
+    const order = { running: 0, queued: 1, failed: 2, done: 3, skipped: 4 };
+    jobs.sort((a, b) => order[a.state] - order[b.state]);
+    jobs.splice(20);
+  }
   const scheduled = (settings.settings.transcode.schedule ?? []).length > 0;
   const nextChange = scheduled ? new Date(Math.ceil(Date.now() / 3.6e6) * 3.6e6 + 2 * 3.6e6).toISOString() : undefined;
   return {
@@ -630,10 +635,21 @@ async function handle(req, res) {
     }, 900);
     return;
   }
-  if (route === "GET /api/transcode") return json(res, transcodeStatus());
+  if (route === "GET /api/transcode") {
+    const kind = u.searchParams.get("kind");
+    const id = u.searchParams.get("titleId");
+    if (kind === null && id === null) return json(res, transcodeStatus(u.searchParams.get("summary") === "1"));
+    const titleId = Number(id);
+    if (!["tv", "movie"].includes(kind) || !/^\+?\d+$/.test(id) || titleId <= 0) {
+      return json(res, { error: "valid kind and positive titleId required" }, 400);
+    }
+    const st = transcodeStatus();
+    st.jobs = st.jobs.filter((j) => j.kind === kind && j.titleId === titleId && (j.state === "queued" || j.state === "running"));
+    return json(res, st);
+  }
   if (route === "POST /api/transcode/pause" || route === "POST /api/transcode/resume") {
     transcodePaused = p.endsWith("pause");
-    return json(res, transcodeStatus());
+    return json(res, transcodeStatus(u.searchParams.get("summary") === "1"));
   }
   if (route === "GET /api/imports") return json(res, importsStatus(u.searchParams));
   if (route === "GET /api/blocklist") return json(res, { items: blocklist });
