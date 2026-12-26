@@ -521,6 +521,14 @@ func TestNativeTickSavesOnlyChanges(t *testing.T) {
 		t.Fatalf("dropped connection: %+v", j)
 	}
 	poll(0)
+	n = newNative(a, dir)
+	recovered := httptest.NewServer(fq)
+	defer recovered.Close()
+	a.clients = &Clients{QBit: qbit.New(recovered.URL, "", "")}
+	if j := poll(1); j.Message != "" || j.Progress != 0.3 {
+		t.Fatalf("stale error after recovery: %+v", j)
+	}
+	poll(0)
 }
 
 func TestNativeRetriesPruningAfterFailedSave(t *testing.T) {
@@ -541,8 +549,66 @@ func TestNativeRetriesPruningAfterFailedSave(t *testing.T) {
 	if err := os.Remove(n.path + ".tmp"); err != nil {
 		t.Fatal(err)
 	}
+	a.clients = &Clients{}
 	n.tick(t.Context())
 	if len(newNative(a, a.DataDir).Jobs()) != 0 {
 		t.Fatal("pruned job came back after restart")
+	}
+}
+
+func TestNativeSavesNestedChangeDuringPoll(t *testing.T) {
+	dir := t.TempDir()
+	a := &App{}
+	n := newNative(a, dir)
+	n.Track(NativeJob{Hash: "abc", Kind: media.Movie, Files: []NativeFile{{SubIndexes: []int{1}}}})
+	j := n.jobs["abc"]
+	qb := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The only change during the poll is an edit to a slice element.
+		n.set(j, func() { j.Files[0].SubIndexes[0] = 2 })
+		_, _ = w.Write([]byte("[]"))
+	}))
+	defer qb.Close()
+	a.clients = &Clients{QBit: qbit.New(qb.URL, "", "")}
+	n.tick(t.Context())
+	if got := newNative(a, dir).Jobs()[0].Files[0].SubIndexes[0]; got != 2 {
+		t.Fatalf("subtitle index after restart = %d, want 2", got)
+	}
+}
+
+func TestNativeRetryKeepsImportPlan(t *testing.T) {
+	a, _, dir := nativeLibraryApp(t)
+	title := importer.Title{Kind: media.TV, Title: "Show", TmdbID: 6, Episodes: []importer.Episode{{Season: 1, Number: 1}}}
+	if err := a.Native.Store().PutTitle(title); err != nil {
+		t.Fatal(err)
+	}
+	const video = "Show.S01E01.mkv"
+	writeLib(t, filepath.Join(dir, video))
+	qb := httptest.NewServer(&fakeQBit{
+		torrent: qbit.Torrent{Hash: "abc", State: "downloading", SavePath: dir, Progress: 0.9},
+		files:   []qbit.File{{Name: video, Progress: 1, Size: 5}, {Index: 1, Name: "Show.S01E01.en.srt", Size: 1}},
+		prio:    map[string]string{},
+	})
+	defer qb.Close()
+	a.clients = &Clients{QBit: qbit.New(qb.URL, "", "")}
+	a.Native.Track(NativeJob{Hash: "abc", Kind: media.TV, TitleKey: title.Key(), Release: "Show.S01E01"})
+	calls := 0
+	a.Hooks.BeforeImport(func(_ context.Context, c importer.Candidate) error {
+		calls++
+		if calls == 2 {
+			c.Episodes[0] = 9
+			c.Subtitles[0].Info.Lang = "de"
+		}
+		return importer.ErrRetryLater
+	})
+	a.Native.tick(t.Context())
+	a.Native.tick(t.Context())
+	if calls != 2 {
+		t.Fatalf("import hook ran %d times, want 2", calls)
+	}
+	for _, n := range []*Native{a.Native, newNative(a, a.DataDir)} {
+		p := n.Jobs()[0].Files[0].Placement
+		if p.Episodes[0] != 1 || p.Subtitles[0].Info.Lang != "en" {
+			t.Fatalf("retry changed the import plan: %+v", p)
+		}
 	}
 }

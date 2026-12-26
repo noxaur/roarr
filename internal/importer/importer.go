@@ -249,10 +249,11 @@ func (im *Importer) Import(ctx context.Context, req Request) (Result, error) {
 		return Result{Skipped: true, Reason: keeps}, nil
 	}
 
-	cand := Candidate{Title: t, Season: p.Season, Episodes: p.Episodes, Source: src, Dest: dest, Release: req.Release, Hash: req.Hash, Replacing: replace, Subtitles: req.Subtitles}
+	cand := Candidate{Title: t, Season: p.Season, Episodes: slices.Clone(p.Episodes), Source: src, Dest: dest, Release: req.Release, Hash: req.Hash, Replacing: replace, Subtitles: req.Subtitles}
 	if cand.Subtitles == nil {
 		cand.Subtitles = p.Subtitles
 	}
+	cand.Subtitles = slices.Clone(cand.Subtitles)
 	if err := im.hooks.runBefore(ctx, cand); err != nil {
 		return Result{}, err
 	}

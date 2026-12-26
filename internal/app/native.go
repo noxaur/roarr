@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,7 +10,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"sort"
 	"strconv"
@@ -482,17 +482,20 @@ func (n *Native) step(ctx context.Context, c *Clients, j *NativeJob) bool {
 		n.mu.Unlock()
 		return false
 	}
-	// Only Files has elements edited in place. Other slices, including
-	// SubsPlaced on each file, are read, replaced or appended to.
-	before := *j
-	before.Files = slices.Clone(j.Files)
+	// Snapshot just this job in its persisted form. A struct copy would
+	// share nested slices with the live job and miss in-place edits.
+	before, beforeErr := json.Marshal(j)
 	n.mu.Unlock()
 
 	n.advance(ctx, c, j)
 
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	return !n.retiredLocked(j) && !reflect.DeepEqual(&before, j)
+	if n.retiredLocked(j) {
+		return false
+	}
+	after, afterErr := json.Marshal(j)
+	return beforeErr != nil || afterErr != nil || !bytes.Equal(before, after)
 }
 
 func (n *Native) advance(ctx context.Context, c *Clients, j *NativeJob) {
@@ -571,6 +574,10 @@ func (n *Native) advance(ctx context.Context, c *Clients, j *NativeJob) {
 	if t.Progress >= 1 && j.CompletedAt.IsZero() {
 		j.CompletedAt = time.Now()
 	}
+	if !j.Planned || j.final() {
+		return
+	}
+	j.Message = "" // a successful poll clears any previous client error
 	pending, failed, imported, subsWaiting := 0, 0, 0, 0
 	var lastErr string
 	for _, f := range j.Files {
@@ -588,9 +595,9 @@ func (n *Native) advance(ctx context.Context, c *Clients, j *NativeJob) {
 		}
 	}
 	switch {
-	case !j.Planned || j.final():
 	case len(j.Archives) > 0 && !j.Unpacked:
 		j.State = "downloading"
+		j.Message = "the release is packed in archives; roarr unpacks them when the download is complete"
 	case pending == 0 && failed > 0:
 		j.State, j.Message = "failed", fmt.Sprintf("%d of %d file(s) could not be imported: %s", failed, failed+imported, lastErr)
 	case pending == 0 && subsWaiting > 0 && (j.CompletedAt.IsZero() || time.Since(j.CompletedAt) < 10*time.Minute):
@@ -723,7 +730,6 @@ func (n *Native) plan(ctx context.Context, c *Clients, j *NativeJob, files []qbi
 	switch {
 	case len(archives) > 0:
 		j.Archives, j.Watch = archives, false
-		j.Message = "the release is packed in archives; roarr unpacks them when the download is complete"
 	case len(nf) == 0:
 		j.State, j.Message, j.Bad = "failed", "nothing in this download matches "+title.Title, true
 	}
