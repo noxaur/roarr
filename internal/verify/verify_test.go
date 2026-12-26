@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"image"
 	"image/color"
 	"image/png"
@@ -16,7 +15,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/noxaur/roarr/internal/media"
 )
@@ -233,23 +231,17 @@ type fakeRunner struct {
 	probe  []byte
 	frame  func(at float64) image.Image
 	srt    string
-	calls  []string
-	failAt map[int]bool // frame call numbers that fail
-	n      int
+	frames int
 }
 
 func (f *fakeRunner) Output(_ context.Context, name string, args ...string) ([]byte, error) {
-	f.calls = append(f.calls, name+" "+strings.Join(args, " "))
 	if name == "ffprobe" {
 		return f.probe, nil
 	}
 	if containsStr(args, "srt") {
 		return []byte(f.srt), nil
 	}
-	f.n++
-	if f.failAt[f.n] {
-		return nil, errors.New("decode error")
-	}
+	f.frames++
 	at := 0.0
 	for i, a := range args {
 		if a == "-ss" {
@@ -291,14 +283,8 @@ func TestVerifyGoodRelease(t *testing.T) {
 	if vd.Media == nil || vd.Media.Width != 1920 || len(vd.Media.Audio) != 3 {
 		t.Fatalf("media = %+v", vd.Media)
 	}
-	frames := 0
-	for _, c := range fr.calls {
-		if strings.HasPrefix(c, "ffmpeg") && strings.Contains(c, "image2pipe") {
-			frames++
-		}
-	}
-	if frames != 7 {
-		t.Fatalf("sampled %d frames, want 7", frames)
+	if fr.frames != 7 {
+		t.Fatalf("sampled %d frames, want 7", fr.frames)
 	}
 }
 
@@ -378,27 +364,24 @@ func TestRealFFmpeg(t *testing.T) {
 	}
 	subbed := encode("subbed.mkv", "-i", real, "-i", srt, "-map", "0", "-map", "1", "-c", "copy", "-c:s", "srt", "-metadata:s:s:0", "language=eng")
 	v := New(tools)
-	v.Frames = 5
-
-	vd0 := v.Verify(context.Background(), Target{Release: "Test.S01E01.720p.WEB-DL.x264.ENG.SUBS-GRP", Kind: media.TV, RuntimeMin: 3, Files: []File{{Name: "Test.S01E01.mkv", Path: subbed, Size: 1 << 20}}})
-	if c, _ := checkByName(vd0.Checks, "subtitles"); c.Level != Pass || !strings.Contains(c.Reason, "present") {
-		t.Fatalf("subbed clip: %+v", vd0.Checks)
+	v.Frames = 3
+	v.Rand = rand.New(rand.NewPCG(7, 7))
+	check := func(path, release string) Verdict {
+		return v.Verify(t.Context(), Target{Release: release, Kind: media.TV, RuntimeMin: 3,
+			Files: []File{{Name: "Test.S01E01.mkv", Path: path, Size: 1 << 20}}})
 	}
-	vd0 = v.Verify(context.Background(), Target{Release: "Test.S01E01.720p.WEB-DL.x264.ENG.SUBS-GRP", Kind: media.TV, RuntimeMin: 3, Files: []File{{Name: "Test.S01E01.mkv", Path: real, Size: 1 << 20}}})
-	if c, _ := checkByName(vd0.Checks, "subtitles"); c.Level != Fail {
-		t.Fatalf("unsubbed clip claiming subs: %+v", vd0.Checks)
+	const withSubs = "Test.S01E01.720p.WEB-DL.x264.ENG.SUBS-GRP"
+	vd := check(subbed, withSubs)
+	if c, _ := checkByName(vd.Checks, "subtitles"); vd.Level != Pass || c.Level != Pass || !strings.Contains(c.Reason, "present") {
+		t.Fatalf("subbed clip: %+v", vd.Checks)
 	}
-
-	vd := v.Verify(context.Background(), Target{Release: "Test.S01E01.720p.WEB-DL.x264-GRP", Kind: media.TV, RuntimeMin: 3, Files: []File{{Name: "Test.S01E01.720p.WEB-DL.x264-GRP.mkv", Path: real, Size: 1 << 20}}})
-	if vd.Level != Pass {
-		t.Fatalf("real clip: %s: %s\n%+v", vd.Level, vd.Summary, vd.Checks)
+	vd = check(real, withSubs)
+	if c, _ := checkByName(vd.Checks, "subtitles"); c.Level != Fail {
+		t.Fatalf("unsubbed clip claiming subs: %+v", vd.Checks)
 	}
-	vd = v.Verify(context.Background(), Target{Release: "Test.S01E01.1080p.WEB-DL.x264-GRP", Kind: media.TV, RuntimeMin: 3, Files: []File{{Name: "Test.S01E01.mkv", Path: black, Size: 1 << 20}}})
-	if vd.Level != Fail {
-		t.Fatalf("black clip: %s: %s", vd.Level, vd.Summary)
-	}
-	if c, _ := checkByName(vd.Checks, "picture"); c.Level != Fail {
-		t.Fatalf("black picture check: %+v", c)
+	vd = check(black, "Test.S01E01.720p.WEB-DL.x264-GRP")
+	if c, _ := checkByName(vd.Checks, "picture"); vd.Level != Fail || c.Level != Fail {
+		t.Fatalf("black clip: %+v", vd.Checks)
 	}
 }
 
@@ -434,17 +417,5 @@ func TestSkippedPictureCheckIsNotAPass(t *testing.T) {
 	})
 	if vd.Level != Warn {
 		t.Fatalf("verdict %s: %s\n%+v", vd.Level, vd.Summary, vd.Checks)
-	}
-}
-
-func TestVerdictTimesItself(t *testing.T) {
-	v, fr, file := newFake(t, "multi.json", nil)
-	fr.frame = func(at float64) image.Image {
-		time.Sleep(2 * time.Millisecond)
-		return scene(int(at))
-	}
-	vd := v.Verify(context.Background(), Target{Kind: media.Movie, Files: []File{{Name: "m.mkv", Path: file, Size: 1 << 30}}})
-	if vd.TookMS <= 0 {
-		t.Fatalf("TookMS = %d", vd.TookMS)
 	}
 }

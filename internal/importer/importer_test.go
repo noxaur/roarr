@@ -250,32 +250,13 @@ func TestPlanMovie(t *testing.T) {
 	}
 }
 
-func TestPathMap(t *testing.T) {
-	m, err := ParsePathMap("/downloads=/data/downloads, /downloads/tv=/tv-dl ; D:\\Torrents=/mnt/t")
-	if err != nil {
-		t.Fatal(err)
-	}
-	cases := map[string]string{
-		"/downloads/x/a.mkv":     "/data/downloads/x/a.mkv",
-		"/downloads/tv/a.mkv":    "/tv-dl/a.mkv",
-		"/downloadsX/a.mkv":      "/downloadsX/a.mkv",
-		`d:\Torrents\Show\a.mkv`: "/mnt/t/Show/a.mkv",
-		"/elsewhere/a.mkv":       "/elsewhere/a.mkv",
-	}
-	for in, want := range cases {
-		if got := m.Map(in); got != want {
-			t.Errorf("Map(%q) = %q, want %q", in, got, want)
-		}
-	}
-	if _, err := ParsePathMap("/nope"); err == nil {
-		t.Error("want error for a rule without =")
-	}
-}
-
 func TestPathMapKeepsValidRulesNextToABrokenOne(t *testing.T) {
-	m, err := ParsePathMap(` /downloads = /data/downloads , broken, /downloads/tv=/tv`)
+	m, err := ParsePathMap(` /downloads = /data/downloads , broken, /downloads/tv=/tv, /gone=`)
 	if err == nil || !strings.Contains(err.Error(), "broken") {
 		t.Fatalf("want an error naming the broken rule, got %v", err)
+	}
+	if got := m.Map("/gone/x"); got != "/gone/x" {
+		t.Errorf("empty destination stripped the prefix: %q", got)
 	}
 	if got := m.Map("/downloads/tv/a.mkv"); got != "/tv/a.mkv" {
 		t.Errorf("Map = %q, want the valid rules to apply", got)
@@ -283,11 +264,9 @@ func TestPathMapKeepsValidRulesNextToABrokenOne(t *testing.T) {
 }
 
 func TestPathMapMatch(t *testing.T) {
-	m := PathMap{
-		{Remote: "/downloads/", Local: "/data/torrents/"},
-		{Remote: "/downloads/tv", Local: "/tv-dl"},
-		{Remote: `D:\Torrents\`, Local: `E:\Media\`},
-		{Remote: "/same", Local: "/same"},
+	m, err := ParsePathMap(`/downloads/=/data/torrents/, /downloads/tv=/tv-dl ; D:\Torrents\=E:\Media\, /same=/same`)
+	if err != nil {
+		t.Fatal(err)
 	}
 	cases := []struct {
 		in, want string

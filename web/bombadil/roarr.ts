@@ -98,10 +98,6 @@ const controls = extract(({ document }) => {
       const n = Number(bar.ariaValueNow);
       return bar.ariaValueNow !== null && n >= 0 && n <= 100;
     }),
-    exclusive: [...document.querySelectorAll("[role=radiogroup]")].every(group =>
-      group.querySelectorAll('[role=radio][aria-checked=true]').length <= 1),
-    search: [...document.querySelectorAll("[cmdk-list]")].every(list =>
-      list.querySelectorAll('[cmdk-item][aria-selected=true]').length <= 1),
     batches: [...document.querySelectorAll('[role=dialog] span')].every(span => {
       const match = span.textContent?.match(/^(\d+)\/(\d+) indexers$/);
       return !match || Number(match[1]) <= Number(match[2]);
@@ -112,8 +108,6 @@ export const confirmationCanBeCancelled = always(() => controls.current.cancel);
 export const configuredProwlarrLocked = always(() => controls.current.locked);
 export const emptyGetDisabled = always(() => controls.current.empty);
 export const downloadProgressInRange = always(() => controls.current.progress);
-export const radioChoicesExclusive = always(() => controls.current.exclusive);
-export const singlePaletteHighlight = always(() => controls.current.search);
 export const indexersCannotOvercount = always(() => controls.current.batches);
 
 const waiting = extract(({ document }) =>

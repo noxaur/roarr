@@ -231,13 +231,13 @@ func TestNewEpisodeIsGrabbedAfterItAirs(t *testing.T) {
 	n := a.Native
 	missingPause = 0
 	defer func() { missingPause = 5 * time.Second }()
-	yesterday := time.Now().AddDate(0, 0, -1).Format(time.DateOnly)
+	now := time.Date(2025, time.January, 15, 12, 0, 0, 0, time.Local)
 	_, _ = n.Store().UpdateTitle(show.Key(), func(x *importer.Title) {
-		x.Added = time.Now().AddDate(0, 0, -30).Format(time.DateOnly) // tracked before it aired: monitored
-		x.Episodes[0].AirDate = yesterday
+		x.Added = now.AddDate(0, 0, -30).Format(time.DateOnly) // tracked before it aired: monitored
+		x.Episodes[0].AirDate = now.AddDate(0, 0, -1).Format(time.DateOnly)
 	})
 	last := map[string]time.Time{}
-	n.searchAired(ctx, last, time.Now())
+	n.searchAired(ctx, last, now)
 	if !fq.has(deadHash) {
 		t.Fatal("the new episode was not grabbed")
 	}
@@ -246,11 +246,11 @@ func TestNewEpisodeIsGrabbedAfterItAirs(t *testing.T) {
 	delete(fq.torrents, deadHash)
 	fq.mu.Unlock()
 	n.Remove(deadHash)
-	n.searchAired(ctx, last, time.Now().Add(30*time.Minute))
+	n.searchAired(ctx, last, now.Add(30*time.Minute))
 	if fq.has(deadHash) {
 		t.Fatal("searched again before it was due")
 	}
-	n.searchAired(ctx, last, time.Now().Add(61*time.Minute))
+	n.searchAired(ctx, last, now.Add(61*time.Minute))
 	if !fq.has(deadHash) {
 		t.Fatal("not searched again once due")
 	}

@@ -61,18 +61,18 @@ func TestStreamSearchTimesEachBatch(t *testing.T) {
 }
 
 func TestStreamSearchReportsFailure(t *testing.T) {
-	for name, event := range map[string]string{
-		"error event": `data: {"type":"error","error":"prowlarr not configured"}` + "\n\n",
-		"bad json":    "data: {\n\n",
+	const done = "data: {\"type\":\"done\"}\n\n"
+	for name, body := range map[string]string{
+		"error event":        `data: {"type":"error","error":"prowlarr not configured"}` + "\n\n" + done,
+		"bad json":           "data: {\n\n" + done,
+		"closed before done": `data: {"type":"plan"}` + "\n\n",
 	} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "text/event-stream")
-			fmt.Fprint(w, event)
-			w.(http.Flusher).Flush()
-			<-r.Context().Done()
+			fmt.Fprint(w, body)
 		}))
-		defer srv.Close()
-		if _, _, err := streamSearch(srv.URL, &arrival{start: time.Now()}); err == nil {
+		_, _, err := streamSearch(srv.URL, &arrival{start: time.Now()})
+		srv.Close()
+		if err == nil {
 			t.Errorf("%s: no error", name)
 		}
 	}
@@ -83,13 +83,5 @@ func TestStreamSearchReportsFailure(t *testing.T) {
 	_, _, err := streamSearch(srv.URL, &arrival{start: time.Now()})
 	if err == nil || !strings.Contains(err.Error(), "401") {
 		t.Errorf("401 answer: err = %v", err)
-	}
-	// The stream closing without a done event is a failed search, not an empty one.
-	srv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, `data: {"type":"plan"}`+"\n\n")
-	}))
-	defer srv2.Close()
-	if _, _, err := streamSearch(srv2.URL, &arrival{start: time.Now()}); err == nil {
-		t.Error("stream without done: no error")
 	}
 }

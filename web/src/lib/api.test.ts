@@ -14,19 +14,6 @@ afterEach(() => {
 });
 
 describe("api.refreshLibrary", () => {
-  it("asks for a reload and does not wait", async () => {
-    const f = stub(answer(200, { ok: true }));
-    expect(await api.refreshLibrary()).toEqual({ ok: true });
-    expect(f.mock.calls[0][0]).toBe("/api/library/refresh");
-    expect(f.mock.calls[0][1]?.method).toBe("POST");
-  });
-
-  it("waits for the reload when asked", async () => {
-    const f = stub(answer(200, { ok: true }));
-    await api.refreshLibrary(true);
-    expect(f.mock.calls[0][0]).toBe("/api/library/refresh?wait=1");
-  });
-
   it("throws on a failure, so the caller can show it", async () => {
     stub(answer(502, { error: "sonarr unreachable" }));
     await expect(api.refreshLibrary()).rejects.toEqual(new ApiError(502, "sonarr unreachable"));
@@ -67,11 +54,18 @@ it("requests a verification summary only when asked", async () => {
 });
 
 describe("api feed refreshes", () => {
-  it("nudges activity and verify over POST", async () => {
+  it("posts to each feed and only waits for a library reload when requested", async () => {
     const f = stub(answer(200, { ok: true }));
-    expect(await api.refreshActivity()).toEqual({ ok: true });
-    expect(await api.refreshVerify()).toEqual({ ok: true });
-    expect(f.mock.calls.map((c) => `${c[1]?.method} ${c[0]}`)).toEqual(["POST /api/activity/refresh", "POST /api/verify/refresh"]);
+    await api.refreshLibrary();
+    await api.refreshLibrary(true);
+    await api.refreshActivity();
+    await api.refreshVerify();
+    expect(f.mock.calls.map(([url, init]) => `${init?.method} ${url}`)).toEqual([
+      "POST /api/library/refresh",
+      "POST /api/library/refresh?wait=1",
+      "POST /api/activity/refresh",
+      "POST /api/verify/refresh",
+    ]);
   });
 });
 

@@ -1,13 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ARR_KEEPERS, appName, appNames } from "./keeper";
-
-describe("appName", () => {
-  it("names the app that keeps each kind", () => {
-    expect(appName(ARR_KEEPERS, "tv")).toBe("Sonarr");
-    expect(appName(ARR_KEEPERS, "movie")).toBe("Radarr");
-    expect(appName({ tv: "roarr", movie: "radarr" }, "tv")).toBe("roarr");
-  });
-});
+import { ARR_KEEPERS, appNames } from "./keeper";
 
 describe("appNames", () => {
   it("joins the distinct apps", () => {

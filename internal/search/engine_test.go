@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -17,13 +16,11 @@ import (
 )
 
 // fakeProwlarr serves two indexers and records the order of search terms
-// per indexer. Each search takes `delay`; on an indexer with a gate it also
-// waits for one token.
+// per indexer. A gated indexer waits for a token before answering.
 type fakeProwlarr struct {
 	mu    sync.Mutex
 	order map[string][]string
 	calls int
-	delay time.Duration
 	fail  bool
 	gate  map[string]chan struct{}
 
@@ -89,7 +86,6 @@ func (f *fakeProwlarr) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.calls++
 		fail := f.fail
 		f.mu.Unlock()
-		time.Sleep(f.delay)
 		if g := f.gate[ix]; g != nil {
 			<-g
 		}
@@ -220,24 +216,27 @@ func TestQueryWithRemainingWaiterRuns(t *testing.T) {
 	}
 }
 
-func TestQueueRunsFocusThenShowThenPrefetch(t *testing.T) {
+func TestFocusJumpsAheadOfPrefetch(t *testing.T) {
 	e, f := busyEngine(t)
 	bg := context.Background()
 
 	go e.Run(bg, Request{Kind: media.TV, Title: "Show", TvdbID: 1, PrefetchSeasons: []int{1, 2}}, nil, func(Batch) {})
-	waitFor(t, "prefetch to queue", func() bool { return queuedWaiters(e, s02) == 1 })
+	waitFor(t, "both prefetches to queue", func() bool { return queuedWaiters(e, s01) == 1 && queuedWaiters(e, s02) == 1 })
 	go e.Run(bg, Request{Kind: media.TV, Title: "Show", TvdbID: 1, Broad: true, BroadPriority: PShow}, nil, func(Batch) {})
 	waitFor(t, "show query to queue", func() bool { return queuedWaiters(e, "{TvdbId:1}") == 1 })
+	// Clicking season 2 promotes the queued query instead of adding another.
+	go e.Run(bg, seasonReq(2), nil, func(Batch) {})
+	waitFor(t, "focus to join prefetch", func() bool { return queuedWaiters(e, s02) == 2 })
+	const s05 = "{TvdbId:1}{Season:05}"
 	go e.Run(bg, seasonReq(5), nil, func(Batch) {})
-	waitFor(t, "focus query to queue", func() bool { return queuedWaiters(e, "{TvdbId:1}{Season:05}") == 1 })
+	waitFor(t, "fresh focus to queue", func() bool { return queuedWaiters(e, s05) == 1 })
 
-	for i := 0; i < 5; i++ {
+	want := []string{s03, s02, s05, "{TvdbId:1}", s01}
+	for range want {
 		f.gate["1"] <- struct{}{}
 	}
-	want := []string{s03, "{TvdbId:1}{Season:05}", "{TvdbId:1}", s01, s02}
 	waitFor(t, "the queue to drain", func() bool { return len(f.ran("1")) == len(want) })
 	got := f.ran("1")
-	slices.Sort(got[3:]) // the two prefetch seasons queue in either order
 	if !slices.Equal(got, want) {
 		t.Fatalf("indexer 1 ran %v, want %v", got, want)
 	}
@@ -374,7 +373,6 @@ func TestColdIndexerListIsFetchedOnce(t *testing.T) {
 		ix, st := f.listCalls()
 		return ix == 1 && st == 1
 	})
-	time.Sleep(20 * time.Millisecond) // let every caller arrive
 	release()
 	wg.Wait()
 	if ix, st := f.listCalls(); ix != 1 || st != 1 {
@@ -476,67 +474,28 @@ func BenchmarkRunCached(b *testing.B) {
 	}
 }
 
-func TestFocusJumpsAheadOfPrefetch(t *testing.T) {
-	f := &fakeProwlarr{order: map[string][]string{}, delay: 40 * time.Millisecond}
-	e := newTestEngine(t, f)
-	ctx := context.Background()
-
-	// Show page opens: broad query + six prefetch seasons.
-	go e.Run(ctx, Request{Kind: media.TV, Title: "Show", TvdbID: 1, Broad: true, PrefetchSeasons: []int{1, 2, 3, 4, 5, 6}}, nil, func(Batch) {})
-	time.Sleep(60 * time.Millisecond)
-	// User clicks season 6 while seasons 1..5 are still queued.
-	done := make(chan struct{})
-	go func() {
-		e.Run(ctx, Request{Kind: media.TV, Title: "Show", TvdbID: 1, Seasons: []int{6}}, nil, func(Batch) {})
-		close(done)
-	}()
-	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-		t.Fatal("focus query never finished")
-	}
-	f.mu.Lock()
-	order := f.order["1"]
-	f.mu.Unlock()
-	// Season 6 must have run before the remaining prefetch seasons, and
-	// only once even though both requests wanted it.
-	pos := -1
-	count := 0
-	for i, term := range order {
-		if strings.Contains(term, "{Season:06}") {
-			pos = i
-			count++
-		}
-	}
-	if count != 1 {
-		t.Fatalf("season 6 queried %d times: %v", count, order)
-	}
-	if pos > 2 {
-		t.Fatalf("season 6 ran at position %d, want near the front: %v", pos, order)
-	}
-}
-
 func TestIdenticalQueriesShareOneCall(t *testing.T) {
-	f := &fakeProwlarr{order: map[string][]string{}, delay: 30 * time.Millisecond}
-	e := newTestEngine(t, f)
-	req := Request{Kind: media.TV, Title: "Show", TvdbID: 1, Seasons: []int{1}}
+	e, f := busyEngine(t)
+	req := seasonReq(1)
 	var wg sync.WaitGroup
-	for i := 0; i < 5; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			e.Run(context.Background(), req, nil, func(Batch) {})
-		}()
+	for range 5 {
+		wg.Go(func() { e.Run(context.Background(), req, nil, func(Batch) {}) })
 	}
+	waitFor(t, "all callers to join", func() bool { return queuedWaiters(e, s01) == 5 })
+	f.gate["1"] <- struct{}{}
+	f.gate["1"] <- struct{}{}
 	wg.Wait()
 	// A later identical search is served from cache.
-	var cached bool
-	e.Run(context.Background(), req, nil, func(b Batch) { cached = b.Cached })
-	if f.calls != 2 { // one per indexer
-		t.Fatalf("want 2 upstream calls, got %d", f.calls)
-	}
-	if !cached {
-		t.Fatal("repeat search was not cached")
+	e.Run(t.Context(), req, nil, func(b Batch) {
+		if !b.Cached {
+			t.Errorf("repeat search on indexer %d was not cached", b.IndexerID)
+		}
+	})
+	for _, ix := range []string{"1", "2"} {
+		got := slices.DeleteFunc(f.ran(ix), func(term string) bool { return term == s03 })
+		if !slices.Equal(got, []string{s01}) {
+			t.Fatalf("indexer %s: expected one season 1 query, got %v", ix, got)
+		}
 	}
 }
 

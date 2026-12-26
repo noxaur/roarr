@@ -7,8 +7,8 @@ import (
 	"errors"
 	"path/filepath"
 	"slices"
-	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/noxaur/roarr/internal/arr"
@@ -16,83 +16,61 @@ import (
 	"github.com/noxaur/roarr/internal/importer"
 )
 
-func waitUntil(t *testing.T, cond func() bool) {
-	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
-	for !cond() {
-		if time.Now().After(deadline) {
-			t.Fatal("condition not met in time")
-		}
-		time.Sleep(time.Millisecond)
-	}
-}
-
-func recvFeed(t *testing.T, ch <-chan json.RawMessage) int32 {
-	t.Helper()
-	select {
-	case b := <-ch:
-		var v struct {
-			N int32 `json:"n"`
-		}
-		if err := json.Unmarshal(b, &v); err != nil {
-			t.Fatal(err)
-		}
-		return v.N
-	case <-time.After(2 * time.Second):
-		t.Fatal("no value on the feed")
-		return 0
-	}
-}
-
 func TestFeedPollsOnlyWithSubscribers(t *testing.T) {
-	var calls atomic.Int32
-	f := NewFeed(func(context.Context) any {
-		calls.Add(1)
-		return struct{}{}
-	}, 5*time.Millisecond)
+	synctest.Test(t, func(t *testing.T) {
+		calls := 0
+		f := NewFeed(func(context.Context) any {
+			calls++
+			return calls
+		}, time.Minute)
 
-	time.Sleep(30 * time.Millisecond)
-	if n := calls.Load(); n != 0 {
-		t.Fatalf("polled %d times with no subscriber", n)
-	}
-
-	_, ch, cancel := f.Subscribe()
-	waitUntil(t, func() bool { return calls.Load() > 0 })
-	recvFeed(t, ch)
-	cancel()
-
-	time.Sleep(20 * time.Millisecond)
-	base := calls.Load()
-	time.Sleep(60 * time.Millisecond)
-	if n := calls.Load(); n != base {
-		t.Fatalf("polled %d more times after the last subscriber left", n-base)
-	}
+		time.Sleep(time.Minute)
+		if calls != 0 {
+			t.Fatalf("polled %d times before subscribe", calls)
+		}
+		_, ch, cancel := f.Subscribe()
+		synctest.Wait()
+		// Leave the initial value unread. The next poll must replace it.
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		cancel()
+		select {
+		case b := <-ch:
+			if string(b) != "2" {
+				t.Fatalf("slow subscriber got %s, want 2", b)
+			}
+		default:
+			t.Fatal("subscriber received no update")
+		}
+		time.Sleep(2 * time.Minute)
+		if calls != 2 {
+			t.Fatalf("got %d polls, want just the initial and periodic polls", calls)
+		}
+	})
 }
 
-func TestFeedSendsOnlyChanges(t *testing.T) {
-	var n atomic.Int32
-	f := NewFeed(func(context.Context) any {
-		return struct {
-			N int32 `json:"n"`
-		}{n.Load()}
-	}, 5*time.Millisecond)
-
-	_, ch, cancel := f.Subscribe()
-	defer cancel()
-	if got := recvFeed(t, ch); got != 0 {
-		t.Fatalf("first value = %d, want 0", got)
-	}
-
-	n.Store(1)
-	if got := recvFeed(t, ch); got != 1 {
-		t.Fatalf("changed value = %d, want 1", got)
-	}
-
-	select {
-	case b := <-ch:
-		t.Fatalf("unchanged value sent again: %s", b)
-	case <-time.After(50 * time.Millisecond):
-	}
+func TestFeedKickPollsNow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		value := 0
+		f := NewFeed(func(context.Context) any { return value }, time.Hour)
+		_, ch, cancel := f.Subscribe()
+		defer cancel()
+		synctest.Wait()
+		if len(ch) != 1 || string(<-ch) != "0" {
+			t.Fatal("missing initial value")
+		}
+		f.Kick()
+		synctest.Wait()
+		if len(ch) != 0 {
+			t.Fatal("unchanged value sent again")
+		}
+		value = 1
+		f.Kick()
+		synctest.Wait()
+		if len(ch) != 1 || string(<-ch) != "1" {
+			t.Fatal("kick did not send the new value immediately")
+		}
+	})
 }
 
 func TestVerifyFeedWithTiedAddedTimes(t *testing.T) {
@@ -235,70 +213,32 @@ func TestVerifyFeedReusesOnlyCurrentRecords(t *testing.T) {
 }
 
 func TestFeedRetriesUnpublishedValuesOnReconnect(t *testing.T) {
-	var calls atomic.Int32
-	f := newFeed(func(context.Context) (any, func() bool) {
-		current := func() bool { return true }
-		n := calls.Add(1)
-		if n == 1 {
-			return make(chan int), current // cannot encode
+	synctest.Test(t, func(t *testing.T) {
+		var calls int
+		f := newFeed(func(context.Context) (any, func() bool) {
+			current := func() bool { return true }
+			calls++
+			if calls == 1 {
+				return make(chan int), current // cannot encode
+			}
+			return struct{ N int }{calls}, current
+		}, time.Hour)
+		f.poll(t.Context())
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if f.poll(ctx) || f.value != nil {
+			t.Fatal("cancelled poll published a value")
 		}
-		return struct{ N int32 }{n}, current
-	}, time.Hour)
-	f.poll(t.Context())
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	if f.poll(ctx) || f.value != nil {
-		t.Fatal("cancelled poll published a value")
-	}
-	_, ch, stop := f.Subscribe()
-	if got := recvFeed(t, ch); got != 3 {
-		t.Fatalf("got poll %d, want the third", got)
-	}
-	stop()
-	first, _, stop := f.Subscribe()
-	defer stop()
-	if string(first) != `{"N":3}` {
-		t.Fatalf("reconnect got %s", first)
-	}
-}
-
-func TestFeedKickPollsNow(t *testing.T) {
-	var n atomic.Int32
-	f := NewFeed(func(context.Context) any {
-		return struct {
-			N int32 `json:"n"`
-		}{n.Load()}
-	}, time.Hour)
-
-	_, ch, cancel := f.Subscribe()
-	defer cancel()
-	if got := recvFeed(t, ch); got != 0 {
-		t.Fatalf("first value = %d, want 0", got)
-	}
-
-	n.Store(1)
-	f.Kick()
-	if got := recvFeed(t, ch); got != 1 {
-		t.Fatalf("value after Kick = %d, want 1", got)
-	}
-}
-
-func TestFeedLatestWins(t *testing.T) {
-	var calls atomic.Int32
-	f := NewFeed(func(context.Context) any {
-		n := calls.Add(1)
-		return struct {
-			N int32 `json:"n"`
-		}{n}
-	}, time.Millisecond)
-
-	_, ch, cancel := f.Subscribe()
-	defer cancel()
-
-	// Nobody reads, so a blocking feed would stop polling. Reaching 20 means
-	// the slot kept being replaced instead.
-	waitUntil(t, func() bool { return calls.Load() >= 20 })
-	if got := recvFeed(t, ch); got < 10 {
-		t.Fatalf("slow subscriber kept value %d after %d polls, want a recent one", got, calls.Load())
-	}
+		_, ch, stop := f.Subscribe()
+		synctest.Wait()
+		stop()
+		if len(ch) != 1 || string(<-ch) != `{"N":3}` {
+			t.Fatal("subscriber did not receive the third poll")
+		}
+		first, _, stop := f.Subscribe()
+		defer stop()
+		if string(first) != `{"N":3}` {
+			t.Fatalf("reconnect got %s", first)
+		}
+	})
 }
