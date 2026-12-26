@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, startTransition, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { api, type ActivityItem, type AppStatus, type Kind, type LibraryItem, type VerifyRecord } from "./api";
 import { LiveSync } from "./liveSync";
 import { ARR_KEEPERS, appName } from "./keeper";
@@ -16,7 +16,7 @@ interface Store {
   library: LibraryItem[];
   /** What could not be loaded, by upstream; `library` when the library request itself failed. */
   libraryErrors: Record<string, string>;
-  /** False until the first answer, good or bad. */
+  /** False while the shelf only has a loading preview. */
   libraryLoaded: boolean;
   reloadLibrary: (hard?: boolean) => Promise<void>;
   /** Changes titles in the browser at once, before the server confirms. */
@@ -72,9 +72,8 @@ export function forgetLocalCopy() {
   }
 }
 
-const snapshot = readSnapshot();
-
 export function StoreProvider({ children, user }: { children: ReactNode; user?: string }) {
+  const [snapshot] = useState(readSnapshot);
   const [library, setLibrary] = useState<LibraryItem[]>(() => snapshot?.items ?? []);
   const [libraryErrors, setLibraryErrors] = useState<Record<string, string>>(() => snapshot?.errors ?? {});
   const [libraryLoaded, setLoaded] = useState(!!snapshot);
@@ -85,6 +84,7 @@ export function StoreProvider({ children, user }: { children: ReactNode; user?: 
   const [pendingRequests, setPending] = useState<number | null>(null);
   const [appStatus, setAppStatus] = useState<AppStatus | null>(null);
   const sync = useRef<LiveSync | null>(null);
+  const previewLength = useRef(0);
 
   const reloadLibrary = useCallback(async (hard = false) => {
     try {
@@ -92,7 +92,7 @@ export function StoreProvider({ children, user }: { children: ReactNode; user?: 
     } catch (e) {
       // Not a skeleton forever: the shelf shows what it has, and why it is not fresh.
       setLibraryFailure(e instanceof Error ? e.message : String(e));
-      setLoaded(true);
+      if (!previewLength.current) setLoaded(true);
     }
   }, []);
 
@@ -115,12 +115,24 @@ export function StoreProvider({ children, user }: { children: ReactNode; user?: 
   useEffect(() => {
     const machine = new LiveSync({
       initial: { etag: snapshot?.etag ?? "", items: snapshot?.items ?? [], errors: snapshot?.errors ?? {} },
+      onPreview: (items) => {
+        // Show the first screen and edits immediately. A fast finish can
+        // supersede work on a larger preview.
+        if (previewLength.current && items.length > previewLength.current) startTransition(() => setLibrary(items));
+        else setLibrary(items);
+        previewLength.current = items.length;
+        setLoaded(false);
+        setLibraryFailure("");
+      },
       onState: (s) => {
         setLibrary(s.items);
         setLibraryErrors(s.errors);
-        (window.requestIdleCallback ?? setTimeout)(() => writeSnapshot(s));
+        (window.requestIdleCallback ?? setTimeout)(() => {
+          if (sync.current === machine) writeSnapshot(s);
+        });
       },
       onSync: () => {
+        previewLength.current = 0;
         setLoaded(true);
         setLibraryFailure("");
       },

@@ -127,7 +127,18 @@ function wsFrame(text) {
 }
 
 function wsSend(socket, message) {
-  if (!socket.destroyed && socket.writable) socket.write(wsFrame(JSON.stringify(message)));
+  if (socket.destroyed || !socket.writable) return;
+  if (socket.streamLibrary && (message.type === "snapshot" || message.type === "patch")) {
+    // A small first batch lets the nine-title fixture exercise the live protocol.
+    const { items, upsert, etag, errors, from, remove } = message;
+    const titles = items ?? upsert;
+    if (titles.length > 4) {
+      const ordered = [...titles].sort((a, b) => (a.title < b.title ? -1 : a.title > b.title ? 1 : 0));
+      socket.write(wsFrame(JSON.stringify({ type: "batch", offset: 0, items: ordered.slice(0, 4) })));
+      message = { type: "batch", offset: 4, items: ordered.slice(4), etag, errors, from, remove };
+    }
+  }
+  socket.write(wsFrame(JSON.stringify(message)));
 }
 
 function publish({ upsert = [], remove = [] } = {}) {
@@ -527,16 +538,18 @@ server.on("upgrade", (req, socket) => {
   const accept = createHash("sha1").update(key + WS_GUID).digest("base64");
   socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
   liveSockets.add(socket);
+  socket.streamLibrary = u.searchParams.get("stream") === "1";
   socket.on("end", () => socket.destroy());
   const forget = () => liveSockets.delete(socket);
   socket.on("close", forget);
   socket.on("error", forget);
+  if (socket.streamLibrary) wsSend(socket, statusMessage());
   const since = u.searchParams.get("since");
   if (since && since === etag) wsSend(socket, { type: "current", etag });
   else wsSend(socket, { type: "snapshot", etag, items: library.items, errors: library.errors });
   wsSend(socket, activityMessage());
   wsSend(socket, verifyMessage());
-  wsSend(socket, statusMessage());
+  if (!socket.streamLibrary) wsSend(socket, statusMessage());
   wsSend(socket, requestsMessage());
 });
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {

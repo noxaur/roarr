@@ -56,6 +56,7 @@ export function App() {
   const check = (req = api.me()) =>
     req
       .then((m) => {
+        if (lastMe()?.user !== m.user) forgetLocalCopy();
         setMe(m);
         try {
           if (m.authenticated) localStorage.setItem(ME, JSON.stringify({ authMode: m.authMode, authenticated: true, user: m.user }));
@@ -78,7 +79,7 @@ export function App() {
     <TooltipProvider delayDuration={300}>
       {me.authenticated ? (
         <Router>
-          <StoreProvider user={me.user}>
+          <StoreProvider key={me.user} user={me.user}>
             <ConfirmProvider>
               <Shell authMode={me.authMode} />
             </ConfirmProvider>

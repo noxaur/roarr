@@ -110,9 +110,10 @@ class FakeSocket implements SocketLike {
   }
 }
 
-function setup() {
+function setup(initial = state({ items: [item("tv:1", "Severance")] })) {
   const sockets: FakeSocket[] = [];
   const states: SyncState[] = [];
+  const previews: LibraryItem[][] = [];
   const statuses: string[] = [];
   const synced = vi.fn();
   const activity = vi.fn();
@@ -120,7 +121,7 @@ function setup() {
   const appStatus = vi.fn();
   const requests = vi.fn();
   const sync = new LiveSync({
-    initial: state({ items: [item("tv:1", "Severance")] }),
+    initial,
     url: (since) => `/live?since=${since}`,
     createSocket: (url) => {
       const s = new FakeSocket(url);
@@ -128,6 +129,7 @@ function setup() {
       return s;
     },
     onState: (s) => states.push(s),
+    onPreview: (items) => previews.push(items),
     onSync: synced,
     onActivity: activity,
     onVerify: verify,
@@ -135,12 +137,125 @@ function setup() {
     onRequests: requests,
     onStatus: (s) => statuses.push(s),
   });
-  return { sync, sockets, states, statuses, synced, activity, verify, appStatus, requests };
+  return { sync, sockets, states, previews, statuses, synced, activity, verify, appStatus, requests };
 }
 
 describe("LiveSync", () => {
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it("shows growing prefixes on a cold shelf and commits only the complete server copy", () => {
+    const { sync, sockets, states, previews, synced, activity } = setup(state({ etag: "" }));
+    sync.start();
+    const titles = Array.from({ length: 9 }, (_, i) => item(`tv:${i}`, `Show ${i}`));
+    const ws = sockets[0];
+    ws.message({ type: "batch", offset: 0, items: titles.slice(0, 1) });
+    expect(previews[0]).toEqual([titles[0]]);
+    sync.patch(["tv:0"], { monitored: false });
+    ws.message({ type: "activity", items: [downloading], errors: {} });
+    expect(activity).toHaveBeenCalledWith([downloading], {});
+    for (let offset = 1; offset < 8; offset++) ws.message({ type: "batch", offset, items: [titles[offset]] });
+    expect(previews.map((p) => p.length)).toEqual([1, 1, 2, 4, 8]);
+    expect(previews.at(-1)?.[0].monitored).toBe(false);
+    expect(sync.status).toBe("connecting");
+    expect(sync.state).toEqual(state({ etag: "" }));
+    expect(states).toHaveLength(0);
+    expect(synced).not.toHaveBeenCalled();
+
+    ws.message({ type: "batch", offset: 8, items: [titles[8]], etag: "2", errors: { radarr: "down" } });
+    expect(states).toEqual([state({ etag: "2", items: titles, errors: { radarr: "down" } })]);
+    expect(synced).toHaveBeenCalledOnce();
+    expect(sync.status).toBe("live");
+    ws.message({ type: "patch", from: "2", etag: "3", upsert: [], remove: ["tv:0"], errors: {} });
+    expect(sync.state).toEqual(state({ etag: "3", items: titles.slice(1) }));
+  });
+
+  it("keeps a stale shelf visible through a failed refresh and swaps it once on retry", () => {
+    const { sync, sockets, states, previews, synced } = setup();
+    sync.start();
+    const held = sync.state;
+    const a = item("tv:2", "Andor");
+    const b = item("tv:3", "Beacon");
+    sockets[0].message({ type: "batch", offset: 0, items: [a] });
+    sockets[0].fail();
+    sync.wake();
+    expect(sockets[1].url).toBe("/live?since=1");
+    sockets[1].message({ type: "batch", offset: 0, items: [a] });
+    expect(sync.state).toBe(held);
+    expect(states).toEqual([]);
+    expect(previews).toEqual([]);
+    expect(synced).not.toHaveBeenCalled();
+    sockets[1].message({ type: "batch", offset: 1, items: [b], etag: "2", errors: {} });
+    expect(states).toEqual([state({ etag: "2", items: [a, b] })]);
+  });
+
+  it("keeps browser title order across UTF-8 batch boundaries, local edits and completion", () => {
+    const { sync, sockets, previews } = setup(state({ etag: "" }));
+    sync.start();
+    const ws = sockets[0];
+    const a = item("tv:1", "Ａ");
+    const b = item("tv:2", "🅰");
+    ws.message({ type: "batch", offset: 0, items: [a] });
+    sync.patch([a.key], { monitored: false });
+    ws.message({ type: "batch", offset: 1, items: [b] });
+    expect(previews.at(-1)).toEqual([b, { ...a, monitored: false }]);
+    ws.message({ type: "batch", offset: 2, items: [item("tv:3", "🦊")], etag: "2", errors: {} });
+    expect(sync.state.items.map((i) => i.key)).toEqual(["tv:2", "tv:3", "tv:1"]);
+  });
+
+  it("applies a streamed patch once, preserving unchanged titles and removing only named keys", () => {
+    const keep = item("tv:1", "Severance");
+    const gone = item("tv:2", "Expanse");
+    const updated = item("tv:3", "Andor");
+    const added = item("tv:4", "Beacon");
+    const { sync, sockets, states, previews } = setup(state({ items: [keep, gone, { ...updated, monitored: false }] }));
+    sync.start();
+    const ws = sockets[0];
+    ws.message({ type: "current", etag: "1" });
+    ws.message({ type: "batch", offset: 0, items: [updated] });
+    expect(previews).toEqual([]);
+    expect(states).toEqual([]);
+    expect(sync.state.etag).toBe("1");
+    ws.message({ type: "batch", offset: 1, items: [added], from: "1", remove: [gone.key], etag: "2", errors: { radarr: "down" } });
+    expect(states).toEqual([state({ items: [updated, added, keep], etag: "2", errors: { radarr: "down" } })]);
+    expect(sync.state.items[2]).toBe(keep);
+  });
+
+  it("resyncs instead of applying a streamed patch over an optimistic edit", () => {
+    const { sync, sockets, states, previews } = setup();
+    sync.start();
+    sockets[0].message({ type: "batch", offset: 0, items: [item("tv:2", "Andor")] });
+    sync.patch(["tv:1"], { monitored: false });
+    sockets[0].message({ type: "batch", offset: 1, items: [item("tv:3", "Beacon")], from: "1", etag: "2", remove: [], errors: {} });
+    expect(sockets[1].url).toBe("/live?since=");
+    expect(previews).toEqual([]);
+    expect(states).toHaveLength(1);
+    expect(sync.state.items[0].monitored).toBe(false);
+  });
+
+  it.each(["disconnect", "gap", "malformed", "destroy"])("discards an unfinished preview on %s and ignores late events", (failure) => {
+    const { sync, sockets, states, previews, synced } = setup(state({ etag: "" }));
+    sync.start();
+    const ws = sockets[0];
+    const late = ws.onmessage!;
+    const a = item("tv:1", "Andor");
+    ws.message({ type: "batch", offset: 0, items: [a] });
+    if (failure === "destroy") sync.destroy();
+    if (failure === "disconnect") ws.fail();
+    if (failure === "gap") ws.message({ type: "batch", offset: 2, items: [a], etag: "bad" });
+    if (failure === "malformed") late({ data: '{"type":"batch",' });
+    late({ data: JSON.stringify({ type: "batch", offset: 1, items: [a], etag: "late" }) });
+    expect(previews).toEqual([[a], []]);
+    expect(states).toEqual([]);
+    expect(synced).not.toHaveBeenCalled();
+    expect(ws.closed).toBe(true);
+    if (failure !== "destroy") {
+      sync.wake();
+      expect(sockets[1].url).toBe("/live?since=");
+      sockets[1].message({ type: "snapshot", items: [], etag: "3", errors: {} });
+      expect(sync.state).toEqual(state({ etag: "3" }));
+    }
   });
 
   it("connects with the held etag, goes live, and applies a snapshot", () => {

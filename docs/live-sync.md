@@ -24,6 +24,31 @@ went down while the items stayed the same.
 A patch is only produced when the etag changes, so a periodic reload that
 finds nothing different sends nothing.
 
+## Progressive loading
+
+With `stream=1` the server sends local `status` first, so actions on a
+preview already know which app manages each title. Snapshots and patches
+with more than 64 upserts arrive as ordered `batch` messages. Smaller
+updates and `current` stay in one message. Older servers ignore the flag
+and older clients omit it.
+The first 64 titles fill a screen quickly. Subsequent batches grow fourfold
+up to 4,096 titles to share compression work while keeping each write bounded.
+
+Each batch carries `items` and their zero-based `offset`. Only the last
+carries `etag` and `errors`. A nonempty `from` and a `remove` list on that
+batch make the collected items upserts for one patch. Otherwise they form a
+snapshot, including when the first server load publishes a patch from the
+empty version. Feed messages are independent of this sequence.
+
+During a cold load the shelf previews a growing prefix in browser sort
+order. Waiting for the prefix to at least double bounds the total copying
+and filtering work. The shelf shows up to 320 matches to keep repeated
+renders small. Individual titles are actionable. Select all and Invert
+wait for the complete library because the preview can omit matches.
+An existing shelf remains usable until the whole replacement is ready.
+Only complete copies advance the etag or reach storage. A gap or disconnect
+discards the partial copy and any edits to its preview.
+
 ## Recovery
 
 Each subscriber has a small buffered channel. If a load cannot queue its patch
@@ -81,15 +106,14 @@ instead. These are state, not events.
 
 ## Client states
 
-`connecting → live` on `current` or `snapshot`. A closed socket goes to
-`backoff` (1 s doubling to 30 s, reset once live) and back to `connecting`;
-`online` or the tab becoming visible skips the wait. A patch whose `from` is
-not the held etag means one was missed, so the client reconnects with `since`
-and takes the snapshot.
+`connecting → live` on `current`, `snapshot` or a matching `patch`. A closed
+socket goes to `backoff` (1 s doubling to 30 s, reset once live) and back to
+`connecting`. Going online or making the tab visible skips the wait. A patch
+whose `from` differs from the held etag triggers an immediate reconnect.
 
 Before its first load the server has no etag and sends nothing on connect: an
-empty snapshot would blank a cached shelf. The first patch (`from: ""`) then
-resyncs any client holding an etag.
+empty snapshot would blank a cached shelf. If the first patch (`from: ""`)
+arrives in one message, a client holding an etag reconnects to resync.
 
 An optimistic local edit clears the held etag, because the copy no longer
 matches any server state. The next patch or reconnect replaces it with a
