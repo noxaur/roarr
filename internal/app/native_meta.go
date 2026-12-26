@@ -171,9 +171,9 @@ func (a *App) nativeMovie(ctx context.Context, g GrabRequest) (*nativeTarget, er
 	var d *MovieDetail
 	var err error
 	if g.MovieID > 0 && (c.Radarr != nil || a.nativeLib(media.Movie)) {
-		d, err = a.movie(ctx, g.MovieID, false)
+		d, err = a.movie(ctx, g.MovieID, false, nil)
 	} else {
-		d, err = a.movieByTmdb(ctx, g.TmdbID, false)
+		d, err = a.movieByTmdb(ctx, g.TmdbID, false, nil)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("looking up the movie: %w", err)

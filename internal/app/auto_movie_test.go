@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/noxaur/roarr/internal/arr"
+	"github.com/noxaur/roarr/internal/httpx"
 	"github.com/noxaur/roarr/internal/importer"
 	"github.com/noxaur/roarr/internal/media"
 	"github.com/noxaur/roarr/internal/search"
@@ -62,11 +63,6 @@ func TestAutoMovieCollection(t *testing.T) {
 		t.Fatal(err)
 	}
 	req := AutoRequest{Kind: media.Movie, MovieTmdb: []int{608, 605, 606, 603}}
-	queueDown.Store(true)
-	if _, err := a.Auto(ctx, req); !errors.Is(err, errQueueUnknown) || queues.Swap(0) == 0 {
-		t.Fatalf("queue unavailable: %v", err)
-	}
-	queueDown.Store(false)
 	for _, want := range [][]int{{608, 603}, {608, 606, 603}} {
 		res, err := a.Auto(ctx, req)
 		if q := queues.Swap(0); err != nil || !slices.Equal(res.Missing, want) || q != 2 || collections.Load() != 0 {
@@ -81,19 +77,38 @@ func TestAutoMovieCollection(t *testing.T) {
 			t.Fatalf("movie page: %+v, %v", d, err)
 		}
 	}
-	if queues.Load() != 1 || collections.Load() != 2 {
-		t.Fatalf("two page loads: queues=%d, collections=%d", queues.Load(), collections.Load())
+	if q := queues.Swap(0); q != 1 || collections.Load() != 2 {
+		t.Fatalf("two page loads: queues=%d, collections=%d", q, collections.Load())
+	}
+	// The cached page covers 605. A failed queue check for 606 still vetoes the selection.
+	queueDown.Store(true)
+	if _, err := a.Auto(ctx, req); !errors.Is(err, errQueueUnknown) || queues.Load() != 1 {
+		t.Fatalf("queue unavailable: %v, queues=%d", err, queues.Load())
 	}
 }
 
 func TestAutoMovieTargetsBoundedAndOrdered(t *testing.T) {
-	var active atomic.Int32
+	var active, queues atomic.Int32
 	last := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if n := active.Add(1); n > 4 {
-			t.Errorf("%d concurrent lookups", n)
-		}
+		n := active.Add(1)
 		defer active.Add(-1)
+		if n > 4 {
+			http.Error(w, "too many concurrent requests", http.StatusTooManyRequests)
+			return
+		}
+		if r.URL.Path == "/api/v3/queue" {
+			queues.Add(1)
+			time.Sleep(2 * time.Millisecond)
+			fmt.Fprint(w, `{"totalRecords":0,"records":[]}`)
+			return
+		}
+		if r.URL.Path != "/api/v3/movie/lookup" {
+			id := strings.TrimPrefix(r.URL.Path, "/api/v3/movie/")
+			time.Sleep(2 * time.Millisecond)
+			fmt.Fprintf(w, `{"id":%s,"tmdbId":%s}`, id, id)
+			return
+		}
 		id := strings.TrimPrefix(r.URL.Query().Get("term"), "tmdb:")
 		switch id {
 		case "64": // A slow first lookup must not block the rest.
@@ -113,17 +128,69 @@ func TestAutoMovieTargetsBoundedAndOrdered(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	ids := make([]int, 64)
+	var items []LibraryItem
 	for i := range ids {
-		ids[i] = len(ids) - i
+		id := len(ids) - i
+		ids[i] = id
+		if id > 1 && id < len(ids) {
+			items = append(items, LibraryItem{Kind: media.Movie, ID: id, TmdbID: id, Key: fmt.Sprintf("movie:%d", id)})
+		}
 	}
+	a.Library.apply(items, nil)
 	movies, err := a.autoMovieTargets(ctx, AutoRequest{Kind: media.Movie, MovieTmdb: ids})
-	if err != nil || len(movies) != len(ids) {
-		t.Fatalf("got %d movies, %v", len(movies), err)
+	if err != nil || len(movies) != len(ids) || int(queues.Load()) != len(items) {
+		t.Fatalf("got %d movies, %d queues, %v", len(movies), queues.Load(), err)
 	}
 	for i, m := range movies {
 		if m.TmdbID != ids[i] {
 			t.Fatalf("movie %d = %d, want %d", i, m.TmdbID, ids[i])
 		}
+	}
+}
+
+func TestAutoMovieCancelsPairedRequest(t *testing.T) {
+	for _, failure := range []string{"/api/v3/queue", "/api/v3/movie/5"} {
+		t.Run(failure, func(t *testing.T) {
+			started := make(chan struct{})
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v3/movie/lookup":
+					fmt.Fprint(w, `[{"tmdbId":604,"title":"Found"}]`)
+				case failure:
+					select {
+					case <-started:
+					case <-r.Context().Done():
+						return
+					}
+					if failure == "/api/v3/queue" {
+						http.Error(w, "queue limited", http.StatusTooManyRequests)
+						return
+					}
+					panic(http.ErrAbortHandler)
+				case "/api/v3/queue", "/api/v3/movie/5":
+					close(started)
+					<-r.Context().Done()
+				default:
+					t.Errorf("started search with an incomplete selection: %s", r.URL)
+				}
+			}))
+			defer srv.Close()
+			p := arr.NewProwlarr(srv.URL, "k")
+			a := testApp(t, &Clients{Radarr: arr.NewRadarr(srv.URL, "k"), Search: search.NewEngine(p)})
+			defer a.C().Search.Close()
+			a.Library = newLibrary(a)
+			a.Library.apply([]LibraryItem{{Kind: media.Movie, ID: 5, TmdbID: 605, Key: "movie:5"}}, nil)
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			res, err := a.Auto(ctx, AutoRequest{Kind: media.Movie, MovieTmdb: []int{604, 605}})
+			var upstream *httpx.Error
+			if ctx.Err() != nil || !errors.As(err, &upstream) || len(res.Grabs) != 0 {
+				t.Fatalf("expected original upstream failure, got %+v, %v", res, err)
+			}
+			if failure == "/api/v3/queue" && (!errors.Is(err, errQueueUnknown) || upstream.Status != http.StatusTooManyRequests) {
+				t.Fatalf("lost queue failure: %v", err)
+			}
+		})
 	}
 }
 

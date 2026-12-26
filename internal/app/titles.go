@@ -335,10 +335,10 @@ func (a *App) SeriesByTvdb(ctx context.Context, tvdbID, tmdbID int) (*SeriesDeta
 
 // Movie loads a library movie with its queue state and collection.
 func (a *App) Movie(ctx context.Context, id int) (*MovieDetail, error) {
-	return a.movie(ctx, id, true)
+	return a.movie(ctx, id, true, nil)
 }
 
-func (a *App) movie(ctx context.Context, id int, withCollection bool) (*MovieDetail, error) {
+func (a *App) movie(ctx context.Context, id int, withCollection bool, batch *movieBatch) (*MovieDetail, error) {
 	if a.nativeLib(media.Movie) {
 		return a.nativeMovieDetail(ctx, id, withCollection)
 	}
@@ -354,18 +354,28 @@ func (a *App) movie(ctx context.Context, id int, withCollection bool) (*MovieDet
 		return nil, fmt.Errorf("radarr %w", ErrNotConfigured)
 	}
 	var (
-		m     arr.Movie
-		err   error
 		errQ  error
 		queue []arr.QueueRecord
 		wg    sync.WaitGroup
 	)
-	wg.Add(2)
-	go func() { defer wg.Done(); m, err = c.Radarr.Movie(ctx, id) }()
-	go func() { defer wg.Done(); queue, errQ = c.Radarr.Queue(ctx, "") }()
+	wg.Go(func() {
+		queue, errQ = movieRequest(ctx, batch, func() ([]arr.QueueRecord, error) {
+			q, err := c.Radarr.Queue(ctx, "")
+			if err != nil && batch != nil {
+				return nil, fmt.Errorf("%w: %w", errQueueUnknown, err)
+			}
+			return q, err
+		})
+	})
+	m, err := movieRequest(ctx, batch, func() (arr.Movie, error) {
+		return c.Radarr.Movie(ctx, id)
+	})
 	wg.Wait()
 	if err != nil {
 		return nil, err
+	}
+	if errQ != nil && batch != nil {
+		return nil, errQ
 	}
 	d := movieDetail(m, true)
 	d.queueErr = errQ
@@ -414,18 +424,20 @@ func movieDetail(m arr.Movie, inLib bool) *MovieDetail {
 
 // MovieByTmdb returns the library movie or a lookup preview.
 func (a *App) MovieByTmdb(ctx context.Context, tmdbID int) (*MovieDetail, error) {
-	return a.movieByTmdb(ctx, tmdbID, true)
+	return a.movieByTmdb(ctx, tmdbID, true, nil)
 }
 
-func (a *App) movieByTmdb(ctx context.Context, tmdbID int, withCollection bool) (*MovieDetail, error) {
+func (a *App) movieByTmdb(ctx context.Context, tmdbID int, withCollection bool, batch *movieBatch) (*MovieDetail, error) {
 	c := a.C()
 	if c.Radarr == nil {
 		return a.movieWithoutRadarr(ctx, tmdbID, withCollection)
 	}
 	if it, ok := a.Library.FindTmdbMovie(tmdbID); ok {
-		return a.movie(ctx, it.ID, withCollection)
+		return a.movie(ctx, it.ID, withCollection, batch)
 	}
-	m, err := lookupMovie(ctx, c.Radarr, tmdbID)
+	m, err := movieRequest(ctx, batch, func() (arr.Movie, error) {
+		return lookupMovie(ctx, c.Radarr, tmdbID)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -439,7 +451,7 @@ func (a *App) movieByTmdb(ctx context.Context, tmdbID int, withCollection bool) 
 func (a *App) movieWithoutRadarr(ctx context.Context, tmdbID int, withCollection bool) (*MovieDetail, error) {
 	if it, ok := a.Library.FindTmdbMovie(tmdbID); ok {
 		if !a.nativeLib(media.Movie) {
-			return a.movie(ctx, it.ID, withCollection)
+			return a.movie(ctx, it.ID, withCollection, nil)
 		}
 		return a.nativeMovieDetail(ctx, it.ID, withCollection)
 	}
