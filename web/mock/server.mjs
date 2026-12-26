@@ -588,7 +588,10 @@ async function handle(req, res) {
     return;
   }
   if (route === "GET /api/settings") return json(res, settings);
-  if (route === "GET /api/verify") return json(res, { enabled: true, items: verifyRecs, tools: { ffprobe: "/usr/bin/ffprobe", ffmpeg: "/usr/bin/ffmpeg" } });
+  if (route === "GET /api/verify") {
+    const items = u.searchParams.get("summary") === "1" ? [] : verifyRecs;
+    return json(res, { enabled: true, items, tools: { ffprobe: "/usr/bin/ffprobe", ffmpeg: "/usr/bin/ffmpeg" } });
+  }
   if (route === "POST /api/verify/refresh") {
     publishFeed(verifyMessage());
     return json(res, { ok: true });
