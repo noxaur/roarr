@@ -40,6 +40,12 @@ type LibraryItem struct {
 	Anime      bool       `json:"anime,omitempty"`
 }
 
+type LibrarySnapshot struct {
+	Etag   string            `json:"etag"`
+	Items  []LibraryItem     `json:"items"`
+	Errors map[string]string `json:"errors"`
+}
+
 // Patch is what changed in the library between two etags. Upsert holds new or
 // changed items, Remove the keys that are gone, and Errors the full current
 // error map.
@@ -67,6 +73,7 @@ type Library struct {
 	errors map[string]string
 	kick   chan struct{}
 	subs   map[*subscriber]struct{}
+	last   Patch
 }
 
 func newLibrary(a *App) *Library {
@@ -76,11 +83,11 @@ func newLibrary(a *App) *Library {
 	}
 }
 
-// Subscribe returns the current library and every patch after it. Snapshot
-// and registration happen under one lock, so no patch falls between them.
+// Subscribe captures the snapshot, the last small patch leading to it (if
+// available) and registration under one lock, so no patch falls between them.
 // cancel may be called more than once; a subscriber that falls behind is
 // dropped (its channel closes) and must resync.
-func (l *Library) Subscribe() ([]LibraryItem, string, map[string]string, <-chan Patch, func()) {
+func (l *Library) Subscribe() (LibrarySnapshot, Patch, <-chan Patch, func()) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	s := &subscriber{ch: make(chan Patch, 8)}
@@ -93,7 +100,8 @@ func (l *Library) Subscribe() ([]LibraryItem, string, map[string]string, <-chan 
 			close(s.ch)
 		}
 	}
-	return l.items, l.etag, cloneErrors(l.errors), s.ch, cancel
+	snap := LibrarySnapshot{Etag: l.etag, Items: l.items, Errors: cloneErrors(l.errors)}
+	return snap, l.last, s.ch, cancel
 }
 
 func cloneErrors(in map[string]string) map[string]string {
@@ -259,6 +267,10 @@ func (l *Library) diffLocked(items []LibraryItem, byKey map[string]int, errs map
 // publishLocked drops a subscriber whose buffer is full instead of blocking
 // the load; the client reconnects with its etag and resyncs.
 func (l *Library) publishLocked(p Patch) {
+	l.last = Patch{}
+	if p.From != "" && len(p.Upsert)+len(p.Remove) <= 32 {
+		l.last = p
+	}
 	for s := range l.subs {
 		select {
 		case s.ch <- p:

@@ -18,19 +18,13 @@ type libraryCurrent struct {
 }
 
 type librarySnapshot struct {
-	Type   string            `json:"type"`
-	Etag   string            `json:"etag"`
-	Items  []app.LibraryItem `json:"items"`
-	Errors map[string]string `json:"errors"`
+	Type string `json:"type"`
+	app.LibrarySnapshot
 }
 
 type libraryPatch struct {
-	Type   string            `json:"type"`
-	From   string            `json:"from"`
-	Etag   string            `json:"etag"`
-	Upsert []app.LibraryItem `json:"upsert"`
-	Remove []string          `json:"remove"`
-	Errors map[string]string `json:"errors"`
+	Type string `json:"type"`
+	app.Patch
 }
 
 const (
@@ -39,15 +33,18 @@ const (
 )
 
 // live pushes the library and the activity, verify, status and requests feeds
-// over one WebSocket: a snapshot on connect, then a message per change.
+// over one WebSocket, catching up on connect and then sending each change.
 func (s *Server) live(w http.ResponseWriter, r *http.Request) {
-	conn, err := websocket.Accept(w, r, nil)
+	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
+		CompressionMode:      websocket.CompressionNoContextTakeover,
+		CompressionThreshold: 1024,
+	})
 	if err != nil {
 		return
 	}
 	defer conn.Close(websocket.StatusNormalClosure, "")
 
-	items, etag, errs, patches, unsubscribe := s.app.Library.Subscribe()
+	snap, last, patches, unsubscribe := s.app.Library.Subscribe()
 	defer unsubscribe()
 	activity, activityCh, cancelActivity := s.app.ActivityLive.Subscribe()
 	defer cancelActivity()
@@ -64,7 +61,7 @@ func (s *Server) live(w http.ResponseWriter, r *http.Request) {
 
 	// Before the first load there is nothing to say: an empty snapshot would
 	// blank a cached shelf. The first patch (from "") makes the client resync.
-	if first := firstLibrary(r, items, etag, errs); first != nil && !writeWS(ctx, conn, first) {
+	if first := firstLibrary(r.URL.Query().Get("since"), snap, last); first != nil && !writeWS(ctx, conn, first) {
 		return
 	}
 	for _, v := range []json.RawMessage{activity, verify, status, requests} {
@@ -83,8 +80,7 @@ func (s *Server) live(w http.ResponseWriter, r *http.Request) {
 			if !ok {
 				return
 			}
-			msg := libraryPatch{Type: "patch", From: p.From, Etag: p.Etag, Upsert: p.Upsert, Remove: p.Remove, Errors: p.Errors}
-			if !writeWS(ctx, conn, msg) {
+			if !writeWS(ctx, conn, libraryPatch{Type: "patch", Patch: p}) {
 				return
 			}
 		case v, ok := <-activityCh:
@@ -114,17 +110,16 @@ func (s *Server) live(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func firstLibrary(r *http.Request, items []app.LibraryItem, etag string, errs map[string]string) any {
+func firstLibrary(since string, snap app.LibrarySnapshot, last app.Patch) any {
 	switch {
-	case etag == "":
+	case snap.Etag == "":
 		return nil
-	case r.URL.Query().Get("since") == etag:
-		return libraryCurrent{Type: "current", Etag: etag}
+	case since == snap.Etag:
+		return libraryCurrent{Type: "current", Etag: snap.Etag}
+	case since != "" && since == last.From:
+		return libraryPatch{Type: "patch", Patch: last}
 	default:
-		if items == nil {
-			items = []app.LibraryItem{}
-		}
-		return librarySnapshot{Type: "snapshot", Etag: etag, Items: items, Errors: errs}
+		return librarySnapshot{Type: "snapshot", LibrarySnapshot: snap}
 	}
 }
 
