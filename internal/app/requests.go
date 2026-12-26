@@ -35,6 +35,11 @@ type RequestItem struct {
 var requestStatus = map[int]string{1: "pending", 2: "approved", 3: "declined", 4: "failed", 5: "completed"}
 var mediaStatus = map[int]string{1: "unknown", 2: "pending", 3: "processing", 4: "partial", 5: "available"}
 
+type titleKey struct {
+	kind   media.Kind
+	tmdbID int
+}
+
 type titleMeta struct {
 	title  string
 	year   int
@@ -44,7 +49,7 @@ type titleMeta struct {
 
 var (
 	metaMu    sync.Mutex
-	metaCache = map[string]titleMeta{}
+	metaCache = map[titleKey]titleMeta{}
 )
 
 // Requests lists Seerr requests (newest first).
@@ -61,8 +66,7 @@ func (a *App) Requests(ctx context.Context, filter string) ([]RequestItem, error
 		return nil, err
 	}
 	out := make([]RequestItem, len(reqs))
-	var wg sync.WaitGroup
-	sem := make(chan struct{}, 8)
+	byTitle := make(map[titleKey][]int, len(reqs))
 	for i, r := range reqs {
 		kind, _ := media.Parse(r.Type)
 		it := RequestItem{ID: r.ID, Status: requestStatus[r.Status], Kind: kind, TmdbID: r.Media.TmdbID, TvdbID: r.Media.TvdbID, RequestedBy: r.RequestedBy.DisplayName, CreatedAt: r.CreatedAt, Available: mediaStatus[r.Media.Status]}
@@ -70,14 +74,20 @@ func (a *App) Requests(ctx context.Context, filter string) ([]RequestItem, error
 			it.Seasons = append(it.Seasons, s.SeasonNumber)
 		}
 		out[i] = it
-		wg.Add(1)
-		go func(i int, r seerr.Request) {
-			defer wg.Done()
-			sem <- struct{}{}
+		key := titleKey{kind, r.Media.TmdbID}
+		byTitle[key] = append(byTitle[key], i)
+	}
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 8)
+	for key, rows := range byTitle {
+		sem <- struct{}{}
+		wg.Go(func() {
 			defer func() { <-sem }()
-			m := a.meta(ctx, c.Seerr, kind, r.Media.TmdbID)
-			out[i].Title, out[i].Year, out[i].Poster = m.title, m.year, m.poster
-		}(i, r)
+			m := a.meta(ctx, c.Seerr, key)
+			for _, i := range rows {
+				out[i].Title, out[i].Year, out[i].Poster = m.title, m.year, m.poster
+			}
+		})
 	}
 	wg.Wait()
 	for i := range out {
@@ -91,8 +101,7 @@ func (a *App) Requests(ctx context.Context, filter string) ([]RequestItem, error
 	return out, nil
 }
 
-func (a *App) meta(ctx context.Context, s *seerr.Client, kind media.Kind, tmdbID int) titleMeta {
-	key := fmt.Sprintf("%s:%d", kind, tmdbID)
+func (a *App) meta(ctx context.Context, s *seerr.Client, key titleKey) titleMeta {
 	metaMu.Lock()
 	m, ok := metaCache[key]
 	metaMu.Unlock()
@@ -106,10 +115,10 @@ func (a *App) meta(ctx context.Context, s *seerr.Client, kind media.Kind, tmdbID
 		FirstAirDate string `json:"firstAirDate"`
 		PosterPath   string `json:"posterPath"`
 	}
-	path := fmt.Sprintf("/api/v1/%s/%d", kind, tmdbID)
+	path := fmt.Sprintf("/api/v1/%s/%d", key.kind, key.tmdbID)
 	if err := s.Get(ctx, path, nil, &res); err != nil {
 		slog.Debug("seerr meta failed", "path", path, "err", err)
-		return titleMeta{title: fmt.Sprintf("TMDB %d", tmdbID)}
+		return titleMeta{title: fmt.Sprintf("TMDB %d", key.tmdbID)}
 	}
 	r := seerr.Result{Title: res.Title, Name: res.Name, ReleaseDate: res.ReleaseDate, FirstAirDate: res.FirstAirDate}
 	m = titleMeta{title: r.DisplayTitle(), year: r.Year(), poster: seerr.Poster(res.PosterPath, "w342"), at: time.Now()}
