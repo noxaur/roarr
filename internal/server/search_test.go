@@ -1,17 +1,69 @@
 package server
 
 import (
+	"bufio"
 	"context"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/noxaur/roarr/internal/app"
 	"github.com/noxaur/roarr/internal/config"
 )
+
+type searchListener struct{ conn net.Conn }
+
+func (l *searchListener) Accept() (net.Conn, error) {
+	if l.conn == nil {
+		return nil, net.ErrClosed
+	}
+	c := l.conn
+	l.conn = nil
+	return c, nil
+}
+
+func (*searchListener) Close() error   { return nil }
+func (*searchListener) Addr() net.Addr { return nil }
+
+func TestSearchStalledReader(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client, server := net.Pipe()
+		defer client.Close()
+		done := make(chan struct{})
+		s := &Server{}
+		srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			defer close(done)
+			s.search(w, r)
+		})}
+		go srv.Serve(&searchListener{server})
+
+		// Read only the headers. The missing kind triggers an immediate SSE
+		// error event, whose flush blocks on the unbuffered connection.
+		req, _ := http.NewRequest("GET", "http://roarr/api/search", nil)
+		if err := req.Write(client); err != nil {
+			t.Fatal(err)
+		}
+		res, err := http.ReadResponse(bufio.NewReader(client), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		start := time.Now()
+		select {
+		case <-done:
+			if elapsed := time.Since(start); elapsed != liveWriteTime {
+				t.Errorf("blocked event write lasted %v, want %v", elapsed, liveWriteTime)
+			}
+		case <-time.After(liveWriteTime + time.Second):
+			t.Error("search still blocked on a client that stopped reading")
+		}
+	})
+}
 
 // The search stream must be open before roarr has heard from Radarr, and a
 // failed lookup must arrive as the stream's error event.
