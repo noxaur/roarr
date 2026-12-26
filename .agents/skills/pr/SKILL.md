@@ -45,6 +45,18 @@ Concrete evidence that this change works.
 
 For visual changes include before and after screenshots, if its motion include video. Put benchmark results, such as `make bench`, in a grid. Omit `make test` runs.
 
+For a static screenshot from the Linux shell, try the same Chromium headless shell as Bombadil when available. Desktop browser launchers can hang in headless mode. Set `URL` to the local page and `PNG` to a fresh path outside the checkout.
+
+```sh
+cache=${PLAYWRIGHT_BROWSERS_PATH:-"$HOME/.cache/ms-playwright"}
+shell=$(find "$cache" -name chrome-headless-shell -type f 2>/dev/null | sort -V | tail -n 1)
+if [ -x "$shell" ]; then
+  timeout 10s "$shell" --window-size=1280,760 --screenshot="$PNG" "$URL" && test -s "$PNG"
+fi
+```
+
+Inspect both captures at the same viewport. If the shell is missing or the page needs interaction or time to load, use browser automation and wait for the relevant content before capturing.
+
 ## Merge Danger
 
 Describe whether it's a one-way or two-way door 2 and blast danger.
