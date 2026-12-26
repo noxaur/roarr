@@ -44,6 +44,7 @@ export function cls(...xs: (string | false | null | undefined)[]): string {
 
 /** Lowercase ASCII fold used for instant client-side library search. */
 export function fold(s: string): string {
+  if (/^[a-z0-9]+(?: [a-z0-9]+)*$/i.test(s)) return s.toLowerCase();
   return s
     .normalize("NFD")
     .replace(/[̀-ͯ]/g, "")

@@ -85,6 +85,7 @@ type Verification struct {
 
 	mu   sync.Mutex
 	recs map[string]*VerifyRecord
+	rev  uint64 // advance under mu when Records can change
 	// saveMu makes snapshot, write and rename one step, so an older
 	// snapshot never replaces a newer file.
 	saveMu sync.Mutex
@@ -121,6 +122,15 @@ func (v *Verification) Enabled() bool {
 		return *st.Enabled && v.tools.FFprobe != ""
 	}
 	return v.tools.FFprobe != ""
+}
+
+func (v *Verification) revision() uint64 {
+	if v == nil {
+		return 0
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.rev
 }
 
 // Records lists records, newest first. seriesID/movieID filter when non-zero.
@@ -194,12 +204,9 @@ func (v *Verification) annotate(rel Release) Release {
 // Dismiss accepts a download despite its verdict; the release is no longer
 // hidden.
 func (v *Verification) Dismiss(hash string) (VerifyRecord, error) {
-	v.mu.Lock()
-	r, ok := v.recs[strings.ToLower(hash)]
-	if ok {
+	ok := v.update(strings.ToLower(hash), func(r *VerifyRecord) {
 		r.Dismissed, r.Rejected = true, false
-	}
-	v.mu.Unlock()
+	})
 	if !ok {
 		return VerifyRecord{}, fmt.Errorf("download %s not verified", hash)
 	}
@@ -306,8 +313,8 @@ func (v *Verification) tick(ctx context.Context) {
 			if final || !r.triedEarly {
 				files, ready = v.torrentFiles(ctx, c, t, r.Kind, pm)
 			}
-			if t.AddedOn > 0 {
-				v.update(r.Hash, func(rec *VerifyRecord) { rec.Added = time.Unix(t.AddedOn, 0) })
+			if added := time.Unix(t.AddedOn, 0); t.AddedOn > 0 && r.Added != added {
+				v.update(r.Hash, func(rec *VerifyRecord) { rec.Added = added })
 			}
 		} else if r.outputPath != "" {
 			files = walkFiles(pm.Map(r.outputPath))
@@ -349,15 +356,17 @@ func (v *Verification) learn(source string, q []arr.QueueRecord) {
 					r.Title, r.TmdbID = it.Movie.Title, it.Movie.TmdbID
 				}
 			}
-			v.recs[hash] = r
+			v.addLocked(r)
 		}
 		r.seen = now
 		// Records from before the ids were kept get them now.
-		if it.Series != nil && r.TvdbID == 0 {
+		if it.Series != nil && r.TvdbID == 0 && it.Series.TvdbID != 0 {
 			r.TvdbID = it.Series.TvdbID
+			v.rev++
 		}
-		if it.Movie != nil && r.TmdbID == 0 {
+		if it.Movie != nil && r.TmdbID == 0 && it.Movie.TmdbID != 0 {
 			r.TmdbID = it.Movie.TmdbID
+			v.rev++
 		}
 		ep := it.EpisodeID
 		if ep == 0 && it.Episode != nil {
@@ -365,6 +374,7 @@ func (v *Verification) learn(source string, q []arr.QueueRecord) {
 		}
 		if ep != 0 && !containsInt(r.EpisodeIDs, ep) {
 			r.EpisodeIDs = append(r.EpisodeIDs, ep)
+			v.rev++
 		}
 		if st := strings.ToLower(it.Status); st == "completed" && it.OutputPath != "" {
 			r.outputPath = it.OutputPath
@@ -390,6 +400,7 @@ func (v *Verification) prune() {
 			r.State == "pending" && time.Since(r.Added) > 7*24*time.Hour && time.Since(r.seen) > time.Hour
 		if old {
 			delete(v.recs, k)
+			v.rev++
 			changed = true
 		}
 	}
@@ -399,12 +410,20 @@ func (v *Verification) prune() {
 	}
 }
 
-func (v *Verification) update(hash string, fn func(*VerifyRecord)) {
+func (v *Verification) addLocked(r *VerifyRecord) {
+	v.recs[r.Hash] = r
+	v.rev++
+}
+
+func (v *Verification) update(hash string, fn func(*VerifyRecord)) bool {
 	v.mu.Lock()
-	if r, ok := v.recs[hash]; ok {
+	defer v.mu.Unlock()
+	r, ok := v.recs[hash]
+	if ok {
 		fn(r)
+		v.rev++
 	}
-	v.mu.Unlock()
+	return ok
 }
 
 // torrentFiles lists a torrent's files as roarr sees them, and whether the
@@ -502,7 +521,7 @@ func (v *Verification) beforeImport(ctx context.Context, c importer.Candidate) e
 	r, ok := v.recs[hash]
 	if !ok {
 		r = &VerifyRecord{Hash: hash, Source: "roarr", Kind: c.Title.Kind, TmdbID: c.Title.TmdbID, TvdbID: c.Title.TvdbID, Title: c.Title.Title, Release: c.Release, Added: time.Now(), State: "pending"}
-		v.recs[hash] = r
+		v.addLocked(r)
 	}
 	judged := r.Verdict != nil
 	v.mu.Unlock()

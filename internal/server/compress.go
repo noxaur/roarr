@@ -8,22 +8,50 @@ import (
 	"mime"
 	"net/http"
 	"path"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/klauspost/compress/zstd"
 )
 
 // accepts reports whether the request allows a content encoding.
 func accepts(r *http.Request, enc string) bool {
-	for _, part := range strings.Split(r.Header.Get("Accept-Encoding"), ",") {
-		name, params, _ := strings.Cut(strings.TrimSpace(part), ";")
-		if !strings.EqualFold(strings.TrimSpace(name), enc) {
-			continue
+	for _, header := range r.Header.Values("Accept-Encoding") {
+		for part := range strings.SplitSeq(header, ",") {
+			name, params, weighted := strings.Cut(part, ";")
+			if !strings.EqualFold(strings.TrimSpace(name), enc) {
+				continue
+			}
+			if !weighted {
+				return true
+			}
+			key, value, _ := strings.Cut(params, "=")
+			q, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
+			return strings.EqualFold(strings.TrimSpace(key), "q") && err == nil && q > 0 && q <= 1
 		}
-		q := strings.ReplaceAll(params, " ", "")
-		return q != "q=0" && q != "q=0.0" && q != "q=0.00" && q != "q=0.000"
 	}
 	return false
+}
+
+var zstdPool = sync.Pool{New: func() any {
+	z, _ := zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedFastest),
+		zstd.WithEncoderConcurrency(1), zstd.WithWindowSize(512<<10), zstd.WithLowerEncoderMem(true))
+	return z
+}}
+
+// Keep one window across batches so repeated release fields compress even
+// though each event is flushed as soon as it arrives.
+func searchEncoder(w http.ResponseWriter, r *http.Request) *zstd.Encoder {
+	w.Header().Add("Vary", "Accept-Encoding")
+	if !accepts(r, "zstd") {
+		return nil
+	}
+	z := zstdPool.Get().(*zstd.Encoder)
+	z.Reset(w)
+	w.Header().Set("Content-Encoding", "zstd")
+	return z
 }
 
 // The UI build writes a .br and a .gz copy next to each text asset

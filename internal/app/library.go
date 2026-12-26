@@ -40,6 +40,12 @@ type LibraryItem struct {
 	Anime      bool       `json:"anime,omitempty"`
 }
 
+type LibrarySnapshot struct {
+	Etag   string            `json:"etag"`
+	Items  []LibraryItem     `json:"items"`
+	Errors map[string]string `json:"errors"`
+}
+
 // Patch is what changed in the library between two etags. Upsert holds new or
 // changed items, Remove the keys that are gone, and Errors the full current
 // error map.
@@ -59,28 +65,34 @@ type subscriber struct {
 type Library struct {
 	app *App
 
-	mu     sync.RWMutex
-	items  []LibraryItem
-	byKey  map[string]int
+	mu    sync.RWMutex
+	items []LibraryItem
+	byKey map[string]int
+
+	byTvdb      map[int]int
+	byTmdbShow  map[int]int
+	byTmdbMovie map[int]int
+
 	etag   string
 	at     time.Time
 	errors map[string]string
 	kick   chan struct{}
 	subs   map[*subscriber]struct{}
+	last   Patch
 }
 
 func newLibrary(a *App) *Library {
 	return &Library{
-		app: a, byKey: map[string]int{}, errors: map[string]string{},
+		app: a, errors: map[string]string{},
 		kick: make(chan struct{}, 1), subs: map[*subscriber]struct{}{},
 	}
 }
 
-// Subscribe returns the current library and every patch after it. Snapshot
-// and registration happen under one lock, so no patch falls between them.
+// Subscribe captures the snapshot, the last small patch leading to it (if
+// available) and registration under one lock, so no patch falls between them.
 // cancel may be called more than once; a subscriber that falls behind is
 // dropped (its channel closes) and must resync.
-func (l *Library) Subscribe() ([]LibraryItem, string, map[string]string, <-chan Patch, func()) {
+func (l *Library) Subscribe() (LibrarySnapshot, Patch, <-chan Patch, func()) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	s := &subscriber{ch: make(chan Patch, 8)}
@@ -93,7 +105,8 @@ func (l *Library) Subscribe() ([]LibraryItem, string, map[string]string, <-chan 
 			close(s.ch)
 		}
 	}
-	return l.items, l.etag, cloneErrors(l.errors), s.ch, cancel
+	snap := LibrarySnapshot{Etag: l.etag, Items: l.items, Errors: cloneErrors(l.errors)}
+	return snap, l.last, s.ch, cancel
 }
 
 func cloneErrors(in map[string]string) map[string]string {
@@ -116,26 +129,28 @@ func (l *Library) Find(key string) (LibraryItem, bool) {
 
 // FindTvdb returns the library series with this TVDB id.
 func (l *Library) FindTvdb(id int) (LibraryItem, bool) {
-	return l.findBy(func(it LibraryItem) bool { return it.Kind == media.TV && it.TvdbID == id })
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	return l.findIDLocked(l.byTvdb, id)
 }
 
 // FindTmdbMovie returns the library movie with this TMDB id.
 func (l *Library) FindTmdbMovie(id int) (LibraryItem, bool) {
-	return l.findBy(func(it LibraryItem) bool { return it.Kind == media.Movie && it.TmdbID == id })
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	return l.findIDLocked(l.byTmdbMovie, id)
 }
 
 // FindTmdbShow returns the library series with this TMDB id.
 func (l *Library) FindTmdbShow(id int) (LibraryItem, bool) {
-	return l.findBy(func(it LibraryItem) bool { return it.Kind == media.TV && it.TmdbID == id })
-}
-
-func (l *Library) findBy(f func(LibraryItem) bool) (LibraryItem, bool) {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
-	for _, it := range l.items {
-		if f(it) {
-			return it, true
-		}
+	return l.findIDLocked(l.byTmdbShow, id)
+}
+
+func (l *Library) findIDLocked(index map[int]int, id int) (LibraryItem, bool) {
+	if i, ok := index[id]; ok {
+		return l.items[i], true
 	}
 	return LibraryItem{}, false
 }
@@ -223,10 +238,28 @@ func (l *Library) apply(items []LibraryItem, errs map[string]string) {
 		return
 	}
 	byKey := make(map[string]int, len(items))
-	for i, it := range items {
-		byKey[it.Key] = i
+	shows := 0
+	for i := range items {
+		byKey[items[i].Key] = i
+		if items[i].Kind == media.TV {
+			shows++
+		}
 	}
 	p := l.diffLocked(items, byKey, errs, etag)
+	l.byTvdb = make(map[int]int, shows)
+	l.byTmdbShow = make(map[int]int, shows)
+	l.byTmdbMovie = make(map[int]int, len(items)-shows)
+	// Index backwards so duplicate IDs (including zero) keep the first sorted match.
+	for i := len(items) - 1; i >= 0; i-- {
+		it := &items[i]
+		switch it.Kind {
+		case media.TV:
+			l.byTvdb[it.TvdbID] = i
+			l.byTmdbShow[it.TmdbID] = i
+		case media.Movie:
+			l.byTmdbMovie[it.TmdbID] = i
+		}
+	}
 	l.items, l.byKey, l.etag, l.at, l.errors = items, byKey, etag, time.Now(), errs
 	l.publishLocked(p)
 	l.mu.Unlock()
@@ -259,6 +292,10 @@ func (l *Library) diffLocked(items []LibraryItem, byKey map[string]int, errs map
 // publishLocked drops a subscriber whose buffer is full instead of blocking
 // the load; the client reconnects with its etag and resyncs.
 func (l *Library) publishLocked(p Patch) {
+	l.last = Patch{}
+	if p.From != "" && len(p.Upsert)+len(p.Remove) <= 32 {
+		l.last = p
+	}
 	for s := range l.subs {
 		select {
 		case s.ch <- p:
