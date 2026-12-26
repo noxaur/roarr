@@ -1,12 +1,60 @@
 package app
 
 import (
+	"context"
 	"fmt"
+	"net/http"
 	"reflect"
 	"testing"
+	"testing/synctest"
+	"time"
 
+	"github.com/noxaur/roarr/internal/arr"
 	"github.com/noxaur/roarr/internal/media"
 )
+
+func TestLibraryRefreshBurst(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		sonarr := arr.NewSonarr("http://sonarr", "k")
+		radarr := arr.NewRadarr("http://radarr", "k")
+		l := newLibrary(testApp(t, &Clients{Sonarr: sonarr, Radarr: radarr}))
+		var series, movies int
+		var kickDuringLoad bool
+		sonarr.HTTP.Transport = handlerTransport(func(w http.ResponseWriter, _ *http.Request) {
+			series++
+			if kickDuringLoad {
+				kickDuringLoad = false
+				l.Refresh(ctx)
+			}
+			fmt.Fprint(w, `[]`)
+		})
+		radarr.HTTP.Transport = handlerTransport(func(w http.ResponseWriter, _ *http.Request) {
+			movies++
+			fmt.Fprint(w, `[]`)
+		})
+		go l.loop(ctx)
+		synctest.Wait() // Initial load.
+
+		for _, tc := range []struct {
+			duringLoad bool
+			want       int
+		}{{false, 1}, {true, 2}} {
+			series, movies = 0, 0
+			kickDuringLoad = tc.duringLoad
+			l.Refresh(ctx)
+			time.Sleep(150 * time.Millisecond)
+			l.Refresh(ctx)
+			time.Sleep(time.Second)
+			synctest.Wait()
+			t.Logf("burst with in-flight kick=%t: %d Sonarr, %d Radarr calls", tc.duringLoad, series, movies)
+			if series != tc.want || movies != tc.want {
+				t.Errorf("want %d call(s) per provider", tc.want)
+			}
+		}
+	})
+}
 
 // Subscribe captures a snapshot and registration together, so the next load
 // arrives as a patch whose From is the snapshot's etag.
