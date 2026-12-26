@@ -76,15 +76,13 @@ func (a *App) SeriesEpisodes(ctx context.Context, seriesID int, act EpisodeActio
 			return ActionResult{}, err
 		}
 		if on {
-			d, err := a.Series(ctx, seriesID, true)
+			eps, err := c.Sonarr.Episodes(ctx, seriesID)
 			if err == nil {
 				want := set(ids)
 				seasons := map[int]bool{}
-				for _, s := range d.Seasons {
-					for _, e := range s.Episodes {
-						if want[e.ID] {
-							seasons[s.Number] = true
-						}
+				for _, e := range eps {
+					if want[e.ID] {
+						seasons[e.SeasonNumber] = true
 					}
 				}
 				_ = c.Sonarr.EnsureSeasonsMonitored(ctx, seriesID, keys(seasons))
