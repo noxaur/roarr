@@ -48,6 +48,16 @@ it("polls the import summary without requesting the full library", async () => {
   expect(f.mock.calls[0][1]?.method).toBe("GET");
 });
 
+it("requests a verification summary only when asked", async () => {
+  const f = stub(answer(200, { enabled: true, items: [], tools: { ffprobe: "ffprobe", ffmpeg: "ffmpeg" } }));
+  await api.verify();
+  expect((await api.verify({ summary: true })).tools?.ffprobe).toBe("ffprobe");
+  expect(f.mock.calls.map(([url, init]) => [init?.method, url])).toEqual([
+    ["GET", "/api/verify"],
+    ["GET", "/api/verify?summary=1"],
+  ]);
+});
+
 describe("api feed refreshes", () => {
   it("nudges activity and verify over POST", async () => {
     const f = stub(answer(200, { ok: true }));
