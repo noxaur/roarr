@@ -1056,6 +1056,14 @@ func airedSearchEvery(days int) time.Duration {
 	return 0
 }
 
+func airedSearchInterval(airDate string, now time.Time) time.Duration {
+	aired, err := time.ParseInLocation(time.DateOnly, airDate, time.Local)
+	if err != nil || aired.After(now) {
+		return 0
+	}
+	return airedSearchEvery(int(now.Sub(aired).Hours() / 24))
+}
+
 // refreshShows reloads the episode lists of monitored native shows whose
 // list is older than metaMaxAge, one show at a time.
 func (n *Native) refreshShows(ctx context.Context) {
@@ -1089,15 +1097,20 @@ func (n *Native) searchAired(ctx context.Context, last map[string]time.Time, now
 		if t.Kind != media.TV || t.Unmonitored || NativeID(t) == 0 {
 			continue
 		}
+		// Episodes found only on disk have no air date and already have a file.
+		if !slices.ContainsFunc(t.Episodes, func(e importer.Episode) bool {
+			return airedSearchInterval(e.AirDate, now) > 0
+		}) {
+			continue
+		}
 		var ids []int
 		every := time.Duration(0)
 		for _, s := range n.showState(t).seasons {
 			for _, e := range s.Episodes {
-				aired, err := time.ParseInLocation(time.DateOnly, e.AirDate, time.Local)
-				if err != nil || !e.Monitored || e.HasFile || e.Queued || aired.After(now) {
+				if !e.Monitored || e.HasFile || e.Queued {
 					continue
 				}
-				if d := airedSearchEvery(int(now.Sub(aired).Hours() / 24)); d > 0 {
+				if d := airedSearchInterval(e.AirDate, now); d > 0 {
 					ids = append(ids, e.ID)
 					if every == 0 || d < every {
 						every = d

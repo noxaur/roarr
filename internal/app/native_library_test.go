@@ -480,6 +480,62 @@ func TestNativeRarReleasePlanned(t *testing.T) {
 	}
 }
 
+func TestAiredSearchInterval(t *testing.T) {
+	const date = "2026-03-22"
+	midnight := time.Date(2026, time.March, 22, 0, 0, 0, 0, time.Local)
+	for _, tc := range []struct {
+		date      string
+		age, want time.Duration
+	}{
+		{"", 0, 0},
+		{"2026-02-30", 0, 0},
+		{date, -time.Second, 0},
+		{date, 0, time.Hour},
+		{date, 2 * 24 * time.Hour, 4 * time.Hour},
+		{date, 7 * 24 * time.Hour, 12 * time.Hour},
+		{date, (14*24 + 23) * time.Hour, 12 * time.Hour},
+		{date, 15 * 24 * time.Hour, 0},
+	} {
+		if got := airedSearchInterval(tc.date, midnight.Add(tc.age)); got != tc.want {
+			t.Errorf("air date %q, age %v: got %v, want %v", tc.date, tc.age, got, tc.want)
+		}
+	}
+}
+
+func TestSearchAiredChecksMissingEpisodes(t *testing.T) {
+	a, fq, show := replaceApp(t)
+	n := a.Native
+	_, err := n.Store().UpdateTitle(show.Key(), func(x *importer.Title) {
+		x.Added, x.Ignore = "2020-01-01", []int{10003}
+		x.Episodes = []importer.Episode{
+			{Season: 0, Number: 1, AirDate: "2020-01-02"},
+			{Season: 1, Number: 1, AirDate: "2026-03-22"},
+			{Season: 1, Number: 2, AirDate: "2026-03-22"},
+			{Season: 1, Number: 3, AirDate: "2026-03-22"},
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeLib(t, filepath.Join(n.Importer().TitleFolder(show), "Season 01", "Show - S01E02.mkv"))
+	n.Track(NativeJob{Hash: "q", Kind: media.TV, TitleKey: show.Key(), Wanted: [][2]int{{1, 1}}})
+
+	pause := missingPause
+	missingPause = 0
+	defer func() { missingPause = pause }()
+	last := map[string]time.Time{}
+	now := time.Date(2026, time.March, 22, 0, 0, 0, 0, time.Local).Add((14*24 + 23) * time.Hour)
+	n.searchAired(t.Context(), last, now)
+	if len(last) != 0 {
+		t.Fatal("searched despite every recent episode being on disk, queued or ignored")
+	}
+	n.Remove("q")
+	n.searchAired(t.Context(), last, now)
+	if !fq.has(deadHash) {
+		t.Fatal("missed the newly unqueued episode in its last eligible hour")
+	}
+}
+
 func TestSearchMissing(t *testing.T) {
 	a, _, _ := nativeLibraryApp(t)
 	ctx := context.Background()
