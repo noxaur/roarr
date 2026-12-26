@@ -4,40 +4,47 @@ package transcode
 
 import (
 	"context"
-	"os/exec"
+	"os"
+	"path/filepath"
 	"syscall"
 	"testing"
 	"time"
 )
 
+// TestExecSuspend holds a real process and lets it go again.
 func TestExecSuspend(t *testing.T) {
-	// cat cannot exit before we close stdin. Observe the stop directly,
-	// since a sleeping process can finish its wait while suspended.
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "cat")
-	in, err := cmd.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	p := execProc{cmd.Process}
-	if err := p.Suspend(); err != nil {
-		t.Error(err)
-	} else {
+	// The shell cannot finish before Suspend, even if it starts first.
+	release := filepath.Join(t.TempDir(), "release")
+	args := []string{"-c", `while [ ! -f "$1" ]; do :; done; echo done`, "sh", release}
+	var lines []string
+	err := ExecRunner{}.Run(ctx, 0, "sh", args, func(l string) { lines = append(lines, l) }, func(p Proc) {
+		if err := p.Suspend(); err != nil {
+			t.Error(err)
+			cancel()
+			return
+		}
 		var status syscall.WaitStatus
-		if _, err := syscall.Wait4(cmd.Process.Pid, &status, syscall.WUNTRACED, nil); err != nil || !status.Stopped() {
-			t.Errorf("waiting for stop: status %v, err %v", status, err)
+		for {
+			_, err := syscall.Wait4(p.(execProc).p.Pid, &status, syscall.WUNTRACED, nil)
+			if err == syscall.EINTR {
+				continue
+			}
+			if err != nil || status.Exited() || status.Signaled() {
+				t.Errorf("waiting for stopped child: status %v, err %v", status, err)
+			}
+			break
+		}
+		if err := os.WriteFile(release, nil, 0o600); err != nil {
+			t.Error(err)
 		}
 		if err := p.Resume(); err != nil {
 			t.Error(err)
 		}
-	}
-	in.Close()
-	if err := cmd.Wait(); err != nil {
-		t.Fatal(err)
+	})
+	if err != nil || len(lines) != 1 || lines[0] != "done" {
+		t.Fatalf("err %v, lines %q", err, lines)
 	}
 }
 

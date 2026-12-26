@@ -350,25 +350,27 @@ func TestRealFFmpeg(t *testing.T) {
 		}
 		return out
 	}
-	// One keyframe per second keeps seeks cheap while exercising the real decoder.
-	real := encode("real.mkv", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=1:duration=60",
-		"-f", "lavfi", "-i", "sine=sample_rate=8000:duration=60", "-c:v", "libx264", "-preset", "ultrafast", "-g", "1",
-		"-c:a", "pcm_s16le", "-metadata:s:a:0", "language=eng")
-	black := encode("black.mkv", "-f", "lavfi", "-i", "color=c=black:size=320x180:rate=1:duration=60",
-		"-c:v", "libx264", "-preset", "ultrafast", "-g", "1")
+	// Keep three minutes of seekable 720p video. One keyframe every four
+	// seconds covers the last possible sample at 95%. Pan across the
+	// pattern because testsrc2 repeats at this frame rate.
+	real := encode("real.mkv", "-f", "lavfi", "-i", "testsrc2=size=1920x720:rate=1/4:duration=180,crop=1280:720:14*n:0",
+		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=8000:duration=180", "-c:v", "libx264", "-g", "1", "-preset", "ultrafast", "-c:a", "aac",
+		"-metadata:s:a:0", "language=eng")
+	black := encode("black.mkv", "-f", "lavfi", "-i", "color=c=black:size=1280x720:rate=1/4:duration=180",
+		"-c:v", "libx264", "-g", "1", "-preset", "ultrafast")
 	srt := filepath.Join(dir, "en.srt")
-	if err := os.WriteFile(srt, []byte("1\n00:00:05,000 --> 00:00:07,000\nHello there\n"), 0o600); err != nil {
+	if err := os.WriteFile(srt, []byte("1\n00:00:05,000 --> 00:00:07,000\nHello there\n\n2\n00:01:05,000 --> 00:01:07,000\nGeneral Kenobi\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	subbed := encode("subbed.mkv", "-i", real, "-i", srt, "-map", "0", "-map", "1", "-c", "copy", "-metadata:s:s:0", "language=eng")
+	subbed := encode("subbed.mkv", "-i", real, "-i", srt, "-map", "0", "-map", "1", "-c", "copy", "-c:s", "srt", "-metadata:s:s:0", "language=eng")
 	v := New(tools)
 	v.Frames = 3
 	v.Rand = rand.New(rand.NewPCG(7, 7))
 	check := func(path, release string) Verdict {
-		return v.Verify(t.Context(), Target{Release: release, Kind: media.TV, RuntimeMin: 1,
+		return v.Verify(t.Context(), Target{Release: release, Kind: media.TV, RuntimeMin: 3,
 			Files: []File{{Name: "Test.S01E01.mkv", Path: path, Size: 1 << 20}}})
 	}
-	const withSubs = "Test.S01E01.480p.WEB-DL.x264.ENG.SUBS-GRP"
+	const withSubs = "Test.S01E01.720p.WEB-DL.x264.ENG.SUBS-GRP"
 	vd := check(subbed, withSubs)
 	if c, _ := checkByName(vd.Checks, "subtitles"); vd.Level != Pass || c.Level != Pass || !strings.Contains(c.Reason, "present") {
 		t.Fatalf("subbed clip: %+v", vd.Checks)
@@ -377,7 +379,7 @@ func TestRealFFmpeg(t *testing.T) {
 	if c, _ := checkByName(vd.Checks, "subtitles"); c.Level != Fail {
 		t.Fatalf("unsubbed clip claiming subs: %+v", vd.Checks)
 	}
-	vd = check(black, "Test.S01E01.480p.WEB-DL.x264-GRP")
+	vd = check(black, "Test.S01E01.720p.WEB-DL.x264-GRP")
 	if c, _ := checkByName(vd.Checks, "picture"); vd.Level != Fail || c.Level != Fail {
 		t.Fatalf("black clip: %+v", vd.Checks)
 	}
