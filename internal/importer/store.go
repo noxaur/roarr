@@ -3,6 +3,7 @@ package importer
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
@@ -104,8 +105,17 @@ func Today() string { return time.Now().Format(time.DateOnly) }
 func (s *Store) PutTitle(t Title) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.putTitleLocked(t, false)
+	return s.saveLocked()
+}
+
+func (s *Store) putTitleLocked(t Title, takeover bool) {
 	if old, ok := s.d.Titles[t.Key()]; ok {
-		t.Added, t.Unmonitored, t.Monitor, t.Ignore = old.Added, old.Unmonitored, old.Monitor, old.Ignore
+		t.Added = old.Added
+		// Older takeovers could stop between saving a title and its monitoring.
+		if !takeover || old.Unmonitored || old.Monitor != nil || old.Ignore != nil {
+			t.Unmonitored, t.Monitor, t.Ignore = old.Unmonitored, old.Monitor, old.Ignore
+		}
 		if t.Folder == "" {
 			t.Folder = old.Folder
 		}
@@ -123,7 +133,37 @@ func (s *Store) PutTitle(t Title) error {
 		t.Added = Today() // local, like the air dates it is compared with
 	}
 	s.d.Titles[t.Key()] = t
-	return s.saveLocked()
+}
+
+// Adopt saves a takeover batch against the current library. Files already
+// recorded by the importer keep their release, subtitles and torrent.
+func (s *Store) Adopt(titles []Title, files []FileRecord) error {
+	if s.path == "" {
+		return errors.New("cannot take over while library.json is unavailable")
+	}
+	if len(titles) == 0 {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	// Only map entries change. Keep the originals until the rename succeeds.
+	old := s.d
+	s.d.Titles = maps.Clone(old.Titles)
+	s.d.Files = maps.Clone(old.Files)
+	for _, t := range titles {
+		s.putTitleLocked(t, true)
+	}
+	for _, r := range files {
+		if _, ok := s.d.Files[r.Path]; !ok {
+			s.d.Files[r.Path] = &r
+		}
+	}
+	if err := s.saveLocked(); err != nil {
+		s.d = old
+		return err
+	}
+	return nil
 }
 
 // UpdateTitle changes a stored title in place. It returns false when the
