@@ -384,7 +384,9 @@ func (a *App) runTakeover(ctx context.Context) error {
 		}
 	}
 	n.setTakeover(func(st *TakeoverState) { st.Step = "Looking for folders on disk" })
-	a.takeOverFolders(ctx, skip)
+	if err := a.takeOverFolders(ctx, skip); err != nil {
+		return err
+	}
 	st, err := a.Settings.Update(func(cs *config.Settings) {
 		cs.Import.Mode, cs.Import.Standalone = "native", true
 	})
@@ -408,9 +410,10 @@ func (a *App) takeOverSonarr(ctx context.Context, son *arr.Sonarr, root string, 
 	if err != nil {
 		return err
 	}
+	batch := takeoverBatch{n: n}
 	for i, sr := range series {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			break
 		}
 		n.setTakeover(func(st *TakeoverState) { st.Step = fmt.Sprintf("Sonarr: %s (%d of %d)", sr.Title, i+1, len(series)) })
 		if sr.TmdbID == 0 { // Sonarr v3 has no TMDB ids, and roarr reloads episode lists from TMDB
@@ -418,40 +421,40 @@ func (a *App) takeOverSonarr(ctx context.Context, son *arr.Sonarr, root string, 
 				skip(sr.Title, errors.New("taken over, but TMDB does not know its TVDB id, so roarr will not learn of new episodes"))
 			}
 		}
-		files, err := a.takeOverShow(ctx, son, sr, roots, root, maps)
+		t, files, err := a.takeOverShow(ctx, son, sr, roots, root, maps)
 		if err != nil {
 			skip(sr.Title, err)
 			continue
 		}
-		n.setTakeover(func(st *TakeoverState) { st.Shows++; st.Files += files })
+		if err := batch.add(ctx, t, files); err != nil {
+			return err
+		}
 	}
-	return nil
+	return batch.save(ctx)
 }
 
-func (a *App) takeOverShow(ctx context.Context, son *arr.Sonarr, sr arr.Series, roots []string, root string, maps []importer.PathMap) (int, error) {
-	n := a.Native
+func (a *App) takeOverShow(ctx context.Context, son *arr.Sonarr, sr arr.Series, roots []string, root string, maps []importer.PathMap) (importer.Title, []importer.FileRecord, error) {
 	if sr.TmdbID == 0 && sr.TvdbID == 0 {
-		return 0, errors.New("no TMDB or TVDB id")
+		return importer.Title{}, nil, errors.New("no TMDB or TVDB id")
 	}
 	eps, err := son.Episodes(ctx, sr.ID)
 	if err != nil {
-		return 0, err
+		return importer.Title{}, nil, err
 	}
 	files, err := son.EpisodeFiles(ctx, sr.ID)
 	if err != nil {
-		return 0, err
+		return importer.Title{}, nil, err
 	}
 	folder, seen := mapArrPath(sr.Path, roots, root, maps)
 	if folder == "" || folder == root || !seen && len(files) > 0 {
-		return 0, fmt.Errorf("roarr cannot see its folder %s inside %s", sr.Path, root)
+		return importer.Title{}, nil, fmt.Errorf("roarr cannot see its folder %s inside %s", sr.Path, root)
 	}
 	t := importer.Title{Kind: media.TV, Title: sr.Title, Year: sr.Year, TmdbID: sr.TmdbID, TvdbID: sr.TvdbID, ImdbID: sr.ImdbID,
-		Anime: sr.SeriesType == "anime", Poster: arr.Poster(sr.Images), MetaAt: time.Now().UTC().Format(time.RFC3339)}
+		Anime: sr.SeriesType == "anime", Poster: arr.Poster(sr.Images), MetaAt: time.Now().UTC().Format(time.RFC3339), Unmonitored: !sr.Monitored}
 	t.Folder = folderName(root, folder, t)
 	for _, alt := range sr.AlternateTitles {
 		t.Aliases = append(t.Aliases, alt.Title)
 	}
-	var monitor, ignore []int
 	byFile := map[int][]arr.Episode{}
 	for _, e := range eps {
 		ep := importer.Episode{Season: e.SeasonNumber, Number: e.EpisodeNumber, Absolute: e.AbsoluteEpisodeNumber, Title: e.Title}
@@ -461,9 +464,9 @@ func (a *App) takeOverShow(ctx context.Context, son *arr.Sonarr, sr arr.Series, 
 		t.Episodes = append(t.Episodes, ep)
 		id := importer.EpisodeID(e.SeasonNumber, e.EpisodeNumber)
 		if e.Monitored {
-			monitor = append(monitor, id)
+			t.Monitor = append(t.Monitor, id)
 		} else {
-			ignore = append(ignore, id)
+			t.Ignore = append(t.Ignore, id)
 		}
 		if e.EpisodeFileID > 0 {
 			byFile[e.EpisodeFileID] = append(byFile[e.EpisodeFileID], e)
@@ -492,7 +495,7 @@ func (a *App) takeOverShow(ctx context.Context, son *arr.Sonarr, sr arr.Series, 
 		sort.Ints(nums)
 		recs = append(recs, adoptedRecord(t, f, p, cov[0].SeasonNumber, nums))
 	}
-	return len(recs), n.adopt(t, !sr.Monitored, monitor, ignore, recs)
+	return t, recs, nil
 }
 
 func (a *App) takeOverRadarr(ctx context.Context, rad *arr.Radarr, root string, maps []importer.PathMap, skip func(string, error)) error {
@@ -505,9 +508,12 @@ func (a *App) takeOverRadarr(ctx context.Context, rad *arr.Radarr, root string, 
 	if err != nil {
 		return err
 	}
+	// Radarr returns every file with the movies. There are no more upstream
+	// requests to checkpoint between, so save the list once.
+	batch := takeoverBatch{n: n, titles: make([]importer.Title, 0, len(movies))}
 	for i, m := range movies {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			break
 		}
 		n.setTakeover(func(st *TakeoverState) { st.Step = fmt.Sprintf("Radarr: %s (%d of %d)", m.Title, i+1, len(movies)) })
 		if m.TmdbID == 0 {
@@ -519,24 +525,19 @@ func (a *App) takeOverRadarr(ctx context.Context, rad *arr.Radarr, root string, 
 			skip(m.Title, fmt.Errorf("roarr cannot see its folder %s inside %s", m.Path, root))
 			continue
 		}
-		t := importer.Title{Kind: media.Movie, Title: m.Title, Year: m.Year, TmdbID: m.TmdbID, ImdbID: m.ImdbID, Poster: arr.Poster(m.Images)}
+		t := importer.Title{Kind: media.Movie, Title: m.Title, Year: m.Year, TmdbID: m.TmdbID, ImdbID: m.ImdbID, Poster: arr.Poster(m.Images), Unmonitored: !m.Monitored}
 		t.Folder = folderName(root, folder, t)
 		for _, alt := range m.AlternateTitles {
 			t.Aliases = append(t.Aliases, alt.Title)
 		}
-		var recs []importer.FileRecord
+		batch.titles = append(batch.titles, t)
 		if f := m.MovieFile; f != nil {
 			if p, ok := a.arrFile(folder, m.Path, *f, roots, root, maps); ok {
-				recs = append(recs, adoptedRecord(t, *f, p, 0, nil))
+				batch.files = append(batch.files, adoptedRecord(t, *f, p, 0, nil))
 			}
 		}
-		if err := n.adopt(t, !m.Monitored, nil, nil, recs); err != nil {
-			skip(m.Title, err)
-			continue
-		}
-		n.setTakeover(func(st *TakeoverState) { st.Movies++; st.Files += len(recs) })
 	}
-	return nil
+	return batch.save(ctx)
 }
 
 // rootPaths lists an *arr's root folders. Titles without a root folder
@@ -632,34 +633,41 @@ func adoptedRecord(t importer.Title, f arr.MediaFile, p string, season int, eps 
 		Rank: importer.QualityRank(name), Method: "adopted", ImportedAt: at}
 }
 
-// adopt stores a title taken over and its file records. A title roarr
-// already tracks keeps its own monitoring, and files roarr placed keep
-// their records. A new title is written with its monitoring in one save. A
-// tracked title with no monitoring of its own (an older takeover stopped
-// between two saves) gets the *arr's, so a rerun repairs it.
-func (n *Native) adopt(t importer.Title, unmonitored bool, monitor, ignore []int, recs []importer.FileRecord) error {
-	old, had := n.store.Title(t.Key())
-	t.Unmonitored, t.Monitor, t.Ignore = unmonitored, monitor, ignore
-	if err := n.store.PutTitle(t); err != nil {
-		return err
-	}
-	if had && old.Monitor == nil && old.Ignore == nil && !old.Unmonitored {
-		if _, err := n.store.UpdateTitle(t.Key(), func(x *importer.Title) {
-			x.Unmonitored, x.Monitor, x.Ignore = unmonitored, monitor, ignore
-		}); err != nil {
-			return err
-		}
-	}
-	var fresh []importer.FileRecord
-	for _, r := range recs {
-		if _, ok := n.store.Record(r.Path); !ok {
-			fresh = append(fresh, r)
-		}
-	}
-	if len(fresh) == 0 {
+const takeoverBatchSize = 64
+
+// Collect complete titles outside the store lock. Checkpoint long passes
+// and save each source before the next one needs to see its titles.
+type takeoverBatch struct {
+	n      *Native
+	titles []importer.Title
+	files  []importer.FileRecord
+}
+
+func (b *takeoverBatch) add(ctx context.Context, t importer.Title, files []importer.FileRecord) error {
+	b.titles = append(b.titles, t)
+	b.files = append(b.files, files...)
+	if len(b.titles) < takeoverBatchSize {
 		return nil
 	}
-	return n.store.Put(fresh...)
+	return b.save(ctx)
+}
+
+func (b *takeoverBatch) save(ctx context.Context) error {
+	if err := b.n.store.Adopt(b.titles, b.files); err != nil {
+		return fmt.Errorf("saving library: %w", err)
+	}
+	b.n.setTakeover(func(st *TakeoverState) {
+		for _, t := range b.titles {
+			if t.Kind == media.TV {
+				st.Shows++
+			} else {
+				st.Movies++
+			}
+		}
+		st.Files += len(b.files)
+	})
+	b.titles, b.files = nil, nil
+	return ctx.Err()
 }
 
 // idTag reads the ids some tools put in folder names: "[tmdbid-123]",
@@ -673,9 +681,11 @@ var folderYear = regexp.MustCompile(`^(.*?)\s*\((\d{4})\)\s*$`)
 // title owns. Each is identified through Seerr: by an id in its name, or
 // by a search whose top hit has the same name and year. Folders roarr
 // cannot identify are listed as skipped.
-func (a *App) takeOverFolders(ctx context.Context, skip func(string, error)) {
+func (a *App) takeOverFolders(ctx context.Context, skip func(string, error)) error {
 	n, c, s := a.Native, a.C(), a.Settings.Get().Import
 	im := n.Importer()
+	batch := takeoverBatch{n: n}
+	claimed := map[string]bool{}
 	owned := map[string]bool{}
 	for _, t := range n.store.Titles() {
 		owned[filepath.Clean(im.TitleFolder(t))] = true
@@ -692,19 +702,22 @@ func (a *App) takeOverFolders(ctx context.Context, skip func(string, error)) {
 				continue
 			}
 			if ctx.Err() != nil {
-				return
+				return batch.save(ctx)
 			}
 			if c.Seerr == nil {
 				skip(e.Name(), errors.New("Seerr is needed to identify a folder"))
 				continue
 			}
 			t, err := a.identifyFolder(ctx, c.Seerr, kind, e.Name())
+			if ctx.Err() != nil {
+				return batch.save(ctx)
+			}
 			if err != nil {
 				skip(e.Name(), err)
 				continue
 			}
 			t.Folder = folderName(root, dir, t)
-			if _, ok := n.store.Title(t.Key()); ok {
+			if _, ok := n.store.Title(t.Key()); ok || claimed[t.Key()] {
 				skip(e.Name(), errors.New("another folder already holds "+importer.TitleWithYear(t.Title, t.Year)))
 				continue
 			}
@@ -720,20 +733,13 @@ func (a *App) takeOverFolders(ctx context.Context, skip func(string, error)) {
 				sort.Slice(recs, func(i, k int) bool { return recs[i].Size > recs[k].Size })
 				recs = recs[:1] // the largest video is the movie; the rest are extras
 			}
-			if err := n.adopt(t, false, nil, nil, recs); err != nil {
-				skip(e.Name(), err)
-				continue
+			claimed[t.Key()] = true
+			if err := batch.add(ctx, t, recs); err != nil {
+				return err
 			}
-			n.setTakeover(func(st *TakeoverState) {
-				if kind == media.TV {
-					st.Shows++
-				} else {
-					st.Movies++
-				}
-				st.Files += len(recs)
-			})
 		}
 	}
+	return batch.save(ctx)
 }
 
 // identifyFolder finds the TMDB title of a library folder.

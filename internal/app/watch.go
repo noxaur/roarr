@@ -197,10 +197,11 @@ func (w *WatchFirst) tick(ctx context.Context) {
 		active = append(active, j)
 	}
 	w.mu.Unlock()
+	var queue watchQueue
 	changed := false
 	for _, j := range active {
 		tctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-		if w.step(tctx, c, j) {
+		if w.step(tctx, c, j, &queue) {
 			changed = true
 		}
 		cancel()
@@ -210,19 +211,32 @@ func (w *WatchFirst) tick(ctx context.Context) {
 	}
 }
 
+// Jobs waiting for a hash share one queue read, even if it fails or is
+// empty. The next tick starts fresh.
+type watchQueue struct {
+	readAt time.Time
+	rows   []arr.QueueRecord
+	err    error
+}
+
 // step advances one job; it returns true when persisted state changed.
-func (w *WatchFirst) step(ctx context.Context, c *Clients, j *WatchJob) bool {
+func (w *WatchFirst) step(ctx context.Context, c *Clients, j *WatchJob, queue *watchQueue) bool {
+	const startTimeout = 10 * time.Minute
 	w.mu.Lock()
 	hash := j.Hash
 	w.mu.Unlock()
 
 	if hash == "" {
 		// Sonarr grabbed it from a .torrent link: learn the hash from its queue.
-		q, err := c.Sonarr.Queue(ctx, "")
-		if err != nil {
+		if queue.readAt.IsZero() {
+			// A miss can only time out a job if the read began after its deadline.
+			queue.readAt = time.Now()
+			queue.rows, queue.err = c.Sonarr.Queue(ctx, "")
+		}
+		if queue.err != nil || ctx.Err() != nil {
 			return false
 		}
-		for _, r := range q {
+		for _, r := range queue.rows {
 			if r.SeriesID == j.SeriesID && strings.EqualFold(r.Title, j.Title) && r.DownloadID != "" {
 				hash = strings.ToLower(r.DownloadID)
 				break
@@ -242,7 +256,7 @@ func (w *WatchFirst) step(ctx context.Context, c *Clients, j *WatchJob) bool {
 			}
 		}
 		if hash == "" {
-			return w.timeout(j, "Sonarr never sent the release to qBittorrent")
+			return w.timeout(j, queue.readAt, startTimeout, "Sonarr never sent the release to qBittorrent")
 		}
 	}
 
@@ -252,7 +266,7 @@ func (w *WatchFirst) step(ctx context.Context, c *Clients, j *WatchJob) bool {
 		return false
 	}
 	if len(ts) == 0 {
-		return w.timeout(j, "torrent never appeared in qBittorrent")
+		return w.timeout(j, time.Now(), startTimeout, "torrent never appeared in qBittorrent")
 	}
 	t := ts[0]
 	files, err := c.QBit.Files(ctx, hash)
@@ -263,7 +277,7 @@ func (w *WatchFirst) step(ctx context.Context, c *Clients, j *WatchJob) bool {
 			_ = c.QBit.Start(ctx, hash)
 		}
 		w.setMsg(j, "waiting for torrent metadata from peers")
-		return w.timeoutAfter(j, 30*time.Minute, "no peer ever sent the torrent's metadata")
+		return w.timeout(j, time.Now(), 30*time.Minute, "no peer ever sent the torrent's metadata")
 	}
 
 	w.mu.Lock()
@@ -376,12 +390,8 @@ func (w *WatchFirst) markImportedBySonarr(ctx context.Context, sonarr *arr.Sonar
 	}
 }
 
-func (w *WatchFirst) timeout(j *WatchJob, msg string) bool {
-	return w.timeoutAfter(j, 10*time.Minute, msg)
-}
-
-func (w *WatchFirst) timeoutAfter(j *WatchJob, d time.Duration, msg string) bool {
-	if time.Since(j.Created) < d {
+func (w *WatchFirst) timeout(j *WatchJob, checkedAt time.Time, d time.Duration, msg string) bool {
+	if checkedAt.Sub(j.Created) < d {
 		return false
 	}
 	w.mu.Lock()

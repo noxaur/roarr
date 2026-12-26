@@ -218,9 +218,10 @@ func (a *App) seriesFromSeerr(ctx context.Context, tv *seerr.TV, tvdbID int) *Se
 			current = sn.SeasonNumber
 		}
 	}
+	needsDates := func(season int, premiere string) bool { return premiere == "" || season == current }
 	var dated []int
 	for _, sn := range tv.Seasons {
-		if sn.EpisodeCount > 0 && (sn.AirDate == "" || sn.SeasonNumber == current) {
+		if sn.EpisodeCount > 0 && needsDates(sn.SeasonNumber, sn.AirDate) {
 			dated = append(dated, sn.SeasonNumber)
 		}
 	}
@@ -258,6 +259,8 @@ func (a *App) seriesFromSeerr(ctx context.Context, tv *seerr.TV, tvdbID int) *Se
 				if k.Title != "" {
 					ep.Title = k.Title
 				}
+			} else if needsDates(sn.SeasonNumber, sn.AirDate) {
+				d.incompleteSeasons = true
 			}
 			sd.Episodes = append(sd.Episodes, ep)
 		}
