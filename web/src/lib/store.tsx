@@ -36,6 +36,30 @@ interface Store {
 
 const Ctx = createContext<Store | null>(null);
 
+// A returning visitor gets the app on the first frame. /api/me confirms it.
+const ME = "roarr.me";
+let session = 0;
+export type Me = { authMode: string; authenticated: boolean; user?: string };
+
+export function lastMe(): Me | null {
+  try {
+    const m = JSON.parse(localStorage.getItem(ME) ?? "null") as Me | null;
+    return m?.authenticated ? m : null;
+  } catch {
+    return null;
+  }
+}
+
+export function rememberMe({ authMode, authenticated, user }: Me) {
+  if (!authenticated) return forgetLocalCopy();
+  if (lastMe()?.user !== user) forgetLocalCopy();
+  try {
+    localStorage.setItem(ME, JSON.stringify({ authMode, authenticated, user }));
+  } catch {
+    /* blocked */
+  }
+}
+
 // The last library this browser saw. It paints the shelf on the first frame;
 // the live socket then confirms or replaces it.
 const SNAPSHOT = "roarr.library";
@@ -55,26 +79,55 @@ function readSnapshot(): Snapshot | null {
     return null;
   }
 }
-function writeSnapshot(s: Snapshot) {
-  try {
-    localStorage.setItem(SNAPSHOT, JSON.stringify(s));
-  } catch {
-    /* full or blocked: the next visit loads from the network */
+
+export function snapshotWriter(user?: string) {
+  const owner = session;
+  let pending: Snapshot | null = null;
+  let quota: { count: number; retryAt: number } | undefined;
+
+  function flush() {
+    const s = pending;
+    pending = null;
+    if (!s || owner !== session) return;
+    if (quota && s.items.length >= quota.count && Date.now() < quota.retryAt) return;
+    // Another tab can switch accounts without ending this store's session.
+    const me = lastMe();
+    if (!me || me.user !== user) return;
+    try {
+      localStorage.setItem(SNAPSHOT, JSON.stringify(s));
+      quota = undefined;
+    } catch (e) {
+      // Title count is cheap to check before encoding. Space or metadata can change at the same count.
+      if (e instanceof DOMException && e.name === "QuotaExceededError") {
+        quota = { count: s.items.length, retryAt: Date.now() + 60_000 };
+      }
+    }
   }
+
+  return {
+    schedule(s: Snapshot) {
+      if (!pending) (window.requestIdleCallback ?? setTimeout)(flush);
+      pending = s;
+    },
+    cancel() {
+      pending = null;
+    },
+  };
 }
+
 /** Removes what this browser keeps of the account: on sign-out, or when the session ends. */
 export function forgetLocalCopy() {
+  session++;
   try {
     localStorage.removeItem(SNAPSHOT);
-    localStorage.removeItem("roarr.me");
+    localStorage.removeItem(ME);
   } catch {
     /* blocked */
   }
 }
 
-const snapshot = readSnapshot();
-
 export function StoreProvider({ children, user }: { children: ReactNode; user?: string }) {
+  const [snapshot] = useState(readSnapshot);
   const [library, setLibrary] = useState<LibraryItem[]>(() => snapshot?.items ?? []);
   const [libraryErrors, setLibraryErrors] = useState<Record<string, string>>(() => snapshot?.errors ?? {});
   const [libraryLoaded, setLoaded] = useState(!!snapshot);
@@ -113,12 +166,13 @@ export function StoreProvider({ children, user }: { children: ReactNode; user?: 
   }, []);
 
   useEffect(() => {
+    const writer = snapshotWriter(user);
     const machine = new LiveSync({
       initial: { etag: snapshot?.etag ?? "", items: snapshot?.items ?? [], errors: snapshot?.errors ?? {} },
       onState: (s) => {
         setLibrary(s.items);
         setLibraryErrors(s.errors);
-        (window.requestIdleCallback ?? setTimeout)(() => writeSnapshot(s));
+        writer.schedule(s);
       },
       onSync: () => {
         setLoaded(true);
@@ -141,6 +195,7 @@ export function StoreProvider({ children, user }: { children: ReactNode; user?: 
     sync.current = machine;
     machine.start();
     return () => {
+      writer.cancel();
       machine.destroy();
       sync.current = null;
     };
