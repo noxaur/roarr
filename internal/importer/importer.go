@@ -153,31 +153,74 @@ func (im *Importer) Existing(t Title, season int, episodes []int) []string {
 		}
 		return out
 	}
+	want := map[int]bool{}
 	for _, e := range episodes {
+		want[e] = true
 		for _, f := range im.store.ForEpisode(key, season, e) {
 			add(f.Path)
 		}
 	}
-	if show := im.TitleFolder(t); show != "" {
-		dir := SeasonDir(show, season)
-		want := map[int]bool{}
-		for _, e := range episodes {
-			want[e] = true
+	im.seasonVideos(t, season, func(path string, eps []int) {
+		for _, e := range eps {
+			if want[e] {
+				add(path)
+				break
+			}
 		}
-		for _, p := range videosIn(dir) {
-			i := release.Parse(filepath.Base(p))
-			if len(i.Seasons) == 0 || i.Seasons[0] != season {
-				continue
-			}
-			for _, e := range i.Episodes {
-				if want[e] {
-					add(p)
-					break
-				}
-			}
+	})
+	return out
+}
+
+// ExistingEpisodes checks a pack's unrequested episodes by season. A video
+// can name different episodes than its record, so both count for planning.
+// Import checks the paths afresh with Existing before replacing anything.
+func (im *Importer) ExistingEpisodes(t Title, episodes map[int][]int) map[[2]int]bool {
+	have := map[[2]int]bool{}
+	for season, eps := range episodes {
+		for _, e := range eps {
+			have[[2]int{season, e}] = false
 		}
 	}
-	return out
+	add := func(path string, season int, eps []int) {
+		checked := false
+		for _, e := range eps {
+			key := [2]int{season, e}
+			if found, needed := have[key]; !needed || found {
+				continue
+			}
+			if !checked {
+				if _, err := os.Stat(path); err != nil {
+					return
+				}
+				checked = true
+			}
+			have[key] = true
+		}
+	}
+	for _, f := range im.store.Files(t.Key()) {
+		if _, ok := episodes[f.Season]; ok {
+			add(f.Path, f.Season, f.Episodes)
+		}
+	}
+	for season := range episodes {
+		im.seasonVideos(t, season, func(path string, eps []int) {
+			add(path, season, eps)
+		})
+	}
+	return have
+}
+
+func (im *Importer) seasonVideos(t Title, season int, visit func(string, []int)) {
+	show := im.TitleFolder(t)
+	if show == "" {
+		return
+	}
+	for _, path := range videosIn(SeasonDir(show, season)) {
+		i := release.Parse(filepath.Base(path))
+		if len(i.Seasons) > 0 && i.Seasons[0] == season {
+			visit(path, i.Episodes)
+		}
+	}
 }
 
 func videosIn(dir string) []string {

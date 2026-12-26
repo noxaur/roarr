@@ -717,25 +717,35 @@ func (n *Native) placements(j *NativeJob, title importer.Title, src []importer.S
 	} else {
 		ps, skips = importer.PlanTV(src, j.Release, title)
 	}
-	im := n.Importer()
 	var nf []NativeFile
-	for _, p := range ps {
+	var unrequested []int
+	episodes := map[int][]int{}
+	for i, p := range ps {
 		f := NativeFile{Placement: p, Index: idx(p.Video.Rel), Size: p.Video.Size}
 		for _, s := range p.Subtitles {
 			f.SubIndexes = append(f.SubIndexes, idx(s.File.Rel))
 		}
 		if j.Kind == media.TV && !n.wanted(j, p) {
+			unrequested = append(unrequested, i)
+			episodes[p.Season] = append(episodes[p.Season], p.Episodes...)
+		}
+		nf = append(nf, f)
+	}
+	if len(unrequested) > 0 {
+		have := n.Importer().ExistingEpisodes(title, episodes)
+		for _, i := range unrequested {
+			p := ps[i]
 			need := false
 			for _, e := range p.Episodes {
-				if len(im.Existing(title, p.Season, []int{e})) == 0 {
+				if !have[[2]int{p.Season, e}] {
 					need = true
+					break
 				}
 			}
 			if !need {
-				f.Skipped, f.Note = true, "already in the library"
+				nf[i].Skipped, nf[i].Note = true, "already in the library"
 			}
 		}
-		nf = append(nf, f)
 	}
 	var skipped []string
 	for _, s := range skips {

@@ -218,6 +218,79 @@ func TestNativeImportsSeasonPackEpisodeByEpisode(t *testing.T) {
 	}
 }
 
+func TestNativePackSkipsOnlyCompleteUnrequestedFiles(t *testing.T) {
+	a, _, dir := nativeLibraryApp(t)
+	n := a.Native
+	title := importer.Title{Kind: media.TV, Title: "The Show", TmdbID: 7, Folder: "My Show"}
+	show := n.Importer().TitleFolder(title)
+	s1 := filepath.Join(show, "Season 1")
+	recorded := filepath.Join(s1, "Show.S01E01.mkv")
+	writeLib(t, recorded)
+	writeLib(t, filepath.Join(s1, "Show.S01E03.mkv"))
+	writeLib(t, filepath.Join(s1, "Show.S01E05E06.mkv"))
+	writeLib(t, filepath.Join(s1, "Show.S02E01.mkv")) // wrong folder
+	writeLib(t, filepath.Join(show, "Specials", "Show.S00E01.mkv"))
+	other := filepath.Join(dir, "old", "renamed.mkv")
+	writeLib(t, other)
+	if err := n.Store().Put(
+		importer.FileRecord{Path: recorded, TitleKey: title.Key(), Season: 1, Episodes: []int{2}},
+		importer.FileRecord{Path: filepath.Join(s1, "missing.mkv"), TitleKey: title.Key(), Season: 1, Episodes: []int{4}},
+		importer.FileRecord{Path: other, TitleKey: title.Key(), Season: 2, Episodes: []int{2, 3}},
+	); err != nil {
+		t.Fatal(err)
+	}
+	j := &NativeJob{Kind: media.TV, Wanted: [][2]int{{1, 6}}}
+	src := []importer.SourceFile{
+		{Rel: "Show.S00E01.mkv", Size: 10},
+		{Rel: "Show.S01E01E02.mkv", Size: 20}, // name and record of the same video
+		{Rel: "Show.S01E03E04.mkv", Size: 30}, // only E03 exists
+		{Rel: "Show.S01E05E06.mkv", Size: 40}, // E06 requested
+		{Rel: "Show.S02E01.mkv", Size: 50},
+		{Rel: "Show.S02E02E03.mkv", Size: 60},
+		{Rel: "Show.S02E01.mp4", Size: 1},
+		{Rel: "Show.S02E01.en.srt", Size: 2},
+	}
+	index := map[string]int{}
+	for i, f := range src {
+		index[f.Rel] = i
+	}
+	files, skips := n.placements(j, title, src, index)
+	want := []bool{true, true, false, false, false, true}
+	if len(files) != len(want) || len(skips) != 1 || !strings.HasPrefix(skips[0], "Show.S02E01.mp4: ") {
+		t.Fatalf("files %+v, skips %v", files, skips)
+	}
+	for i, f := range files {
+		if f.Index != i || f.Size != src[i].Size || f.Skipped != want[i] || (f.Note == "already in the library") != want[i] {
+			t.Errorf("%s: got %+v, want skipped %t", src[i].Rel, f, want[i])
+		}
+	}
+	if subs := files[4].SubIndexes; len(subs) != 1 || subs[0] != 7 {
+		t.Errorf("subtitle indexes %v", subs)
+	}
+}
+
+func TestNativePackChecksAgainAtImport(t *testing.T) {
+	a, _, dir := nativeLibraryApp(t)
+	n := a.Native
+	title := importer.Title{Kind: media.TV, Title: "The Show", TmdbID: 7}
+	j := &NativeJob{Kind: media.TV}
+	src := []importer.SourceFile{{Rel: "Show.S01E01.mkv", Path: filepath.Join(dir, "download.mkv")}}
+	writeLib(t, src[0].Path)
+	files, _ := n.placements(j, title, src, nil)
+	if len(files) != 1 || files[0].Skipped || files[0].Index != -1 {
+		t.Fatalf("initial plan %+v", files)
+	}
+	im := n.Importer()
+	writeLib(t, filepath.Join(im.TitleFolder(title), "Season 01", "Show.S01E01.mkv"))
+	res, err := im.Import(context.Background(), importer.Request{Title: title, Placement: files[0].Placement})
+	if err != nil || !res.Skipped {
+		t.Fatalf("import after another copy arrived: %+v, %v", res, err)
+	}
+	if files, _ := n.placements(j, title, src, nil); len(files) != 1 || !files[0].Skipped {
+		t.Fatalf("new plan %+v", files)
+	}
+}
+
 func TestNativeConcurrentSavesKeepEveryJob(t *testing.T) {
 	dir := t.TempDir()
 	store, err := config.Open(dir)
