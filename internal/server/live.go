@@ -41,7 +41,10 @@ const (
 // live pushes the library and the activity, verify, status and requests feeds
 // over one WebSocket: a snapshot on connect, then a message per change.
 func (s *Server) live(w http.ResponseWriter, r *http.Request) {
-	conn, err := websocket.Accept(w, r, nil)
+	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
+		CompressionMode:      websocket.CompressionNoContextTakeover,
+		CompressionThreshold: 1024,
+	})
 	if err != nil {
 		return
 	}

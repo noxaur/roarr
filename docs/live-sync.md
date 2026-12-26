@@ -45,6 +45,14 @@ server. WebSocket patches make the common case small and immediate.
 SSE would also carry a one-way stream (`/api/search` uses it). WebSocket was
 chosen because its default same-origin check covers the handshake.
 
+## Compression
+
+A full library can exceed the socket's write deadline on a slow link.
+When both ends negotiate `permessage-deflate`, roarr compresses messages
+of at least 1 KiB so small patches skip the work. Resetting the dictionary
+after each message lets the server return the compressor to a pool while
+the tab is idle.
+
 ## Feeds
 
 Activity, verification, status and pending requests are separate feeds on
