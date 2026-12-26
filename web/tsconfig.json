@@ -17,6 +17,7 @@
     "skipLibCheck": true,
     "isolatedModules": true,
     "noEmit": true,
+    "incremental": true,
     "types": [
       "vite/client",
       "node"

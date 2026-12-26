@@ -2,6 +2,7 @@
 bin
 lab/state
 web/node_modules
+web/tsconfig.tsbuildinfo
 internal/webui/dist/*
 !internal/webui/dist/.keep
 **/.DS_Store
