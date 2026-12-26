@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -47,6 +48,57 @@ func (f *fakeQBit) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.prio[r.Form.Get("id")] = r.Form.Get("priority")
 	case "/api/v2/torrents/toggleSequentialDownload":
 		f.sequenal = !f.sequenal
+	}
+}
+
+func TestNativeGrabPersistsMonitoring(t *testing.T) {
+	a, _, _ := nativeLibraryApp(t)
+	qb := httptest.NewServer(&swarmQBit{torrents: map[string]qbit.Torrent{}})
+	defer qb.Close()
+	a.clients.QBit = qbit.New(qb.URL, "", "")
+
+	show := importer.Title{Kind: media.TV, Title: "Show", TmdbID: 7, Folder: "Show (UK)", Added: "2020-01-05",
+		Poster: "/show.jpg", MetaAt: "2025-02-01T00:00:00Z", UpgradeAt: "2025-02-02T00:00:00Z",
+		Unmonitored: true, Monitor: []int{10001}, Ignore: []int{10002, 10003},
+		Episodes: []importer.Episode{
+			{Season: 1, Number: 1, Title: "One"},
+			{Season: 1, Number: 2, Title: "Two"},
+			{Season: 1, Number: 3, Title: "Three"},
+		}}
+	movie := importer.Title{Kind: media.Movie, Title: "Film", TmdbID: 9, Folder: "Film.2001", Added: "2021-01-01", Unmonitored: true}
+	for _, title := range []importer.Title{show, movie} {
+		if err := a.Native.Store().PutTitle(title); err != nil {
+			t.Fatal(err)
+		}
+	}
+	file := importer.FileRecord{TitleKey: show.Key(), Season: 1, Episodes: []int{1},
+		Path: filepath.Join(a.Native.Importer().TitleFolder(show), "Season 01", "Show - S01E01.mkv")}
+	writeLib(t, file.Path)
+	if err := a.Native.Store().Put(file); err != nil {
+		t.Fatal(err)
+	}
+	for _, g := range []GrabRequest{
+		{Kind: media.TV, SeriesID: 7, EpisodeIDs: []int{10002}, Release: Release{Title: "Show.S01E02.1080p", MagnetURL: "magnet:?xt=urn:btih:" + goodHash}},
+		{Kind: media.Movie, MovieID: 9, Release: Release{Title: "Film.2001.1080p", MagnetURL: "magnet:?xt=urn:btih:" + deadHash}},
+	} {
+		if res, err := a.Grab(t.Context(), g); err != nil || !res.OK {
+			t.Fatalf("grab %s: %+v, %v", g.Kind, res, err)
+		}
+		if g.Kind == media.TV {
+			show.Unmonitored, show.Monitor, show.Ignore = false, []int{10001, 10002}, []int{10003}
+		} else {
+			movie.Unmonitored = false
+		}
+		store, err := importer.OpenStore(filepath.Join(a.DataDir, "library.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := store.Titles(), []importer.Title{movie, show}; !reflect.DeepEqual(got, want) {
+			t.Fatalf("after %s grab: got %+v, want %+v", g.Kind, got, want)
+		}
+		if got := store.Files(""); !reflect.DeepEqual(got, []importer.FileRecord{file}) {
+			t.Fatalf("after %s grab: changed file records %+v", g.Kind, got)
+		}
 	}
 }
 
