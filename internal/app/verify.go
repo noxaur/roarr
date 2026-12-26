@@ -137,7 +137,12 @@ func (v *Verification) Records(seriesID, movieID int) []VerifyRecord {
 		}
 		out = append(out, copyRecord(r))
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Added.After(out[j].Added) })
+	sort.Slice(out, func(i, j int) bool {
+		if n := out[i].Added.Compare(out[j].Added); n != 0 {
+			return n > 0
+		}
+		return out[i].Hash < out[j].Hash
+	})
 	return out
 }
 

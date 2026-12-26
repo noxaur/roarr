@@ -706,22 +706,34 @@ func (s *Server) auto(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, res)
 }
 
-// imports shows the native import backend's state: its settings, every
-// torrent it follows (with per-file placement and errors) and the files it
-// placed in the library. ?title=<key> narrows files to one title.
+// Admin polls ?summary=1. The full view supports ?title=<key> to narrow files to one title.
 func (s *Server) imports(w http.ResponseWriter, r *http.Request) {
 	st := s.app.Settings.Get().Import
-	jobs := s.app.Native.Jobs()
-	files := s.app.Native.Store().Files(r.URL.Query().Get("title"))
-	if files == nil {
-		files = []importer.FileRecord{}
-	}
-	writeJSON(w, 200, map[string]any{
-		"mode": st.Mode, "tvRoot": st.TVRoot, "movieRoot": st.MovieRoot, "transfer": st.Transfer,
-		"pathMap": st.PathMap, "category": st.Category, "jobs": jobs, "files": files,
-		"titles": s.app.Native.Store().Titles(), "standalone": st.OwnsLibrary(), "missingSearchHours": st.MissingSearchHours,
+	store := s.app.Native.Store()
+	q := r.URL.Query()
+	out := map[string]any{
+		"mode": st.Mode, "standalone": st.OwnsLibrary(),
 		"takeover": s.app.TakeoverState(), "blocklist": s.app.Blocklist().List(),
-	})
+	}
+	if q.Get("summary") == "1" {
+		out["jobs"] = s.app.Native.RecentJobs()
+		out["fileCount"] = store.FileCount()
+	} else {
+		files := store.Files(q.Get("title"))
+		if files == nil {
+			files = []importer.FileRecord{}
+		}
+		out["jobs"] = s.app.Native.Jobs()
+		out["files"] = files
+		out["titles"] = store.Titles()
+		out["tvRoot"] = st.TVRoot
+		out["movieRoot"] = st.MovieRoot
+		out["transfer"] = st.Transfer
+		out["pathMap"] = st.PathMap
+		out["category"] = st.Category
+		out["missingSearchHours"] = st.MissingSearchHours
+	}
+	writeJSON(w, 200, out)
 }
 
 func (s *Server) removeActivity(w http.ResponseWriter, r *http.Request) {
