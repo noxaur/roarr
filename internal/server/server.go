@@ -582,7 +582,10 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 	fl.Flush()
 
 	var wmu sync.Mutex
-	send := func(ev any) {
+	send := func(ev app.SearchEvent) {
+		if ctx.Err() != nil {
+			return
+		}
 		b, _ := json.Marshal(ev)
 		wmu.Lock()
 		defer wmu.Unlock()
@@ -590,7 +593,8 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 		fl.Flush()
 	}
 	stop := make(chan struct{})
-	go func() {
+	var ping sync.WaitGroup
+	ping.Go(func() {
 		t := time.NewTicker(15 * time.Second)
 		defer t.Stop()
 		for {
@@ -606,8 +610,11 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 				wmu.Unlock()
 			}
 		}
+	})
+	defer func() {
+		close(stop)
+		ping.Wait()
 	}()
-	defer close(stop)
 
 	var t app.Target
 	var sc app.Scope
@@ -649,7 +656,7 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 	}
 	if err == nil {
 		sc.RetryErrors = q.Get("retry") == "1"
-		_, err = s.app.Search(ctx, t, sc, func(ev app.SearchEvent) { send(ev) })
+		_, err = s.app.Search(ctx, t, sc, send)
 	}
 	if err != nil && !errors.Is(err, context.Canceled) {
 		send(app.SearchEvent{Type: "error", Error: err.Error()})
