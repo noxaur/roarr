@@ -307,7 +307,7 @@ export function ChecksTab({ s, locked, update }: Edit) {
   const { verify } = useStore();
   const [st, setSt] = useState<VerifyList | null>(null);
   useEffect(() => {
-    api.verify().then(setSt).catch(() => {});
+    api.verify({ summary: true }).then(setSt).catch(() => {});
   }, []);
   const tools = st?.tools;
   const set = (f: (x: NonNullable<Settings["verify"]>) => void) =>
@@ -364,7 +364,7 @@ function CheckCounts({ st }: { st: VerifyList }) {
 
 export function TranscodeTab({ s, locked, update }: Edit) {
   const t = s.transcode;
-  const [st, setSt] = usePoll(api.transcode, 3000);
+  const [st, setSt] = usePoll(api.transcodeSummary, 3000);
   const set = (f: (x: Settings["transcode"]) => void) => update((x) => f(x.transcode));
 
   return (
@@ -503,6 +503,7 @@ function TimeSelect({ label, value, times: base, onChange }: { label: string; va
 const ORDER: Record<string, number> = { running: 0, queued: 1, failed: 2, done: 3, skipped: 4 };
 
 function TranscodeQueue({ st, onChange }: { st: TranscodeStatus; onChange: (st: TranscodeStatus) => void }) {
+  // Older servers ignore summary=1 and return the full queue in history order.
   const jobs = [...(st.jobs ?? [])].sort((a, b) => ORDER[a.state] - ORDER[b.state]);
   const c = st.counts;
   const [busy, setBusy] = useState(false);
@@ -510,7 +511,7 @@ function TranscodeQueue({ st, onChange }: { st: TranscodeStatus; onChange: (st: 
   const toggle = () => {
     setBusy(true);
     api
-      .transcodePause(!st.paused)
+      .transcodePause(!st.paused, { summary: true })
       .then(onChange)
       .catch(() => {})
       .finally(() => setBusy(false));

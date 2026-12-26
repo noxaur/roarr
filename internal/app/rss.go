@@ -177,8 +177,19 @@ func rssKey(r arr.SearchResult) string {
 
 // rssItem is a feed item and what its name says.
 type rssItem struct {
-	r arr.SearchResult
-	i release.Info
+	r    arr.SearchResult
+	i    release.Info
+	name string
+	imdb string
+}
+
+func parseRSSItem(r arr.SearchResult) rssItem {
+	i := release.Parse(r.Title)
+	p := rssItem{r: r, i: i, name: release.Normalize(i.Title)}
+	if r.ImdbID != 0 {
+		p.imdb = "tt" + pad7(r.ImdbID)
+	}
+	return p
 }
 
 // rssFind is a title that new feed items are wanted for: the searches to
@@ -201,17 +212,17 @@ func (n *Native) rssMatch(ctx context.Context, items []arr.SearchResult) (out []
 	prefs := a.Settings.Get().Prefs
 	ps := make([]rssItem, 0, len(items))
 	for _, r := range items {
-		ps = append(ps, rssItem{r, release.Parse(r.Title)})
+		ps = append(ps, parseRSSItem(r))
 	}
 	for _, t := range n.store.Titles() {
 		if t.Unmonitored || NativeID(t) == 0 || !a.nativeLib(t.Kind) || ctx.Err() != nil {
 			continue
 		}
-		names := append([]string{t.Title}, t.Aliases...)
+		matcher := rssMatcher{title: &t}
 		var hits []rssItem
-		for _, p := range ps {
-			if rssSameTitle(t, p.r, p.i, names) {
-				hits = append(hits, p)
+		for j := range ps {
+			if matcher.matches(&ps[j]) {
+				hits = append(hits, ps[j])
 			}
 		}
 		if len(hits) == 0 {
@@ -281,9 +292,14 @@ func (n *Native) rssMatch(ctx context.Context, items []arr.SearchResult) (out []
 	return out, retry
 }
 
-// rssSameTitle reports whether a feed item is a release of the title: by
-// the ids the indexer sent, else by name (and year, for a movie).
-func rssSameTitle(t importer.Title, r arr.SearchResult, i release.Info, names []string) bool {
+type rssMatcher struct {
+	title *importer.Title
+	names []string
+}
+
+// matches trusts a shared indexer ID before falling back to a name.
+func (m *rssMatcher) matches(p *rssItem) bool {
+	t, r, i := m.title, &p.r, &p.i
 	if t.Kind == media.TV {
 		if len(i.Seasons) == 0 && len(i.Absolute) == 0 && !i.Complete {
 			return false // a movie or something unnumbered
@@ -291,7 +307,7 @@ func rssSameTitle(t importer.Title, r arr.SearchResult, i release.Info, names []
 		if r.TvdbID != 0 && t.TvdbID != 0 {
 			return r.TvdbID == t.TvdbID
 		}
-		return release.TitleMatches(i.Title, names, t.Year)
+		return m.matchesName(p.name)
 	}
 	if len(i.Seasons) > 0 || len(i.Absolute) > 0 {
 		return false
@@ -299,13 +315,29 @@ func rssSameTitle(t importer.Title, r arr.SearchResult, i release.Info, names []
 	if r.TmdbID != 0 && t.TmdbID != 0 {
 		return r.TmdbID == t.TmdbID
 	}
-	if r.ImdbID != 0 && t.ImdbID != "" {
-		return "tt"+pad7(r.ImdbID) == t.ImdbID
+	if p.imdb != "" && t.ImdbID != "" {
+		return p.imdb == t.ImdbID
 	}
 	if i.Year != 0 && t.Year != 0 && i.Year != t.Year {
 		return false
 	}
-	return release.TitleMatches(i.Title, names, t.Year)
+	return m.matchesName(p.name)
+}
+
+func (m *rssMatcher) matchesName(parsed string) bool {
+	if m.names == nil {
+		m.names = make([]string, 1+len(m.title.Aliases))
+		m.names[0] = release.Normalize(m.title.Title)
+		for j, alias := range m.title.Aliases {
+			m.names[j+1] = release.Normalize(alias)
+		}
+	}
+	for _, name := range m.names {
+		if release.SameNormalizedTitle(parsed, name, m.title.Year) {
+			return true
+		}
+	}
+	return false
 }
 
 func pad7(n int) string {

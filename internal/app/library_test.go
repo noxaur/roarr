@@ -13,6 +13,43 @@ import (
 	"github.com/noxaur/roarr/internal/media"
 )
 
+func TestLibraryExternalIDs(t *testing.T) {
+	l := newLibrary(nil)
+	check := func(find func(int) (LibraryItem, bool), id int, want string) {
+		t.Helper()
+		if it, ok := find(id); it.Key != want || ok != (want != "") {
+			t.Errorf("id %d: got %q (found %v), want %q", id, it.Key, ok, want)
+		}
+	}
+	later := LibraryItem{Key: "tv:1", Kind: media.TV, Title: "A", SortTitle: "Z", TvdbID: 42, TmdbID: 7}
+	l.apply([]LibraryItem{
+		later,
+		{Key: "tv:2", Kind: media.TV, Title: "B", TvdbID: 42, TmdbID: 7},
+		{Key: "movie:1", Kind: media.Movie, Title: "D", TmdbID: 7},
+		{Key: "movie:2", Kind: media.Movie, Title: "C", TmdbID: 7},
+		{Key: "tv:3", Kind: media.TV, Title: "E"},
+		{Key: "movie:3", Kind: media.Movie, Title: "F"},
+	}, nil)
+	check(l.FindTvdb, 42, "tv:2")
+	check(l.FindTmdbShow, 7, "tv:2")
+	check(l.FindTmdbMovie, 7, "movie:2")
+	check(l.FindTvdb, 0, "tv:3")
+	check(l.FindTmdbShow, 0, "tv:3")
+	check(l.FindTmdbMovie, 0, "movie:3")
+
+	// Removing the first show moves the retained movies to new positions.
+	l.apply([]LibraryItem{later}, map[string]string{"radarr": "down"})
+	check(l.FindTvdb, 42, "tv:1")
+	check(l.FindTmdbShow, 7, "tv:1")
+	check(l.FindTmdbMovie, 7, "movie:2")
+	check(l.FindTvdb, 0, "")
+
+	l.apply(nil, nil)
+	check(l.FindTvdb, 42, "")
+	check(l.FindTmdbShow, 7, "")
+	check(l.FindTmdbMovie, 7, "")
+}
+
 func TestLibraryRefreshBurst(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
@@ -122,6 +159,9 @@ func TestLibraryEtagCoversErrors(t *testing.T) {
 	}
 	if p.Errors["sonarr"] != "down" {
 		t.Fatalf("errors = %v, want sonarr down", p.Errors)
+	}
+	if it, ok := l.FindTvdb(0); !ok || it.Key != "tv:1" {
+		t.Fatalf("lost series on error-only refresh: %+v", it)
 	}
 
 	l.apply(nil, map[string]string{"sonarr": "down"})

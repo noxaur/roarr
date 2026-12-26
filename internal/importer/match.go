@@ -46,8 +46,7 @@ type Title struct {
 	// "Title (Year)": a folder taken over from Sonarr/Radarr or found on
 	// disk keeps its name, so nothing moves under Jellyfin.
 	Folder string `json:"folder,omitempty"`
-	// UpgradeAt is when roarr last searched for better copies of files
-	// below the quality cutoff (RFC3339).
+	// UpgradeAt is when roarr last checked for files below the cutoff (RFC3339).
 	UpgradeAt string `json:"upgradeAt,omitempty"`
 }
 
