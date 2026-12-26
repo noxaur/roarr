@@ -194,6 +194,11 @@ gone, Jellyfin scans the whole library.
   releases at the cutoff are taken, so a file is replaced once, by what you
   asked for, and not step by step through every slightly better release.
   Files of unknown quality (renamed, no release recorded) are left alone.
+  Each check updates the title in memory. Saving after every check would
+  rewrite all of `library.json` even for titles already at the cutoff.
+  The pass saves pending times before each search and on exit, including
+  cancellation. A crash between saves can repeat local checks. A failed
+  write leaves the times pending for the next library save.
   Sonarr's quality profiles were not copied: the release preferences
   already say what you want, and a second set of rules would disagree with
   them.

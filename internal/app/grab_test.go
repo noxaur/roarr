@@ -6,11 +6,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/noxaur/roarr/internal/arr"
@@ -272,6 +274,92 @@ func TestSwapOrigin(t *testing.T) {
 	}
 }
 
+func TestEnsureSeriesUsesOneSonarrLookup(t *testing.T) {
+	for _, tc := range []struct {
+		name, seriesType string
+		warm             bool
+		lookupID         int
+	}{
+		{"cold anime", "anime", false, 0},
+		{"cold daily", "daily", false, 0},
+		{"cold standard", "standard", false, 0},
+		{"warm anime", "anime", true, 0},
+		{"already in Sonarr", "standard", false, 7},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fields := `"tvdbId":42,"title":"Show","seriesType":"` + tc.seriesType + `","titleSlug":"show",
+				"alternateTitles":[{"title":"Alias","seasonNumber":1}]`
+			var want map[string]any
+			if err := json.Unmarshal([]byte(`{"id":0,`+fields+`,"qualityProfileId":3,"rootFolderPath":"/tv",
+				"monitored":true,"seasonFolder":true,"addOptions":{"monitor":"none",
+				"searchForMissingEpisodes":false,"searchForCutoffUnmetEpisodes":false}}`), &want); err != nil {
+				t.Fatal(err)
+			}
+
+			var calls, lookups, posts atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				switch r.Method + " " + r.URL.Path {
+				case "GET /api/v3/qualityprofile":
+					w.Write([]byte(`[{"id":3,"name":"HD-1080p"}]`))
+				case "GET /api/v3/rootfolder":
+					w.Write([]byte(`[{"path":"/tv"}]`))
+				case "GET /api/v3/series/lookup":
+					lookups.Add(1)
+					if term := r.URL.Query().Get("term"); term != "tvdb:42" {
+						t.Errorf("lookup term = %q", term)
+					}
+					w.Write([]byte(`[{"id":` + strconv.Itoa(tc.lookupID) + `,` + fields + `}]`))
+				case "POST /api/v3/series":
+					posts.Add(1)
+					var got map[string]any
+					if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+						t.Error(err)
+					} else if !reflect.DeepEqual(got, want) {
+						t.Errorf("series POST = %v, want %v", got, want)
+					}
+					fallthrough
+				case "GET /api/v3/series/7":
+					w.Write([]byte(`{"id":7,` + fields + `}`))
+				case "GET /api/v3/episode":
+					w.Write([]byte(`[{"id":11,"seasonNumber":1,"episodeNumber":1}]`))
+				case "GET /api/v3/episodefile":
+					w.Write([]byte(`[]`))
+				case "GET /api/v3/queue":
+					w.Write([]byte(`{"records":[]}`))
+				default:
+					t.Errorf("unexpected %s %s", r.Method, r.URL)
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+			a := testApp(t, &Clients{Sonarr: arr.NewSonarr(srv.URL, "k")})
+			a.Library = newLibrary(a)
+			a.Native = newNative(a, t.TempDir())
+			g := GrabRequest{Kind: media.TV, TvdbID: 42}
+			if tc.warm {
+				if _, err := a.SeriesByTvdb(t.Context(), g.TvdbID, 0); err != nil {
+					t.Fatal(err)
+				}
+				calls.Store(0)
+				lookups.Store(0)
+			}
+			d, err := a.ensureSeries(t.Context(), &g)
+			t.Logf("Sonarr requests = %d, lookups = %d, series POSTs = %d", calls.Load(), lookups.Load(), posts.Load())
+			if err != nil || g.SeriesID != 7 || d.ID != 7 || !hasEpisodes(d) {
+				t.Fatalf("series ID = %d, detail = %+v, err = %v", g.SeriesID, d, err)
+			}
+			wantPosts := int32(1)
+			if tc.lookupID != 0 {
+				wantPosts = 0
+			}
+			if lookups.Load() != 1 || posts.Load() != wantPosts {
+				t.Errorf("want 1 lookup and %d series POSTs", wantPosts)
+			}
+		})
+	}
+}
+
 func TestSonarrSearchFor(t *testing.T) {
 	d := testShow() // episode ids 1..30, ten per season
 	q, _ := sonarrSearchFor(d, []int{25}, nil)
@@ -302,6 +390,107 @@ func TestMagnetHash(t *testing.T) {
 	}
 	if got := magnetHash("magnet:?dn=x"); got != "" {
 		t.Fatalf("no hash = %q", got)
+	}
+}
+
+func TestEnsureSeriesReadsOnlySeriesAndEpisodes(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		seriesID int
+		polls    int
+	}{
+		{"known show", 7, 1},
+		{"new show with delayed episodes", 0, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			type reads struct{ series, episodes, files, queue int }
+			var got reads
+			sonarr := arr.NewSonarr("http://sonarr", "k")
+			sonarr.HTTP.Transport = handlerTransport(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v3/qualityprofile":
+					w.Write([]byte(`[{"id":1,"name":"HD-1080p"}]`))
+				case "/api/v3/rootfolder":
+					w.Write([]byte(`[{"path":"/tv"}]`))
+				case "/api/v3/series/lookup":
+					w.Write([]byte(`[{"title":"Show","tvdbId":42}]`))
+				case "/api/v3/series":
+					w.Write([]byte(`{"id":7,"title":"Show","tvdbId":42}`))
+				case "/api/v3/series/7":
+					time.Sleep(time.Second)
+					got.series++
+					w.Write([]byte(`{"id":7,"title":"Show","tvdbId":42}`))
+				case "/api/v3/episode":
+					time.Sleep(time.Second)
+					if r.URL.Query().Get("seriesId") != "7" {
+						t.Errorf("episode query = %s", r.URL.RawQuery)
+					}
+					got.episodes++
+					if got.episodes < tc.polls {
+						w.Write([]byte(`[]`))
+						return
+					}
+					w.Write([]byte(`[{"id":72,"seasonNumber":1,"episodeNumber":2},
+						{"id":71,"seasonNumber":1,"episodeNumber":1,"hasFile":true,"episodeFileId":9}]`))
+				case "/api/v3/episodefile":
+					time.Sleep(time.Second)
+					got.files++
+					w.Write([]byte(`[{"id":9,"relativePath":"Show.S01E01.mkv"}]`))
+				case "/api/v3/queue":
+					time.Sleep(time.Second)
+					got.queue++
+					w.Write([]byte(`{"totalRecords":1,"records":[{"seriesId":7,"episodeId":72}]}`))
+				default:
+					http.NotFound(w, r)
+				}
+			})
+			a := testApp(t, &Clients{Sonarr: sonarr})
+			a.Library = newLibrary(a)
+			synctest.Test(t, func(t *testing.T) {
+				a.details["tv:7"] = cachedDetail{at: time.Now(), series: &SeriesDetail{}}
+				g := GrabRequest{Kind: media.TV, SeriesID: tc.seriesID, TvdbID: 42,
+					EpisodeIDs: []int{SyntheticID(1, 2)}, Release: Release{Title: "Show.S01.1080p"}}
+				start := time.Now()
+				d, err := a.ensureSeries(t.Context(), &g)
+				if err != nil {
+					t.Fatal(err)
+				}
+				wanted, covers := realEpisodes(d, g)
+				if d.ID != 7 || !episode(d, 1, 1).HasFile || !reflect.DeepEqual(wanted, []int{72}) || !reflect.DeepEqual(covers, []int{71, 72}) {
+					t.Fatalf("grab detail = %+v, wanted %v, covers %v", d, wanted, covers)
+				}
+				if want := time.Duration(tc.polls)*time.Second + time.Duration(tc.polls-1)*refreshPoll; time.Since(start) != want {
+					t.Errorf("grab took %v, want %v with parallel reads", time.Since(start), want)
+				}
+				t.Logf("grab reads: %+v", got)
+				if got != (reads{series: tc.polls, episodes: tc.polls}) {
+					t.Errorf("want only series and episodes on each of %d reads", tc.polls)
+				}
+
+				// A declined grab never reaches Grab's success-only cache invalidation.
+				start = time.Now()
+				for range 2 {
+					page, err := a.Series(t.Context(), 7, false)
+					if err != nil || !episode(page, 1, 2).Queued || episode(page, 1, 1).File == nil {
+						t.Fatalf("show page = %+v, err = %v", page, err)
+					}
+				}
+				if time.Since(start) != time.Second || got != (reads{tc.polls + 1, tc.polls + 1, 1, 1}) {
+					t.Errorf("want one parallel page load, got %v, total reads %+v", time.Since(start), got)
+				}
+			})
+		})
+	}
+}
+
+func TestEnsureSeriesRequiresBothReads(t *testing.T) {
+	for _, path := range []string{"/api/v3/series/7", "/api/v3/episode"} {
+		routes := map[string]string{"/api/v3/series/7": `{"id":7}`, "/api/v3/episode": `[]`}
+		delete(routes, path)
+		a := testApp(t, &Clients{Sonarr: arr.NewSonarr(fakeArr(t, routes), "k")})
+		if _, err := a.ensureSeries(t.Context(), &GrabRequest{SeriesID: 7}); err == nil {
+			t.Errorf("grab continued after %s failed", path)
+		}
 	}
 }
 

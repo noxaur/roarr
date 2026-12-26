@@ -17,15 +17,15 @@ import (
 	"github.com/noxaur/roarr/internal/seerr"
 )
 
-type seerrTransport http.HandlerFunc
+type handlerTransport http.HandlerFunc
 
-func (h seerrTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+func (h handlerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	w := httptest.NewRecorder()
 	h(w, r)
 	return w.Result(), nil
 }
 
-func testInbox(t *testing.T, handler seerrTransport) *App {
+func testInbox(t *testing.T, handler handlerTransport) *App {
 	old := metaCache
 	metaCache = map[titleKey]titleMeta{}
 	t.Cleanup(func() { metaCache = old })
@@ -93,7 +93,7 @@ func TestRequestsSharesMetadataPerTitle(t *testing.T) {
 			t.Errorf("unexpected path %s", r.URL.Path)
 		}
 	})
-	a.Library.items = []LibraryItem{{Kind: media.TV, ID: 5, TvdbID: 101}}
+	a.Library.apply([]LibraryItem{{Key: "tv:5", Kind: media.TV, ID: 5, TvdbID: 101}}, nil)
 
 	synctest.Test(t, func(t *testing.T) {
 		want := []RequestItem{

@@ -1,9 +1,9 @@
-import { Fragment, useEffect, useMemo, useState, type ReactNode } from "react";
+import { Fragment, memo, useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { ArrowDown, ArrowUp, Check, CircleHelp, ExternalLink } from "lucide-react";
 import type { GrabResult, Release } from "@/lib/api";
 import { age, bytes, epCode } from "@/lib/format";
 import { codecName, langCode, langsOf, resName } from "@/lib/langs";
-import { fitScore, type Grabber, type GrabOpts, type Kind, type LivePlan } from "@/lib/releases";
+import { fitScore, type Grabber, type Kind, type LivePlan } from "@/lib/releases";
 import type { SearchState } from "@/lib/useSearch";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -66,7 +66,6 @@ export function ReleaseSheet(p: ReleaseSheetProps) {
   const [showRejected, setShowRejected] = useState(false);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [limit, setLimit] = useState(60);
-  const opts: GrabOpts = { watchFirst: p.watchFirst };
   const want = useMemo(() => new Set(p.wanted), [p.wanted]);
   // The releases to get. roarr's picks start selected; once you change the
   // selection, new picks no longer replace it.
@@ -77,7 +76,7 @@ export function ReleaseSheet(p: ReleaseSheetProps) {
     if (!touched) setChosen(new Set(pickKey ? pickKey.split(",") : []));
   }, [pickKey, touched]);
   useEffect(() => setTouched(false), [p.wanted.join(",")]); // eslint-disable-line react-hooks/exhaustive-deps
-  const choose = (key: string, on: boolean) => {
+  const choose = useCallback((key: string, on: boolean) => {
     setTouched(true);
     setChosen((s) => {
       const n = new Set(s);
@@ -85,7 +84,7 @@ export function ReleaseSheet(p: ReleaseSheetProps) {
       else n.delete(key);
       return n;
     });
-  };
+  }, []);
 
   // Filter options come from what is actually on offer.
   const facets = useMemo(() => {
@@ -149,12 +148,12 @@ export function ReleaseSheet(p: ReleaseSheetProps) {
   const failed = live.filter((i) => i.answered >= i.queries && i.errors.length > 0 && i.errors.length >= i.answered);
   const selected = plan.all.filter((r) => chosen.has(r.key) && !grabber.results.get(r.key)?.ok);
   const size = selected.reduce((n, r) => n + r.size, 0);
-  const cells = p.kind === "tv" ? (p.cells ?? []) : [];
+  const cells = p.kind === "tv" ? p.cells : undefined;
 
   const toggleSort = (key: SortKey) =>
     setSort((s) => (s.key === key ? { key, dir: s.dir === 1 ? -1 : 1 } : { key, dir: key === "age" ? 1 : -1 }));
 
-  const cols = cells.length ? "grid-cols-[16px_minmax(64px,auto)_minmax(240px,1fr)_auto_72px_64px_120px_48px]" : "grid-cols-[16px_minmax(240px,1fr)_auto_72px_64px_120px_48px]";
+  const cols = cells?.length ? "grid-cols-[16px_minmax(64px,auto)_minmax(240px,1fr)_auto_72px_64px_120px_48px]" : "grid-cols-[16px_minmax(240px,1fr)_auto_72px_64px_120px_48px]";
 
   return (
     <Sheet open={p.open} onOpenChange={p.onOpenChange}>
@@ -261,7 +260,7 @@ export function ReleaseSheet(p: ReleaseSheetProps) {
         <div className="min-h-0 flex-1 overflow-auto px-6 pb-4">
           <div className={cn("hidden h-8 items-center gap-x-4 border-b md:grid", cols)}>
             <span />
-            {cells.length > 0 && <span className="meta">covers {p.cellsLabel}</span>}
+            {!!cells?.length && <span className="meta">covers {p.cellsLabel}</span>}
             <Th sort={sort} k="best" onClick={toggleSort}>
               release
             </Th>
@@ -293,12 +292,11 @@ export function ReleaseSheet(p: ReleaseSheetProps) {
               fills={picks.get(r.key)}
               bestScore={bestScore}
               open={expanded === r.key}
-              onToggle={() => setExpanded(expanded === r.key ? null : r.key)}
+              onExpand={setExpanded}
               chosen={chosen.has(r.key)}
-              onChoose={(on) => choose(r.key, on)}
+              onChoose={choose}
               busy={grabber.busy.has(r.key)}
               result={grabber.results.get(r.key)}
-              onGrab={(o) => grabber.grab(r, { ...opts, ...o })}
             />
           ))}
           {list.length > limit && (
@@ -312,7 +310,7 @@ export function ReleaseSheet(p: ReleaseSheetProps) {
 
         <div className="flex items-center justify-end gap-4 border-t px-6 py-4">
           {plan.missing.length > 0 && state.done && <span className="meta mr-auto">{plan.missing.length === 1 ? (p.epLabel?.(plan.missing[0]) ?? "1 episode") : `${plan.missing.length} episodes`} not available yet</span>}
-          <Button size="lg" className="min-w-[240px] justify-between" disabled={selected.length === 0 || grabber.busy.size > 0} onClick={() => grabber.grabAll(selected, opts)}>
+          <Button size="lg" className="min-w-[240px] justify-between" disabled={selected.length === 0 || grabber.busy.size > 0} onClick={() => grabber.grabAll(selected, { watchFirst: p.watchFirst })}>
             <span className="flex items-center gap-2">
               {grabber.busy.size > 0 && <Spinner className="size-4" />}
               {selected.length === 0 ? "Select releases" : `Get ${selected.length === 1 ? (p.detail ?? "1 release") : `${selected.length} releases`}`}
@@ -437,37 +435,36 @@ function SubSpecs({ r }: { r: Release }) {
   return <span className="meta">–</span>;
 }
 
-function Row({
+const Row = memo(function Row({
   r,
   p,
   want,
   cols,
-  cells,
+  cells = [],
   fills,
   bestScore,
   open,
-  onToggle,
+  onExpand,
   chosen,
   onChoose,
   busy,
   result,
-  onGrab,
 }: {
   r: Release;
   p: ReleaseSheetProps;
   want: Set<number>;
   cols: string;
-  cells: { id: number; tone: Tone }[];
+  cells?: { id: number; tone: Tone }[];
   fills?: number[];
   bestScore: number;
   open: boolean;
-  onToggle: () => void;
+  onExpand: (key: string | null) => void;
   chosen: boolean;
-  onChoose: (on: boolean) => void;
+  onChoose: (key: string, on: boolean) => void;
   busy: boolean;
   result?: GrabResult;
-  onGrab: (o: GrabOpts) => void;
 }) {
+  const onToggle = () => onExpand(open ? null : r.key);
   const i = r.info;
   const picked = !!fills;
   const nFills = (r.covers ?? []).filter((id) => want.has(id)).length;
@@ -502,7 +499,7 @@ function Row({
   ) : busy ? (
     <Spinner label="Sending to the download client" />
   ) : (
-    <Checkbox checked={chosen} onCheckedChange={(v) => onChoose(v === true)} onClick={(e) => e.stopPropagation()} aria-label={`Select ${r.title}`} />
+    <Checkbox checked={chosen} onCheckedChange={(v) => onChoose(r.key, v === true)} onClick={(e) => e.stopPropagation()} aria-label={`Select ${r.title}`} />
   );
 
   return (
@@ -522,7 +519,7 @@ function Row({
             onToggle();
           } else if (e.key === " ") {
             e.preventDefault();
-            onChoose(!chosen);
+            onChoose(r.key, !chosen);
           }
         }}
       >
@@ -604,7 +601,7 @@ function Row({
                 {result.rejections?.length ? `: ${result.rejections.join(", ")}` : ""}
               </span>
               {result.canForce && (
-                <Button variant="outline" size="sm" className="text-destructive" disabled={busy} onClick={() => onGrab({ force: true })}>
+                <Button variant="outline" size="sm" className="text-destructive" disabled={busy} onClick={() => p.grabber.grab(r, { watchFirst: p.watchFirst, force: true })}>
                   Download anyway
                 </Button>
               )}
@@ -614,4 +611,4 @@ function Row({
       )}
     </div>
   );
-}
+});
