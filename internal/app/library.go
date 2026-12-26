@@ -59,17 +59,19 @@ type subscriber struct {
 type Library struct {
 	app *App
 
-	mu          sync.RWMutex
-	items       []LibraryItem
-	byKey       map[string]int
+	mu    sync.RWMutex
+	items []LibraryItem
+	byKey map[string]int
+
 	byTvdb      map[int]int
 	byTmdbShow  map[int]int
 	byTmdbMovie map[int]int
-	etag        string
-	at          time.Time
-	errors      map[string]string
-	kick        chan struct{}
-	subs        map[*subscriber]struct{}
+
+	etag   string
+	at     time.Time
+	errors map[string]string
+	kick   chan struct{}
+	subs   map[*subscriber]struct{}
 }
 
 func newLibrary(a *App) *Library {

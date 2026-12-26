@@ -144,7 +144,7 @@ func TestLibrarySubscribePatchesChanges(t *testing.T) {
 // An error-only change still moves the etag and reaches subscribers.
 func TestLibraryEtagCoversErrors(t *testing.T) {
 	l := newLibrary(&App{})
-	l.apply([]LibraryItem{{Key: "tv:1", Kind: media.TV, ID: 1, Title: "A", TvdbID: 42}}, nil)
+	l.apply([]LibraryItem{{Key: "tv:1", Kind: media.TV, ID: 1, Title: "A"}}, nil)
 	_, etag, _, ch, cancel := l.Subscribe()
 	defer cancel()
 
@@ -160,7 +160,7 @@ func TestLibraryEtagCoversErrors(t *testing.T) {
 	if p.Errors["sonarr"] != "down" {
 		t.Fatalf("errors = %v, want sonarr down", p.Errors)
 	}
-	if it, ok := l.FindTvdb(42); !ok || it.Key != "tv:1" {
+	if it, ok := l.FindTvdb(0); !ok || it.Key != "tv:1" {
 		t.Fatalf("lost series on error-only refresh: %+v", it)
 	}
 
