@@ -578,7 +578,7 @@ func TestMissingRequestStoredEpisodes(t *testing.T) {
 	a, _, dir := nativeLibraryApp(t)
 	calls := 0
 	a.clients.Seerr = seerr.New("http://seerr", "k")
-	a.clients.Seerr.HTTP.Transport = seerrTransport(func(w http.ResponseWriter, r *http.Request) {
+	a.clients.Seerr.HTTP.Transport = handlerTransport(func(w http.ResponseWriter, r *http.Request) {
 		calls++
 		_, _ = w.Write([]byte(`{"overview":"Show overview"}`))
 	})
@@ -628,7 +628,7 @@ func TestMissingRequestRefreshesEpisodes(t *testing.T) {
 			a, _, _ := nativeLibraryApp(t)
 			var calls []string
 			a.clients.Seerr = seerr.New("http://seerr", "k")
-			a.clients.Seerr.HTTP.Transport = seerrTransport(func(w http.ResponseWriter, r *http.Request) {
+			a.clients.Seerr.HTTP.Transport = handlerTransport(func(w http.ResponseWriter, r *http.Request) {
 				calls = append(calls, r.URL.Path)
 				switch r.URL.Path {
 				case "/api/v1/tv/7":
