@@ -6,8 +6,11 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
+
+	"github.com/noxaur/roarr/internal/media"
 )
 
 // FileRecord is one video roarr placed in the library.
@@ -58,7 +61,8 @@ func OpenStore(path string) (*Store, error) {
 			s.d.Files = map[string]*FileRecord{}
 		}
 		for path, file := range s.d.Files {
-			if title, ok := s.d.Titles[file.TitleKey]; ok && !title.Kind.Valid() {
+			kind, _, _ := strings.Cut(file.TitleKey, ":")
+			if _, ok := media.Parse(kind); !ok {
 				delete(s.d.Files, path)
 			}
 		}

@@ -49,7 +49,8 @@ function readSnapshot(): Snapshot | null {
     const raw = localStorage.getItem(SNAPSHOT);
     if (!raw) return null;
     const snapshot = JSON.parse(raw) as Snapshot;
-    return snapshot.items.every((item) => item.kind === "tv" || item.kind === "movie") ? snapshot : null;
+    snapshot.items = snapshot.items.filter((item) => item.kind === "tv" || item.kind === "movie");
+    return snapshot;
   } catch {
     return null;
   }

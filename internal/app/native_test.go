@@ -428,7 +428,7 @@ func TestImportGateNeedsAVerificationRecord(t *testing.T) {
 func TestNativeSkipsRetiredKinds(t *testing.T) {
 	dir := t.TempDir()
 	for name, data := range map[string]string{
-		"library.json":   `{"titles":{"old":{"kind":"retired"},"show":{"kind":"tv"}},"files":{"a":{"titleKey":"old"},"b":{"titleKey":"show"}}}`,
+		"library.json":   `{"titles":{"retired:id:1":{"kind":"retired"},"tv:tvdb:2":{"kind":"tv"}},"files":{"a":{"titleKey":"retired:id:1"},"b":{"titleKey":"tv:tvdb:2"},"c":{"titleKey":"retired:id:3"}}}`,
 		"native.json":    `[{"hash":"a","kind":"retired"},{"hash":"b","kind":"tv"}]`,
 		"blocklist.json": `[{"id":"a","kind":"retired"},{"id":"b","kind":"tv"}]`,
 	} {
@@ -440,7 +440,7 @@ func TestNativeSkipsRetiredKinds(t *testing.T) {
 	if titles := n.store.Titles(); len(titles) != 1 || titles[0].Kind != media.TV {
 		t.Fatalf("titles: %+v", titles)
 	}
-	if files := n.store.Files(""); len(files) != 1 || files[0].TitleKey != "show" {
+	if files := n.store.Files(""); len(files) != 1 || files[0].TitleKey != "tv:tvdb:2" {
 		t.Fatalf("files: %+v", files)
 	}
 	if jobs := n.Jobs(); len(jobs) != 1 || jobs[0].Hash != "b" {
