@@ -199,12 +199,7 @@ func (l *Library) Load(ctx context.Context) {
 	for _, m := range movies {
 		items = append(items, movieItem(m))
 	}
-	// Native mode without Sonarr/Radarr: roarr's own library.json.
-	for _, kind := range media.Kinds {
-		if l.app.nativeLib(kind) {
-			items = append(items, l.app.Native.libraryItems(kind)...)
-		}
-	}
+	items = l.app.appendNativeItems(items)
 	l.apply(items, errs)
 	for k, v := range errs {
 		slog.Warn("library refresh failed", "service", k, "err", v)

@@ -369,6 +369,36 @@ func write(t *testing.T, p, body string) {
 	}
 }
 
+func TestLibraryScanMatchesOnDisk(t *testing.T) {
+	store, err := OpenStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	im := New(Config{MovieRoot: t.TempDir()}, store, nil)
+	movie := Title{Kind: media.Movie, Title: "Movie", TmdbID: 1}
+	dir := im.TitleFolder(movie)
+	a, b, c := filepath.Join(dir, "A.mkv"), filepath.Join(dir, "B.mkv"), filepath.Join(dir, "C.mkv")
+	for _, p := range []string{a, b, c} {
+		write(t, p, "film")
+	}
+	if err := store.Put(FileRecord{TitleKey: movie.Key(), Path: c}, FileRecord{TitleKey: movie.Key(), Path: b}); err != nil {
+		t.Fatal(err)
+	}
+	check := func(first string) {
+		t.Helper()
+		scan := im.LibraryScan()
+		got := scan(movie)
+		if len(got) != 3 || got[0].Path != first || !reflect.DeepEqual(got, im.OnDisk(movie)) {
+			t.Fatalf("scan = %+v, want recorded videos in path order before other videos", got)
+		}
+	}
+	check(b)
+	if err := store.Forget(b); err != nil {
+		t.Fatal(err)
+	}
+	check(c)
+}
+
 func TestTransferModes(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "dl", "a.mkv")
