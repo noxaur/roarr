@@ -14,14 +14,15 @@ const feedTimeout = 10 * time.Second
 // Feed polls one JSON value while at least one subscriber watches, and sends
 // the latest value only when it changes.
 type Feed struct {
-	load     func(context.Context) any
+	load     func(context.Context) (any, func() bool)
 	interval time.Duration
 
-	mu    sync.Mutex
-	value json.RawMessage
-	subs  map[*feedSub]struct{}
-	stop  context.CancelFunc
-	kick  chan struct{}
+	mu      sync.Mutex
+	value   json.RawMessage
+	current func() bool
+	subs    map[*feedSub]struct{}
+	stop    context.CancelFunc
+	kick    chan struct{}
 }
 
 type feedSub struct {
@@ -30,6 +31,11 @@ type feedSub struct {
 
 // NewFeed polls load every interval while the feed has subscribers.
 func NewFeed(load func(context.Context) any, interval time.Duration) *Feed {
+	return newFeed(func(ctx context.Context) (any, func() bool) { return load(ctx), nil }, interval)
+}
+
+// A load may also return a cheap check that its value is still current.
+func newFeed(load func(context.Context) (any, func() bool), interval time.Duration) *Feed {
 	return &Feed{load: load, interval: interval, subs: map[*feedSub]struct{}{}, kick: make(chan struct{}, 1)}
 }
 
@@ -89,8 +95,14 @@ func (f *Feed) loop(ctx context.Context) {
 }
 
 func (f *Feed) poll(parent context.Context) bool {
+	f.mu.Lock()
+	current := f.current
+	f.mu.Unlock()
+	if current != nil && current() {
+		return parent.Err() == nil
+	}
 	ctx, cancel := context.WithTimeout(parent, feedTimeout)
-	v := f.load(ctx)
+	v, current := f.load(ctx)
 	cancel()
 	b, err := json.Marshal(v)
 	if err != nil {
@@ -103,6 +115,7 @@ func (f *Feed) poll(parent context.Context) bool {
 	if parent.Err() != nil {
 		return false
 	}
+	f.current = current
 	if bytes.Equal(b, f.value) {
 		return true
 	}
@@ -148,12 +161,16 @@ type verifyMessage struct {
 }
 
 func newVerifyFeed(a *App) *Feed {
-	return NewFeed(func(context.Context) any {
-		items := a.Verify.Records(0, 0)
+	return newFeed(func(context.Context) (any, func() bool) {
+		v := a.Verify
+		enabled, rev := v.Enabled(), v.revision()
+		items := v.Records(0, 0)
 		if items == nil {
 			items = []VerifyRecord{}
 		}
-		return verifyMessage{Type: "verify", Enabled: a.Verify.Enabled(), Items: items}
+		return verifyMessage{Type: "verify", Enabled: enabled, Items: items}, func() bool {
+			return v.revision() == rev && v.Enabled() == enabled
+		}
 	}, 2*time.Second)
 }
 
