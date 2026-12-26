@@ -3,8 +3,11 @@ package importer
 import (
 	"encoding/json"
 	"errors"
+	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -43,6 +46,8 @@ type Store struct {
 	path string
 	mu   sync.RWMutex
 	d    storeData
+
+	upgradeChecksPending bool
 }
 
 // OpenStore loads (or starts) the store at path.
@@ -92,7 +97,11 @@ func (s *Store) saveLocked() error {
 	if err := os.WriteFile(tmp, b, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, s.path)
+	if err := os.Rename(tmp, s.path); err != nil {
+		return err
+	}
+	s.upgradeChecksPending = false
+	return nil
 }
 
 // Today is the local date, the form of Title.Added and Episode.AirDate.
@@ -104,7 +113,28 @@ func Today() string { return time.Now().Format(time.DateOnly) }
 func (s *Store) PutTitle(t Title) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if old, ok := s.d.Titles[t.Key()]; ok {
+	s.putTitleLocked(t, nil)
+	return s.saveLocked()
+}
+
+// PutGrabbedTitle applies the grab's monitoring choices after merging the
+// title. A failed save gets one retry and never stops the download.
+func (s *Store) PutGrabbedTitle(t Title, monitor func(*Title)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.putTitleLocked(t, monitor)
+	for range 2 {
+		err := s.saveLocked()
+		if err == nil {
+			return
+		}
+		slog.Warn("native import: could not save library.json", "err", err)
+	}
+}
+
+func (s *Store) putTitleLocked(t Title, update func(*Title)) {
+	key := t.Key()
+	if old, ok := s.d.Titles[key]; ok {
 		t.Added, t.Unmonitored, t.Monitor, t.Ignore = old.Added, old.Unmonitored, old.Monitor, old.Ignore
 		if t.Folder == "" {
 			t.Folder = old.Folder
@@ -122,8 +152,10 @@ func (s *Store) PutTitle(t Title) error {
 	if t.Added == "" {
 		t.Added = Today() // local, like the air dates it is compared with
 	}
-	s.d.Titles[t.Key()] = t
-	return s.saveLocked()
+	if update != nil {
+		update(&t)
+	}
+	s.d.Titles[key] = t
 }
 
 // UpdateTitle changes a stored title in place. It returns false when the
@@ -138,6 +170,33 @@ func (s *Store) UpdateTitle(key string, fn func(*Title)) (bool, error) {
 	fn(&t)
 	s.d.Titles[key] = t
 	return true, s.saveLocked()
+}
+
+// BeginUpgradeCheck marks the current title unless it was removed,
+// unmonitored or checked since the pass took its snapshot. Any library
+// save includes the time, even if another operation saves first.
+func (s *Store) BeginUpgradeCheck(key, previous string) (Title, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t, ok := s.d.Titles[key]
+	if !ok || t.Unmonitored || t.UpgradeAt != previous {
+		return Title{}, false
+	}
+	t.UpgradeAt = time.Now().UTC().Format(time.RFC3339)
+	s.d.Titles[key] = t
+	s.upgradeChecksPending = s.path != ""
+	return t, true
+}
+
+// FlushUpgradeChecks saves the check times still pending since the last
+// successful write. A failed write leaves them pending for the next save.
+func (s *Store) FlushUpgradeChecks() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.upgradeChecksPending {
+		return nil
+	}
+	return s.saveLocked()
 }
 
 // RemoveTitle stops tracking a title. Its file records stay until the
@@ -173,11 +232,16 @@ func (s *Store) Titles() []Title {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	out := make([]Title, 0, len(s.d.Titles))
-	for _, t := range s.d.Titles {
-		out = append(out, t)
+	for _, key := range slices.Sorted(maps.Keys(s.d.Titles)) {
+		out = append(out, s.d.Titles[key])
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Key() < out[j].Key() })
 	return out
+}
+
+func (s *Store) FileCount() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return len(s.d.Files)
 }
 
 // Files lists the imported files of a title (all titles for "").

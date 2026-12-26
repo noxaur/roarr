@@ -118,7 +118,6 @@ type AddSeries struct {
 	TvdbID           int
 	QualityProfileID int
 	RootFolder       string
-	Anime            bool
 	// Monitor is Sonarr's monitor preset: "none", "all", "future", ...
 	Monitor string
 }
@@ -141,9 +140,6 @@ func (s *Sonarr) Add(ctx context.Context, a AddSeries) (Series, error) {
 	body["rootFolderPath"] = a.RootFolder
 	body["monitored"] = true
 	body["seasonFolder"] = true
-	if a.Anime {
-		body["seriesType"] = "anime"
-	}
 	monitor := a.Monitor
 	if monitor == "" {
 		monitor = "none"

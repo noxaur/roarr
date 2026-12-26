@@ -106,6 +106,7 @@ const library = { items: [...series, ...movieDetails].map(({ seasons: _s, file: 
 // ---- Live socket (RFC 6455, text frames only) ---------------------------------
 const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 let etag = "1";
+let lastPatch;
 const liveSockets = new Set();
 
 function wsFrame(text) {
@@ -133,7 +134,9 @@ function wsSend(socket, message) {
 function publish({ upsert = [], remove = [] } = {}) {
   const from = etag;
   etag = String(Number(etag) + 1);
-  for (const socket of liveSockets) wsSend(socket, { type: "patch", from, etag, upsert, remove, errors: library.errors });
+  const patch = { type: "patch", from, etag, upsert, remove, errors: library.errors };
+  lastPatch = upsert.length + remove.length <= 32 ? patch : undefined;
+  for (const socket of liveSockets) wsSend(socket, patch);
 }
 
 // A reload from Sonarr/Radarr; several requests in a row share one. Nothing
@@ -251,7 +254,7 @@ const publishFeed = (message) => {
 const t0 = Date.now();
 let transcodePaused = false;
 const epPath = (showId, season, n) => series.find((x) => x.id === showId).seasons[season - 1].episodes[n - 1].file.path;
-function transcodeStatus() {
+function transcodeStatus(summary) {
   const running = Math.min(99, ((Date.now() - t0) / 1000) % 100);
   const jobs = [
     { id: "t1", path: epPath(1, 1, 3), title: "Severance S01E03", kind: "tv", titleId: 1, state: "running", paused: transcodePaused, percent: running, speed: "1.8x", srcBytes: 1.36e9, crf: 30, encoder: "libsvtav1", queuedAt: ago(14), startedAt: ago(9) },
@@ -263,6 +266,11 @@ function transcodeStatus() {
   ];
   const counts = { queued: 0, running: 0, done: 0, skipped: 0, failed: 0 };
   for (const j of jobs) counts[j.state]++;
+  if (summary) {
+    const order = { running: 0, queued: 1, failed: 2, done: 3, skipped: 4 };
+    jobs.sort((a, b) => order[a.state] - order[b.state]);
+    jobs.splice(20);
+  }
   const scheduled = (settings.settings.transcode.schedule ?? []).length > 0;
   const nextChange = scheduled ? new Date(Math.ceil(Date.now() / 3.6e6) * 3.6e6 + 2 * 3.6e6).toISOString() : undefined;
   return {
@@ -284,9 +292,9 @@ function transcodeStatus() {
 
 // ---- Native import --------------------------------------------------------------
 
-function importsStatus() {
+function importsStatus(query) {
   const im = settings.settings.import;
-  return {
+  const status = {
     mode: im.mode || "arr", tvRoot: im.tvRoot || "", movieRoot: im.movieRoot || "", transfer: im.transfer || "hardlink", pathMap: im.pathMap || "", category: im.category || "roarr",
     jobs: [
       { hash: "aa01", release: "Severance.S02E07.1080p.ATVP.WEB-DL.DDP5.1.Atmos.H.264-FLUX", kind: "tv", titleKey: "tv:tvdb:70001", titleName: "Severance", href: "/tv/1", created: ago(20), state: "downloading", progress: 0.62, size: 2.9e9, files: [] },
@@ -299,6 +307,16 @@ function importsStatus() {
     standalone: !!im.standalone,
     missingSearchHours: im.missingSearchHours ?? 24,
   };
+  if (query.get("summary") === "1") {
+    const { mode, standalone, takeover, blocklist, files, jobs } = status;
+    return {
+      mode, standalone, takeover, blocklist, fileCount: files.length,
+      jobs: jobs.slice(0, 12).map(({ hash, release, titleName, state, message, progress }) => ({ hash, release, titleName, state, message, progress })),
+    };
+  }
+  const title = query.get("title");
+  if (title) status.files = status.files.filter((f) => f.titleKey === title);
+  return status;
 }
 
 // Who keeps each kind: roarr in native mode when it runs standalone or has no URL for that app.
@@ -523,6 +541,7 @@ server.on("upgrade", (req, socket) => {
   socket.on("error", forget);
   const since = u.searchParams.get("since");
   if (since && since === etag) wsSend(socket, { type: "current", etag });
+  else if (since && since === lastPatch?.from) wsSend(socket, lastPatch);
   else wsSend(socket, { type: "snapshot", etag, items: library.items, errors: library.errors });
   wsSend(socket, activityMessage());
   wsSend(socket, verifyMessage());
@@ -578,7 +597,10 @@ async function handle(req, res) {
     return;
   }
   if (route === "GET /api/settings") return json(res, settings);
-  if (route === "GET /api/verify") return json(res, { enabled: true, items: verifyRecs, tools: { ffprobe: "/usr/bin/ffprobe", ffmpeg: "/usr/bin/ffmpeg" } });
+  if (route === "GET /api/verify") {
+    const items = u.searchParams.get("summary") === "1" ? [] : verifyRecs;
+    return json(res, { enabled: true, items, tools: { ffprobe: "/usr/bin/ffprobe", ffmpeg: "/usr/bin/ffmpeg" } });
+  }
   if (route === "POST /api/verify/refresh") {
     publishFeed(verifyMessage());
     return json(res, { ok: true });
@@ -613,12 +635,23 @@ async function handle(req, res) {
     }, 900);
     return;
   }
-  if (route === "GET /api/transcode") return json(res, transcodeStatus());
+  if (route === "GET /api/transcode") {
+    const kind = u.searchParams.get("kind");
+    const id = u.searchParams.get("titleId");
+    if (kind === null && id === null) return json(res, transcodeStatus(u.searchParams.get("summary") === "1"));
+    const titleId = Number(id);
+    if (!["tv", "movie"].includes(kind) || !/^\+?\d+$/.test(id) || titleId <= 0) {
+      return json(res, { error: "valid kind and positive titleId required" }, 400);
+    }
+    const st = transcodeStatus();
+    st.jobs = st.jobs.filter((j) => j.kind === kind && j.titleId === titleId && (j.state === "queued" || j.state === "running"));
+    return json(res, st);
+  }
   if (route === "POST /api/transcode/pause" || route === "POST /api/transcode/resume") {
     transcodePaused = p.endsWith("pause");
-    return json(res, transcodeStatus());
+    return json(res, transcodeStatus(u.searchParams.get("summary") === "1"));
   }
-  if (route === "GET /api/imports") return json(res, importsStatus());
+  if (route === "GET /api/imports") return json(res, importsStatus(u.searchParams));
   if (route === "GET /api/blocklist") return json(res, { items: blocklist });
   if ((m = route.match(/^DELETE \/api\/blocklist\/([^/]+)$/))) {
     const i = blocklist.findIndex((b) => b.id === decodeURIComponent(m[1]));

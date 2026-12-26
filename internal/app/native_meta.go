@@ -171,9 +171,9 @@ func (a *App) nativeMovie(ctx context.Context, g GrabRequest) (*nativeTarget, er
 	var d *MovieDetail
 	var err error
 	if g.MovieID > 0 && (c.Radarr != nil || a.nativeLib(media.Movie)) {
-		d, err = a.Movie(ctx, g.MovieID)
+		d, err = a.movie(ctx, g.MovieID, false, nil)
 	} else {
-		d, err = a.MovieByTmdb(ctx, g.TmdbID)
+		d, err = a.movieByTmdb(ctx, g.TmdbID, false, nil)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("looking up the movie: %w", err)
@@ -270,7 +270,7 @@ func (a *App) seriesFromSeerr(ctx context.Context, tv *seerr.TV, tvdbID int) *Se
 
 // movieFromSeerr builds a movie page from TMDB when Radarr is not
 // configured (native mode).
-func (a *App) movieFromSeerr(ctx context.Context, m seerr.Movie) *MovieDetail {
+func (a *App) movieFromSeerr(ctx context.Context, m seerr.Movie, withCollection bool) *MovieDetail {
 	imdb := m.ImdbID
 	if imdb == "" {
 		imdb = m.ExternalIDs.ImdbID
@@ -287,7 +287,7 @@ func (a *App) movieFromSeerr(ctx context.Context, m seerr.Movie) *MovieDetail {
 	if a.Native.hasMovie(m.ID) {
 		d.HasFile, d.Have = true, 1
 	}
-	if m.Collection != nil && m.Collection.ID != 0 {
+	if withCollection && m.Collection != nil && m.Collection.ID != 0 {
 		d.Collection = a.collection(ctx, m.Collection.ID, m.Collection.Name)
 	}
 	return d

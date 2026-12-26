@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronRight, Pause, Play, Plus, X } from "lucide-react";
-import { api, type Blocked, type ImportsStatus, type NativeJob, type ScheduleWindow, type Settings, type TakeoverPlan, type TakeoverState, type TranscodeJob, type TranscodeStatus, type VerifyList } from "@/lib/api";
+import { api, type Blocked, type ImportsSummary, type NativeJobSummary, type ScheduleWindow, type Settings, type TakeoverPlan, type TakeoverState, type TranscodeJob, type TranscodeStatus, type VerifyList } from "@/lib/api";
 import { run } from "@/lib/actions";
 import { ago, bytes, pad, pct } from "@/lib/format";
 import { badPathPairs, setVerifyMode, verifyMode, type VerifyMode } from "@/lib/settings";
@@ -117,7 +117,7 @@ export function ImportTab({ s, locked, update, onTakeover }: Edit & { onTakeover
 const checkTone = (c: { ok: boolean; need: boolean }): Tone => (c.ok ? "have" : c.need ? "bad" : "miss");
 const nTitles = (n: number, w: string) => `${n.toLocaleString("en")} ${w}${n === 1 ? "" : "s"}`;
 
-function Takeover({ st, onDone, refresh }: { st: ImportsStatus; onDone: () => void; refresh: () => Promise<unknown> }) {
+function Takeover({ st, onDone, refresh }: { st: ImportsSummary; onDone: () => void; refresh: () => Promise<unknown> }) {
   const confirm = useConfirm();
   const { reloadLibrary } = useStore();
   const [plan, setPlan] = useState<TakeoverPlan | null>(null);
@@ -265,17 +265,17 @@ function Blocklist({ items, onRemoved }: { items: Blocked[]; onRemoved: (id: str
   );
 }
 
-const jobTone = (j: NativeJob): Tone => (j.state === "failed" ? "bad" : j.state === "done" ? "have" : j.state === "waiting" ? "none" : "live");
+const jobTone = (j: NativeJobSummary): Tone => (j.state === "failed" ? "bad" : j.state === "done" ? "have" : j.state === "waiting" ? "none" : "live");
 
-function ImportJobs({ st }: { st: ImportsStatus }) {
-  const jobs = st.jobs ?? [];
+function ImportJobs({ st }: { st: ImportsSummary }) {
+  const { jobs, fileCount } = st;
   return (
     <section className="mt-8">
       <SectionHead title="Recent imports" className="mb-2">
-        <span className="font-mono text-[12px] text-muted-foreground tabular">{(st.files ?? []).length} {(st.files ?? []).length === 1 ? "file" : "files"} tracked</span>
+        <span className="font-mono text-[12px] text-muted-foreground tabular">{fileCount} {fileCount === 1 ? "file" : "files"} tracked</span>
       </SectionHead>
       {jobs.length === 0 && <p className="meta border-t py-4">None yet.</p>}
-      {jobs.slice(0, 12).map((j) => (
+      {jobs.map((j) => (
         <div key={j.hash} className="grid grid-cols-[10px_minmax(0,1fr)_auto] items-center gap-x-3 border-t py-3">
           <Dot tone={jobTone(j)} pulse={j.state === "downloading" || j.state === "importing"} />
           <div className="min-w-0">
@@ -307,7 +307,7 @@ export function ChecksTab({ s, locked, update }: Edit) {
   const { verify } = useStore();
   const [st, setSt] = useState<VerifyList | null>(null);
   useEffect(() => {
-    api.verify().then(setSt).catch(() => {});
+    api.verify({ summary: true }).then(setSt).catch(() => {});
   }, []);
   const tools = st?.tools;
   const set = (f: (x: NonNullable<Settings["verify"]>) => void) =>
@@ -364,7 +364,7 @@ function CheckCounts({ st }: { st: VerifyList }) {
 
 export function TranscodeTab({ s, locked, update }: Edit) {
   const t = s.transcode;
-  const [st, setSt] = usePoll(api.transcode, 3000);
+  const [st, setSt] = usePoll(api.transcodeSummary, 3000);
   const set = (f: (x: Settings["transcode"]) => void) => update((x) => f(x.transcode));
 
   return (
@@ -503,6 +503,7 @@ function TimeSelect({ label, value, times: base, onChange }: { label: string; va
 const ORDER: Record<string, number> = { running: 0, queued: 1, failed: 2, done: 3, skipped: 4 };
 
 function TranscodeQueue({ st, onChange }: { st: TranscodeStatus; onChange: (st: TranscodeStatus) => void }) {
+  // Older servers ignore summary=1 and return the full queue in history order.
   const jobs = [...(st.jobs ?? [])].sort((a, b) => ORDER[a.state] - ORDER[b.state]);
   const c = st.counts;
   const [busy, setBusy] = useState(false);
@@ -510,7 +511,7 @@ function TranscodeQueue({ st, onChange }: { st: TranscodeStatus; onChange: (st: 
   const toggle = () => {
     setBusy(true);
     api
-      .transcodePause(!st.paused)
+      .transcodePause(!st.paused, { summary: true })
       .then(onChange)
       .catch(() => {})
       .finally(() => setBusy(false));

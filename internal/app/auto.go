@@ -7,8 +7,10 @@ import (
 	"log/slog"
 	"reflect"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/noxaur/roarr/internal/media"
@@ -121,8 +123,10 @@ func (a *App) Auto(ctx context.Context, r AutoRequest) (AutoResult, error) {
 		return AutoResult{Message: "Nothing is missing."}, nil
 	}
 	sc := scopeFor(d, wanted)
-	sess, waited, err := a.searchUntilStable(ctx, Target{Kind: media.TV, Series: d}, sc, func(rels []Release) any {
-		return release.PlanEpisodes(wanted, options(a.cutoff(r, rels)))
+	var opts []release.Option
+	sess, waited, err := a.searchUntilStable(ctx, Target{Kind: media.TV, Series: d}, sc, func(s *Session) any {
+		opts = a.episodeOptions(s, r.Upgrade, opts)
+		return release.PlanEpisodes(wanted, opts)
 	})
 	if err != nil {
 		return AutoResult{}, err
@@ -148,25 +152,75 @@ func (a *App) Auto(ctx context.Context, r AutoRequest) (AutoResult, error) {
 	}), nil
 }
 
+// A library movie needs two parallel Radarr requests. Count both against
+// the selection's limit and stop the other as soon as either fails.
+type movieBatch struct {
+	slots  chan struct{}
+	cancel context.CancelCauseFunc
+}
+
+func movieRequest[T any](ctx context.Context, batch *movieBatch, get func() (T, error)) (T, error) {
+	if batch == nil {
+		return get()
+	}
+	select {
+	case batch.slots <- struct{}{}:
+		defer func() { <-batch.slots }()
+	case <-ctx.Done():
+		var zero T
+		return zero, ctx.Err()
+	}
+	result, err := get()
+	if err != nil {
+		batch.cancel(err)
+	}
+	return result, err
+}
+
+func (a *App) autoMovieTargets(ctx context.Context, r AutoRequest) ([]*MovieDetail, error) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	batch := &movieBatch{slots: make(chan struct{}, 4), cancel: cancel}
+	movies := make([]*MovieDetail, len(r.MovieTmdb))
+	var next atomic.Int64
+	lookup := func() {
+		for ctx.Err() == nil {
+			i := int(next.Add(1)) - 1
+			if i >= len(movies) {
+				return
+			}
+			m, err := a.movieByTmdb(ctx, r.MovieTmdb[i], false, batch)
+			if err != nil {
+				cancel(err)
+				return
+			}
+			movies[i] = m
+		}
+	}
+	var wg sync.WaitGroup
+	for i := 1; i < min(cap(batch.slots), len(movies)); i++ {
+		wg.Go(lookup)
+	}
+	lookup()
+	wg.Wait()
+	if err := context.Cause(ctx); err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(movies, func(m *MovieDetail) bool {
+		return m.Queued || m.HasFile && !r.Upgrade
+	}), nil
+}
+
 func (a *App) autoMovies(ctx context.Context, r AutoRequest) (AutoResult, error) {
-	var movies []*MovieDetail
-	for _, id := range r.MovieTmdb {
-		m, err := a.MovieByTmdb(ctx, id)
-		if err != nil {
-			return AutoResult{}, err
-		}
-		if m.queueErr != nil {
-			return AutoResult{}, fmt.Errorf("%w: %w", errQueueUnknown, m.queueErr)
-		}
-		if (!m.HasFile || r.Upgrade) && !m.Queued {
-			movies = append(movies, m)
-		}
+	movies, err := a.autoMovieTargets(ctx, r)
+	if err != nil {
+		return AutoResult{}, err
 	}
 	if len(movies) == 0 {
 		return AutoResult{Message: "Nothing is missing."}, nil
 	}
-	sess, waited, err := a.searchUntilStable(ctx, Target{Kind: media.Movie, Movies: movies}, Scope{}, func(rels []Release) any {
-		return pickMovies(len(movies), a.cutoff(r, rels))
+	sess, waited, err := a.searchUntilStable(ctx, Target{Kind: media.Movie, Movies: movies}, Scope{}, func(s *Session) any {
+		return pickMovies(len(movies), a.cutoff(r, s.All()))
 	})
 	if err != nil {
 		return AutoResult{}, err
@@ -344,12 +398,42 @@ func summarize(r AutoResult) string {
 	return msg + "."
 }
 
+func (r *Release) option() release.Option {
+	return release.Option{Key: r.Key, Score: r.Score, Rejected: r.Rejected, Covers: r.Covers}
+}
+
 func options(rels []Release) []release.Option {
-	out := make([]release.Option, 0, len(rels))
-	for _, r := range rels {
-		out = append(out, release.Option{Key: r.Key, Score: r.Score, Rejected: r.Rejected, Covers: r.Covers})
+	out := make([]release.Option, len(rels))
+	for i := range rels {
+		out[i] = rels[i].option()
 	}
 	return out
+}
+
+// While Auto waits, copy only what the planner reads. As for the final
+// grab, rank before applying the cutoff since input order breaks ties.
+func (a *App) episodeOptions(s *Session, upgrade bool, dst []release.Option) []release.Option {
+	var prefs release.Prefs
+	if upgrade {
+		prefs = a.Settings.Get().Prefs
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ranked := make([]*Release, 0, len(s.seen))
+	for _, r := range s.seen {
+		ranked = append(ranked, r)
+	}
+	sort.Slice(ranked, func(i, j int) bool { return ranked[i].ranksBefore(ranked[j]) })
+
+	dst = slices.Grow(dst[:0], len(ranked))
+	for _, r := range ranked {
+		opt := r.option()
+		if upgrade && !prefs.AtCutoff(r.Info) {
+			opt.Rejected = true
+		}
+		dst = append(dst, opt)
+	}
+	return dst
 }
 
 // scopeFor queries seasons for wanted episodes (and episodes when few).
@@ -386,7 +470,7 @@ func scopeFor(d *SeriesDetail, wanted []int) Scope {
 // searchUntilStable runs a search and returns early once decide() has
 // returned the same answer for a quiet period after every fast indexer
 // answered. decide must return a comparable summary of the decision.
-func (a *App) searchUntilStable(ctx context.Context, t Target, sc Scope, decide func([]Release) any) (*Session, int, error) {
+func (a *App) searchUntilStable(ctx context.Context, t Target, sc Scope, decide func(*Session) any) (*Session, int, error) {
 	const (
 		minWait = 2500 * time.Millisecond
 		quiet   = 2 * time.Second
@@ -417,7 +501,7 @@ func (a *App) searchUntilStable(ctx context.Context, t Target, sc Scope, decide 
 			for _, r := range ev.Releases {
 				live.merge(r)
 			}
-			d := decide(live.All())
+			d := decide(live)
 			mu.Lock()
 			if !reflect.DeepEqual(d, last) {
 				last, changedAt = d, time.Now()

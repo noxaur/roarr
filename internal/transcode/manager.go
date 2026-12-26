@@ -9,7 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -112,7 +112,7 @@ type Manager struct {
 
 	now func() time.Time // test hook
 
-	saveMu                  sync.Mutex              // serializes save()
+	saveMu                  sync.Mutex              // serializes submissions and saves
 	beforeSwap, afterBackup func()                  // test hooks
 	renameFn, linkFn        func(a, b string) error // test hooks (nil = os.Rename / os.Link)
 	noReplaceFn             func(a, b string) error // test hook (nil = renameNoReplace)
@@ -249,46 +249,111 @@ func pickEncoder(encoders string) (string, error) {
 // Submit queues a file. It returns false when conversion is off or the file
 // is already queued.
 func (m *Manager) Submit(it Item) bool {
+	added, _ := m.submit([]Item{it}, false)
+	return added
+}
+
+// SubmitHistory saves one source's imports in order before its cursor advances.
+// Disabled conversion and paths already in the queue consume their events too.
+func (m *Manager) SubmitHistory(items []Item) error {
+	_, err := m.submit(items, true)
+	return err
+}
+
+func (m *Manager) submit(items []Item, history bool) (bool, error) {
+	if len(items) == 0 {
+		return false, nil
+	}
+	m.saveMu.Lock()
+	defer m.saveMu.Unlock()
 	m.mu.Lock()
 	if !m.opts.Enabled {
 		m.mu.Unlock()
-		return false
+		return false, nil
+	}
+	wanted := make(map[string]bool, len(items))
+	for _, it := range items {
+		wanted[it.Path] = true
 	}
 	for _, j := range m.jobs {
-		if j.Path == it.Path && (j.State == Queued || j.State == Running) {
-			m.mu.Unlock()
-			return false
+		if j.State == Queued || j.State == Running {
+			delete(wanted, j.Path)
 		}
 	}
-	m.seq++
-	m.jobs = append(m.jobs, &Job{
-		ID: strconv.FormatInt(time.Now().UnixNano(), 36) + "-" + strconv.Itoa(m.seq), Path: it.Path, Title: it.Title,
-		Kind: it.Kind, TitleID: it.TitleID, State: Queued, QueuedAt: time.Now(),
-	})
+	pending := make([]*Job, 0, len(wanted))
+	for _, it := range items {
+		if !wanted[it.Path] {
+			continue
+		}
+		delete(wanted, it.Path)
+		if it.Title == "" {
+			it.Title = filepath.Base(it.Path)
+		}
+		m.seq++
+		now := time.Now()
+		pending = append(pending, &Job{
+			ID: strconv.FormatInt(now.UnixNano(), 36) + "-" + strconv.Itoa(m.seq), Path: it.Path, Title: it.Title,
+			Kind: it.Kind, TitleID: it.TitleID, State: Queued, QueuedAt: now,
+		})
+	}
 	m.mu.Unlock()
-	m.save()
+	if len(pending) == 0 {
+		return false, nil
+	}
+	// Workers must not start a batch that history will retry. Native imports
+	// have no history to replay, so keep them in memory even if saving fails.
+	if err := m.persist(pending); err != nil && history {
+		return false, err
+	}
+	m.mu.Lock()
+	m.jobs = append(m.jobs, pending...)
+	m.mu.Unlock()
 	m.wake()
-	return true
+	return true, nil
 }
 
 // Status returns a snapshot: running jobs, then queued, then finished
 // (newest first).
 func (m *Manager) Status() Status {
+	return m.status("", 0, false)
+}
+
+// StatusFor limits Jobs to one title's pending conversions when kind is set.
+// Counts and savings still describe the whole queue.
+func (m *Manager) StatusFor(kind media.Kind, titleID int) Status {
+	return m.status(kind, titleID, false)
+}
+
+// Summary keeps the whole queue's counts but only the 20 rows Admin shows.
+// Among finished jobs Admin shows failures first, then conversions, then skips.
+func (m *Manager) Summary() Status {
+	return m.status("", 0, true)
+}
+
+func (m *Manager) status(kind media.Kind, titleID int, summary bool) Status {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	st := Status{Enabled: m.opts.Enabled, Available: m.enc != "", Encoder: m.enc, Error: m.encErr, Concurrency: m.opts.Concurrency, BytesSaved: m.saved, Jobs: []Job{}}
+	st := Status{Enabled: m.opts.Enabled, Available: m.enc != "", Encoder: m.enc, Error: m.encErr, Concurrency: m.opts.Concurrency, BytesSaved: m.saved}
 	st.Paused, st.Held, st.Scheduled = m.paused, m.heldLocked(), len(m.opts.Schedule) > 0
 	now := m.now()
 	st.NextChange = NextChange(m.opts.Schedule, now)
 	st.Zone, st.ZoneOffset = now.Zone()
 	rank := func(s string) int {
-		switch s {
-		case Running:
+		switch {
+		case s == Running:
 			return 0
-		case Queued:
+		case s == Queued:
 			return 1
+		case summary && s == Done:
+			return 3
+		case summary && s == Skipped:
+			return 4
 		}
 		return 2
+	}
+	var jobs []*Job
+	if kind == "" {
+		jobs = make([]*Job, 0, len(m.jobs))
 	}
 	for _, j := range m.jobs {
 		switch j.State {
@@ -303,18 +368,27 @@ func (m *Manager) Status() Status {
 		case Failed:
 			st.Counts.Failed++
 		}
-		st.Jobs = append(st.Jobs, *j)
+		pending := j.State == Queued || j.State == Running
+		if kind == "" || (pending && j.Kind == kind && j.TitleID == titleID) {
+			jobs = append(jobs, j)
+		}
 	}
-	sort.SliceStable(st.Jobs, func(a, b int) bool {
-		ja, jb := st.Jobs[a], st.Jobs[b]
-		if ra, rb := rank(ja.State), rank(jb.State); ra != rb {
-			return ra < rb
+	slices.SortStableFunc(jobs, func(a, b *Job) int {
+		if d := rank(a.State) - rank(b.State); d != 0 {
+			return d
 		}
-		if ja.State == Queued {
-			return ja.QueuedAt.Before(jb.QueuedAt)
+		if a.State == Queued {
+			return a.QueuedAt.Compare(b.QueuedAt)
 		}
-		return ja.FinishedAt.After(jb.FinishedAt)
+		return b.FinishedAt.Compare(a.FinishedAt)
 	})
+	if summary {
+		jobs = jobs[:min(len(jobs), 20)]
+	}
+	st.Jobs = make([]Job, len(jobs))
+	for i, j := range jobs {
+		st.Jobs[i] = *j
+	}
 	return st
 }
 
@@ -704,6 +778,11 @@ func (m *Manager) load() {
 func (m *Manager) save() {
 	m.saveMu.Lock()
 	defer m.saveMu.Unlock()
+	_ = m.persist(nil)
+}
+
+// persist writes a snapshot while saveMu keeps other submissions and saves out.
+func (m *Manager) persist(pending []*Job) error {
 	m.mu.Lock()
 	finished := 0
 	for i := len(m.jobs) - 1; i >= 0; i-- {
@@ -713,13 +792,14 @@ func (m *Manager) save() {
 			}
 		}
 	}
-	b, err := json.Marshal(state{Jobs: m.jobs, BytesSaved: m.saved, Paused: m.paused})
+	b, err := json.Marshal(state{Jobs: append(m.jobs, pending...), BytesSaved: m.saved, Paused: m.paused})
 	m.mu.Unlock()
 	if err != nil {
-		return
+		return err
 	}
 	tmp := m.path + ".tmp"
-	if os.WriteFile(tmp, b, 0o600) == nil {
-		_ = os.Rename(tmp, m.path)
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
 	}
+	return os.Rename(tmp, m.path)
 }

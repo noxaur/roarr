@@ -5,6 +5,16 @@ queue is fed by the import history of Sonarr and Radarr and, for native
 imports, by the after-import hook. One rule shapes it: the original is the user's file, and no failure, crash or
 race may lose it or a file that replaced it.
 
+## Catching up on imports
+
+Each service's new imports share one queue save. Saving after every file
+rewrites the growing queue for each episode of a pack. Workers see the batch
+only after the save succeeds, so a failed save can leave the cursor in place
+and retry the whole batch. Each cursor is saved before polling the next
+service, since a stalled request could otherwise leave completed work to
+replay on restart. Native imports have no history to replay, so a failed
+save still leaves their jobs in memory.
+
 ## The swap: move aside, link in, delete last
 
 A plain rename of the result over the original was rejected. Sonarr and

@@ -3,14 +3,19 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/noxaur/roarr/internal/arr"
+	"github.com/noxaur/roarr/internal/importer"
 	"github.com/noxaur/roarr/internal/media"
+	"github.com/noxaur/roarr/internal/seerr"
 )
 
 // countingRadarr has one library movie (id 5, tmdb 603) that belongs to a
@@ -31,6 +36,10 @@ func (f *countingRadarr) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/api/v3/movie/lookup":
 		send([]any{map[string]any{"tmdbId": 604, "title": "The Matrix Reloaded", "year": 2003, "runtime": 138, "collection": map[string]any{"tmdbId": 2344, "title": "The Matrix Collection"}}})
 	case "/api/v3/queue":
+		if r.URL.Query().Get("movieIds") != "5" {
+			http.Error(w, "expected the library movie id", http.StatusBadRequest)
+			return
+		}
 		send(map[string]any{"totalRecords": 1, "records": []any{map[string]any{"id": 1, "movieId": 5}}})
 	case "/api/v3/collection":
 		send([]any{map[string]any{"tmdbId": 2344, "title": "The Matrix Collection", "movies": []any{map[string]any{"tmdbId": 603, "title": "The Matrix"}}}})
@@ -55,7 +64,7 @@ func TestMovieTargetSkipsQueueAndCollection(t *testing.T) {
 	defer srv.Close()
 	a := testApp(t, &Clients{Radarr: arr.NewRadarr(srv.URL, "k")})
 	a.Library = newLibrary(a)
-	a.Library.items = []LibraryItem{{Kind: media.Movie, ID: 5, TmdbID: 603}}
+	a.Library.apply([]LibraryItem{{Key: "movie:5", Kind: media.Movie, ID: 5, TmdbID: 603}}, nil)
 	ctx := context.Background()
 
 	// A collection page searches each movie, twice here.
@@ -72,13 +81,80 @@ func TestMovieTargetSkipsQueueAndCollection(t *testing.T) {
 	}
 }
 
+func TestMovieTargetSkipsSeerrCollection(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		tracked, down bool
+		runtime       int
+	}{
+		{"preview", false, false, 136},
+		{"native", true, false, 136},
+		{"native with Seerr down", true, true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var movies, collections atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v1/movie/603":
+					movies.Add(1)
+					if tc.down {
+						http.Error(w, "offline", http.StatusServiceUnavailable)
+						return
+					}
+					_, _ = w.Write([]byte(`{"id":603,"title":"The Matrix","originalTitle":"Matrix","releaseDate":"1999-03-31","externalIds":{"imdbId":"tt0133093"},"runtime":136,"collection":{"id":2344}}`))
+				case "/api/v1/collection/2344":
+					collections.Add(1)
+					_, _ = w.Write([]byte(`{"id":2344,"parts":[{"id":604,"title":"The Matrix Reloaded"}]}`))
+				default:
+					t.Errorf("unexpected Seerr request %s", r.URL.Path)
+				}
+			}))
+			defer srv.Close()
+			a, _, _ := nativeLibraryApp(t)
+			a.clients.Seerr = seerr.New(srv.URL, "k")
+			want := importer.Title{Kind: media.Movie, TmdbID: 603, Title: "The Matrix", Year: 1999, ImdbID: "tt0133093", Aliases: []string{"Matrix"}}
+			if tc.tracked {
+				want.Title, want.Year, want.ImdbID, want.Aliases = "Stored", 2000, "tt1234567", []string{"Alias"}
+				if err := a.Native.Store().PutTitle(want); err != nil {
+					t.Fatal(err)
+				}
+				if !tc.down { // The fallback also works before the library list catches up.
+					a.Library.Load(t.Context())
+				}
+			}
+			for i, calls := range []int32{1, 0} {
+				m, err := a.MovieTarget(t.Context(), 603)
+				if err != nil || m.Title != want.Title || m.Year != want.Year || m.TmdbID != 603 || m.ImdbID != want.ImdbID ||
+					!reflect.DeepEqual(m.Aliases, want.Aliases) || m.Runtime != tc.runtime || m.InLibrary != tc.tracked || m.Collection != nil {
+					t.Fatalf("target = %+v, %v", m, err)
+				}
+				if got, cols := movies.Swap(0), collections.Swap(0); got != calls || cols != 0 {
+					t.Fatalf("search %d made %d movie and %d collection calls, want %d and 0", i+1, got, cols, calls)
+				}
+			}
+			if tc.down {
+				return
+			}
+			for range 2 {
+				d, err := a.MovieByTmdb(t.Context(), 603)
+				if err != nil || d.Collection == nil || len(d.Collection.Movies) != 1 || d.Collection.Movies[0].TmdbID != 604 {
+					t.Fatalf("detail = %+v, %v", d, err)
+				}
+				if got, cols := movies.Swap(0), collections.Swap(0); got != 1 || cols != 1 {
+					t.Fatalf("detail made %d movie and %d collection calls, want 1 each", got, cols)
+				}
+			}
+		})
+	}
+}
+
 func TestMovieDetailIsCachedUntilAGrab(t *testing.T) {
 	f := &countingRadarr{calls: map[string]int{}}
 	srv := httptest.NewServer(f)
 	defer srv.Close()
 	a := testApp(t, &Clients{Radarr: arr.NewRadarr(srv.URL, "k")})
 	a.Library = newLibrary(a)
-	a.Library.items = []LibraryItem{{Kind: media.Movie, ID: 5, TmdbID: 603}}
+	a.Library.apply([]LibraryItem{{Key: "movie:5", Kind: media.Movie, ID: 5, TmdbID: 603}}, nil)
 	ctx := context.Background()
 
 	for range 2 {
@@ -98,5 +174,110 @@ func TestMovieDetailIsCachedUntilAGrab(t *testing.T) {
 	}
 	if got := f.got()["/api/v3/queue"]; got != 2 {
 		t.Fatalf("after a grab the queue was loaded %d times, want 2", got)
+	}
+}
+
+func titleQueueApp(t *testing.T, queue http.HandlerFunc) *App {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.Handle("/", &fakeQueueArr{})
+	mux.Handle("/api/v3/queue", queue)
+	mux.HandleFunc("/api/v3/episode", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `[{"id":70,"seasonNumber":1,"episodeNumber":1},{"id":71,"seasonNumber":1,"episodeNumber":2},
+			{"id":72,"seasonNumber":1,"episodeNumber":3},{"id":73,"seasonNumber":1,"episodeNumber":4}]`)
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	return testApp(t, &Clients{Sonarr: arr.NewSonarr(srv.URL, "k"), Radarr: arr.NewRadarr(srv.URL, "k")})
+}
+
+func TestSeriesQueueIncludesPacksAndPendingReleases(t *testing.T) {
+	a := titleQueueApp(t, func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if q.Get("seriesIds") != "7" || q.Get("includeUnknownSeriesItems") != "true" || q.Get("pageSize") != "250" {
+			t.Errorf("unexpected queue request %s", r.URL)
+		}
+		switch q.Get("page") {
+		case "1":
+			fmt.Fprint(w, `{"totalRecords":3,"records":[
+				{"seriesId":7,"episodeId":70,"downloadId":"pack","status":"downloading"},
+				{"seriesId":7,"episodeId":71,"downloadId":"pack","status":"downloading"}]}`)
+		case "2":
+			fmt.Fprint(w, `{"totalRecords":3,"records":[{"seriesId":7,"episodeId":72,"status":"delay"}]}`)
+		default:
+			t.Errorf("unexpected queue page %s", r.URL)
+		}
+	})
+	d, err := a.Series(t.Context(), 7, true)
+	if err != nil || d.queueErr != nil || len(d.Seasons) != 1 || len(d.Seasons[0].Episodes) != 4 {
+		t.Fatalf("series = %+v, %v", d, err)
+	}
+	for _, e := range d.Seasons[0].Episodes {
+		if want := e.ID != 73; e.Queued != want {
+			t.Errorf("episode %d queued = %v, want %v", e.ID, e.Queued, want)
+		}
+	}
+}
+
+func TestMovieQueueWhenRadarrIgnoresFilter(t *testing.T) {
+	for _, lastID := range []int{5, 6} {
+		a := titleQueueApp(t, func(w http.ResponseWriter, r *http.Request) {
+			q := r.URL.Query()
+			if q.Get("movieIds") != "5" || q.Get("includeUnknownMovieItems") != "true" {
+				t.Errorf("unexpected queue request %s", r.URL)
+			}
+			if q.Get("page") == "1" {
+				fmt.Fprint(w, `{"totalRecords":2,"records":[{"movieId":4}]}`)
+				return
+			}
+			fmt.Fprintf(w, `{"totalRecords":2,"records":[{"movieId":%d,"status":"delay"}]}`, lastID)
+		})
+		d, err := a.Movie(t.Context(), 5)
+		want := lastID == 5
+		if err != nil || d.queueErr != nil || d.Queued != want {
+			t.Fatalf("movie = %+v, %v, want queued = %v", d, err, want)
+		}
+	}
+}
+
+func TestAutoRefusesIncompleteQueue(t *testing.T) {
+	for name, page := range map[string]string{
+		"empty response":   "",
+		"dropped response": `{"totalRecords":2,"records":[`,
+		"missing page":     `{"totalRecords":2,"records":[]}`,
+		"page limit":       `{"totalRecords":5001,"records":[{"seriesId":8,"episodeId":80}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := titleQueueApp(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Query().Get("page") == "1" {
+					fmt.Fprint(w, `{"totalRecords":2,"records":[{"seriesId":8,"episodeId":80}]}`)
+					return
+				}
+				fmt.Fprint(w, page)
+			})
+			req := AutoRequest{Kind: media.TV, SeriesID: 7, EpisodeIDs: []int{70}}
+			if _, err := a.Auto(t.Context(), req); !errors.Is(err, errQueueUnknown) {
+				t.Fatalf("Auto with an incomplete queue: %v", err)
+			}
+		})
+	}
+}
+
+func TestTitleQueueKeepsKnownRowsAtPageLimit(t *testing.T) {
+	a := titleQueueApp(t, func(w http.ResponseWriter, r *http.Request) {
+		// An older server ignores the filter and returns more than 20 pages.
+		records := make([]arr.QueueRecord, 250)
+		if r.URL.Query().Get("page") == "1" {
+			records[0] = arr.QueueRecord{SeriesID: 7, EpisodeID: 70, MovieID: 5}
+		}
+		json.NewEncoder(w).Encode(map[string]any{"totalRecords": 5001, "records": records})
+	})
+	d, err := a.Movie(t.Context(), 5)
+	if err != nil || d.queueErr == nil || !d.Queued {
+		t.Errorf("movie lost the known queue entry or the incomplete queue error: %+v, %v", d, err)
+	}
+	s, err := a.Series(t.Context(), 7, true)
+	if err != nil || s.queueErr == nil || !s.Seasons[0].Episodes[0].Queued {
+		t.Errorf("series lost the known queue entry or the incomplete queue error: %+v, %v", s, err)
 	}
 }

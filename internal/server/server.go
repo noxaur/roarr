@@ -121,8 +121,7 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 				return
 			}
 		}
-		// JSON answers go out gzipped. Streaming answers are left alone: they
-		// flush small events and the WebSocket needs the raw connection.
+		// Search handles compression per event. The WebSocket needs the raw connection.
 		stream := r.URL.Path == "/api/search" || r.URL.Path == "/api/live"
 		if strings.HasPrefix(r.URL.Path, "/api/") && !stream {
 			h.Add("Vary", "Accept-Encoding")
@@ -566,12 +565,54 @@ func ints(s string) []int {
 //	/api/search?kind=movie&tmdb=603,604,605
 func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	ctx := r.Context()
-	fl, ok := w.(http.Flusher)
-	if !ok {
+	if _, ok := w.(http.Flusher); !ok {
 		writeErr(w, 500, errors.New("streaming unsupported"))
 		return
 	}
+	rc := http.NewResponseController(w)
+	out := io.Writer(w)
+	enc := searchEncoder(w, r)
+	if enc != nil {
+		out = enc
+	}
+	ctx, cancel := context.WithCancel(r.Context())
+	var ping sync.WaitGroup
+	var writeFailed bool
+	defer func() {
+		cancel()
+		ping.Wait()
+		if enc != nil {
+			if !writeFailed && r.Context().Err() == nil {
+				_ = rc.SetWriteDeadline(time.Now().Add(liveWriteTime))
+				_ = enc.Close()
+			}
+			enc.Reset(nil)
+			zstdPool.Put(enc)
+		}
+	}()
+
+	var wmu sync.Mutex
+	write := func(format string, args ...any) {
+		wmu.Lock()
+		defer wmu.Unlock()
+		if ctx.Err() != nil {
+			return
+		}
+		// A client can stop reading without disconnecting. Bound each
+		// write and flush, leaving the wait between indexers unrestricted.
+		_ = rc.SetWriteDeadline(time.Now().Add(liveWriteTime))
+		_, err := fmt.Fprintf(out, format, args...)
+		if err == nil && enc != nil {
+			err = enc.Flush()
+		}
+		if err != nil || rc.Flush() != nil {
+			writeFailed = true
+			cancel()
+			return
+		}
+		_ = rc.SetWriteDeadline(time.Time{})
+	}
+
 	// The stream opens before any upstream is asked, so the browser is
 	// connected at once. From here on a failure is an error event.
 	h := w.Header()
@@ -579,35 +620,30 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 	h.Set("Cache-Control", "no-cache")
 	h.Set("X-Accel-Buffering", "no") // nginx: do not buffer
 	w.WriteHeader(200)
-	fl.Flush()
-
-	var wmu sync.Mutex
-	send := func(ev any) {
-		b, _ := json.Marshal(ev)
-		wmu.Lock()
-		defer wmu.Unlock()
-		fmt.Fprintf(w, "data: %s\n\n", b)
-		fl.Flush()
+	write("") // flush the headers
+	if ctx.Err() != nil {
+		return
 	}
-	stop := make(chan struct{})
-	go func() {
+
+	send := func(ev app.SearchEvent) {
+		if ctx.Err() != nil {
+			return
+		}
+		b, _ := json.Marshal(ev)
+		write("data: %s\n\n", b)
+	}
+	ping.Go(func() {
 		t := time.NewTicker(15 * time.Second)
 		defer t.Stop()
 		for {
 			select {
-			case <-stop:
-				return
 			case <-ctx.Done():
 				return
 			case <-t.C:
-				wmu.Lock()
-				fmt.Fprint(w, ": ping\n\n")
-				fl.Flush()
-				wmu.Unlock()
+				write(": ping\n\n")
 			}
 		}
-	}()
-	defer close(stop)
+	})
 
 	var t app.Target
 	var sc app.Scope
@@ -649,7 +685,7 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 	}
 	if err == nil {
 		sc.RetryErrors = q.Get("retry") == "1"
-		_, err = s.app.Search(ctx, t, sc, func(ev app.SearchEvent) { send(ev) })
+		_, err = s.app.Search(ctx, t, sc, send)
 	}
 	if err != nil && !errors.Is(err, context.Canceled) {
 		send(app.SearchEvent{Type: "error", Error: err.Error()})
@@ -706,22 +742,34 @@ func (s *Server) auto(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, res)
 }
 
-// imports shows the native import backend's state: its settings, every
-// torrent it follows (with per-file placement and errors) and the files it
-// placed in the library. ?title=<key> narrows files to one title.
+// Admin polls ?summary=1. The full view supports ?title=<key> to narrow files to one title.
 func (s *Server) imports(w http.ResponseWriter, r *http.Request) {
 	st := s.app.Settings.Get().Import
-	jobs := s.app.Native.Jobs()
-	files := s.app.Native.Store().Files(r.URL.Query().Get("title"))
-	if files == nil {
-		files = []importer.FileRecord{}
-	}
-	writeJSON(w, 200, map[string]any{
-		"mode": st.Mode, "tvRoot": st.TVRoot, "movieRoot": st.MovieRoot, "transfer": st.Transfer,
-		"pathMap": st.PathMap, "category": st.Category, "jobs": jobs, "files": files,
-		"titles": s.app.Native.Store().Titles(), "standalone": st.OwnsLibrary(), "missingSearchHours": st.MissingSearchHours,
+	store := s.app.Native.Store()
+	q := r.URL.Query()
+	out := map[string]any{
+		"mode": st.Mode, "standalone": st.OwnsLibrary(),
 		"takeover": s.app.TakeoverState(), "blocklist": s.app.Blocklist().List(),
-	})
+	}
+	if q.Get("summary") == "1" {
+		out["jobs"] = s.app.Native.RecentJobs()
+		out["fileCount"] = store.FileCount()
+	} else {
+		files := store.Files(q.Get("title"))
+		if files == nil {
+			files = []importer.FileRecord{}
+		}
+		out["jobs"] = s.app.Native.Jobs()
+		out["files"] = files
+		out["titles"] = store.Titles()
+		out["tvRoot"] = st.TVRoot
+		out["movieRoot"] = st.MovieRoot
+		out["transfer"] = st.Transfer
+		out["pathMap"] = st.PathMap
+		out["category"] = st.Category
+		out["missingSearchHours"] = st.MissingSearchHours
+	}
+	writeJSON(w, 200, out)
 }
 
 func (s *Server) removeActivity(w http.ResponseWriter, r *http.Request) {
@@ -733,7 +781,26 @@ func (s *Server) removeActivity(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) transcode(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, s.app.Transcode.Status())
+	q := r.URL.Query()
+	if !q.Has("kind") && !q.Has("titleId") {
+		s.writeTranscodeStatus(w, q.Get("summary") == "1")
+		return
+	}
+	kind, ok := media.Parse(q.Get("kind"))
+	id, err := strconv.Atoi(q.Get("titleId"))
+	if !ok || err != nil || id <= 0 {
+		writeErr(w, 400, errors.New("valid kind and positive titleId required"))
+		return
+	}
+	writeJSON(w, 200, s.app.Transcode.StatusFor(kind, id))
+}
+
+func (s *Server) writeTranscodeStatus(w http.ResponseWriter, summary bool) {
+	if summary {
+		writeJSON(w, 200, s.app.Transcode.Summary())
+	} else {
+		writeJSON(w, 200, s.app.Transcode.Status())
+	}
 }
 
 // transcodeAction pauses or resumes the AV1 queue.
@@ -747,7 +814,7 @@ func (s *Server) transcodeAction(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, errors.New("unknown action"))
 		return
 	}
-	writeJSON(w, 200, s.app.Transcode.Status())
+	s.writeTranscodeStatus(w, r.URL.Query().Get("summary") == "1")
 }
 
 func (s *Server) requests(w http.ResponseWriter, r *http.Request) {
