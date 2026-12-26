@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -230,10 +232,9 @@ func (s *Store) Titles() []Title {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	out := make([]Title, 0, len(s.d.Titles))
-	for _, t := range s.d.Titles {
-		out = append(out, t)
+	for _, key := range slices.Sorted(maps.Keys(s.d.Titles)) {
+		out = append(out, s.d.Titles[key])
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Key() < out[j].Key() })
 	return out
 }
 
