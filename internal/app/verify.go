@@ -297,10 +297,9 @@ func (v *Verification) tick(ctx context.Context) {
 		var files []verify.File
 		ready, final := false, true
 		if t, ok := torrents[r.Hash]; ok {
-			files, ready = v.torrentFiles(ctx, c, t, r.Kind, pm)
 			final = t.Progress >= 1
-			if !final && r.triedEarly {
-				ready = false
+			if final || !r.triedEarly {
+				files, ready = v.torrentFiles(ctx, c, t, r.Kind, pm)
 			}
 			if t.AddedOn > 0 {
 				v.update(r.Hash, func(rec *VerifyRecord) { rec.Added = time.Unix(t.AddedOn, 0) })
