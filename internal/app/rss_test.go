@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -10,7 +11,6 @@ import (
 	"github.com/noxaur/roarr/internal/arr"
 	"github.com/noxaur/roarr/internal/importer"
 	"github.com/noxaur/roarr/internal/media"
-	"github.com/noxaur/roarr/internal/release"
 )
 
 func TestRSSMatchFindsWhatMonitoredTitlesMiss(t *testing.T) {
@@ -37,7 +37,7 @@ func TestRSSMatchFindsWhatMonitoredTitlesMiss(t *testing.T) {
 
 	feed := []arr.SearchResult{
 		{Title: "Overgeared.S01E09.1080p.WEB-DL.x264-GRP", IndexerID: 1},
-		{Title: "[SubsPlease] Tensai Kajiya - S01E10 (1080p)", IndexerID: 2},
+		{Title: "[SubsPlease] Tensai Kajiya - S01E10 (1080p)", TvdbID: 123, IndexerID: 2},
 		{Title: "Overgeared.S01E11.1080p.WEB-DL.x264-GRP", IndexerID: 3},
 		{Title: "Overgeared.S01E12.1080p.WEB-DL.x264-GRP", IndexerID: 8},
 		{Title: "Other.Show.S01E01.1080p.WEB-DL.x264-GRP", IndexerID: 4},
@@ -72,26 +72,39 @@ func TestRSSMatchFindsWhatMonitoredTitlesMiss(t *testing.T) {
 	}
 }
 
-func TestRSSSameTitleTrustsIndexerIDs(t *testing.T) {
-	show := importer.Title{Kind: media.TV, Title: "Show", TvdbID: 1}
-	names := []string{"Show"}
-	cases := []struct {
-		r    arr.SearchResult
-		want bool
-	}{
-		{arr.SearchResult{Title: "Show.S01E01.1080p.WEB-DL-GRP", TvdbID: 2}, false},
-		{arr.SearchResult{Title: "Renamed.S01E01.1080p.WEB-DL-GRP", TvdbID: 1}, true},
-		{arr.SearchResult{Title: "Show.S01E01.1080p.WEB-DL-GRP"}, true},
-		{arr.SearchResult{Title: "Show.2020.1080p.WEB-DL-GRP"}, false},
-	}
-	for _, c := range cases {
-		if got := rssSameTitle(show, c.r, release.Parse(c.r.Title), names); got != c.want {
-			t.Errorf("%s (tvdb %d): %v, want %v", c.r.Title, c.r.TvdbID, got, c.want)
+func TestRSSMatchUsesSharedIDsBeforeNamesInFeedOrder(t *testing.T) {
+	a, _, _ := nativeLibraryApp(t)
+	n := a.Native
+	show := importer.Title{Kind: media.TV, Title: "Show", TvdbID: 1, TmdbID: 2, Year: 2020,
+		Aliases: []string{"The Café (2020)", "Café (2020)"}, Monitor: []int{10001},
+		Episodes: []importer.Episode{{Season: 1, Number: 1, AirDate: "2020-01-01"}}}
+	movie := importer.Title{Kind: media.Movie, Title: "Movie", Year: 2020, TmdbID: 3, ImdbID: "tt0012345"}
+	for _, title := range []importer.Title{show, movie} {
+		if err := n.Store().PutTitle(title); err != nil {
+			t.Fatal(err)
 		}
 	}
-	movie := importer.Title{Kind: media.Movie, Title: "Movie", Year: 2020, ImdbID: "tt0012345"}
-	if !rssSameTitle(movie, arr.SearchResult{Title: "Film.2021.1080p", ImdbID: 12345}, release.Parse("Film.2021.1080p"), []string{"Movie"}) {
-		t.Error("IMDb id match refused")
+	feed := []arr.SearchResult{
+		{Title: "Show.S01E01.1080p", TvdbID: 2, IndexerID: 1},
+		{Title: "Renamed.S01E01.1080p", TvdbID: 1, IndexerID: 2},
+		{Title: "Film.2021.1080p", ImdbID: 12345, IndexerID: 3},
+		{Title: "Cafe.S01E01.1080p", TmdbID: 99, IndexerID: 4},
+		{Title: "Show.2020.1080p", TvdbID: 1, IndexerID: 5},
+		{Title: "Movie.2020.1080p", TmdbID: 99, ImdbID: 12345, IndexerID: 6},
+		{Title: "Renamed.2021.1080p", TmdbID: 3, ImdbID: 99, IndexerID: 7},
+		{Title: "Movie.2020.1080p", ImdbID: 99, IndexerID: 8},
+		{Title: "Show.S01E01.1080p", IndexerID: 2},
+	}
+	got, retry := n.rssMatch(t.Context(), feed)
+	if len(got) != 2 || len(retry) != 0 {
+		t.Fatalf("finds %+v retry %+v", got, retry)
+	}
+	if got[0].title.Key() != movie.Key() || !slices.Equal(got[0].indexers, []int{3, 7}) {
+		t.Fatalf("movie: %+v", got[0])
+	}
+	if got[1].title.Key() != show.Key() || !slices.Equal(got[1].indexers, []int{2, 4}) ||
+		!reflect.DeepEqual(got[1].items, []arr.SearchResult{feed[1], feed[3], feed[8]}) {
+		t.Fatalf("show: %+v", got[1])
 	}
 }
 
