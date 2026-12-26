@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -366,25 +367,51 @@ type QueueRecord struct {
 
 // Queue returns all queue records (pages are merged).
 func (c *Client) Queue(ctx context.Context, include string) ([]QueueRecord, error) {
+	return c.queue(ctx, include, nil)
+}
+
+// SeriesQueue and MovieQueue ask for one title. Older versions can ignore
+// the filter, so callers still check each record's library id.
+func (s *Sonarr) SeriesQueue(ctx context.Context, seriesID int) ([]QueueRecord, error) {
+	return s.queue(ctx, "", url.Values{"seriesIds": {strconv.Itoa(seriesID)}})
+}
+
+func (r *Radarr) MovieQueue(ctx context.Context, movieID int) ([]QueueRecord, error) {
+	return r.queue(ctx, "", url.Values{"movieIds": {strconv.Itoa(movieID)}})
+}
+
+func (c *Client) queue(ctx context.Context, include string, filter url.Values) ([]QueueRecord, error) {
+	q := url.Values{"pageSize": {"250"}, "includeUnknownSeriesItems": {"true"}, "includeUnknownMovieItems": {"true"}}
+	maps.Copy(q, filter)
+	for _, inc := range strings.Split(include, ",") {
+		if inc != "" {
+			q.Set(inc, "true")
+		}
+	}
 	var all []QueueRecord
 	for page := 1; page <= 20; page++ {
-		q := url.Values{"page": {strconv.Itoa(page)}, "pageSize": {"250"}, "includeUnknownSeriesItems": {"true"}, "includeUnknownMovieItems": {"true"}}
-		for _, inc := range strings.Split(include, ",") {
-			if inc != "" {
-				q.Set(inc, "true")
-			}
-		}
+		q.Set("page", strconv.Itoa(page))
 		var res struct {
-			TotalRecords int           `json:"totalRecords"`
+			TotalRecords *int          `json:"totalRecords"`
 			Records      []QueueRecord `json:"records"`
 		}
 		if err := c.get(ctx, "/queue", q, &res); err != nil {
 			return nil, err
 		}
 		all = append(all, res.Records...)
-		if len(all) >= res.TotalRecords || len(res.Records) == 0 {
+		if res.TotalRecords == nil || res.Records == nil {
 			break
 		}
+		if len(all) >= *res.TotalRecords {
+			return all, nil
+		}
+		if len(res.Records) == 0 {
+			break
+		}
+	}
+	// Auto relies on the title queue to decide what is safe to grab.
+	if filter != nil {
+		return nil, fmt.Errorf("%s: incomplete download queue", c.Service)
 	}
 	return all, nil
 }
