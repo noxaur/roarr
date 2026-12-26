@@ -216,17 +216,17 @@ func (l *Library) apply(items []LibraryItem, errs map[string]string) {
 		}
 	}
 	sort.Slice(items, func(i, j int) bool { return sortKey(items[i]) < sortKey(items[j]) })
-	byKey := make(map[string]int, len(items))
-	for i, it := range items {
-		byKey[it.Key] = i
-	}
 	etag := etagOf(items, errs)
 	if etag == l.etag {
 		l.at = time.Now()
 		l.mu.Unlock()
 		return
 	}
-	p := l.diffLocked(items, errs, etag)
+	byKey := make(map[string]int, len(items))
+	for i, it := range items {
+		byKey[it.Key] = i
+	}
+	p := l.diffLocked(items, byKey, errs, etag)
 	l.items, l.byKey, l.etag, l.at, l.errors = items, byKey, etag, time.Now(), errs
 	l.publishLocked(p)
 	l.mu.Unlock()
@@ -241,21 +241,15 @@ func etagOf(items []LibraryItem, errs map[string]string) string {
 	return `"` + hex.EncodeToString(h.Sum(nil)[:8]) + `"`
 }
 
-func (l *Library) diffLocked(items []LibraryItem, errs map[string]string, etag string) Patch {
+func (l *Library) diffLocked(items []LibraryItem, byKey map[string]int, errs map[string]string, etag string) Patch {
 	p := Patch{From: l.etag, Etag: etag, Upsert: []LibraryItem{}, Remove: []string{}, Errors: cloneErrors(errs)}
-	old := make(map[string]LibraryItem, len(l.items))
-	for _, it := range l.items {
-		old[it.Key] = it
-	}
-	seen := make(map[string]bool, len(items))
 	for _, it := range items {
-		seen[it.Key] = true
-		if o, ok := old[it.Key]; !ok || !reflect.DeepEqual(o, it) {
+		if i, ok := l.byKey[it.Key]; !ok || !reflect.DeepEqual(l.items[i], it) {
 			p.Upsert = append(p.Upsert, it)
 		}
 	}
 	for _, it := range l.items {
-		if !seen[it.Key] {
+		if _, ok := byKey[it.Key]; !ok {
 			p.Remove = append(p.Remove, it.Key)
 		}
 	}
@@ -293,8 +287,12 @@ func (l *Library) loop(ctx context.Context) {
 			return
 		case <-t.C:
 		case <-l.kick:
-			// Coalesce bursts of refresh requests (e.g. several grabs).
 			time.Sleep(300 * time.Millisecond)
+			// This load covers kicks during the delay. Keep any that arrive during Load.
+			select {
+			case <-l.kick:
+			default:
+			}
 		}
 		lctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		l.Load(lctx)
