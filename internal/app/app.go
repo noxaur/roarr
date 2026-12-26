@@ -93,6 +93,9 @@ type App struct {
 	parsed    titleCache
 	detailMu  sync.Mutex
 	details   map[string]cachedDetail
+
+	// Queue polls should neither evict search titles nor take the search cache lock.
+	activityTitles titleCache
 }
 
 // New builds the app and starts background loops.
