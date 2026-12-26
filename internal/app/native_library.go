@@ -125,7 +125,9 @@ func (n *Native) stillMonitored(kind media.Kind, id int, ids []int) []int {
 // job is still downloading or importing.
 func (n *Native) queued(key string) map[[2]int]bool {
 	out := map[[2]int]bool{}
-	for _, j := range n.Jobs() {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for _, j := range n.jobs {
 		if j.TitleKey != key || j.final() {
 			continue
 		}
