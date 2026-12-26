@@ -365,9 +365,9 @@ func TestRealFFmpeg(t *testing.T) {
 		return out
 	}
 	// Keep three minutes of seekable 720p video. One keyframe every four
-	// seconds covers the last possible sample at 95%. Scroll the pattern
-	// because testsrc2 repeats at this frame rate.
-	real := encode("real.mkv", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=1/4:duration=180,scroll=horizontal=0.01",
+	// seconds covers the last possible sample at 95%. Pan across the
+	// pattern because testsrc2 repeats at this frame rate.
+	real := encode("real.mkv", "-f", "lavfi", "-i", "testsrc2=size=1920x720:rate=1/4:duration=180,crop=1280:720:14*n:0",
 		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=8000:duration=180", "-c:v", "libx264", "-g", "1", "-preset", "ultrafast", "-c:a", "aac",
 		"-metadata:s:a:0", "language=eng")
 	black := encode("black.mkv", "-f", "lavfi", "-i", "color=c=black:size=1280x720:rate=1/4:duration=180",
