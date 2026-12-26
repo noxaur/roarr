@@ -256,7 +256,8 @@ func (a *App) SeriesByTvdb(ctx context.Context, tvdbID, tmdbID int) (*SeriesDeta
 	if id := a.nativeTitleID(media.TV, tvdbID, tmdbID); id != 0 {
 		return a.Series(ctx, id, false) // tracked, but not in the library list yet
 	}
-	key := fmt.Sprintf("tvdb:%d:%d", tvdbID, tmdbID)
+	previewKey := func(tvdb int) string { return fmt.Sprintf("tvdb:%d:%d", tvdb, tmdbID) }
+	key := previewKey(tvdbID)
 	a.detailMu.Lock()
 	if d, ok := a.details[key]; ok && d.series != nil && time.Since(d.at) < 10*time.Minute {
 		a.detailMu.Unlock()
@@ -266,11 +267,13 @@ func (a *App) SeriesByTvdb(ctx context.Context, tvdbID, tmdbID int) (*SeriesDeta
 
 	c := a.C()
 	var tv *seerr.TV
+	resolved := false
 	if c.Seerr != nil && tmdbID != 0 {
 		if t, err := c.Seerr.TV(ctx, tmdbID); err == nil {
 			tv = &t
 			if tvdbID == 0 {
 				tvdbID = t.ExternalIDs.TvdbID
+				resolved = tvdbID > 0 && tmdbID > 0 && t.ID == tmdbID
 			}
 		}
 	}
@@ -279,15 +282,22 @@ func (a *App) SeriesByTvdb(ctx context.Context, tvdbID, tmdbID int) (*SeriesDeta
 			return a.Series(ctx, it.ID, false)
 		}
 	}
+	cachePreview := func(d *SeriesDetail) *SeriesDetail {
+		a.detailMu.Lock()
+		defer a.detailMu.Unlock()
+		entry := cachedDetail{at: time.Now(), series: d}
+		a.details[key] = entry
+		// Discovery can supply only TMDB. The page searches with both IDs.
+		if resolved && d.TvdbID == tvdbID && d.TmdbID == tmdbID {
+			a.details[previewKey(tvdbID)] = entry
+		}
+		return d
+	}
 	if c.Sonarr == nil {
 		if tv == nil {
 			return nil, fmt.Errorf("sonarr %w (or Seerr, for TMDB metadata)", ErrNotConfigured)
 		}
-		d := a.seriesFromSeerr(ctx, tv, tvdbID)
-		a.detailMu.Lock()
-		a.details[key] = cachedDetail{at: time.Now(), series: d}
-		a.detailMu.Unlock()
-		return d, nil
+		return cachePreview(a.seriesFromSeerr(ctx, tv, tvdbID)), nil
 	}
 	if tvdbID == 0 {
 		return nil, errors.New("this show has no TVDB id yet, so Sonarr cannot track it")
@@ -327,10 +337,7 @@ func (a *App) SeriesByTvdb(ctx context.Context, tvdbID, tmdbID int) (*SeriesDeta
 		d.TmdbID = tv.ID
 	}
 	a.Native.markOnDisk(d)
-	a.detailMu.Lock()
-	a.details[key] = cachedDetail{at: time.Now(), series: d}
-	a.detailMu.Unlock()
-	return d, nil
+	return cachePreview(d), nil
 }
 
 // Movie loads a library movie with its queue state and collection.
