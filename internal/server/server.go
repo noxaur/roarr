@@ -566,12 +566,35 @@ func ints(s string) []int {
 //	/api/search?kind=movie&tmdb=603,604,605
 func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	ctx := r.Context()
-	fl, ok := w.(http.Flusher)
-	if !ok {
+	if _, ok := w.(http.Flusher); !ok {
 		writeErr(w, 500, errors.New("streaming unsupported"))
 		return
 	}
+	ctx, cancel := context.WithCancel(r.Context())
+	var ping sync.WaitGroup
+	defer func() {
+		cancel()
+		ping.Wait()
+	}()
+
+	rc := http.NewResponseController(w)
+	var wmu sync.Mutex
+	write := func(format string, args ...any) {
+		wmu.Lock()
+		defer wmu.Unlock()
+		if ctx.Err() != nil {
+			return
+		}
+		// A client can stop reading without disconnecting. Bound each
+		// write and flush, leaving the wait between indexers unrestricted.
+		_ = rc.SetWriteDeadline(time.Now().Add(liveWriteTime))
+		if _, err := fmt.Fprintf(w, format, args...); err != nil || rc.Flush() != nil {
+			cancel()
+			return
+		}
+		_ = rc.SetWriteDeadline(time.Time{})
+	}
+
 	// The stream opens before any upstream is asked, so the browser is
 	// connected at once. From here on a failure is an error event.
 	h := w.Header()
@@ -579,42 +602,30 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 	h.Set("Cache-Control", "no-cache")
 	h.Set("X-Accel-Buffering", "no") // nginx: do not buffer
 	w.WriteHeader(200)
-	fl.Flush()
+	write("") // flush the headers
+	if ctx.Err() != nil {
+		return
+	}
 
-	var wmu sync.Mutex
 	send := func(ev app.SearchEvent) {
 		if ctx.Err() != nil {
 			return
 		}
 		b, _ := json.Marshal(ev)
-		wmu.Lock()
-		defer wmu.Unlock()
-		fmt.Fprintf(w, "data: %s\n\n", b)
-		fl.Flush()
+		write("data: %s\n\n", b)
 	}
-	stop := make(chan struct{})
-	var ping sync.WaitGroup
 	ping.Go(func() {
 		t := time.NewTicker(15 * time.Second)
 		defer t.Stop()
 		for {
 			select {
-			case <-stop:
-				return
 			case <-ctx.Done():
 				return
 			case <-t.C:
-				wmu.Lock()
-				fmt.Fprint(w, ": ping\n\n")
-				fl.Flush()
-				wmu.Unlock()
+				write(": ping\n\n")
 			}
 		}
 	})
-	defer func() {
-		close(stop)
-		ping.Wait()
-	}()
 
 	var t app.Target
 	var sc app.Scope
