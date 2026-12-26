@@ -68,10 +68,12 @@ func NativeID(t importer.Title) int {
 // titleByID finds a tracked title by its library id.
 func (n *Native) titleByID(kind media.Kind, id int) (importer.Title, error) {
 	if id > 0 {
-		for _, t := range n.store.Titles() {
-			if t.Kind == kind && NativeID(t) == id {
-				return t, nil
-			}
+		t, ok := n.store.Title(importer.Title{Kind: kind, TmdbID: id}.Key())
+		if !ok && id > tvdbIDBase {
+			t, ok = n.store.Title(importer.Title{Kind: kind, TvdbID: id - tvdbIDBase}.Key())
+		}
+		if ok && t.Kind == kind && NativeID(t) == id {
+			return t, nil
 		}
 	}
 	return importer.Title{}, fmt.Errorf("%s %d is not in roarr's library: %w", kind, id, ErrNotFound)
