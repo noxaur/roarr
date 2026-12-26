@@ -93,6 +93,7 @@ func (s *Server) Handler() http.Handler {
 	guarded("POST /api/auto", s.auto)
 	guarded("POST /api/activity/refresh", s.activityRefresh)
 	guarded("DELETE /api/activity/{id}", s.removeActivity)
+	guarded("POST /api/activity/{hash}/replace", s.replaceNative)
 	guarded("GET /api/transcode", s.transcode)
 	guarded("POST /api/transcode/{action}", s.transcodeAction)
 	guarded("GET /api/imports", s.imports)
@@ -770,6 +771,17 @@ func (s *Server) imports(w http.ResponseWriter, r *http.Request) {
 		out["missingSearchHours"] = st.MissingSearchHours
 	}
 	writeJSON(w, 200, out)
+}
+
+func (s *Server) replaceNative(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 2*time.Minute)
+	defer cancel()
+	res, err := s.app.Native.Replace(ctx, r.PathValue("hash"), "replaced from Downloads", false)
+	if err != nil {
+		writeErr(w, statusFor(err), err)
+		return
+	}
+	writeJSON(w, 200, res)
 }
 
 func (s *Server) removeActivity(w http.ResponseWriter, r *http.Request) {

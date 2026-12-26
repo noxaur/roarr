@@ -88,7 +88,7 @@ export function DownloadsDrawer({ open, onOpenChange }: { open: boolean; onOpenC
                 {a.subtitle && <span className="font-mono text-[12px] font-normal text-muted-foreground"> {a.subtitle}</span>}
               </span>
               <span className={cn("font-mono text-[11px]", bad ? "text-bad" : a.status === "downloading" ? "text-live" : "text-muted-foreground")}>
-                {rec ? "failed check" : statusText(a.status) || "Downloading"}
+                {rec ? (rec.rejected ? "Replacement failed" : "Failed check") : statusText(a.status) || "Downloading"}
               </span>
             </div>
             {!bad && a.status !== "replacing" && (

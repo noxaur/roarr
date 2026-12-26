@@ -2,7 +2,7 @@ import { toast } from "sonner";
 import { discoverHref } from "./rank";
 import { api, type AutoResult, type GrabResult } from "./api";
 
-type AutoBody = Parameters<typeof api.auto>[0];
+type AutoBody = Parameters<typeof api.auto>[0] & { replaceNative?: string };
 
 const checkDownloads = { message: "Check the download queue before trying again", action: { label: "Downloads", onClick: () => location.assign("/downloads") } };
 
@@ -19,7 +19,7 @@ export function grabFailure(result: GrabResult, review: () => void) {
 export async function autoGet(body: AutoBody, what: string, recovery?: { review: () => void; retry: () => void }): Promise<AutoResult | null> {
   const id = toast.loading(`Finding the best release for ${what}…`);
   try {
-    const res = await api.auto(body);
+    const res = body.replaceNative ? await api.replaceNative(body.replaceNative) : await api.auto(body);
     const grabs = res.grabs ?? [];
     const unconfirmed = grabs.find((g) => g.result.unconfirmed);
     if (unconfirmed) {

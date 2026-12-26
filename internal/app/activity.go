@@ -21,6 +21,7 @@ import (
 type ActivityItem struct {
 	ID         string     `json:"id"` // "sonarr:<downloadId>" | "radarr:<downloadId>" | "roarr:<hash>"
 	Source     string     `json:"source"`
+	EpisodeIDs []int      `json:"episodeIds,omitempty"`
 	QueueIDs   []int      `json:"queueIds"`
 	Kind       media.Kind `json:"kind"`
 	Title      string     `json:"title"`
@@ -117,6 +118,9 @@ func (a *App) Activity(ctx context.Context) ([]ActivityItem, map[string]string) 
 		}
 		g.QueueIDs = append(g.QueueIDs, r.ID)
 		if r.Episode != nil {
+			if r.Episode.ID > 0 {
+				g.EpisodeIDs = append(g.EpisodeIDs, r.Episode.ID)
+			}
 			episodes[key] = append(episodes[key], [2]int{r.Episode.SeasonNumber, r.Episode.EpisodeNumber})
 		}
 	}

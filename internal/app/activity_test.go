@@ -41,11 +41,11 @@ func TestActivityReusesTitlesWithCurrentQueueDetails(t *testing.T) {
 	}
 
 	next := poll(`
-		{"id":3,"downloadId":"a","title":"Show.S02.1080p","series":{},"episode":{"seasonNumber":2,"episodeNumber":4},"status":"downloading","size":100,"sizeleft":25},
-		{"id":4,"downloadId":"a","title":"Show.S02.1080p","series":{},"episode":{"seasonNumber":2,"episodeNumber":5}},
+		{"id":3,"downloadId":"a","title":"Show.S02.1080p","series":{},"episode":{"id":24,"seasonNumber":2,"episodeNumber":4},"status":"downloading","size":100,"sizeleft":25},
+		{"id":4,"downloadId":"a","title":"Show.S02.1080p","series":{},"episode":{"id":25,"seasonNumber":2,"episodeNumber":5}},
 		{"id":5,"downloadId":"b","title":"Show.S01-S04.1080p","series":{},"episode":{"seasonNumber":1,"episodeNumber":1}},
 		{"id":6,"downloadId":"c","title":"Show.Complete.Series.1080p","series":{},"episode":{"seasonNumber":1,"episodeNumber":1}}`)
-	if len(next) != 3 || next[0].Subtitle != "Season 2 · 2 episodes" || next[0].Progress != 0.75 || !slices.Equal(next[0].QueueIDs, []int{3, 4}) {
+	if len(next) != 3 || next[0].Subtitle != "Season 2 · 2 episodes" || next[0].Progress != 0.75 || !slices.Equal(next[0].EpisodeIDs, []int{24, 25}) || !slices.Equal(next[0].QueueIDs, []int{3, 4}) {
 		t.Fatalf("updated download: %+v", next)
 	}
 	if next[1].Subtitle != "Seasons 1–4" || next[2].Subtitle != "Complete series" {

@@ -11,7 +11,7 @@ const store = {
     { id: "1", source: "roarr", title: "Overgeared", subtitle: "Season 1", status: "stalled", progress: 0.5,
       watch: { files: [{ index: 0, season: 1, episode: 1, imported: true }, { index: 1, season: 1, episode: 2 }] } },
     { id: "2", source: "roarr", title: "Overgeared", subtitle: "S01E08", status: "replacing", downloadId: "abc", progress: 0 },
-    { id: "3", source: "sonarr", title: "Overgeared", subtitle: "S01E09", status: "failed", href: "/tv/1",
+    { id: "3", source: "sonarr", title: "Overgeared", subtitle: "S01E09", episodeIds: [109], status: "failed", href: "/tv/1",
       messages: ["No video found"], watch: { message: "No video found", files: [] } },
   ],
 };

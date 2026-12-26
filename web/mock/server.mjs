@@ -164,12 +164,13 @@ function nudgeLibrary(res, wait) {
   else json(res, { ok: true });
 }
 
+const epOf = (showId, season, n) => series.find((x) => x.id === showId).seasons[season - 1].episodes[n - 1].id;
 const activity = {
   items: [
-    { id: "a1", source: "sonarr", kind: "tv", title: "Severance", subtitle: "S02E07", downloadId: "c0ffee07", release: "Severance.S02E07.1080p.ATVP.WEB-DL.DDP5.1.Atmos.H.264-FLUX", href: "/tv/1", status: "downloading", progress: 0.62, size: 2.9e9, sizeLeft: 1.1e9, speed: 11.2e6, eta: "2m" },
-    { id: "a2", source: "sonarr", kind: "tv", title: "Sousou no Frieren", subtitle: "S01E21", downloadId: "f00d0021", release: "[SubsPlease] Sousou no Frieren - 21 (1080p) [A1B2C3D4].mkv", href: "/tv/3", status: "queued", progress: 0, size: 0, sizeLeft: 0 },
+    { id: "a1", episodeIds: [epOf(1, 2, 7)], source: "sonarr", kind: "tv", title: "Severance", subtitle: "S02E07", downloadId: "c0ffee07", release: "Severance.S02E07.1080p.ATVP.WEB-DL.DDP5.1.Atmos.H.264-FLUX", href: "/tv/1", status: "downloading", progress: 0.62, size: 2.9e9, sizeLeft: 1.1e9, speed: 11.2e6, eta: "2m" },
+    { id: "a2", episodeIds: [epOf(3, 1, 21)], source: "sonarr", kind: "tv", title: "Sousou no Frieren", subtitle: "S01E21", downloadId: "f00d0021", release: "[SubsPlease] Sousou no Frieren - 21 (1080p) [A1B2C3D4].mkv", href: "/tv/3", status: "queued", progress: 0, size: 0, sizeLeft: 0 },
     { id: "a3", source: "radarr", kind: "movie", title: "Perfect Days", subtitle: "2023", downloadId: "da150014", release: "Perfect.Days.2023.1080p.BluRay.x264-GROUP", href: "/movie/14", status: "warning", progress: 0.1, size: 8e9, sizeLeft: 7.2e9, messages: ["No seeders for 2 days. qBittorrent reports the torrent as stalled."] },
-    { id: "a4", source: "sonarr", kind: "tv", title: "Pluribus", subtitle: "S01E05", downloadId: "b1005005", release: "Pluribus.S01E05.720p.HDTV.x264-SYNCOPY", href: "/tv/4", status: "failed", progress: 1, size: 1.1e9, sizeLeft: 0, messages: ["Import failed: sample file detected, no video file found in the download."] },
+    { id: "a4", episodeIds: [epOf(4, 1, 5)], source: "sonarr", kind: "tv", title: "Pluribus", subtitle: "S01E05", downloadId: "b1005005", release: "Pluribus.S01E05.720p.HDTV.x264-SYNCOPY", href: "/tv/4", status: "failed", progress: 1, size: 1.1e9, sizeLeft: 0, messages: ["Import failed: sample file detected, no video file found in the download."] },
     { id: "a5", source: "roarr", kind: "tv", title: "Slow Horses", subtitle: "S04", downloadId: "5104e504", release: "Slow.Horses.S04.1080p.ATVP.WEB-DL.DDP5.1.H.264-NTb", href: "/tv/5", status: "stalled", progress: 0.31, size: 14e9, sizeLeft: 9.7e9 },
     { id: "a7", source: "roarr", kind: "tv", title: "Severance", subtitle: "S02E08", release: "Severance.S02E08.1080p.WEB-DL", href: "/tv/1", status: "replacing", messages: ["No data arrived for an hour."], progress: 0.2, size: 2e9, sizeLeft: 1.6e9 },
     { id: "a6", source: "radarr", kind: "movie", title: "The French Dispatch", subtitle: "2021", downloadId: "f4e9c012", release: "The.French.Dispatch.2021.1080p.BluRay.x264-GROUP", href: "/movie/12", status: "paused", progress: 0.44, size: 9e9, sizeLeft: 5e9 },
@@ -198,7 +199,6 @@ const settings = {
 
 // ---- Download checks --------------------------------------------------------
 
-const epOf = (showId, season, n) => series.find((x) => x.id === showId).seasons[season - 1].episodes[n - 1].id;
 const ago = (min) => new Date(Date.now() - min * 60e3).toISOString();
 const verdict = (level, summary, checks, extra = {}) => ({ level, summary, checks, at: ago(3), tookMs: 4200, ...extra });
 const pass = (name, reason) => ({ name, level: "pass", reason });
@@ -768,6 +768,11 @@ async function handle(req, res) {
       ),
     );
     return;
+  }
+  if ((m = route.match(/^POST \/api\/activity\/([^/]+)\/replace$/))) {
+    const item = activity.items.find((a) => a.downloadId === m[1] && a.source === "roarr");
+    if (!item) return notFound(res, "not in the queue");
+    return json(res, autoResult({ kind: "tv", seriesId: +item.href.split("/").pop() }));
   }
   if (route === "POST /api/auto") {
     readBody(req).then((body) => {

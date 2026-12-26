@@ -18,6 +18,7 @@ import (
 	"github.com/noxaur/roarr/internal/qbit"
 	"github.com/noxaur/roarr/internal/release"
 	"github.com/noxaur/roarr/internal/search"
+	"github.com/noxaur/roarr/internal/verify"
 )
 
 // swarmQBit keeps torrents by hash: adds create them in state, deletes
@@ -399,5 +400,33 @@ func TestAutomaticSearchGrabsOnlyWhatIsStillMonitored(t *testing.T) {
 	_, _ = a.Native.Store().UpdateTitle(show.Key(), func(x *importer.Title) { monitorEpisodes(x, []int{10001}, true) })
 	if res, err := a.Auto(ctx, req); err != nil || len(res.Grabs) != 1 || !fq.has(deadHash) {
 		t.Fatalf("a monitored episode is not grabbed: %+v %v", res, err)
+	}
+}
+
+func TestNativeReplacementUpdatesFailedVerdict(t *testing.T) {
+	for _, success := range []bool{true, false} {
+		a, _, show := replaceApp(t)
+		a.Verify = newVerification(a, a.DataDir)
+		a.Verify.recs[deadHash] = &VerifyRecord{Hash: deadHash, Added: time.Now(), Source: "roarr", State: "done", Verdict: &verify.Verdict{Level: verify.Fail}}
+		job := NativeJob{Hash: deadHash, Release: "Show.S01E01.1080p.WEB-DL-DEAD", TitleKey: show.Key(), Kind: media.TV, Wanted: [][2]int{{1, 1}}}
+		if !success {
+			job.Wanted = nil
+		}
+		a.Native.Track(job)
+		a.Native.failRelease(a.Native.jobs[deadHash], "failed verification")
+		_, err := a.Native.Replace(t.Context(), deadHash, "", false)
+		r, _ := a.Verify.Record(deadHash)
+		if (err == nil) != success || !r.Rejected || r.Regrab == nil || !r.Regrab.Auto || (r.Regrab.Error == "") != success {
+			t.Fatalf("success=%v: err=%v, verdict=%+v, replacement=%+v", success, err, r, r.Regrab)
+		}
+	}
+}
+
+func TestReplaceActiveNativeDownload(t *testing.T) {
+	a, fq, show := replaceApp(t)
+	a.Native.Track(NativeJob{Hash: deadHash, Release: "Show.S01E01.1080p.WEB-DL-DEAD", TitleKey: show.Key(), Kind: media.TV, Wanted: [][2]int{{1, 1}}})
+	res, err := a.Native.Replace(t.Context(), deadHash, "replaced from Downloads", false)
+	if err != nil || !fq.has(goodHash) {
+		t.Fatalf("replacement skipped its own queued episode: %+v, %v", res, err)
 	}
 }

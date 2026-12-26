@@ -130,7 +130,7 @@ func (n *Native) queued(key string) map[[2]int]bool {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	for _, j := range n.jobs {
-		if j.TitleKey != key || j.final() {
+		if j.TitleKey != key || j.final() || n.replacing[j.Hash] {
 			continue
 		}
 		if j.Kind == media.Movie {

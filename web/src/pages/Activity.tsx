@@ -49,6 +49,14 @@ export function ActivityPage() {
 
   // Blocklist the stuck release, then let roarr pick again for the same title.
   const retry = async (item: ActivityItem) => {
+    const m = item.href?.match(/^\/(tv|movie)\/(\d+)/);
+    if (!m) return;
+    const it = library.find((x) => x.kind === m[1] && x.id === +m[2]);
+    const replaceNative = item.source === "roarr" ? item.downloadId : undefined;
+    if (!replaceNative && (m[1] === "tv" ? !item.episodeIds?.length : !it?.tmdbId)) {
+      toast.error("Couldn’t identify the download. Pick a release manually from the menu.");
+      return;
+    }
     const a = await confirm({
       title: `Try another release for ${[item.title, item.subtitle].filter(Boolean).join(" ")}?`,
       body: <p>Removes and blocklists this download, then roarr picks the next best release.</p>,
@@ -56,19 +64,20 @@ export function ActivityPage() {
       danger: true,
     });
     if (!a) return;
-    try {
-      await api.removeActivity(item.id, true);
-    } catch (e) {
-      toast.error(errText(e));
-      return;
+    if (!replaceNative) {
+      try {
+        await api.removeActivity(item.id, true);
+      } catch (e) {
+        toast.error(errText(e));
+        return;
+      }
     }
-    const m = item.href?.match(/^\/(tv|movie)\/(\d+)/);
-    if (!m) {
-      reloadActivity();
-      return;
-    }
-    const it = library.find((x) => x.kind === m[1] && x.id === +m[2]);
-    const res = m[1] === "tv" ? await autoGet({ kind: "tv", seriesId: +m[2] }, item.title) : it?.tmdbId ? await autoGet({ kind: "movie", movies: [it.tmdbId] }, item.title) : null;
+    const res = await autoGet(
+      m[1] === "tv"
+        ? { kind: "tv", seriesId: +m[2], episodeIds: item.episodeIds, replaceNative }
+        : { kind: "movie", movies: it?.tmdbId ? [it.tmdbId] : undefined, replaceNative },
+      item.title,
+    );
     reloadActivity();
     if (res) setTimeout(() => reloadLibrary(), 1500);
   };
