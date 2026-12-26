@@ -125,7 +125,9 @@ func (n *Native) stillMonitored(kind media.Kind, id int, ids []int) []int {
 // job is still downloading or importing.
 func (n *Native) queued(key string) map[[2]int]bool {
 	out := map[[2]int]bool{}
-	for _, j := range n.Jobs() {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for _, j := range n.jobs {
 		if j.TitleKey != key || j.final() {
 			continue
 		}
@@ -243,21 +245,35 @@ func (n *Native) movieFile(t importer.Title) (importer.LibraryFile, bool) {
 	return best, ok
 }
 
-// libraryItem is a native title as a library list entry.
-func (n *Native) libraryItem(t importer.Title) LibraryItem {
+func nativeItem(t importer.Title) LibraryItem {
 	id := NativeID(t)
-	it := LibraryItem{Key: string(t.Kind) + ":" + strconv.Itoa(id), Kind: t.Kind, ID: id, Title: t.Title, Year: t.Year, Poster: t.Poster,
+	return LibraryItem{Key: string(t.Kind) + ":" + strconv.Itoa(id), Kind: t.Kind, ID: id, Title: t.Title, Year: t.Year, Poster: t.Poster,
 		Monitored: !t.Unmonitored, TvdbID: t.TvdbID, TmdbID: t.TmdbID, ImdbID: t.ImdbID, Aliases: t.Aliases, Anime: t.Anime}
-	if t.Kind == media.Movie {
-		it.Total = 1
-		if f, ok := n.movieFile(t); ok {
-			it.Have, it.SizeOnDisk = 1, f.Size
-		}
-		return it
-	}
-	st := n.showState(t)
+}
+
+func (st showState) libraryItem(t importer.Title) LibraryItem {
+	it := nativeItem(t)
 	it.Have, it.Total, it.SizeOnDisk = st.have, st.total, st.size
 	return it
+}
+
+func (n *Native) movieLibraryItem(t importer.Title) (LibraryItem, importer.LibraryFile) {
+	it := nativeItem(t)
+	it.Total = 1
+	f, ok := n.movieFile(t)
+	if ok {
+		it.Have, it.SizeOnDisk = 1, f.Size
+	}
+	return it, f
+}
+
+// libraryItem is a native title as a library list entry.
+func (n *Native) libraryItem(t importer.Title) LibraryItem {
+	if t.Kind == media.Movie {
+		it, _ := n.movieLibraryItem(t)
+		return it
+	}
+	return n.showState(t).libraryItem(t)
 }
 
 // LibraryApp is who keeps titles of kind: "roarr" (the native library),
@@ -317,9 +333,7 @@ func (a *App) nativeSeriesDetail(ctx context.Context, id int, fresh bool) (*Seri
 		t = a.refreshShowMeta(ctx, t, tv)
 	}
 	st := n.showState(t)
-	it := n.libraryItem(t)
-	d := &SeriesDetail{LibraryItem: it, InLibrary: true, Seasons: st.seasons, Path: n.Importer().TitleFolder(t)}
-	d.Have, d.Total, d.SizeOnDisk = st.have, st.total, st.size
+	d := &SeriesDetail{LibraryItem: st.libraryItem(t), InLibrary: true, Seasons: st.seasons, Path: n.Importer().TitleFolder(t)}
 	if tv != nil {
 		d.Overview, d.Fanart, d.Status = tv.Overview, seerr.Poster(tv.BackdropPath, "w1280"), tv.Status
 		if d.Poster == "" {
@@ -437,15 +451,15 @@ func (a *App) nativeMovieDetail(ctx context.Context, id int) (*MovieDetail, erro
 			slog.Warn("native library: TMDB lookup failed; using stored metadata", "title", t.Title, "err", err)
 		}
 	}
-	it := n.libraryItem(t)
+	it, f := n.movieLibraryItem(t)
 	if it.Poster == "" {
 		it.Poster = d.Poster
 	}
 	it.Status, it.Network = d.Status, d.Network
 	d.LibraryItem, d.InLibrary, d.Path = it, true, n.Importer().TitleFolder(t)
-	d.HasFile, d.File = false, nil
-	if f, ok := n.movieFile(t); ok {
-		d.HasFile, d.File = true, nativeFileInfo(f)
+	d.HasFile, d.File = it.Have > 0, nil
+	if d.HasFile {
+		d.File = nativeFileInfo(f)
 	}
 	d.Queued = !d.HasFile && n.queued(t.Key())[[2]int{}]
 	return d, nil
