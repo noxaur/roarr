@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -174,25 +173,9 @@ func TestNativeConcurrentSavesKeepEveryJob(t *testing.T) {
 	}
 	a := &App{Settings: store, DataDir: dir, details: map[string]cachedDetail{}, Hooks: &importer.Hooks{}}
 	n := newNative(a, dir)
-	// Older (smaller) snapshots take longer to write, so without
-	// serialisation a stale snapshot would land last.
-	orig := writeJobs
-	defer func() { writeJobs = orig }()
-	writeJobs = func(name string, b []byte, perm os.FileMode) error {
-		time.Sleep(time.Duration(50-strings.Count(string(b), `"hash"`)) * 200 * time.Microsecond)
-		return os.WriteFile(name, b, perm)
-	}
-	var wg sync.WaitGroup
-	for i := 0; i < 40; i++ {
-		wg.Add(1)
-		go func(i int) {
-			defer wg.Done()
-			n.Track(NativeJob{Hash: fmt.Sprintf("h%02d", i), Kind: media.Movie})
-		}(i)
-	}
-	wg.Wait()
-	if got := len(newNative(a, dir).Jobs()); got != 40 {
-		t.Fatalf("native.json holds %d jobs, want 40", got)
+	trackConcurrently(t, func(hash string) { n.Track(NativeJob{Hash: hash, Kind: media.Movie}) })
+	if got := len(newNative(a, dir).Jobs()); got != 2 {
+		t.Fatalf("native.json holds %d jobs, want 2", got)
 	}
 }
 

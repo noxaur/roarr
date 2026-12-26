@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -111,26 +110,35 @@ func TestWatchConcurrentSavesKeepEveryJob(t *testing.T) {
 	dir := t.TempDir()
 	a := &App{details: map[string]cachedDetail{}}
 	w := newWatchFirst(a, dir)
-	// Older (smaller) snapshots take longer to write, so without
-	// serialisation a stale snapshot would land last.
+	trackConcurrently(t, func(hash string) { w.Track(WatchJob{Hash: hash, Kind: media.TV}) })
+	if got := len(newWatchFirst(a, dir).Jobs()); got != 2 {
+		t.Fatalf("watch.json holds %d jobs, want 2", got)
+	}
+}
+
+// Delay just the older snapshot so a concurrent write can overtake it
+// if saves stop being serialized.
+func trackConcurrently(t *testing.T, track func(string)) {
+	t.Helper()
+	writing := make(chan struct{})
 	orig := writeJobs
 	defer func() { writeJobs = orig }()
 	writeJobs = func(name string, b []byte, perm os.FileMode) error {
-		time.Sleep(time.Duration(50-strings.Count(string(b), `"hash"`)) * 200 * time.Microsecond)
-		return os.WriteFile(name, b, perm)
+		if strings.Count(string(b), `"hash"`) == 1 {
+			close(writing)
+			time.Sleep(10 * time.Millisecond)
+		}
+		return orig(name, b, perm)
 	}
 	var wg sync.WaitGroup
-	for i := 0; i < 40; i++ {
-		wg.Add(1)
-		go func(i int) {
-			defer wg.Done()
-			w.Track(WatchJob{Hash: fmt.Sprintf("h%02d", i), Kind: media.TV})
-		}(i)
+	wg.Go(func() { track("a") })
+	select {
+	case <-writing:
+		track("b")
+	case <-time.After(2 * time.Second):
+		t.Error("first snapshot was never written")
 	}
 	wg.Wait()
-	if got := len(newWatchFirst(a, dir).Jobs()); got != 40 {
-		t.Fatalf("watch.json holds %d jobs, want 40", got)
-	}
 }
 
 func TestWatchRemoveDuringHashLookupStaysRemoved(t *testing.T) {

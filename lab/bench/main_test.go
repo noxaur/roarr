@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// sse serves the events in order, each after its delay, then holds the
+// sse serves the events in order, then holds the
 // connection open like a client that never hangs up would see.
 func sse(t *testing.T, events ...string) string {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -18,7 +18,6 @@ func sse(t *testing.T, events ...string) string {
 		fl := w.(http.Flusher)
 		fl.Flush()
 		for _, ev := range events {
-			time.Sleep(100 * time.Millisecond)
 			fmt.Fprint(w, ev)
 			fl.Flush()
 		}
@@ -40,7 +39,6 @@ func TestStreamSearchTimesEachBatch(t *testing.T) {
 	)
 	a := &arrival{start: time.Now()}
 	cached, failed, err := streamSearch(u, a)
-	all := time.Since(a.start)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,15 +47,12 @@ func TestStreamSearchTimesEachBatch(t *testing.T) {
 	if cached != 1 || failed != 1 || r.Count != 10 {
 		t.Errorf("cached=%d failed=%d count=%d, want 1, 1, 10", cached, failed, r.Count)
 	}
-	// Events land at 100 ms steps: first releases at 200, 90% at 500, done at 600.
-	for _, c := range []struct {
-		name     string
-		got      time.Duration
-		min, max int
-	}{{"first", r.First, 200, 400}, {"p90", r.P90, 500, 600}, {"done", all, 600, 2000}} {
-		if c.got < time.Duration(c.min)*time.Millisecond || c.got >= time.Duration(c.max)*time.Millisecond {
-			t.Errorf("%s = %v, want [%d ms, %d ms)", c.name, c.got, c.min, c.max)
-		}
+	// Only the two batches with new releases advance the percentiles.
+	if len(a.marks) != 3 || a.marks[0].n != 2 || a.marks[1].n != 0 || a.marks[2].n != 8 {
+		t.Fatalf("batch arrivals = %v", a.marks)
+	}
+	if r.First != a.marks[0].at || r.P90 != a.marks[2].at {
+		t.Fatalf("first %v, p90 %v for %v", r.First, r.P90, a.marks)
 	}
 }
 
