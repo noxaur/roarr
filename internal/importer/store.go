@@ -181,6 +181,12 @@ func (s *Store) Titles() []Title {
 	return out
 }
 
+func (s *Store) FileCount() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return len(s.d.Files)
+}
+
 // Files lists the imported files of a title (all titles for "").
 func (s *Store) Files(titleKey string) []FileRecord {
 	s.mu.RLock()

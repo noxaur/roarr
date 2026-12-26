@@ -94,6 +94,58 @@ func episode(d *SeriesDetail, season, number int) EpisodeDetail {
 	return EpisodeDetail{}
 }
 
+func TestNativeLibraryShowCounts(t *testing.T) {
+	a, _, _ := nativeLibraryApp(t)
+	n := a.Native
+	show := importer.Title{Kind: media.TV, Title: "Show", TmdbID: 7, Added: "2019-01-01",
+		Ignore: []int{10002, 10003}, Monitor: []int{10007},
+		Episodes: []importer.Episode{
+			{Season: 1, Number: 1, AirDate: "2020-01-01"},
+			{Season: 1, Number: 2, AirDate: "2020-01-08"}, // ignored, on disk
+			{Season: 1, Number: 3, AirDate: "2020-01-15"}, // ignored, missing
+			{Season: 1, Number: 4, AirDate: "2020-01-22"}, // queued, missing
+			{Season: 1, Number: 6, AirDate: "2999-01-01"},
+			{Season: 1, Number: 7}, // monitored, no air date
+		}}
+	if err := n.Store().PutTitle(show); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(n.Importer().TitleFolder(show), "Season 01")
+	pack := filepath.Join(dir, "Show - S01E01-E02.mkv")
+	writeLib(t, pack)
+	if err := n.Store().Put(
+		importer.FileRecord{TitleKey: show.Key(), Season: 1, Episodes: []int{1, 2}, Path: pack},
+		importer.FileRecord{TitleKey: show.Key(), Season: 1, Episodes: []int{4}, Path: filepath.Join(dir, "gone.mkv"), Size: 100},
+	); err != nil {
+		t.Fatal(err)
+	}
+	n.Track(NativeJob{Hash: "active", Kind: media.TV, TitleKey: show.Key(), Wanted: [][2]int{{1, 4}}})
+
+	a.Library.Load(t.Context())
+	it, ok := a.Library.Find("tv:7")
+	if !ok || it.Have != 2 || it.Total != 3 || it.SizeOnDisk != 5 {
+		t.Fatalf("library item %+v (found %v)", it, ok)
+	}
+
+	writeLib(t, filepath.Join(dir, "Show - S01E01.mkv")) // another copy
+	writeLib(t, filepath.Join(dir, "Show - S01E05.mkv")) // no record or metadata
+	a.Library.Load(t.Context())
+	it, ok = a.Library.Find("tv:7")
+	if !ok || it.Have != 3 || it.Total != 4 || it.SizeOnDisk != 15 {
+		t.Fatalf("library item %+v (found %v)", it, ok)
+	}
+	d, err := a.Series(t.Context(), 7, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Have != it.Have || d.Total != it.Total || d.SizeOnDisk != it.SizeOnDisk {
+		t.Fatalf("show detail %+v, library item %+v", d.LibraryItem, it)
+	}
+	if e := episode(d, 1, 5); !e.HasFile || e.Title != "Episode 5" || !episode(d, 1, 4).Queued {
+		t.Fatalf("show episodes %+v", d.Seasons)
+	}
+}
+
 func TestNativeLibraryShowFlow(t *testing.T) {
 	a, fq, dir := nativeLibraryApp(t)
 	ctx := context.Background()
@@ -349,6 +401,47 @@ func TestNativeLibraryMovieFlow(t *testing.T) {
 	}
 	if _, count, _ := a.missingRequest(ctx, m, false); count != 1 {
 		t.Fatal("a movie deleted by Replace stops being monitored")
+	}
+}
+
+func TestNativeTitleID(t *testing.T) {
+	a, _, _ := nativeLibraryApp(t)
+	for _, title := range []importer.Title{
+		{Kind: media.Movie, TmdbID: 7},
+		{Kind: media.Movie, TmdbID: 9},
+		{Kind: media.TV, TmdbID: 7, TvdbID: 70},
+		{Kind: media.TV, TmdbID: 8, TvdbID: 80},
+		{Kind: media.TV, TvdbID: 90},
+	} {
+		if err := a.Native.Store().PutTitle(title); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		kind             media.Kind
+		tvdb, tmdb, want int
+	}{
+		{media.Movie, 0, 7, 7},
+		{media.TV, 0, 7, 7},
+		{media.Movie, 0, 8, 0},
+		{media.TV, 0, 9, 0},
+		{media.TV, 0, 90, 0},
+		{media.TV, 70, 8, 7}, // Both match different shows. The first key wins.
+		{media.TV, 80, 7, 7},
+		{media.TV, 80, 0, 8},
+		{media.TV, 90, 9, tvdbIDBase + 90},
+		{media.TV, 90, 0, tvdbIDBase + 90},
+	} {
+		if got := a.nativeTitleID(c.kind, c.tvdb, c.tmdb); got != c.want {
+			t.Errorf("nativeTitleID(%s, %d, %d) = %d, want %d", c.kind, c.tvdb, c.tmdb, got, c.want)
+		}
+	}
+
+	if _, err := a.Settings.Update(func(s *config.Settings) { s.Import.Mode = "arr" }); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.nativeTitleID(media.Movie, 0, 7); got != 0 {
+		t.Errorf("arr mode returned native movie %d", got)
 	}
 }
 

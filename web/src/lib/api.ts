@@ -529,6 +529,13 @@ export interface ImportsStatus {
   missingSearchHours: number;
 }
 
+export type NativeJobSummary = Pick<NativeJob, "hash" | "release" | "titleName" | "state" | "message" | "progress">;
+
+export interface ImportsSummary extends Pick<ImportsStatus, "mode" | "takeover" | "blocklist" | "standalone"> {
+  jobs: NativeJobSummary[];
+  fileCount: number;
+}
+
 export interface Blocked {
   id: string;
   release: string;
@@ -706,7 +713,7 @@ export const api = {
   verifyDismiss: (hash: string) => call<VerifyRecord>("POST", `/api/verify/${encodeURIComponent(hash)}/dismiss`, {}),
   transcode: () => call<TranscodeStatus>("GET", "/api/transcode"),
   transcodePause: (paused: boolean) => call<TranscodeStatus>("POST", `/api/transcode/${paused ? "pause" : "resume"}`, {}),
-  imports: () => call<ImportsStatus>("GET", "/api/imports"),
+  imports: () => call<ImportsSummary>("GET", "/api/imports?summary=1"),
   blocklist: () => call<{ items: Blocked[] }>("GET", "/api/blocklist"),
   unblock: (id: string) => call<{ ok: boolean }>("DELETE", `/api/blocklist/${encodeURIComponent(id)}`),
   takeoverPlan: () => call<TakeoverPlan>("GET", "/api/takeover"),
