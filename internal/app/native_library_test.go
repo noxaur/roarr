@@ -575,6 +575,101 @@ func TestNativeRarReleasePlanned(t *testing.T) {
 	}
 }
 
+func TestMissingRequestStoredEpisodes(t *testing.T) {
+	a, _, dir := nativeLibraryApp(t)
+	calls := 0
+	a.clients.Seerr = seerr.New("http://seerr", "k")
+	a.clients.Seerr.HTTP.Transport = handlerTransport(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		_, _ = w.Write([]byte(`{"overview":"Show overview"}`))
+	})
+	show := importer.Title{Kind: media.TV, Title: "Show", TmdbID: 7, TvdbID: 70, MetaAt: time.Now().Format(time.RFC3339),
+		Added: "2019-01-01", Ignore: []int{10003}, Episodes: []importer.Episode{
+			{Season: 1, Number: 1, AirDate: "2020-01-01"},
+			{Season: 1, Number: 2, AirDate: "2020-01-08"},
+			{Season: 1, Number: 3, AirDate: "2020-01-15"},
+			{Season: 1, Number: 4, AirDate: "2020-01-22"},
+			{Season: 1, Number: 5, AirDate: "2999-01-01"},
+		}}
+	if err := a.Native.Store().PutTitle(show); err != nil {
+		t.Fatal(err)
+	}
+	writeLib(t, filepath.Join(dir, "tv", "Show", "Season 01", "Show - S01E01.mkv"))
+	a.Native.Track(NativeJob{Hash: "q", Kind: media.TV, TitleKey: show.Key(), Wanted: [][2]int{{1, 2}}})
+
+	for _, manual := range []bool{false, true} {
+		req, count, err := a.missingRequest(t.Context(), importer.Title{Kind: media.TV, TmdbID: 7}, manual)
+		if err != nil || count != 1 || !slices.Equal(req.EpisodeIDs, []int{10004}) || req.Monitored != !manual ||
+			req.Kind != media.TV || req.SeriesID != 7 || req.TmdbID != 7 || req.TvdbID != 70 {
+			t.Fatalf("manual=%v: missing %+v, count %d, err %v", manual, req, count, err)
+		}
+	}
+	if calls != 0 {
+		t.Errorf("two missing checks made %d Seerr calls, want 0", calls)
+	}
+	if d, err := a.Series(t.Context(), 7, false); err != nil || d.Overview != "Show overview" {
+		t.Fatalf("show page after missing checks: %+v, %v", d, err)
+	}
+}
+
+func TestMissingRequestRefreshesEpisodes(t *testing.T) {
+	now := time.Now()
+	eps := []importer.Episode{{Season: 1, Number: 1, AirDate: "2020-01-01"}}
+	for _, tc := range []struct {
+		name     string
+		at       time.Time
+		partial  bool
+		episodes []importer.Episode
+	}{
+		{"stale", now.Add(-metaMaxAge - time.Minute), false, eps},
+		{"partial", now, true, eps},
+		{"empty", now, false, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, _, _ := nativeLibraryApp(t)
+			var calls []string
+			a.clients.Seerr = seerr.New("http://seerr", "k")
+			a.clients.Seerr.HTTP.Transport = handlerTransport(func(w http.ResponseWriter, r *http.Request) {
+				calls = append(calls, r.URL.Path)
+				switch r.URL.Path {
+				case "/api/v1/tv/7":
+					_, _ = w.Write([]byte(`{"externalIds":{"tvdbId":70},"seasons":[{"seasonNumber":1}]}`))
+				case "/api/v1/tv/7/season/1":
+					_, _ = w.Write([]byte(`{"episodes":[{"episodeNumber":2,"airDate":"2020-01-08"}]}`))
+				}
+			})
+			show := importer.Title{Kind: media.TV, TmdbID: 7, MetaAt: tc.at.Format(time.RFC3339), Partial: tc.partial,
+				Episodes: tc.episodes, Monitor: []int{10002}}
+			if err := a.Native.Store().PutTitle(show); err != nil {
+				t.Fatal(err)
+			}
+			req, count, err := a.missingRequest(t.Context(), show, false)
+			if !slices.Equal(calls, []string{"/api/v1/tv/7", "/api/v1/tv/7/season/1"}) {
+				t.Errorf("Seerr calls %v, want one show and one season", calls)
+			}
+			if err != nil || count != 1 || !slices.Equal(req.EpisodeIDs, []int{10002}) || req.TvdbID != 70 || req.TmdbID != 7 {
+				t.Fatalf("missing after refresh: %+v, count %d, err %v", req, count, err)
+			}
+		})
+	}
+}
+
+func TestMissingRequestRequiresTrackedShowID(t *testing.T) {
+	a, _, _ := nativeLibraryApp(t)
+	show := importer.Title{Kind: media.TV, TmdbID: 7, MetaAt: time.Now().Format(time.RFC3339),
+		Monitor: []int{10001}, Episodes: []importer.Episode{{Season: 1, Number: 1, AirDate: "2020-01-01"}}}
+	if _, _, err := a.missingRequest(t.Context(), show, false); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("untracked show: %v", err)
+	}
+	show.TmdbID = 0
+	if err := a.Native.Store().PutTitle(show); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := a.missingRequest(t.Context(), show, false); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("show without a library ID: %v", err)
+	}
+}
+
 func TestSearchMissing(t *testing.T) {
 	a, _, _ := nativeLibraryApp(t)
 	ctx := context.Background()
@@ -603,6 +698,57 @@ func TestSearchMissing(t *testing.T) {
 	defer func() { missingPause = 5 * time.Second }()
 	_, _ = n.Store().UpdateTitle(show.Key(), func(x *importer.Title) { x.Unmonitored = true })
 	n.searchAllMissing(ctx)
+}
+
+func TestRefreshShowsUpdatesMetadataWithoutCachingPages(t *testing.T) {
+	a, _, _ := nativeLibraryApp(t)
+	n := a.Native
+	pause := missingPause
+	missingPause = 0
+	defer func() { missingPause = pause }()
+	first := importer.Title{Kind: media.TV, TmdbID: 1}
+	second := importer.Title{Kind: media.TV, TmdbID: 2, Episodes: []importer.Episode{{Season: 1, Number: 1}}}
+	for _, show := range []importer.Title{first, second} {
+		if err := n.Store().PutTitle(show); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a.details["tv:2"] = cachedDetail{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/tv/1":
+			// Another refresh finishes before the second show's turn.
+			if _, err := n.Store().UpdateTitle(second.Key(), func(x *importer.Title) {
+				x.MetaAt = time.Now().UTC().Format(time.RFC3339)
+			}); err != nil {
+				t.Error(err)
+			}
+			w.Write([]byte(`{"seasons":[{"seasonNumber":1}]}`))
+		case "/api/v1/tv/1/season/1":
+			w.Write([]byte(`{"episodes":[{"episodeNumber":1,"name":"Pilot"}]}`))
+		case "/api/v1/tv/2":
+			a.detailMu.Lock()
+			_, cached := a.details["tv:1"]
+			a.detailMu.Unlock()
+			if cached {
+				t.Error("background refresh cached a show page")
+			}
+			w.Write([]byte(`{"seasons":[{"seasonNumber":1}]}`))
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	a.clients.Seerr = seerr.New(srv.URL, "k")
+	n.refreshShows(t.Context())
+	got, _ := n.Store().Title(first.Key())
+	if metaStale(got.MetaAt) || len(got.Episodes) != 1 || got.Episodes[0].Title != "Pilot" {
+		t.Fatalf("show metadata not refreshed: %+v", got)
+	}
+	if len(a.details) != 0 {
+		t.Error("cached show pages survived the sweep")
+	}
 }
 
 func TestRefreshShowsPacesOnlySeerrLookups(t *testing.T) {
