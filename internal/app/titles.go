@@ -336,7 +336,7 @@ func (a *App) SeriesByTvdb(ctx context.Context, tvdbID, tmdbID int) (*SeriesDeta
 // Movie loads a library movie with its queue state and collection.
 func (a *App) Movie(ctx context.Context, id int) (*MovieDetail, error) {
 	if a.nativeLib(media.Movie) {
-		return a.nativeMovieDetail(ctx, id)
+		return a.nativeMovieDetail(ctx, id, true)
 	}
 	key := "movie:" + strconv.Itoa(id)
 	a.detailMu.Lock()
@@ -407,22 +407,12 @@ func movieDetail(m arr.Movie, inLib bool) *MovieDetail {
 
 // MovieByTmdb returns the library movie or a lookup preview.
 func (a *App) MovieByTmdb(ctx context.Context, tmdbID int) (*MovieDetail, error) {
-	if it, ok := a.Library.FindTmdbMovie(tmdbID); ok {
-		return a.Movie(ctx, it.ID)
-	}
-	if id := a.nativeTitleID(media.Movie, 0, tmdbID); id != 0 {
-		return a.Movie(ctx, id) // tracked, but not in the library list yet
-	}
 	c := a.C()
 	if c.Radarr == nil {
-		if c.Seerr == nil {
-			return nil, fmt.Errorf("radarr %w (or Seerr, for TMDB metadata)", ErrNotConfigured)
-		}
-		m, err := c.Seerr.Movie(ctx, tmdbID)
-		if err != nil {
-			return nil, err
-		}
-		return a.movieFromSeerr(ctx, m), nil
+		return a.movieWithoutRadarr(ctx, tmdbID, true)
+	}
+	if it, ok := a.Library.FindTmdbMovie(tmdbID); ok {
+		return a.Movie(ctx, it.ID)
 	}
 	m, err := lookupMovie(ctx, c.Radarr, tmdbID)
 	if err != nil {
@@ -433,6 +423,24 @@ func (a *App) MovieByTmdb(ctx context.Context, tmdbID int) (*MovieDetail, error)
 		d.Collection = a.collection(ctx, m.Collection.TmdbID, m.Collection.Title)
 	}
 	return d, nil
+}
+
+func (a *App) movieWithoutRadarr(ctx context.Context, tmdbID int, withCollection bool) (*MovieDetail, error) {
+	if it, ok := a.Library.FindTmdbMovie(tmdbID); ok && a.nativeLib(media.Movie) {
+		return a.nativeMovieDetail(ctx, it.ID, withCollection)
+	}
+	if id := a.nativeTitleID(media.Movie, 0, tmdbID); id != 0 {
+		return a.nativeMovieDetail(ctx, id, withCollection) // tracked, but not in the library list yet
+	}
+	s := a.C().Seerr
+	if s == nil {
+		return nil, fmt.Errorf("radarr %w (or Seerr, for TMDB metadata)", ErrNotConfigured)
+	}
+	m, err := s.Movie(ctx, tmdbID)
+	if err != nil {
+		return nil, err
+	}
+	return a.movieFromSeerr(ctx, m, withCollection), nil
 }
 
 func lookupMovie(ctx context.Context, r *arr.Radarr, tmdbID int) (arr.Movie, error) {
@@ -459,13 +467,12 @@ func (a *App) MovieTarget(ctx context.Context, tmdbID int) (*MovieDetail, error)
 	}
 	c := a.C()
 	var d *MovieDetail
-	if it, inLib := a.Library.FindTmdbMovie(tmdbID); c.Radarr == nil {
-		// Seerr or the native library: MovieByTmdb is the only source.
+	if c.Radarr == nil {
 		var err error
-		if d, err = a.MovieByTmdb(ctx, tmdbID); err != nil {
+		if d, err = a.movieWithoutRadarr(ctx, tmdbID, false); err != nil {
 			return nil, err
 		}
-	} else if inLib {
+	} else if it, inLib := a.Library.FindTmdbMovie(tmdbID); inLib {
 		m, err := c.Radarr.Movie(ctx, it.ID)
 		if err != nil {
 			return nil, err
