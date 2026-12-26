@@ -18,7 +18,17 @@ export type FeedMessage =
   | ({ type: "status" } & AppStatus)
   | { type: "requests"; pending: number | null };
 
-export type LiveMessage = LibraryMessage | FeedMessage;
+type LibraryBatch = {
+  type: "batch";
+  offset: number;
+  items: LibraryItem[];
+  etag?: string;
+  errors?: Record<string, string>;
+  from?: string;
+  remove?: string[];
+};
+
+export type LiveMessage = LibraryMessage | LibraryBatch | FeedMessage;
 
 export type SyncStatus = "connecting" | "live" | "backoff";
 
@@ -32,7 +42,7 @@ export interface SocketLike {
 
 const sortKey = (i: LibraryItem) => `${i.sortTitle || i.title}\0${i.kind}`;
 
-/** The order the server sends: by display title, then kind. */
+/** Both previews and full copies use browser string order (UTF-16), which can differ from Go's UTF-8 order. */
 export function sortLibrary(items: LibraryItem[]): LibraryItem[] {
   return [...items].sort((a, b) => {
     const ka = sortKey(a);
@@ -108,12 +118,14 @@ export function applyMessage(state: SyncState, msg: LibraryMessage): { state: Sy
 
 function liveUrl(since: string): string {
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
-  return `${proto}//${location.host}/api/live?since=${encodeURIComponent(since)}`;
+  return `${proto}//${location.host}/api/live?since=${encodeURIComponent(since)}&stream=1`;
 }
 
 export interface LiveSyncOptions {
   initial: SyncState;
   onState: (state: SyncState) => void;
+  /** A cold shelf can display a prefix, but only a complete copy goes to onState. */
+  onPreview?: (items: LibraryItem[]) => void;
   /** A server answer that confirms or replaces the held copy. */
   onSync?: (state: SyncState) => void;
   onActivity?: (items: ActivityItem[], errors: Record<string, string>) => void;
@@ -133,6 +145,8 @@ export class LiveSync {
   state: SyncState;
   status: SyncStatus = "connecting";
   private socket: SocketLike | null = null;
+  private incoming: LibraryItem[] = [];
+  private preview: LibraryItem[] = [];
   private generation = 0;
   private delay = 1000;
   private timer: ReturnType<typeof setTimeout> | null = null;
@@ -171,7 +185,14 @@ export class LiveSync {
   /** A local edit. It no longer matches any server etag, so the next patch or connect replaces the whole copy. */
   patch(keys: Iterable<string>, patch: Partial<LibraryItem>) {
     const ks = new Set(keys);
-    this.state = { ...this.state, etag: "", items: this.state.items.map((i) => (ks.has(i.key) ? { ...i, ...patch } : i)) };
+    const edit = (i: LibraryItem) => (ks.has(i.key) ? { ...i, ...patch } : i);
+    if (this.preview.length) {
+      this.preview = this.preview.map(edit);
+      this.opts.onPreview?.(this.preview);
+      return;
+    }
+    if (!this.state.items.length) return;
+    this.state = { ...this.state, etag: "", items: this.state.items.map(edit) };
     this.opts.onState(this.state);
   }
 
@@ -206,6 +227,7 @@ export class LiveSync {
     try {
       msg = JSON.parse(String(data)) as LiveMessage;
     } catch {
+      if (this.incoming.length) this.drop();
       return;
     }
     if (!msg || typeof msg.type !== "string") return;
@@ -216,12 +238,32 @@ export class LiveSync {
       return void this.opts.onAppStatus?.(status);
     }
     if (msg.type === "requests") return void this.opts.onRequests?.(msg.pending);
+    if (msg.type === "batch") {
+      if (msg.offset !== this.incoming.length || !Array.isArray(msg.items) || !msg.items.length) return this.drop();
+      this.incoming.push(...msg.items);
+      if (!msg.etag) {
+        // Geometric updates bound the total work of copying and filtering prefixes.
+        if (!this.state.etag && !this.state.items.length && this.incoming.length >= 2 * this.preview.length) {
+          this.preview = sortLibrary(this.preview.concat(this.incoming.slice(this.preview.length)));
+          this.opts.onPreview?.(this.preview);
+        }
+        return;
+      }
+      const { etag, errors = {}, from, remove = [] } = msg;
+      msg = from
+        ? { type: "patch", from, etag, upsert: this.incoming, remove, errors }
+        : { type: "snapshot", etag, items: this.incoming, errors };
+      this.incoming = [];
+    } else if (this.incoming.length) {
+      return this.reconnect();
+    }
     const result = applyMessage(this.state, msg);
     if (result.resync) {
       this.reconnect();
       return;
     }
     if (result.changed) {
+      this.preview = [];
       this.state = result.state;
       this.opts.onState(this.state);
     }
@@ -246,6 +288,11 @@ export class LiveSync {
   }
 
   private closeSocket() {
+    this.incoming = [];
+    if (this.preview.length) {
+      this.preview = [];
+      this.opts.onPreview?.(this.preview);
+    }
     const socket = this.socket;
     this.socket = null;
     if (!socket) return;

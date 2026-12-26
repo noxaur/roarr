@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -18,6 +20,7 @@ import (
 	"github.com/coder/websocket/wsjson"
 
 	"github.com/noxaur/roarr/internal/app"
+	"github.com/noxaur/roarr/internal/arr"
 	"github.com/noxaur/roarr/internal/config"
 	"github.com/noxaur/roarr/internal/importer"
 	"github.com/noxaur/roarr/internal/media"
@@ -34,6 +37,16 @@ type liveMessage struct {
 
 func newLiveTestServer(t *testing.T) (*app.App, *httptest.Server) {
 	t.Helper()
+	dir := t.TempDir()
+	a, roarr := startLiveTestServer(t, func(s *config.Settings) {
+		s.Import = config.Import{Mode: "native", TVRoot: filepath.Join(dir, "tv"), MovieRoot: filepath.Join(dir, "movies")}
+	})
+	a.Library.Load(t.Context())
+	return a, roarr
+}
+
+func startLiveTestServer(t *testing.T, configure func(*config.Settings)) (*app.App, *httptest.Server) {
+	t.Helper()
 	for _, k := range []string{"SONARR_URL", "RADARR_URL", "SONARR_API_KEY", "RADARR_API_KEY", "PROWLARR_URL", "SEERR_URL", "JELLYFIN_URL", "QBIT_URL", "QBIT_PASSWORD", "AUTH_MODE", "AUTH_PASSWORD", "IMPORT_MODE", "TRANSCODE"} {
 		t.Setenv(k, "")
 	}
@@ -42,13 +55,10 @@ func newLiveTestServer(t *testing.T) (*app.App, *httptest.Server) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.Update(func(s *config.Settings) {
-		s.Import = config.Import{Mode: "native", TVRoot: filepath.Join(dir, "tv"), MovieRoot: filepath.Join(dir, "movies")}
-	}); err != nil {
+	if _, err := store.Update(configure); err != nil {
 		t.Fatal(err)
 	}
 	a := app.New(t.Context(), store, filepath.Join(dir, "config"))
-	a.Library.Load(t.Context())
 
 	s, err := New(a, fstest.MapFS{})
 	if err != nil {
@@ -219,4 +229,130 @@ func TestLiveSnapshotThenPatch(t *testing.T) {
 		return
 	}
 	t.Fatal("no patch for the new show")
+}
+
+func TestLiveLibraryStream(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	load := make(chan struct{})
+	var version atomic.Int32
+	const count = 400
+	sonarr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/series") {
+			fmt.Fprint(w, `{"records":[]}`)
+			return
+		}
+		select {
+		case <-load:
+		case <-ctx.Done():
+			return
+		}
+		shows := make([]arr.Series, count)
+		for i := range shows {
+			shows[i] = arr.Series{ID: count - i, Title: fmt.Sprintf("Show %03d", count-i)}
+		}
+		switch version.Load() {
+		case 1:
+			shows[0].Monitored = true
+		case 2:
+			shows = shows[:count-1]
+			for i := range 300 {
+				shows[i].Monitored = true
+			}
+		}
+		json.NewEncoder(w).Encode(shows)
+	}))
+	t.Cleanup(sonarr.Close)
+	a, roarr := startLiveTestServer(t, func(s *config.Settings) {
+		s.Sonarr = config.Service{URL: sonarr.URL, APIKey: "key"}
+	})
+	read := func(c *websocket.Conn, v any) {
+		t.Helper()
+		if err := wsjson.Read(ctx, c, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dial := func(query string) *websocket.Conn {
+		t.Helper()
+		c, _, err := websocket.Dial(ctx, roarr.URL+"/api/live"+query, &websocket.DialOptions{CompressionMode: websocket.CompressionContextTakeover})
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.SetReadLimit(1 << 20)
+		t.Cleanup(func() { c.CloseNow() })
+		if query != "" {
+			var first struct {
+				Type    string
+				Library map[string]string
+			}
+			read(c, &first)
+			if first.Type != "status" || first.Library["tv"] != "sonarr" {
+				t.Fatalf("want status before any actionable title, got %+v", first)
+			}
+		}
+		return c
+	}
+	stream := func(c *websocket.Conn) libraryBatch {
+		t.Helper()
+		var items []app.LibraryItem
+		for {
+			var b libraryBatch
+			read(c, &b)
+			if b.Type == "status" || b.Type == "activity" || b.Type == "verify" || b.Type == "requests" {
+				continue
+			}
+			if b.Type != "batch" || b.Offset != len(items) || len(b.Items) == 0 {
+				t.Fatalf("unexpected %s at %d, got offset %d and %d titles", b.Type, len(items), b.Offset, len(b.Items))
+			}
+			items = append(items, b.Items...)
+			if b.Etag != "" {
+				if b.Offset == 0 || b.Errors == nil {
+					t.Fatalf("bad final batch at %d, errors %v", b.Offset, b.Errors)
+				}
+				b.Items = items
+				return b
+			}
+			if b.Errors != nil || b.From != "" || b.Remove != nil {
+				t.Fatal("commit metadata arrived before the final batch")
+			}
+		}
+	}
+
+	// Reading the initial status proves registration before the first library load.
+	c := dial("?stream=1")
+	close(load)
+	cold := stream(c)
+	var legacy librarySnapshot
+	read(dial(""), &legacy)
+	if legacy.Type != "snapshot" || len(legacy.Items) != count || legacy.Items[0].ID != 1 ||
+		cold.From != "" || cold.Etag != legacy.Etag || !reflect.DeepEqual(cold.Items, legacy.Items) {
+		t.Fatal("first patch did not stream the same ordered snapshot as a legacy connection")
+	}
+	if stale := stream(dial("?stream=1&since=older")); !reflect.DeepEqual(stale, cold) {
+		t.Fatal("stale reconnect changed the snapshot")
+	}
+	var current libraryCurrent
+	read(dial("?stream=1&since="+url.QueryEscape(cold.Etag)), &current)
+	if current.Type != "current" || current.Etag != cold.Etag {
+		t.Fatalf("matching etag got %+v", current)
+	}
+	version.Store(1)
+	a.Library.Load(ctx)
+	var p libraryPatch
+	for {
+		read(c, &p)
+		if p.Type == "patch" {
+			if p.From != cold.Etag || len(p.Upsert) != 1 || !p.Upsert[0].Monitored {
+				t.Fatalf("wrong patch after stream: %+v", p)
+			}
+			break
+		}
+	}
+	version.Store(2)
+	a.Library.Load(ctx)
+	change := stream(c)
+	if change.From != p.Etag || !reflect.DeepEqual(change.Remove, []string{"tv:1"}) ||
+		len(change.Items) != 299 || change.Items[0].ID != 101 || change.Items[298].ID != 399 {
+		t.Fatalf("large patch from %q: %d upserts, removed %v", change.From, len(change.Items), change.Remove)
+	}
 }

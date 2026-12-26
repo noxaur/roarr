@@ -59,6 +59,24 @@ func (s *Server) live(w http.ResponseWriter, r *http.Request) {
 	// cancels ctx when the socket goes away.
 	ctx := conn.CloseRead(r.Context())
 
+	writeWS := writeLiveJSON
+	if r.URL.Query().Get("stream") == "1" {
+		// Preview actions need to know who manages each title. The status
+		// feed reads local settings, even on its first poll.
+		if status == nil {
+			select {
+			case status = <-statusCh:
+			case <-ctx.Done():
+				return
+			}
+		}
+		if !writeWSRaw(ctx, conn, status) {
+			return
+		}
+		status = nil
+		writeWS = writeLibraryStream
+	}
+
 	// Before the first load there is nothing to say: an empty snapshot would
 	// blank a cached shelf. The first patch (from "") makes the client resync.
 	if first := firstLibrary(r.URL.Query().Get("since"), snap, last); first != nil && !writeWS(ctx, conn, first) {
@@ -123,7 +141,51 @@ func firstLibrary(since string, snap app.LibrarySnapshot, last app.Patch) any {
 	}
 }
 
-func writeWS(ctx context.Context, conn *websocket.Conn, v any) bool {
+type libraryBatch struct {
+	Type   string            `json:"type"`
+	Offset int               `json:"offset"`
+	Items  []app.LibraryItem `json:"items"`
+	Etag   string            `json:"etag,omitempty"`
+	Errors map[string]string `json:"errors,omitzero"`
+	From   string            `json:"from,omitempty"`
+	Remove []string          `json:"remove,omitzero"`
+}
+
+func writeLibraryStream(ctx context.Context, conn *websocket.Conn, msg any) bool {
+	var items []app.LibraryItem
+	var last libraryBatch
+	switch m := msg.(type) {
+	case librarySnapshot:
+		items, last.Etag, last.Errors = m.Items, m.Etag, m.Errors
+	case libraryPatch:
+		items, last.Etag, last.Errors = m.Upsert, m.Etag, m.Errors
+		// The first patch from the empty version is itself a full snapshot.
+		if m.From != "" {
+			last.From, last.Remove = m.From, m.Remove
+		}
+	}
+	const first = 64
+	if len(items) <= first {
+		return writeLiveJSON(ctx, conn, msg)
+	}
+	// Fill the first screen quickly, then amortize compression and framing
+	// without putting the entire remaining transfer on one write deadline.
+	for offset, size := 0, first; offset < len(items); size = min(size*4, 4096) {
+		end := min(offset+size, len(items))
+		var batch libraryBatch
+		if end == len(items) {
+			batch = last
+		}
+		batch.Type, batch.Offset, batch.Items = "batch", offset, items[offset:end]
+		if !writeLiveJSON(ctx, conn, batch) {
+			return false
+		}
+		offset = end
+	}
+	return true
+}
+
+func writeLiveJSON(ctx context.Context, conn *websocket.Conn, v any) bool {
 	wctx, cancel := context.WithTimeout(ctx, liveWriteTime)
 	defer cancel()
 	return wsjson.Write(wctx, conn, v) == nil

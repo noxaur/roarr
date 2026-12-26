@@ -105,7 +105,7 @@ function usePinned(): [Set<string>, (next: Set<string>) => void] {
 }
 
 export function Home({ kind }: { kind?: Kind }) {
-  const { library, libraryLoaded, libraryErrors, activity, reloadLibrary, patchLibrary, reloadActivity, appStatus } = useStore();
+  const { library, libraryLoaded: complete, libraryErrors, activity, reloadLibrary, patchLibrary, reloadActivity, appStatus } = useStore();
   const keepers = appStatus?.library ?? ARR_KEEPERS;
   const appsOf = (xs: LibraryItem[]) => appNames(keepers, xs.map((i) => i.kind));
   const { navigate, search } = useRouter();
@@ -182,8 +182,11 @@ export function Home({ kind }: { kind?: Kind }) {
       missing: (a, b) => missingOf(b) - missingOf(a),
       size: (a, b) => (b.sizeOnDisk ?? 0) - (a.sizeOnDisk ?? 0),
     };
-    return library.filter(keep).sort((a, b) => Number(pinned.has(b.key)) - Number(pinned.has(a.key)) || by[sort](a, b));
-  }, [library, findLater, filter, sort, pinned, isDownloading, kind]);
+    const matches = library.filter(keep).sort((a, b) => Number(pinned.has(b.key)) - Number(pinned.has(a.key)) || by[sort](a, b));
+    // Keep every received title searchable without rebuilding thousands of cards per preview.
+    return complete ? matches : matches.slice(0, 320);
+  }, [library, complete, findLater, filter, sort, pinned, isDownloading, kind]);
+  const libraryLoaded = complete || items.length > 0;
 
   const byKey = useMemo(() => new Map(library.map((i) => [i.key, i])), [library]);
   // Selection survives filtering but never points at titles that are gone.
@@ -295,8 +298,8 @@ export function Home({ kind }: { kind?: Kind }) {
     setCursor(key);
     setSelected(n);
   };
-  const selectAll = () => setSelected(new Set(items.map((i) => i.key)));
-  const invert = () => setSelected(new Set(items.filter((i) => !selected.has(i.key)).map((i) => i.key)));
+  const selectAll = complete ? () => setSelected(new Set(items.map((i) => i.key))) : undefined;
+  const invert = complete ? () => setSelected(new Set(items.filter((i) => !selected.has(i.key)).map((i) => i.key))) : undefined;
 
   // ---------- keyboard and clicks ----------
   const focusKey = (key: string) => {
@@ -354,7 +357,7 @@ export function Home({ kind }: { kind?: Kind }) {
       if (mod) {
         if (k === "a") {
           e.preventDefault();
-          A.selectAll();
+          A.selectAll?.();
         } else if (k === "c" && cur && !getSelection()?.toString()) {
           e.preventDefault();
           A.copyTitle(cur);
@@ -381,7 +384,7 @@ export function Home({ kind }: { kind?: Kind }) {
         g: () => A.getMissing(targets()),
         m: () => A.toggleMonitor(targets()),
         p: () => A.togglePin(targets()),
-        i: () => A.invert(),
+        i: () => A.invert?.(),
         f: () => findRef.current?.focus(),
         v: () => setView(view === "grid" ? "list" : "grid"),
         "-": () => setSize(size === "l" ? "m" : "s"),
@@ -522,7 +525,7 @@ export function Home({ kind }: { kind?: Kind }) {
         </ContextMenuSubContent>
       </ContextMenuSub>
       <ContextMenuSeparator />
-      <ContextMenuItem onSelect={selectAll}>
+      <ContextMenuItem disabled={!selectAll} onSelect={selectAll}>
         <Check /> Select all <ContextMenuShortcut>⌘A</ContextMenuShortcut>
       </ContextMenuItem>
       <ContextMenuItem onSelect={toggleDownloads}>
@@ -574,7 +577,7 @@ export function Home({ kind }: { kind?: Kind }) {
               <Kbd className="pointer-events-none absolute right-2">F</Kbd>
             )}
           </label>
-          <Button variant="outline" size="sm" className="h-8" onClick={() => (selected.size ? setSelected(new Set()) : selectAll())}>
+          <Button variant="outline" size="sm" className="h-8" disabled={!selected.size && !selectAll} onClick={() => (selected.size ? setSelected(new Set()) : selectAll?.())}>
             <SameWidth shown={selected.size ? "Clear" : "Select all"} other={selected.size ? "Select all" : "Clear"} />
           </Button>
           <Segmented
@@ -641,6 +644,11 @@ export function Home({ kind }: { kind?: Kind }) {
             {l}
           </button>
         ))}
+        {!complete && library.length > 0 && (
+          <span role="status" className="ml-2 self-center text-[13px] text-muted-foreground">
+            Loading titles… {library.length.toLocaleString()}
+          </span>
+        )}
       </div>
 
       <ContextMenu onOpenChange={(o) => !o && setMenuFor(null)}>
@@ -847,9 +855,9 @@ function Grid({ min, selecting, children }: { min: number; selecting?: boolean; 
   );
 }
 
-function BarBtn({ onClick, hint, danger, children }: { onClick: () => void; hint?: string; danger?: boolean; children: ReactNode }) {
+function BarBtn({ onClick, hint, danger, children }: { onClick: (() => void) | undefined; hint?: string; danger?: boolean; children: ReactNode }) {
   return (
-    <Button variant="ghost" size="sm" className={cn("shrink-0", danger && "text-destructive hover:text-destructive")} onClick={onClick} title={hint}>
+    <Button variant="ghost" size="sm" className={cn("shrink-0", danger && "text-destructive hover:text-destructive")} disabled={!onClick} onClick={onClick} title={hint}>
       {children}
     </Button>
   );
