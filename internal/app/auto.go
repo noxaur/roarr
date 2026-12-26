@@ -9,8 +9,10 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/noxaur/roarr/internal/arr"
 	"github.com/noxaur/roarr/internal/media"
 	"github.com/noxaur/roarr/internal/release"
 )
@@ -148,19 +150,55 @@ func (a *App) Auto(ctx context.Context, r AutoRequest) (AutoResult, error) {
 	}), nil
 }
 
+func (a *App) autoMovieTargets(ctx context.Context, r AutoRequest) ([]*MovieDetail, error) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	// Auto needs the queue that search targets omit, but once for the
+	// whole selection and only if a Radarr library movie needs it.
+	var load movieLoad
+	if radarr := a.C().Radarr; radarr != nil {
+		load.queue = sync.OnceValues(func() ([]arr.QueueRecord, error) {
+			return radarr.Queue(ctx, "")
+		})
+	}
+	movies := make([]*MovieDetail, len(r.MovieTmdb))
+	var next atomic.Int64
+	lookup := func() {
+		for ctx.Err() == nil {
+			i := int(next.Add(1)) - 1
+			if i >= len(movies) {
+				return
+			}
+			m, err := a.movieByTmdb(ctx, r.MovieTmdb[i], load)
+			if err != nil {
+				cancel(err)
+				return
+			}
+			if m.queueErr != nil {
+				cancel(fmt.Errorf("%w: %w", errQueueUnknown, m.queueErr))
+				return
+			}
+			movies[i] = m
+		}
+	}
+	var wg sync.WaitGroup
+	for i := 1; i < min(4, len(movies)); i++ {
+		wg.Go(lookup)
+	}
+	lookup()
+	wg.Wait()
+	if err := context.Cause(ctx); err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(movies, func(m *MovieDetail) bool {
+		return m.Queued || m.HasFile && !r.Upgrade
+	}), nil
+}
+
 func (a *App) autoMovies(ctx context.Context, r AutoRequest) (AutoResult, error) {
-	var movies []*MovieDetail
-	for _, id := range r.MovieTmdb {
-		m, err := a.MovieByTmdb(ctx, id)
-		if err != nil {
-			return AutoResult{}, err
-		}
-		if m.queueErr != nil {
-			return AutoResult{}, fmt.Errorf("%w: %w", errQueueUnknown, m.queueErr)
-		}
-		if (!m.HasFile || r.Upgrade) && !m.Queued {
-			movies = append(movies, m)
-		}
+	movies, err := a.autoMovieTargets(ctx, r)
+	if err != nil {
+		return AutoResult{}, err
 	}
 	if len(movies) == 0 {
 		return AutoResult{Message: "Nothing is missing."}, nil
