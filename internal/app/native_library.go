@@ -181,43 +181,55 @@ type showState struct {
 }
 
 func (n *Native) showState(t importer.Title) showState {
-	files := map[[2]int]importer.LibraryFile{}
+	return n.buildShowState(t, n.Importer().OnDisk(t), true)
+}
+
+func (n *Native) buildShowState(t importer.Title, files []importer.LibraryFile, details bool) showState {
 	var st showState
-	for _, f := range n.Importer().OnDisk(t) {
-		st.size += f.Size
-		for _, e := range f.Episodes {
-			files[[2]int{f.Season, e}] = f
-		}
-	}
-	queued := n.queued(t.Key())
 	type ep struct {
 		importer.Episode
-		known bool
+		file *importer.LibraryFile
 	}
-	eps := map[[2]int]ep{}
+	eps := make(map[[2]int]ep, len(t.Episodes))
 	for _, e := range t.Episodes {
-		eps[[2]int{e.Season, e.Number}] = ep{e, true}
+		eps[[2]int{e.Season, e.Number}] = ep{Episode: e}
 	}
-	for se := range files {
-		if _, ok := eps[se]; !ok {
-			eps[se] = ep{Episode: importer.Episode{Season: se[0], Number: se[1]}}
+	for i := range files {
+		f := &files[i]
+		st.size += f.Size
+		for _, number := range f.Episodes {
+			se := [2]int{f.Season, number}
+			e := eps[se]
+			e.Season, e.Number, e.file = f.Season, number, f
+			eps[se] = e
 		}
+	}
+	var queued map[[2]int]bool
+	if details {
+		queued = n.queued(t.Key())
 	}
 	bySeason := map[int][]EpisodeDetail{}
 	for se, e := range eps {
-		f, has := files[se]
+		has := e.file != nil
+		monitored := episodeMonitored(t, e.Season, e.Number, e.AirDate)
+		isAired := has || aired(e.AirDate)
+		if has {
+			st.have++
+		}
+		if has || (monitored && isAired) {
+			st.total++
+		}
+		if !details {
+			continue
+		}
 		title := e.Title
 		if title == "" {
 			title = fmt.Sprintf("Episode %d", e.Number)
 		}
 		d := EpisodeDetail{ID: importer.EpisodeID(se[0], se[1]), Season: se[0], Number: se[1], Absolute: e.Absolute, Title: title, AirDate: e.AirDate,
-			Aired: aired(e.AirDate) || has, HasFile: has, Monitored: episodeMonitored(t, se[0], se[1], e.AirDate), Queued: !has && queued[se]}
+			Aired: isAired, HasFile: has, Monitored: monitored, Queued: !has && queued[se]}
 		if has {
-			d.File = nativeFileInfo(f)
-			st.have++
-		}
-		if has || (d.Monitored && d.Aired) {
-			st.total++
+			d.File = nativeFileInfo(*e.file)
 		}
 		bySeason[se[0]] = append(bySeason[se[0]], d)
 	}
@@ -235,9 +247,13 @@ func (n *Native) showState(t importer.Title) showState {
 
 // movieFile returns the largest video of a native movie that is on disk.
 func (n *Native) movieFile(t importer.Title) (importer.LibraryFile, bool) {
+	return bestMovieFile(n.Importer().OnDisk(t))
+}
+
+func bestMovieFile(files []importer.LibraryFile) (importer.LibraryFile, bool) {
 	var best importer.LibraryFile
 	ok := false
-	for _, f := range n.Importer().OnDisk(t) {
+	for _, f := range files {
 		if !ok || f.Size > best.Size || (best.Record == nil && f.Record != nil) {
 			best, ok = f, true
 		}
@@ -257,10 +273,10 @@ func (st showState) libraryItem(t importer.Title) LibraryItem {
 	return it
 }
 
-func (n *Native) movieLibraryItem(t importer.Title) (LibraryItem, importer.LibraryFile) {
+func movieLibraryItem(t importer.Title, files []importer.LibraryFile) (LibraryItem, importer.LibraryFile) {
 	it := nativeItem(t)
 	it.Total = 1
-	f, ok := n.movieFile(t)
+	f, ok := bestMovieFile(files)
 	if ok {
 		it.Have, it.SizeOnDisk = 1, f.Size
 	}
@@ -268,12 +284,12 @@ func (n *Native) movieLibraryItem(t importer.Title) (LibraryItem, importer.Libra
 }
 
 // libraryItem is a native title as a library list entry.
-func (n *Native) libraryItem(t importer.Title) LibraryItem {
+func (n *Native) libraryItem(t importer.Title, files []importer.LibraryFile) LibraryItem {
 	if t.Kind == media.Movie {
-		it, _ := n.movieLibraryItem(t)
+		it, _ := movieLibraryItem(t, files)
 		return it
 	}
-	return n.showState(t).libraryItem(t)
+	return n.buildShowState(t, files, false).libraryItem(t)
 }
 
 // LibraryApp is who keeps titles of kind: "roarr" (the native library),
@@ -302,15 +318,28 @@ func (a *App) nativeTitleID(kind media.Kind, tvdbID, tmdbID int) int {
 	return 0
 }
 
-// libraryItems lists the native titles of kind for the library list.
-func (n *Native) libraryItems(kind media.Kind) []LibraryItem {
-	var out []LibraryItem
-	for _, t := range n.store.Titles() {
-		if t.Kind == kind && NativeID(t) != 0 {
-			out = append(out, n.libraryItem(t))
+// appendNativeItems lists only the kinds roarr manages itself.
+func (a *App) appendNativeItems(items []LibraryItem) []LibraryItem {
+	var kinds []media.Kind
+	for _, kind := range media.Kinds {
+		if a.nativeLib(kind) {
+			kinds = append(kinds, kind)
 		}
 	}
-	return out
+	if len(kinds) == 0 {
+		return items
+	}
+	n := a.Native
+	titles := n.store.Titles()
+	onDisk := n.Importer().LibraryScan()
+	items = slices.Grow(items, len(titles))
+	for _, t := range titles {
+		if !slices.Contains(kinds, t.Kind) || NativeID(t) == 0 {
+			continue
+		}
+		items = append(items, n.libraryItem(t, onDisk(t)))
+	}
+	return items
 }
 
 // nativeSeriesDetail is the show page of a native library show.
@@ -451,7 +480,7 @@ func (a *App) nativeMovieDetail(ctx context.Context, id int) (*MovieDetail, erro
 			slog.Warn("native library: TMDB lookup failed; using stored metadata", "title", t.Title, "err", err)
 		}
 	}
-	it, f := n.movieLibraryItem(t)
+	it, f := movieLibraryItem(t, n.Importer().OnDisk(t))
 	if it.Poster == "" {
 		it.Poster = d.Poster
 	}

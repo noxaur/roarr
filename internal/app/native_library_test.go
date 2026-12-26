@@ -352,6 +352,82 @@ func TestNativeLibraryMovieFlow(t *testing.T) {
 	}
 }
 
+func TestNativeLibraryRefresh(t *testing.T) {
+	a, _, dir := nativeLibraryApp(t)
+	ctx := t.Context()
+	show := importer.Title{Kind: media.TV, Title: "Show", TmdbID: 7, Added: "2020-01-01",
+		Ignore: []int{10005}, Monitor: []int{1},
+		Episodes: []importer.Episode{
+			{Season: 1, Number: 1},
+			{Season: 1, Number: 3, AirDate: "2021-01-01"},
+			{Season: 1, Number: 4, AirDate: "2021-01-02"},
+			{Season: 1, Number: 4, AirDate: "2999-01-01"},
+			{Season: 1, Number: 5, AirDate: "2021-01-03"},
+			{Season: 0, Number: 1, AirDate: "2019-01-01"},
+		}}
+	movie := importer.Title{Kind: media.Movie, Title: "Film", TmdbID: 7}
+	for _, title := range []importer.Title{show, movie} {
+		if err := a.Native.Store().PutTitle(title); err != nil {
+			t.Fatal(err)
+		}
+	}
+	season := filepath.Join(dir, "tv", "Show", "Season 1")
+	pack := filepath.Join(season, "Show.S01E99.mkv") // the record owns the numbering
+	film := filepath.Join(dir, "movies", "Film", "Film.mkv")
+	for _, p := range []string{pack, filepath.Join(season, "Show.S01E02-E03.mkv"), film} {
+		writeLib(t, p)
+	}
+	if err := a.Native.Store().Put(
+		importer.FileRecord{TitleKey: show.Key(), Path: pack, Season: 1, Episodes: []int{1, 2}, Release: "Show.S01.1080p.WEB-DL-GRP"},
+		importer.FileRecord{TitleKey: movie.Key(), Path: film, Release: "Film.1080p.WEB-DL-GRP"},
+	); err != nil {
+		t.Fatal(err)
+	}
+	check := func(key string, have, total int, size int64) {
+		t.Helper()
+		it, ok := a.Library.Find(key)
+		if !ok || it.Have != have || it.Total != total || it.SizeOnDisk != size {
+			t.Fatalf("%s = %+v, want %d/%d and %d bytes", key, it, have, total, size)
+		}
+	}
+	a.Library.Load(ctx)
+	check("tv:7", 3, 4, 10)
+	check("movie:7", 1, 1, 5)
+	d, err := a.Series(ctx, 7, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e := episode(d, 1, 1); d.Have != 3 || d.Total != 4 || d.SizeOnDisk != 10 || e.File == nil || e.File.Resolution != 1080 || e.File.Path != pack {
+		t.Fatalf("show detail %+v, file %+v", d.LibraryItem, e.File)
+	}
+
+	if err := os.Remove(pack); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(film, 8); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(filepath.Dir(film), "Film.2160p.mkv")
+	for _, p := range []string{other, filepath.Join(filepath.Dir(film), "Film-trailer.mkv")} {
+		writeLib(t, p)
+		if err := os.Truncate(p, 12); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a.Library.Load(ctx)
+	check("tv:7", 2, 3, 5)
+	check("movie:7", 1, 1, 12)
+	m, err := a.Movie(ctx, 7)
+	if err != nil || m.File == nil || m.File.Path != other || m.File.Resolution != 2160 || m.SizeOnDisk != 12 {
+		t.Fatalf("movie detail %+v, err %v", m, err)
+	}
+	if err := os.Remove(other); err != nil {
+		t.Fatal(err)
+	}
+	a.Library.Load(ctx)
+	check("movie:7", 1, 1, 8)
+}
+
 func TestNativeLibraryOnlyWithoutArr(t *testing.T) {
 	a, _, _ := nativeLibraryApp(t)
 	if !a.nativeLib(media.TV) || !a.nativeLib(media.Movie) {
