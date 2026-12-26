@@ -262,3 +262,22 @@ func TestAutoRefusesIncompleteQueue(t *testing.T) {
 		})
 	}
 }
+
+func TestTitleQueueKeepsKnownRowsAtPageLimit(t *testing.T) {
+	a := titleQueueApp(t, func(w http.ResponseWriter, r *http.Request) {
+		// An older server ignores the filter and returns more than 20 pages.
+		records := make([]arr.QueueRecord, 250)
+		if r.URL.Query().Get("page") == "1" {
+			records[0] = arr.QueueRecord{SeriesID: 7, EpisodeID: 70, MovieID: 5}
+		}
+		json.NewEncoder(w).Encode(map[string]any{"totalRecords": 5001, "records": records})
+	})
+	d, err := a.Movie(t.Context(), 5)
+	if err != nil || d.queueErr == nil || !d.Queued {
+		t.Errorf("movie lost the known queue entry or the incomplete queue error: %+v, %v", d, err)
+	}
+	s, err := a.Series(t.Context(), 7, true)
+	if err != nil || s.queueErr == nil || !s.Seasons[0].Episodes[0].Queued {
+		t.Errorf("series lost the known queue entry or the incomplete queue error: %+v, %v", s, err)
+	}
+}

@@ -411,7 +411,7 @@ func (c *Client) queue(ctx context.Context, include string, filter url.Values) (
 	}
 	// Auto relies on the title queue to decide what is safe to grab.
 	if filter != nil {
-		return nil, fmt.Errorf("%s: incomplete download queue", c.Service)
+		return all, fmt.Errorf("%s: incomplete download queue", c.Service)
 	}
 	return all, nil
 }
