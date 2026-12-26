@@ -28,6 +28,13 @@ describe("api.refreshLibrary", () => {
   });
 });
 
+it("polls the import summary without requesting the full library", async () => {
+  const f = stub(answer(200, { fileCount: 7, jobs: [] }));
+  expect((await api.imports()).fileCount).toBe(7);
+  expect(f.mock.calls[0][0]).toBe("/api/imports?summary=1");
+  expect(f.mock.calls[0][1]?.method).toBe("GET");
+});
+
 describe("api feed refreshes", () => {
   it("posts to each feed and only waits for a library reload when requested", async () => {
     const f = stub(answer(200, { ok: true }));

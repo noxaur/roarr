@@ -120,7 +120,7 @@ func TestNativeLibraryShowFlow(t *testing.T) {
 	// The library list holds the show under its TMDB id.
 	a.Library.Load(ctx)
 	it, ok := a.Library.Find("tv:7")
-	if !ok || it.ID != 7 || it.Have != 2 || it.Total != 3 || !it.Monitored || it.Poster != "/p.jpg" {
+	if !ok || it.ID != 7 || it.Have != 2 || it.Total != 3 || it.SizeOnDisk != 10 || !it.Monitored || it.Poster != "/p.jpg" {
 		t.Fatalf("library item %+v (found %v)", it, ok)
 	}
 	if got, ok := a.Library.FindTvdb(70); !ok || got.ID != 7 {
@@ -133,6 +133,9 @@ func TestNativeLibraryShowFlow(t *testing.T) {
 	}
 	if !d.InLibrary || d.Synthetic || d.Path != filepath.Join(dir, "tv", "The Show (2021)") {
 		t.Fatalf("detail %+v", d)
+	}
+	if d.Have != it.Have || d.Total != it.Total || d.SizeOnDisk != it.SizeOnDisk || d.Poster != show.Poster || !d.Monitored {
+		t.Fatalf("show detail %+v, library item %+v", d.LibraryItem, it)
 	}
 	if e := episode(d, 1, 1); e.ID != 10001 || !e.HasFile || !e.Monitored || e.File == nil || e.File.Quality != "WEB-DL-1080p" {
 		t.Fatalf("S01E01 %+v %+v", e, e.File)
@@ -257,6 +260,34 @@ func TestDeleteStopsMonitoringOnlyWhatItDeleted(t *testing.T) {
 	}
 	if st, _ := n.Store().Title(show.Key()); !slices.Contains(st.Monitor, 10001) {
 		t.Fatalf("an episode deleted by Replace stops being monitored: %+v", st)
+	}
+}
+
+func TestNativeMovieDetailQueuedUntilOnDisk(t *testing.T) {
+	a, _, _ := nativeLibraryApp(t)
+	m := importer.Title{Kind: media.Movie, Title: "Film", Year: 2001, TmdbID: 9, Poster: "/film.jpg"}
+	if err := a.Native.Store().PutTitle(m); err != nil {
+		t.Fatal(err)
+	}
+	a.Native.Track(NativeJob{Hash: "active", Kind: media.Movie, TitleKey: m.Key()})
+	d, err := a.Movie(t.Context(), 9)
+	if err != nil || !d.Queued || d.HasFile || d.File != nil || d.Have != 0 || d.Total != 1 || d.SizeOnDisk != 0 {
+		t.Fatalf("queued movie %+v, %v", d, err)
+	}
+
+	dir := a.Native.Importer().TitleFolder(m)
+	writeLib(t, filepath.Join(dir, "Film (2001).720p.mkv"))
+	larger := filepath.Join(dir, "Film (2001).mkv")
+	video := []byte("longer video")
+	if err := os.WriteFile(larger, video, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	d, err = a.Movie(t.Context(), 9)
+	if err != nil || d.Queued || !d.HasFile || d.File == nil || d.File.Path != larger || d.File.Size != int64(len(video)) {
+		t.Fatalf("movie on disk %+v, %v", d, err)
+	}
+	if d.Have != 1 || d.Total != 1 || d.SizeOnDisk != d.File.Size || d.Poster != m.Poster {
+		t.Fatalf("movie detail %+v, file %+v", d.LibraryItem, d.File)
 	}
 }
 
