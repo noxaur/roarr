@@ -349,6 +349,13 @@ func (s *Session) merge(r Release) (Release, bool) {
 	return *cur, changed
 }
 
+func (r *Release) ranksBefore(other *Release) bool {
+	if r.Rejected != other.Rejected {
+		return !r.Rejected
+	}
+	return r.Score > other.Score
+}
+
 // All returns every release seen so far.
 func (s *Session) All() []Release {
 	s.mu.Lock()
@@ -357,12 +364,7 @@ func (s *Session) All() []Release {
 	for _, r := range s.seen {
 		out = append(out, *r)
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Rejected != out[j].Rejected {
-			return !out[i].Rejected
-		}
-		return out[i].Score > out[j].Score
-	})
+	sort.Slice(out, func(i, j int) bool { return out[i].ranksBefore(&out[j]) })
 	return out
 }
 

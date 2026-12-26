@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -14,7 +15,56 @@ import (
 	"github.com/noxaur/roarr/internal/arr"
 	"github.com/noxaur/roarr/internal/media"
 	"github.com/noxaur/roarr/internal/qbit"
+	"github.com/noxaur/roarr/internal/release"
 )
+
+func TestAutoEpisodeOptionsMatchGrabOrder(t *testing.T) {
+	a := testApp(t, &Clients{})
+	s := newSession()
+	hd := release.Parse("Show.S01E01.1080p.WEB-DL")
+	s.merge(Release{Key: "blocked", Score: 120, Rejected: true, Covers: []int{1}, Info: hd})
+	s.merge(Release{Key: "below", Score: 110, Covers: []int{1}, Info: release.Parse("Show.S01E01.720p.WEB-DL")})
+	// A pack with one extra and the single tie on value for episode 1.
+	s.merge(Release{Key: "pack", Score: 100, Covers: []int{1, 2}, Info: hd})
+	s.merge(Release{Key: "single", Score: 65, Covers: []int{1}, Info: hd})
+
+	var opts []release.Option
+	for _, upgrade := range []bool{false, true} {
+		opts = a.episodeOptions(s, upgrade, opts)
+		want := options(a.cutoff(AutoRequest{Upgrade: upgrade}, s.All()))
+		if !reflect.DeepEqual(opts, want) {
+			t.Fatalf("upgrade=%t: got %+v, want %+v", upgrade, opts, want)
+		}
+	}
+	plan := release.PlanEpisodes([]int{1}, opts)
+	if len(plan.Picks) != 1 || plan.Picks[0].Key != "pack" {
+		t.Fatalf("upgrade plan: %+v", plan)
+	}
+}
+
+func TestAutoEpisodeOptionsRefreshAfterMerge(t *testing.T) {
+	a := testApp(t, &Clients{})
+	s := newSession()
+	s.merge(Release{Key: "single", Score: 50, Rejected: true, Indexer: "first", Indexers: []string{"first"}, Covers: []int{1}})
+	opts := a.episodeOptions(s, false, nil)
+	s.merge(Release{Key: "single", Score: 80, Indexer: "second", DownloadURL: "new", Covers: []int{1}})
+	if len(opts) != 1 || !opts[0].Rejected || opts[0].Score != 50 {
+		t.Fatalf("merge changed previous options: %+v", opts)
+	}
+	opts = a.episodeOptions(s, false, opts)
+	if len(opts) != 1 || opts[0].Rejected || opts[0].Score != 80 {
+		t.Fatalf("new options: %+v", opts)
+	}
+	res := s.grabPlan(t.Context(), media.TV, []int{1}, s.All(), 0, func(r Release, ids []int) (GrabResult, error) {
+		if r.DownloadURL != "new" || r.Indexer != "second" || !slices.Equal(r.Indexers, []string{"first", "second"}) {
+			t.Fatalf("grab lost merged metadata: %+v", r)
+		}
+		return GrabResult{OK: true}, nil
+	})
+	if len(res.Grabs) != 1 {
+		t.Fatalf("grab result: %+v", res)
+	}
+}
 
 func TestAutoMoviesCompleteNeedsEveryMovie(t *testing.T) {
 	hit := func(tmdb int, key string) Release { return Release{Key: key, MovieID: tmdb, Score: 50} }
