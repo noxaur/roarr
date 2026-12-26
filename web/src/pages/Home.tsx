@@ -1,4 +1,4 @@
-import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { Check, ChevronDown, Copy, Download, ExternalLink, Eye, FolderSync, LayoutGrid, List, ListChecks, Pin, Radar, Search, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
 import { api, type LibraryItem } from "@/lib/api";
@@ -58,7 +58,6 @@ const SORTS: [Sort, string][] = [
 ];
 const MIN: Record<Size, number> = { s: 124, m: 164, l: 224 };
 
-const itemKey = (e: MouseEvent) => (e.target as HTMLElement).closest<HTMLElement>("[data-sel]")?.dataset.sel;
 const missingOf = (it: LibraryItem) => Math.max(0, it.total - it.have);
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
 
@@ -195,7 +194,7 @@ export function Home({ kind }: { kind?: Kind }) {
     });
   }, [byKey]);
 
-  const pointer = usePointerSelect({ selected, onChange: setSelected });
+  const { box, onMouseDown, swallowClick } = usePointerSelect({ selected, onChange: setSelected });
 
   // What an action applies to: the selection when the target is part of it,
   // otherwise just the target.
@@ -299,20 +298,7 @@ export function Home({ kind }: { kind?: Kind }) {
   const selectAll = () => setSelected(new Set(items.map((i) => i.key)));
   const invert = () => setSelected(new Set(items.filter((i) => !selected.has(i.key)).map((i) => i.key)));
 
-  // Handle selection before Link decides whether to navigate.
-  const onClickCapture = (e: MouseEvent) => {
-    const key = itemKey(e);
-    if (!key) return;
-    if (pointer.swallowClick()) return e.preventDefault();
-    const tick = (e.target as HTMLElement).closest("[data-tick]");
-    if (e.shiftKey || e.metaKey || e.ctrlKey || tick || selected.size > 0) {
-      e.preventDefault();
-      return toggle(key, e.shiftKey);
-    }
-    setCursor(key);
-  };
-
-  // ---------- keyboard ----------
+  // ---------- keyboard and clicks ----------
   const focusKey = (key: string) => {
     setCursor(key);
     shelf.current?.querySelector<HTMLElement>(`[data-sel="${CSS.escape(key)}"]`)?.focus({ preventScroll: false });
@@ -330,15 +316,28 @@ export function Home({ kind }: { kind?: Kind }) {
     return Math.max(1, n);
   };
 
-  const keyState = useRef({ items, cursor, selected, peek });
-  keyState.current = { items, cursor, selected, peek };
-  const actions = useRef({ getMissing, toggleMonitor, togglePin, remove, copyTitle, toggle, selectAll, invert, focusKey, columns, targetsOf });
-  actions.current = { getMissing, toggleMonitor, togglePin, remove, copyTitle, toggle, selectAll, invert, focusKey, columns, targetsOf };
+  // Stable row handlers and keyboard shortcuts need the order and selection on screen.
+  const state = { items, cursor, selected, peek, getMissing, toggleMonitor, togglePin, remove, copyTitle, toggle, selectAll, invert, focusKey, columns, targetsOf };
+  const latest = useRef(state);
+  useLayoutEffect(() => {
+    latest.current = state;
+  });
+
+  const onItemClick = useCallback((e: MouseEvent, key: string) => {
+    if (swallowClick()) return e.preventDefault();
+    const { selected, toggle } = latest.current;
+    const tick = (e.target as HTMLElement).closest("[data-tick]");
+    if (e.shiftKey || e.metaKey || e.ctrlKey || tick || selected.size > 0) {
+      e.preventDefault();
+      return toggle(key, e.shiftKey);
+    }
+    setCursor(key);
+  }, [swallowClick]);
 
   useEffect(() => {
     const on = (e: KeyboardEvent) => {
-      const { items, cursor, selected, peek } = keyState.current;
-      const A = actions.current;
+      const A = latest.current;
+      const { items, cursor, selected, peek } = A;
       if (e.key === "Escape" && !document.querySelector("[role=dialog],[role=alertdialog],[role=menu]")) {
         if (document.activeElement === findRef.current) {
           setFind("");
@@ -406,9 +405,9 @@ export function Home({ kind }: { kind?: Kind }) {
   const menuTargets = menuFor ? targetsOf(menuFor) : [];
   const menuOne = menuTargets.length === 1 ? menuTargets[0] : null;
   const onMenuCapture = (e: MouseEvent) => {
-    const key = itemKey(e);
-    setMenuFor(key ?? null);
-    if (key) setCursor(key);
+    const el = (e.target as HTMLElement).closest<HTMLElement>("[data-sel]");
+    setMenuFor(el?.dataset.sel ?? null);
+    if (el?.dataset.sel) setCursor(el.dataset.sel);
   };
 
   const titleMenu = (
@@ -545,6 +544,7 @@ export function Home({ kind }: { kind?: Kind }) {
       selected={selected.has(it.key)}
       pinned={pinned.has(it.key)}
       progress={progress.get(libraryHref(it))}
+      onClick={onItemClick}
       onFocus={setCursor}
     />
   ));
@@ -645,7 +645,7 @@ export function Home({ kind }: { kind?: Kind }) {
 
       <ContextMenu onOpenChange={(o) => !o && setMenuFor(null)}>
         <ContextMenuTrigger asChild>
-          <div ref={shelf} onMouseDown={pointer.onMouseDown} onClickCapture={onClickCapture} onContextMenuCapture={onMenuCapture} className="min-h-[50vh] select-none">
+          <div ref={shelf} onMouseDown={onMouseDown} onContextMenuCapture={onMenuCapture} className="min-h-[50vh] select-none">
             {!libraryLoaded ? (
               <Grid min={MIN[size]}>
                 {Array.from({ length: 12 }, (_, i) => (
@@ -700,7 +700,7 @@ export function Home({ kind }: { kind?: Kind }) {
         <ContextMenuContent className="w-64">{menuFor ? titleMenu : libraryMenu}</ContextMenuContent>
       </ContextMenu>
 
-      {pointer.box && <div className="marquee" style={{ left: pointer.box.x, top: pointer.box.y, width: pointer.box.w, height: pointer.box.h }} />}
+      {box && <div className="marquee" style={{ left: box.x, top: box.y, width: box.w, height: box.h }} />}
 
       <SelectionBar count={selected.size} onClear={() => setSelected(new Set())}>
         <BarBtn onClick={selectAll}>All</BarBtn>
@@ -751,11 +751,18 @@ interface ShelfItemProps {
   selected: boolean;
   pinned: boolean;
   progress?: number;
+  onClick: (e: MouseEvent, key: string) => void;
   onFocus: (key: string) => void;
 }
 
-const ShelfItem = memo(function ShelfItem({ it, view, active, selected, pinned, progress, onFocus }: ShelfItemProps) {
-  const link = { to: libraryHref(it), "data-sel": it.key, draggable: false, onFocus: () => onFocus(it.key) };
+const ShelfItem = memo(function ShelfItem({ it, view, active, selected, pinned, progress, onClick, onFocus }: ShelfItemProps) {
+  const link = {
+    to: libraryHref(it),
+    "data-sel": it.key,
+    draggable: false,
+    onClick: (e: MouseEvent) => onClick(e, it.key),
+    onFocus: () => onFocus(it.key),
+  };
   const downloading = progress !== undefined;
   if (view === "grid") {
     return (
