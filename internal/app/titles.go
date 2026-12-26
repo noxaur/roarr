@@ -426,7 +426,10 @@ func (a *App) MovieByTmdb(ctx context.Context, tmdbID int) (*MovieDetail, error)
 }
 
 func (a *App) movieWithoutRadarr(ctx context.Context, tmdbID int, withCollection bool) (*MovieDetail, error) {
-	if it, ok := a.Library.FindTmdbMovie(tmdbID); ok && a.nativeLib(media.Movie) {
+	if it, ok := a.Library.FindTmdbMovie(tmdbID); ok {
+		if !a.nativeLib(media.Movie) {
+			return a.Movie(ctx, it.ID)
+		}
 		return a.nativeMovieDetail(ctx, it.ID, withCollection)
 	}
 	if id := a.nativeTitleID(media.Movie, 0, tmdbID); id != 0 {
