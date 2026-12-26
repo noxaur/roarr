@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sort"
 	"strconv"
@@ -35,10 +36,11 @@ type Native struct {
 	path  string
 	store *importer.Store
 
-	mu     sync.Mutex
-	jobs   map[string]*NativeJob // by info-hash
-	kick   chan struct{}
-	saveMu sync.Mutex // one snapshot+write+rename of native.json at a time
+	mu         sync.Mutex
+	jobs       map[string]*NativeJob // by info-hash
+	kick       chan struct{}
+	saveMu     sync.Mutex // one snapshot+write+rename of native.json at a time
+	saveFailed bool       // under mu
 
 	refreshMu      sync.Mutex
 	refreshAt      map[string]time.Time
@@ -391,10 +393,12 @@ func (n *Native) save() {
 	}
 	b, err := json.MarshalIndent(jobs, "", " ")
 	n.mu.Unlock()
-	if err != nil {
-		return
+	if err == nil {
+		err = writeState(n.path, b)
 	}
-	_ = writeState(n.path, b)
+	n.mu.Lock()
+	n.saveFailed = err != nil
+	n.mu.Unlock()
 }
 
 func (n *Native) loop(ctx context.Context) {
@@ -413,13 +417,17 @@ func (n *Native) loop(ctx context.Context) {
 
 func (n *Native) tick(ctx context.Context) {
 	c := n.app.C()
+	n.mu.Lock()
+	changed := n.saveFailed // retry even if the next poll changes nothing
 	if c.QBit == nil {
+		n.mu.Unlock()
+		if changed {
+			n.save()
+		}
 		return
 	}
-	n.mu.Lock()
 	var active []*NativeJob
 	var scratch []string
-	changed := false
 	for _, j := range n.jobs {
 		if j.final() {
 			// A finished job, also a failed or replaced one, needs its
@@ -430,6 +438,7 @@ func (n *Native) tick(ctx context.Context) {
 			unresolved := j.Bad && j.Replacement == "" // its torrent is still there
 			if time.Since(j.Created) > 7*24*time.Hour && !unresolved {
 				delete(n.jobs, j.Hash)
+				changed = true
 			}
 			continue
 		}
@@ -468,18 +477,39 @@ func (j *NativeJob) final() bool {
 
 // step advances one job; it returns true when persisted state changed.
 func (n *Native) step(ctx context.Context, c *Clients, j *NativeJob) bool {
+	n.mu.Lock()
+	if n.retiredLocked(j) {
+		n.mu.Unlock()
+		return false
+	}
+	// Only Files has elements edited in place. Other slices, including
+	// SubsPlaced on each file, are read, replaced or appended to.
+	before := *j
+	before.Files = slices.Clone(j.Files)
+	n.mu.Unlock()
+
+	n.advance(ctx, c, j)
+
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return !n.retiredLocked(j) && !reflect.DeepEqual(&before, j)
+}
+
+func (n *Native) advance(ctx context.Context, c *Clients, j *NativeJob) {
 	qctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	ts, err := c.QBit.Torrents(qctx, j.Hash)
 	if err != nil {
 		n.set(j, func() { j.Message = err.Error() })
-		return false
+		return
 	}
 	if len(ts) == 0 {
 		if j.Seen {
-			return n.fail(j, "the torrent was removed from qBittorrent before everything was imported")
+			n.fail(j, "the torrent was removed from qBittorrent before everything was imported")
+		} else if n.since(j.Created) >= 10*time.Minute {
+			n.failRelease(j, "the torrent never appeared in qBittorrent")
 		}
-		return n.failAfter(j, 10*time.Minute, "the torrent never appeared in qBittorrent", true)
+		return
 	}
 	t := ts[0]
 	files, err := c.QBit.Files(qctx, j.Hash)
@@ -490,13 +520,14 @@ func (n *Native) step(ctx context.Context, c *Clients, j *NativeJob) bool {
 		j.Seen, j.QState, j.Progress, j.Speed, j.Size = true, t.State, t.Progress, t.DLSpeed, t.Size
 	})
 	if t.Progress < 1 && strings.HasPrefix(t.State, "stalledDL") && n.since(j.ProgressAt) > stallAfter {
-		return n.failRelease(j, fmt.Sprintf("no data arrived for %s: nobody seeds this release", stallAfter))
+		n.failRelease(j, fmt.Sprintf("no data arrived for %s: nobody seeds this release", stallAfter))
+		return
 	}
 	if err != nil {
 		// qBittorrent did not answer: say so and ask again next tick. Only
 		// an answer with no files means the metadata is missing.
 		n.set(j, func() { j.Message = err.Error() })
-		return false
+		return
 	}
 	if len(files) == 0 {
 		// A magnet has no file list until peers send the metadata, and a
@@ -505,7 +536,10 @@ func (n *Native) step(ctx context.Context, c *Clients, j *NativeJob) bool {
 			_ = c.QBit.Start(qctx, j.Hash)
 		}
 		n.set(j, func() { j.Message = "waiting for torrent metadata from peers" })
-		return n.failAfter(j, 30*time.Minute, "no peer ever sent the torrent's metadata", true)
+		if n.since(j.Created) >= 30*time.Minute {
+			n.failRelease(j, "no peer ever sent the torrent's metadata")
+		}
+		return
 	}
 	if !j.Planned {
 		n.plan(qctx, c, j, files)
@@ -532,7 +566,7 @@ func (n *Native) step(ctx context.Context, c *Clients, j *NativeJob) bool {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.retiredLocked(j) {
-		return false
+		return
 	}
 	if t.Progress >= 1 && j.CompletedAt.IsZero() {
 		j.CompletedAt = time.Now()
@@ -571,7 +605,6 @@ func (n *Native) step(ctx context.Context, c *Clients, j *NativeJob) bool {
 	default:
 		j.State = "downloading"
 	}
-	return true
 }
 
 // set changes a job the loop is stepping. It does nothing once the job is
@@ -602,16 +635,6 @@ func (n *Native) fail(j *NativeJob, msg string) bool {
 func (n *Native) failRelease(j *NativeJob, msg string) bool {
 	n.set(j, func() { j.State, j.Message, j.Bad = "failed", msg, true })
 	return true
-}
-
-func (n *Native) failAfter(j *NativeJob, d time.Duration, msg string, bad bool) bool {
-	if n.since(j.Created) < d {
-		return false
-	}
-	if bad {
-		return n.failRelease(j, msg)
-	}
-	return n.fail(j, msg)
 }
 
 // since is the time since t, but at most the time this process has run.

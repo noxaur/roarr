@@ -134,8 +134,9 @@ func TestNativeImportsSeasonPackEpisodeByEpisode(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(season, "The Show - S01E02.en.srt")); err == nil {
 		t.Fatal("unfinished subtitle imported")
 	}
-	if st := a.Native.Jobs()[0].State; st == "done" {
-		t.Fatal("job done while a subtitle is still downloading")
+	a.Native = newNative(a, a.DataDir)
+	if j := a.Native.Jobs()[0]; j.State != "importing" || !j.Files[1].Imported || !j.Files[1].waitingForSubs() {
+		t.Fatalf("lost the import or its pending subtitle on restart: %+v", j)
 	}
 
 	fq.mu.Lock()
@@ -155,7 +156,7 @@ func TestNativeImportsSeasonPackEpisodeByEpisode(t *testing.T) {
 	}
 	// Restart: jobs and the library store come back from /config.
 	n2 := newNative(a, filepath.Join(dir, "config"))
-	if len(n2.Jobs()) != 1 || !n2.Store().HasEpisode(title.Key(), 1, 2) {
+	if got := n2.Jobs(); len(got) != 1 || got[0].State != "done" || len(got[0].Files[1].SubsPlaced) != 1 || !n2.Store().HasEpisode(title.Key(), 1, 2) {
 		t.Fatal("state not persisted")
 	}
 	// Synthetic show pages count natively imported episodes as on disk.
@@ -163,6 +164,98 @@ func TestNativeImportsSeasonPackEpisodeByEpisode(t *testing.T) {
 	a.Native.markOnDisk(d)
 	if !d.Seasons[0].Episodes[0].HasFile || d.Seasons[0].Episodes[1].HasFile {
 		t.Fatalf("markOnDisk %+v", d.Seasons[0].Episodes)
+	}
+}
+
+func TestNativeTickSavesOnlyChanges(t *testing.T) {
+	fq := &fakeQBit{
+		torrent: qbit.Torrent{Hash: "abc", State: "stalledDL", Progress: 0.2},
+		files:   []qbit.File{{Index: 0, Progress: 0.2, Priority: qbit.PrioNormal}},
+	}
+	qb := httptest.NewServer(fq)
+	defer qb.Close()
+	a := &App{clients: &Clients{QBit: qbit.New(qb.URL, "", "")}}
+	dir := t.TempDir()
+	n := newNative(a, dir)
+	n.Track(NativeJob{Hash: "abc", Kind: media.Movie, AddedPaused: true, Planned: true, Files: []NativeFile{{Index: 0}}})
+	orig := writeJobs
+	defer func() { writeJobs = orig }()
+	writes := 0
+	fail := false
+	writeJobs = func(name string, b []byte, perm os.FileMode) error {
+		writes++
+		if fail {
+			return os.ErrPermission
+		}
+		return orig(name, b, perm)
+	}
+	poll := func(want int) NativeJob {
+		t.Helper()
+		writes = 0
+		n.tick(t.Context())
+		if writes != want {
+			t.Fatalf("got %d writes, want %d", writes, want)
+		}
+		return newNative(a, dir).Jobs()[0]
+	}
+	if j := poll(1); !j.Resumed || j.ProgressAt.IsZero() || j.State != "downloading" {
+		t.Fatalf("first poll: %+v", j)
+	}
+	poll(0)
+	fq.mu.Lock()
+	fq.files[0].Priority = qbit.PrioMax
+	fq.mu.Unlock()
+	if j := poll(1); j.Files[0].Priority != qbit.PrioMax {
+		t.Fatal("lost a priority change")
+	}
+	fq.mu.Lock()
+	fq.files[0].Progress = 0.3
+	fq.mu.Unlock()
+	if j := poll(1); j.Files[0].Progress != 0.3 {
+		t.Fatal("lost file progress")
+	}
+	fq.mu.Lock()
+	fq.torrent.Progress = 0.3
+	fq.mu.Unlock()
+	fail = true
+	if j := poll(1); j.Progress != 0.2 {
+		t.Fatal("failed write lost the last good snapshot")
+	}
+	fail = false
+	if j := poll(1); j.Progress != 0.3 {
+		t.Fatal("did not retry saving torrent progress on an unchanged poll")
+	}
+	poll(0)
+	n = newNative(a, dir)
+	poll(0)
+	qb.Close()
+	if j := poll(1); j.Message == "" || j.State != "downloading" {
+		t.Fatalf("dropped connection: %+v", j)
+	}
+	poll(0)
+}
+
+func TestNativeRetriesPruningAfterFailedSave(t *testing.T) {
+	a, _, _ := nativeLibraryApp(t)
+	n := a.Native
+	n.Track(NativeJob{Hash: "abc", Kind: media.Movie})
+	j := n.jobs["abc"]
+	j.Created, j.State = time.Now().Add(-8*24*time.Hour), "done"
+	n.save()
+	// The atomic write cannot create its temporary file.
+	if err := os.Mkdir(n.path+".tmp", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	n.tick(t.Context())
+	if len(n.Jobs()) != 0 || len(newNative(a, a.DataDir).Jobs()) != 1 {
+		t.Fatal("expected a pruned job in the last good snapshot only")
+	}
+	if err := os.Remove(n.path + ".tmp"); err != nil {
+		t.Fatal(err)
+	}
+	n.tick(t.Context())
+	if len(newNative(a, a.DataDir).Jobs()) != 0 {
+		t.Fatal("pruned job came back after restart")
 	}
 }
 
@@ -342,13 +435,14 @@ func TestNativeFileListErrorIsNotADeadRelease(t *testing.T) {
 	defer qb.Close()
 	a := &App{details: map[string]cachedDetail{}}
 	a.clients = &Clients{QBit: qbit.New(qb.URL, "", "")}
-	n := newNative(a, t.TempDir())
+	dir := t.TempDir()
+	n := newNative(a, dir)
 	n.started = time.Now().Add(-2 * time.Hour)
 	n.Track(NativeJob{Hash: "abc", Kind: media.Movie})
 	n.jobs["abc"].Created = time.Now().Add(-time.Hour)
-	n.step(context.Background(), a.clients, n.jobs["abc"])
-	if j := n.Jobs()[0]; j.State == "failed" || j.Bad {
-		t.Fatalf("one failed file-list call failed the release: %+v", j)
+	n.tick(t.Context())
+	if j := newNative(a, dir).Jobs()[0]; j.State == "failed" || j.Bad || !j.Seen || j.Progress != 0.5 || !strings.Contains(j.Message, "busy") {
+		t.Fatalf("unexpected job after file-list error and restart: %+v", j)
 	}
 }
 
@@ -368,7 +462,9 @@ func TestNativeStepLeavesAReplacedJobAlone(t *testing.T) {
 	n = newNative(a, t.TempDir())
 	n.Track(NativeJob{Hash: "abc", Kind: media.Movie})
 	n.jobs["abc"].Seen = true
-	n.step(context.Background(), a.clients, n.jobs["abc"])
+	if n.step(context.Background(), a.clients, n.jobs["abc"]) {
+		t.Fatal("step requested a save for a retired job")
+	}
 	if j := n.Jobs()[0]; j.State != "replaced" {
 		t.Fatalf("the step overwrote a replaced job: state %q, message %q", j.State, j.Message)
 	}
