@@ -106,6 +106,7 @@ const library = { items: [...series, ...movieDetails].map(({ seasons: _s, file: 
 // ---- Live socket (RFC 6455, text frames only) ---------------------------------
 const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 let etag = "1";
+let lastPatch;
 const liveSockets = new Set();
 
 function wsFrame(text) {
@@ -133,7 +134,9 @@ function wsSend(socket, message) {
 function publish({ upsert = [], remove = [] } = {}) {
   const from = etag;
   etag = String(Number(etag) + 1);
-  for (const socket of liveSockets) wsSend(socket, { type: "patch", from, etag, upsert, remove, errors: library.errors });
+  const patch = { type: "patch", from, etag, upsert, remove, errors: library.errors };
+  lastPatch = upsert.length + remove.length <= 32 ? patch : undefined;
+  for (const socket of liveSockets) wsSend(socket, patch);
 }
 
 // A reload from Sonarr/Radarr; several requests in a row share one. Nothing
@@ -533,6 +536,7 @@ server.on("upgrade", (req, socket) => {
   socket.on("error", forget);
   const since = u.searchParams.get("since");
   if (since && since === etag) wsSend(socket, { type: "current", etag });
+  else if (since && since === lastPatch?.from) wsSend(socket, lastPatch);
   else wsSend(socket, { type: "snapshot", etag, items: library.items, errors: library.errors });
   wsSend(socket, activityMessage());
   wsSend(socket, verifyMessage());
