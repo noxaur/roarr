@@ -362,6 +362,33 @@ func TestSubmitDedupesAndRespectsToggle(t *testing.T) {
 	}
 }
 
+func TestSubmitHistorySkipsOnlyActivePaths(t *testing.T) {
+	m := New(&fakeRunner{}, testTools, t.TempDir())
+	items := []Item{{Path: "/running"}, {Path: "/queued"}, {Path: "/done"}, {Path: "/new"}}
+	if err := m.SubmitHistory(items); err != nil || len(m.jobs) != 0 {
+		t.Fatalf("disabled: %v, jobs %v", err, m.jobs)
+	}
+	m.SetOptions(Options{Enabled: true})
+	for _, it := range items[:3] {
+		m.Submit(it)
+	}
+	m.jobs[0].State = Running
+	m.finish(m.jobs[2], Done, "")
+	m.kick = make(chan struct{}, len(items)) // count wakeups without coalescing
+	if err := m.SubmitHistory(items); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.jobs) != 5 || m.jobs[3].Path != "/done" || m.jobs[4].Path != "/new" {
+		t.Fatalf("jobs: %+v", m.Status().Jobs)
+	}
+	if err := m.SubmitHistory(items); err != nil || m.Submit(items[3]) {
+		t.Fatal("replaying history or submitting a duplicate native job must be a no-op")
+	}
+	if len(m.kick) != 1 {
+		t.Errorf("worker woken %d times, want once", len(m.kick))
+	}
+}
+
 func TestQueueRunsWithConcurrencyLimitAndPersists(t *testing.T) {
 	dir := t.TempDir()
 	f := &fakeRunner{outSize: 100, outProbe: probeJSON("av1", 100, 1, 0, 0, ""), probes: map[string][]byte{}}
