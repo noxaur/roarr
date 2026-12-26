@@ -1,13 +1,75 @@
 package app
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"reflect"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/noxaur/roarr/internal/arr"
 	"github.com/noxaur/roarr/internal/media"
+	"github.com/noxaur/roarr/internal/qbit"
 	"github.com/noxaur/roarr/internal/verify"
 )
+
+func TestVerifyTickWaitsForCompletionAfterEarlySkip(t *testing.T) {
+	const hash = "abcdef0123456789abcdef0123456789abcdef01"
+	fq := &fakeQBit{
+		torrent: qbit.Torrent{Hash: hash, Progress: 0.5, SavePath: t.TempDir()},
+		files: []qbit.File{
+			{Name: "Show.S01E01.mkv", Priority: qbit.PrioNormal, Progress: 1},
+			{Name: "Show.S01E02.mkv", Priority: qbit.PrioNormal},
+		},
+	}
+	var info, files atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/v2/torrents/info":
+			info.Add(1)
+		case "GET /api/v2/torrents/files":
+			files.Add(1)
+		}
+		fq.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	a := testApp(t, &Clients{QBit: qbit.New(srv.URL, "", "")})
+	v := newVerification(a, t.TempDir())
+	v.learn("sonarr", []arr.QueueRecord{{DownloadID: hash}})
+
+	// The first episode is complete but not yet visible at the save path.
+	v.tick(t.Context())
+	early := v.mustRecord(hash)
+	if early.State != "pending" || !early.triedEarly || early.Verdict == nil || early.Verdict.Level != verify.Skip {
+		t.Fatalf("early check = %+v", early)
+	}
+	initial := files.Load()
+	added := time.Now().Add(-time.Hour).Unix()
+	fq.mu.Lock()
+	fq.torrent.AddedOn = added
+	fq.mu.Unlock()
+	for range 10 {
+		v.tick(t.Context())
+	}
+	waiting := files.Load() - initial
+	if r := v.mustRecord(hash); r.State != "pending" || r.Added.Unix() != added || r.Verdict != early.Verdict {
+		t.Fatalf("while waiting = %+v", r)
+	}
+
+	fq.mu.Lock()
+	fq.torrent.Progress, fq.files[1].Progress = 1, 1
+	fq.mu.Unlock()
+	v.tick(t.Context())
+	final := files.Load() - initial - waiting
+	t.Logf("GETs: info=%d files=%d (early=%d waiting=%d final=%d)", info.Load(), files.Load(), initial, waiting, final)
+	if info.Load() != 12 || initial != 1 || waiting != 0 || final != 1 {
+		t.Error("want one info GET per tick and one file list GET each at the early and final checks")
+	}
+	if r := v.mustRecord(hash); r.State != "done" || r.Verdict == nil || r.Verdict == early.Verdict {
+		t.Fatalf("final check = %+v", r)
+	}
+}
 
 func TestVerifyPathMap(t *testing.T) {
 	pm := pathMap("VERIFY_PATH_MAP", ` /downloads = /data/downloads , D:\Torrents=/torrents,/downloads/tv=/tv,broken`)
