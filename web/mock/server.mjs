@@ -2,6 +2,8 @@
 // without a *arr stack:  node mock/server.mjs  then  ROARR_API=http://localhost:3999 npm run dev
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
+import { text } from "node:stream/consumers";
+import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 
 const PORT = +(process.env.PORT || 3999);
@@ -20,6 +22,7 @@ const movies = [
   { id: 14, title: "Perfect Days", year: 2023, hasFile: false, tmdbId: 976893, queued: true },
 ];
 
+const pad = (n) => String(n).padStart(2, "0");
 let epId = 1000;
 const series = shows.map((s) => {
   const seasons = s.seasons.map((count, si) => ({
@@ -43,7 +46,7 @@ const series = shows.map((s) => {
         queued,
         runtime: 48,
         file: hasFile
-          ? { id: epId, path: `/tv/${s.title}/Season ${String(si + 1).padStart(2, "0")}/${s.title} - S${String(si + 1).padStart(2, "0")}E${String(n).padStart(2, "0")}.mkv`, size: 1.3e9 + n * 2e7, quality: "WEBDL-1080p", resolution: 1080, group: "NTb", codec: "x265", audio: "EAC3", languages: "English" }
+          ? { id: epId, path: `/tv/${s.title}/Season ${pad(si + 1)}/${s.title} - S${pad(si + 1)}E${pad(n)}.mkv`, size: 1.3e9 + n * 2e7, quality: "WEBDL-1080p", resolution: 1080, group: "NTb", codec: "x265", audio: "EAC3", languages: "English" }
           : undefined,
       };
     }),
@@ -101,6 +104,7 @@ const lookupShows = [
 ];
 const lookupMovies = [{ key: "movie:0", kind: "movie", id: 0, title: "Dune", year: 2021, monitored: false, have: 0, total: 1, tmdbId: 438631, inLibrary: false, hasFile: false, runtime: 155 }];
 const showByTvdb = (tvdb) => [...series, ...lookupShows].find((x) => x.tvdbId === tvdb);
+const showFor = (id, tvdb) => id ? series.find((x) => x.id === id) : showByTvdb(tvdb);
 const movieByTmdb = (tmdb) => [...movieDetails, ...lookupMovies].find((x) => x.tmdbId === tmdb);
 
 const library = { items: [...series, ...movieDetails].map(({ seasons: _s, file: _f, ...rest }) => rest), errors: {} };
@@ -280,16 +284,17 @@ const publishFeed = (message) => {
 const t0 = Date.now();
 let transcodePaused = false;
 const epPath = (showId, season, n) => series.find((x) => x.id === showId).seasons[season - 1].episodes[n - 1].file.path;
+const transcodeJobs = [
+  { id: "t1", path: epPath(1, 1, 3), title: "Severance S01E03", kind: "tv", titleId: 1, state: "running", percent: 0, speed: "1.8x", srcBytes: 1.36e9, crf: 30, encoder: "libsvtav1", queuedAt: ago(14), startedAt: ago(9) },
+  { id: "t2", path: epPath(1, 1, 4), title: "Severance S01E04", kind: "tv", titleId: 1, state: "queued", percent: 0, queuedAt: ago(14) },
+  { id: "t3", path: movieDetails[2].file.path, title: "Blade Runner 2049", kind: "movie", titleId: 13, state: "queued", percent: 0, queuedAt: ago(10) },
+  { id: "t4", path: epPath(2, 1, 1), title: "The Expanse S01E01", kind: "tv", titleId: 2, state: "done", percent: 100, srcBytes: 1.32e9, outBytes: 0.61e9, savedBytes: 0.71e9, crf: 30, encoder: "libsvtav1", queuedAt: ago(200), finishedAt: ago(150) },
+  { id: "t5", path: epPath(2, 1, 2), title: "The Expanse S01E02", kind: "tv", titleId: 2, state: "skipped", percent: 100, srcBytes: 1.34e9, message: "saved 6%, less than 15%", queuedAt: ago(200), finishedAt: ago(120) },
+  { id: "t6", path: epPath(5, 1, 1), title: "Slow Horses S01E01", kind: "tv", titleId: 5, state: "failed", percent: 41, message: "ffmpeg exited 1: Invalid data found when processing input", queuedAt: ago(300), finishedAt: ago(280) },
+];
 function transcodeStatus(summary) {
-  const running = Math.min(99, ((Date.now() - t0) / 1000) % 100);
-  const jobs = [
-    { id: "t1", path: epPath(1, 1, 3), title: "Severance S01E03", kind: "tv", titleId: 1, state: "running", paused: transcodePaused, percent: running, speed: "1.8x", srcBytes: 1.36e9, crf: 30, encoder: "libsvtav1", queuedAt: ago(14), startedAt: ago(9) },
-    { id: "t2", path: epPath(1, 1, 4), title: "Severance S01E04", kind: "tv", titleId: 1, state: "queued", percent: 0, queuedAt: ago(14) },
-    { id: "t3", path: movieDetails[2].file.path, title: "Blade Runner 2049", kind: "movie", titleId: 13, state: "queued", percent: 0, queuedAt: ago(10) },
-    { id: "t4", path: epPath(2, 1, 1), title: "The Expanse S01E01", kind: "tv", titleId: 2, state: "done", percent: 100, srcBytes: 1.32e9, outBytes: 0.61e9, savedBytes: 0.71e9, crf: 30, encoder: "libsvtav1", queuedAt: ago(200), finishedAt: ago(150) },
-    { id: "t5", path: epPath(2, 1, 2), title: "The Expanse S01E02", kind: "tv", titleId: 2, state: "skipped", percent: 100, srcBytes: 1.34e9, message: "saved 6%, less than 15%", queuedAt: ago(200), finishedAt: ago(120) },
-    { id: "t6", path: epPath(5, 1, 1), title: "Slow Horses S01E01", kind: "tv", titleId: 5, state: "failed", percent: 41, message: "ffmpeg exited 1: Invalid data found when processing input", queuedAt: ago(300), finishedAt: ago(280) },
-  ];
+  const percent = Math.min(99, ((Date.now() - t0) / 1000) % 100);
+  const jobs = transcodeJobs.map((j) => j.state === "running" ? { ...j, percent, paused: transcodePaused } : j);
   const counts = { queued: 0, running: 0, done: 0, skipped: 0, failed: 0 };
   for (const j of jobs) counts[j.state]++;
   if (summary) {
@@ -386,62 +391,83 @@ function startTakeover() {
   }, 4000);
 }
 
-const readBody = (req) =>
-  new Promise((resolve) => {
-    let body = "";
-    req.on("data", (c) => (body += c));
-    req.on("end", () => resolve(body ? JSON.parse(body) : {}));
-  });
+async function readBody(req) {
+  const body = await text(req);
+  if (!body) return {};
+  const value = JSON.parse(body);
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new SyntaxError("expected a JSON object");
+  return value;
+}
 
-// Release titles that exercise the parser's language and subtitle fields.
-const TITLES = [
-  ["Severance.S02E07.1080p.ATVP.WEB-DL.DDP5.1.Atmos.H.264-FLUX", 2.9e9, 412, 20, "AlphaRatio"],
-  ["Severance.S02E07.2160p.ATVP.WEB-DL.DV.HDR10.DDP5.1.Atmos.H.265-FLUX", 6.1e9, 188, 20, "AlphaRatio"],
-  ["Severance.S02E07.720p.WEB.h264-ETHEL", 0.9e9, 940, 21, "1337x"],
-  ["Severance.S02E07.MULTi.VFF.1080p.WEB.H264-FW", 2.2e9, 61, 18, "YGG"],
-  ["Severance.S02E07.FRENCH.1080p.WEB.H264-FW", 2.1e9, 44, 18, "YGG"],
-  ["Severance.S02E07.VOSTFR.1080p.WEB.H264-FW", 2.0e9, 30, 18, "YGG"],
-  ["Severance.S02E07.GERMAN.DL.1080p.WEB.x264-WvF", 2.4e9, 25, 16, "TorrentLeech"],
-  ["Severance.S02E07.1080p.WEB.H264.ENGSUB.KORSUB-HC", 1.8e9, 12, 10, "1337x"],
-  ["Severance.S02.1080p.ATVP.WEB-DL.DDP5.1.Atmos.H.264-FLUX", 28e9, 120, 3, "AlphaRatio"],
-  ["Severance.S02.2160p.ATVP.WEB-DL.DV.HDR.DDP5.1.Atmos.H.265-FLUX", 58e9, 55, 3, "TorrentLeech"],
-  ["Severance.S01-S02.COMPLETE.1080p.WEB-DL.x265.10bit.Multi-Subs-QxR", 24e9, 212, 1, "1337x"],
-  ["Severance.S02E07.1080p.HDTV.x264-SYNCOPY", 1.4e9, 3, 22, "1337x"],
-  ["Severance.S02E07.2160p.WEB-DL.REMUX.TrueHD.Atmos.7.1-NOGRP", 19e9, 9, 19, "TorrentLeech"],
-  ["Severance.S02E07.HDCAM.x264-BAD", 0.7e9, 2, 24, "1337x"],
-  ["Severance.S02E07.1080p.WEB.AV1.Opus-SAMPA", 0.8e9, 77, 14, "1337x"],
-];
+const indexers = ["AlphaRatio", "1337x", "YGG", "TorrentLeech"].map((name, i) => ({ id: i + 1, name, queries: 1 }));
 
-function parseInfo(t) {
+function parseInfo(t, title, seasons = [], episodes = []) {
   const res = /2160p/.test(t) ? 2160 : /1080p/.test(t) ? 1080 : /720p/.test(t) ? 720 : 0;
   const source = /REMUX/i.test(t) ? "Remux" : /WEB-DL/i.test(t) ? "WEB-DL" : /WEB/i.test(t) ? "WEB" : /HDTV/i.test(t) ? "HDTV" : /HDCAM/i.test(t) ? "CAM" : "";
   const codec = /x265|H\.265|HEVC/i.test(t) ? "x265" : /AV1/i.test(t) ? "av1" : /x264|H\.264|h264/i.test(t) ? "x264" : "";
   const hdr = /\bDV\b/.test(t) ? "DV" : /HDR10/.test(t) ? "HDR10" : /HDR/.test(t) ? "HDR" : "";
   const audio = /Atmos/i.test(t) ? "Atmos" : /TrueHD/i.test(t) ? "TrueHD" : /DDP/i.test(t) ? "DDP" : /Opus/i.test(t) ? "Opus" : /AAC/i.test(t) ? "AAC" : "";
-  const channels = (t.match(/([1-9])\.([01])/) || [])[0];
+  const channels = t.match(/(?<!\d)[1-9]\.[01](?!\d)/)?.[0];
   const languages = [];
   if (/FRENCH|VFF/.test(t)) languages.push("French");
   if (/GERMAN/.test(t)) languages.push("German");
-  const multi = /MULTi/i.test(t);
+  const multi = t.includes(".MULTi.");
   const subtitles = [];
   if (/VOSTFR/.test(t)) subtitles.push("French");
   if (/ENGSUB/.test(t)) subtitles.push("English");
   if (/KORSUB/.test(t)) subtitles.push("Korean");
   if (/Multi-Subs/i.test(t)) subtitles.push("Multi");
-  const sm = t.match(/S(\d{2})(?:E(\d{2}))?/);
-  const seasons = sm ? [+sm[1]] : [];
-  if (/S01-S02/.test(t)) seasons.push(1, 2);
-  const episodes = sm && sm[2] ? [+sm[2]] : [];
   const group = (t.match(/-([A-Za-z0-9]+)$/) || [])[1];
-  return { title: "Severance", seasons: [...new Set(seasons)], episodes, fullSeason: !episodes.length, resolution: res, source, codec, hdr, audio, channels, tenBit: /10bit/.test(t), group, languages, multi, dualAudio: /\bDL\b/.test(t), subtitles, subbed: subtitles.length > 0, hardSubbed: /-HC\b|KORSUB/.test(t), remux: /REMUX/i.test(t) };
+  return { title, seasons, episodes, fullSeason: !!seasons.length && !episodes.length, resolution: res, source, codec, hdr, audio, channels, tenBit: /10bit/.test(t), group, languages, multi, dualAudio: t.includes(".DL."), subtitles, subbed: subtitles.length > 0, hardSubbed: /-HC\b|KORSUB/.test(t), remux: /REMUX/i.test(t) };
 }
 
-function releasesFor(s) {
+function torrentRelease(title, size, seeders, ageHours, indexer, info) {
+  return {
+    title, size, seeders, ageHours, indexer, info,
+    indexerId: indexers.find((x) => x.name === indexer).id,
+    indexers: [indexer],
+    protocol: "torrent",
+    match: true,
+  };
+}
+
+function releasesFor(s, ids = [], seasonNumbers = []) {
   const all = s.seasons.flatMap((x) => x.episodes);
-  const wanted = all.find((e) => e.aired && !e.hasFile && !e.queued) ?? all.find((e) => e.queued) ?? all[0];
-  const season2 = s.seasons[1]?.episodes.map((e) => e.id) ?? [];
-  return TITLES.map(([title, size, seeders, ageH, indexer], i) => {
-    const info = parseInfo(title);
+  const selected = all.filter((e) => ids.includes(e.id));
+  if (!ids.length && !seasonNumbers.length) {
+    selected.push(all.find((e) => e.aired && !e.hasFile && !e.queued) ?? all.find((e) => e.queued) ?? all[0]);
+  }
+  const singles = selected.map((e) => [e]);
+  const seasons = s.seasons.filter((x) => seasonNumbers.includes(x.number) || selected.some((e) => e.season === x.number)).map((x) => x.episodes);
+  const complete = [all];
+  const base = s.title.replace(/\s+/g, ".");
+  // The same language and subtitle variants for each show.
+  const list = [
+    [singles, "1080p.ATVP.WEB-DL.DDP5.1.Atmos.H.264-FLUX", 2.9e9, 412, 20, "AlphaRatio"],
+    [singles, "2160p.ATVP.WEB-DL.DV.HDR10.DDP5.1.Atmos.H.265-FLUX", 6.1e9, 188, 20, "AlphaRatio"],
+    [singles, "720p.WEB.h264-ETHEL", 0.9e9, 940, 21, "1337x"],
+    [singles, "MULTi.VFF.1080p.WEB.H264-FW", 2.2e9, 61, 18, "YGG"],
+    [singles, "FRENCH.1080p.WEB.H264-FW", 2.1e9, 44, 18, "YGG"],
+    [singles, "VOSTFR.1080p.WEB.H264-FW", 2.0e9, 30, 18, "YGG"],
+    [singles, "GERMAN.DL.1080p.WEB.x264-WvF", 2.4e9, 25, 16, "TorrentLeech"],
+    [singles, "1080p.WEB.H264.ENGSUB.KORSUB-HC", 1.8e9, 12, 10, "1337x"],
+    [seasons, "1080p.ATVP.WEB-DL.DDP5.1.Atmos.H.264-FLUX", 28e9, 120, 3, "AlphaRatio"],
+    [seasons, "2160p.ATVP.WEB-DL.DV.HDR.DDP5.1.Atmos.H.265-FLUX", 58e9, 55, 3, "TorrentLeech"],
+    [complete, "COMPLETE.1080p.WEB-DL.x265.10bit.Multi-Subs-QxR", 24e9, 212, 1, "1337x"],
+    [singles, "1080p.HDTV.x264-SYNCOPY", 1.4e9, 3, 22, "1337x"],
+    [singles, "2160p.WEB-DL.REMUX.TrueHD.Atmos.7.1-NOGRP", 19e9, 9, 19, "TorrentLeech"],
+    [singles, "HDCAM.x264-BAD", 0.7e9, 2, 24, "1337x"],
+    [singles, "1080p.WEB.AV1.Opus-SAMPA", 0.8e9, 77, 14, "1337x"],
+  ];
+  return list.flatMap(([targets, suffix, size, seeders, ageH, indexer], i) => targets.map((covered) => {
+    const seasons = [...new Set(covered.map((e) => e.season))];
+    const episodes = targets === singles ? [covered[0].number] : [];
+    let code = `S${pad(seasons[0])}`;
+    if (episodes.length) code += `E${pad(episodes[0])}`;
+    if (seasons.length > 1) code += `-S${pad(seasons.at(-1))}`;
+    const title = `${base}.${code}.${suffix}`;
+    const key = `r${s.tvdbId}-${code}-${i}`;
+    const info = parseInfo(title, s.title, seasons, episodes);
     let score = 0;
     const reasons = [];
     const notes = [];
@@ -460,33 +486,22 @@ function releasesFor(s) {
     if (info.source === "CAM") reasons.push("cam/telesync");
     if (info.source === "Remux") reasons.push("remux");
     if (info.languages.length && !info.multi) reasons.push(info.languages.join("/") + " audio");
-    if (seeders < 1) reasons.push("0 seeders");
     const kind = info.seasons.length > 1 ? "multi-season" : info.fullSeason ? "season" : "episode";
-    const covers = kind === "episode" ? [wanted.id] : kind === "season" ? season2 : s.seasons.flatMap((x) => x.episodes.map((e) => e.id));
     return {
-      key: `r${i}`,
-      title,
-      indexer,
-      indexerId: 1 + (i % 4),
-      indexers: [indexer],
-      size,
-      seeders,
+      key,
+      ...torrentRelease(title, size, seeders, ageH, indexer, info),
       leechers: Math.round(seeders / 7),
-      ageHours: ageH,
       publishDate: new Date(Date.now() - ageH * 3600e3).toISOString(),
-      protocol: "torrent",
-      guid: `guid-${i}`,
-      infoUrl: "https://example.invalid/" + i,
-      info,
+      guid: `guid-${key}`,
+      infoUrl: "https://example.invalid/" + key,
       kind,
-      covers,
-      match: true,
+      covers: covered.map((e) => e.id),
       score: Math.round(score * 10) / 10,
       rejected: reasons.length > 0,
       reasons: reasons.length ? reasons : undefined,
       notes,
     };
-  });
+  }));
 }
 
 function movieReleases(m) {
@@ -499,29 +514,16 @@ function movieReleases(m) {
     [`${base}.${m.year}.720p.WEBRip.x264.AAC-YTS.MX`, 1.1e9, 1200, 500, "1337x", 55],
   ];
   return list.map(([title, size, seeders, ageH, indexer, score], i) => {
-    const info = parseInfo(title);
-    info.title = m.title;
+    const info = parseInfo(title, m.title);
     info.year = m.year;
-    info.seasons = [];
-    info.episodes = [];
-    info.fullSeason = false;
     return {
       key: `m${m.tmdbId}-${i}`,
-      title,
-      indexer,
-      indexerId: 1 + (i % 4),
-      indexers: [indexer],
-      size,
-      seeders,
+      ...torrentRelease(title, size, seeders, ageH, indexer, info),
       leechers: 3,
-      ageHours: ageH,
       publishDate: new Date().toISOString(),
-      protocol: "torrent",
       guid: `mg-${m.tmdbId}-${i}`,
-      info,
       kind: "movie",
       movieTmdb: m.tmdbId,
-      match: true,
       score,
       rejected: score === 0,
       reasons: score === 0 ? ["French audio"] : undefined,
@@ -539,13 +541,30 @@ const ints = (v) => (v ?? "").split(",").map(Number).filter(Boolean);
 
 // What Get does on the server: the best release that passes the rules, as an app.AutoResult.
 function autoResult(body) {
-  if (SEARCH_ERROR) return { grabs: [], missing: body.episodeIds ?? body.movies ?? [1], indexerErrors: 1, waitedMs: 900, message: "No automatic pick. 1 indexer reported an error." };
-  const targets = body.kind === "movie" ? (body.movies ?? []).map(movieByTmdb) : [series.find((x) => x.id === body.seriesId) ?? showByTvdb(body.tvdbId)];
+  const movie = body.kind === "movie";
+  let targets = movie ? Array.from(new Set(body.movies), movieByTmdb) : [showFor(body.seriesId, body.tvdbId)];
   if (targets.some((t) => !t)) return null;
+  let wanted = [];
+  if (movie) {
+    targets = targets.filter((m) => !m.queued && (!m.hasFile || body.upgrade));
+  } else {
+    const episodes = targets[0].seasons.flatMap((s) => s.episodes);
+    wanted = episodes.filter((e) => {
+      if (e.queued) return false;
+      if (body.episodeIds?.length) return body.episodeIds.includes(e.id);
+      if (body.seasons?.length && !body.seasons.includes(e.season)) return false;
+      return e.season > 0 && e.aired && !e.hasFile;
+    });
+  }
+  const ids = movie ? targets.map((m) => m.tmdbId) : wanted.map((e) => e.id);
+  if (!ids.length) return { grabs: [], waitedMs: 0, message: "Nothing is missing." };
+  if (SEARCH_ERROR) return { grabs: [], missing: ids, indexerErrors: 1, waitedMs: 900, message: "No automatic pick. 1 indexer reported an error." };
   const grabs = targets.map((t) => {
-    const best = (t.kind === "movie" ? movieReleases(t) : releasesFor(t)).filter((r) => !r.rejected).sort((a, b) => b.score - a.score)[0];
-    const fills = t.kind === "movie" ? 1 : body.episodeIds?.length || 1;
-    return { release: best.title, fills, result: { ok: true, via: t.kind === "movie" ? "radarr" : "sonarr", message: "mock: grabbed", ...(t.id ? { [t.kind === "movie" ? "movieId" : "seriesId"]: t.id } : {}) } };
+    const releases = movie ? movieReleases(t) : releasesFor(t, [wanted[0].id]);
+    const best = releases.filter((r) => !r.rejected && wanted.every((e) => r.covers.includes(e.id)))
+      .sort((a, b) => (a.covers?.length ?? 0) - (b.covers?.length ?? 0) || b.score - a.score)[0];
+    const fills = movie ? 1 : wanted.length;
+    return { release: best.title, fills, result: { ok: true, via: movie ? "radarr" : "sonarr", message: "mock: grabbed", [movie ? "movieId" : "seriesId"]: t.id || undefined } };
   });
   return { grabs, waitedMs: 900, message: `Grabbed ${grabs.length} release(s) in ${grabs.length} attempt(s).` };
 }
@@ -556,7 +575,16 @@ function autoResult(body) {
 const LATENCY = +(process.env.MOCK_LATENCY || 0);
 const SEARCH_ERROR = process.env.MOCK_SEARCH_ERROR;
 
-export const server = createServer((req, res) => (LATENCY ? setTimeout(() => handle(req, res), LATENCY) : handle(req, res)));
+export const server = createServer(async (req, res) => {
+  if (LATENCY) await delay(LATENCY);
+  try {
+    await handle(req, res);
+  } catch (error) {
+    if (res.destroyed) return;
+    if (!(error instanceof SyntaxError)) throw error;
+    json(res, { error: error.message }, 400);
+  }
+});
 server.on("upgrade", (req, socket) => {
   const u = new URL(req.url, "http://x");
   const key = req.headers["sec-websocket-key"];
@@ -614,7 +642,19 @@ async function handle(req, res) {
   if ((m = route.match(/^DELETE \/api\/activity\/([^/]+)$/))) {
     const i = activity.items.findIndex((a) => a.id === decodeURIComponent(m[1]));
     if (i < 0) return notFound(res, "not in the queue");
-    activity.items.splice(i, 1);
+    const [removed] = activity.items.splice(i, 1);
+    const movie = movieDetails.find((m) => removed.href === `/movie/${m.id}`);
+    if (movie?.queued) {
+      const item = library.items.find((x) => x.key === movie.key);
+      item.queued = movie.queued = false;
+      publish({ upsert: [item] });
+    }
+    const show = series.find((s) => removed.href === `/tv/${s.id}`);
+    if (show) {
+      for (const e of show.seasons.flatMap((s) => s.episodes)) {
+        if (removed.episodeIds?.includes(e.id)) e.queued = false;
+      }
+    }
     publishFeed(activityMessage());
     return json(res, { ok: true });
   }
@@ -732,10 +772,9 @@ async function handle(req, res) {
   }
   if ((m = route.match(/^PUT \/api\/languages\/(tv|movie)\/(\d+)\/(audio|subtitles)$/))) {
     const key = `${m[1]}:${m[2]}`;
-    return void readBody(req).then(({ languages }) => {
-      titleLanguages.set(key, { ...titleLanguages.get(key), [m[3]]: languages });
-      json(res, languagesOf(m[1], +m[2]));
-    });
+    const { languages } = await readBody(req);
+    titleLanguages.set(key, { ...titleLanguages.get(key), [m[3]]: languages });
+    return json(res, languagesOf(m[1], +m[2]));
   }
   // A title of the library, and the things done to it.
   if ((m = route.match(/^(GET|PATCH|DELETE|POST) \/api\/(tv|movie)\/(\d+)(\/episodes|\/file|\/command\/(?:refresh|search))?$/))) {
@@ -749,7 +788,20 @@ async function handle(req, res) {
     const source = body?.source ?? u.searchParams.get("source");
     if (source && source !== d.source) return json(res, { error: "library server changed, reload the page and try again" }, 409);
     if (op === "DELETE ") {
-      d.inLibrary = false;
+      // Keep the catalog entry as an external preview, without local IDs or files.
+      const key = kind === "tv" ? `tvdb:${d.tvdbId}` : `tmdb:${d.tmdbId}`;
+      Object.assign(d, { key, source: undefined, id: 0, inLibrary: false, monitored: false, have: 0, sizeOnDisk: 0, path: undefined, qualityProfileId: undefined });
+      if (kind === "tv") {
+        d.synthetic = true;
+        for (const season of d.seasons) {
+          season.monitored = false;
+          for (const e of season.episodes) {
+            Object.assign(e, { id: -(e.season * 10000 + e.number), monitored: false, hasFile: false, file: undefined, queued: false });
+          }
+        }
+      } else {
+        Object.assign(d, { hasFile: false, file: undefined, queued: false });
+      }
       library.items = library.items.filter((x) => x !== item);
       publish({ remove: [item.key] });
       return json(res, { ok: true });
@@ -767,20 +819,23 @@ async function handle(req, res) {
     if (method === "POST" && sub?.startsWith("/command/")) return json(res, { ok: true, message: sub.endsWith("refresh") ? "Refresh started." : "Search started." });
     if (op === "DELETE /file" && kind === "movie") {
       if (!d.hasFile) return notFound(res, "the movie has no file");
-      d.hasFile = false;
+      item.hasFile = d.hasFile = false;
       d.file = undefined;
       item.have = d.have = 0;
+      item.sizeOnDisk = d.sizeOnDisk = 0;
       if (keepers().movie === "roarr" && !u.searchParams.has("keepMonitored")) d.monitored = item.monitored = false; // roarr stops monitoring what it deletes
       publish({ upsert: [item] });
       return json(res, { ok: true, message: "Deleted the file.", count: 1 });
     }
     if (op === "POST /episodes" && kind === "tv") {
       const { action, episodeIds = [], keepMonitored } = body;
-      let eps = d.seasons.flatMap((x) => x.episodes).filter((e) => episodeIds.includes(e.id));
+      const all = d.seasons.flatMap((x) => x.episodes);
+      let eps = all.filter((e) => episodeIds.includes(e.id));
       if (action === "delete") {
         eps = eps.filter((e) => e.hasFile);
         for (const e of eps) (e.hasFile = false), (e.file = undefined), keepers().tv === "roarr" && !keepMonitored && (e.monitored = false);
-        item.have = d.have = d.seasons.flatMap((x) => x.episodes).filter((e) => e.aired && e.hasFile).length;
+        item.have = d.have = all.filter((e) => e.aired && e.hasFile).length;
+        item.sizeOnDisk = d.sizeOnDisk = all.reduce((size, e) => size + (e.file?.size ?? 0), 0);
       } else if (action === "monitor" || action === "unmonitor") for (const e of eps) e.monitored = action === "monitor";
       else if (action !== "search") return json(res, { error: `unknown action "${action}"` }, 400);
       if (action !== "search") publish({ upsert: [item] });
@@ -789,27 +844,27 @@ async function handle(req, res) {
   }
 
   if (route === "POST /api/grab") {
-    readBody(req).then((g) =>
-      json(
-        res,
-        g.release?.downloadUrl === "mock:unconfirmed" ? { ok: true, unconfirmed: true, message: "Could not check download history." } :
-        g.release?.downloadUrl === "mock:dead" ? { ok: false, retryable: true, message: "The download link expired." } :
-        { ok: true, via: g.kind === "movie" ? "radarr" : "sonarr", message: "mock: grabbed", seriesId: g.seriesId || undefined, movieId: g.movieId || undefined },
-      ),
+    const g = await readBody(req);
+    const id = g.kind === "movie" ? g.movieId : g.seriesId;
+    if (id && !library.items.some((x) => x.kind === g.kind && x.id === id)) return notFound(res, "title not found");
+    return json(
+      res,
+      g.release?.downloadUrl === "mock:unconfirmed" ? { ok: true, unconfirmed: true, message: "Could not check download history." } :
+      g.release?.downloadUrl === "mock:dead" ? { ok: false, retryable: true, message: "The download link expired." } :
+      { ok: true, via: g.kind === "movie" ? "radarr" : "sonarr", message: "mock: grabbed", seriesId: g.seriesId || undefined, movieId: g.movieId || undefined },
     );
-    return;
   }
   if ((m = route.match(/^POST \/api\/activity\/([^/]+)\/replace$/))) {
     const item = activity.items.find((a) => a.downloadId === m[1] && a.source === "roarr");
     if (!item) return notFound(res, "not in the queue");
-    return json(res, autoResult({ kind: "tv", seriesId: +item.href.split("/").pop() }));
+    const result = autoResult({ kind: "tv", seriesId: +item.href.split("/").pop() });
+    return result ? json(res, result) : notFound(res, "title not found");
   }
   if (route === "POST /api/auto") {
-    readBody(req).then((body) => {
-      const r = autoResult(body);
-      setTimeout(() => (r ? json(res, r) : notFound(res, "title not found")), 900);
-    });
-    return;
+    const body = await readBody(req);
+    await delay(900);
+    const r = autoResult(body);
+    return r ? json(res, r) : notFound(res, "title not found");
   }
   if (route === "GET /api/search") {
     // The stream opens at once; a failed lookup arrives on it as an error event.
@@ -826,22 +881,21 @@ async function handle(req, res) {
       if (!ms.length || ms.some((x) => !x)) return fail(ms.length ? "movie not found" : "tmdb ids required");
       all = ms.flatMap(movieReleases);
     } else {
-      const s = +q.get("id") ? series.find((x) => x.id === +q.get("id")) : showByTvdb(+q.get("tvdb"));
+      const s = showFor(+q.get("id"), +q.get("tvdb"));
       if (!s) return fail("series not found");
-      all = releasesFor(s);
+      all = releasesFor(s, ints(q.get("episodes")), ints(q.get("seasons")));
     }
-    const names = ["AlphaRatio", "1337x", "YGG", "TorrentLeech"];
-    send({ type: "plan", indexers: names.map((n, i) => ({ id: i + 1, name: n, queries: 1 })) });
+    send({ type: "plan", indexers });
     let failed = false;
-    names.forEach((n, i) => {
+    indexers.forEach(({ id, name }, i) => {
       setTimeout(() => {
         if (failed) return;
-        send({ type: "batch", batch: { indexerId: i + 1, indexer: n, label: "q", ms: 300 * (i + 1), cached: false }, releases: all.filter((r) => r.indexer === n) });
+        send({ type: "batch", batch: { indexerId: id, indexer: name, label: "q", ms: 300 * (i + 1), cached: false }, releases: all.filter((r) => r.indexer === name) });
         if (SEARCH_ERROR && q.get("retry") !== "1") {
           failed = true;
           return fail(SEARCH_ERROR);
         }
-        if (i === names.length - 1) {
+        if (i === indexers.length - 1) {
           send({ type: "done", ms: 1200, total: all.length });
           res.end();
         }
