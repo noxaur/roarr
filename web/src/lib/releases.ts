@@ -1,16 +1,15 @@
 import { useCallback, useMemo, useState } from "react";
 import { toast } from "sonner";
-import type { GrabResult, Kind, Release } from "./api";
+import type { GrabResult, Kind, LibraryItem, Release } from "./api";
 import { errText, grabFailure } from "./actions";
 import { PER_GRAB, WASTE_FACTOR, planEpisodes } from "./plan";
 import type { SearchState } from "./useSearch";
 
 export type { Kind };
 
-export interface GrabOpts {
+interface GrabOpts {
   force?: boolean;
   watchFirst?: boolean;
-  fills?: number[];
 }
 
 export interface PlanPick {
@@ -32,12 +31,11 @@ export interface LivePlan {
  * movies take the best-scored release per movie.
  */
 export function useLivePlan(state: SearchState, relevant: (r: Release) => boolean, wanted: number[], kind: Kind): LivePlan {
-  // Everything derived from the release map recomputes on new batches only.
   const all = useMemo(() => [...state.releases.values()].filter(relevant), [state.version, relevant]); // eslint-disable-line react-hooks/exhaustive-deps
   return useMemo(() => planFor(all, wanted, kind), [all, wanted, kind]);
 }
 
-function planFor(all: Release[], wanted: number[], kind: Kind): LivePlan {
+export function planFor(all: Release[], wanted: number[], kind: Kind): LivePlan {
   let picks: PlanPick[];
   let missing: number[];
   if (kind === "movie") {
@@ -45,7 +43,7 @@ function planFor(all: Release[], wanted: number[], kind: Kind): LivePlan {
     for (const r of all) {
       if (r.rejected || !r.movieTmdb) continue;
       const cur = best.get(r.movieTmdb);
-      if (!cur || r.score > cur.score) best.set(r.movieTmdb, r);
+      if (r.score > (cur?.score ?? 0)) best.set(r.movieTmdb, r);
     }
     picks = wanted.filter((id) => best.has(id)).map((id) => ({ release: best.get(id)!, fills: [id] }));
     missing = wanted.filter((id) => !best.has(id));
@@ -70,30 +68,49 @@ export function fitScore(r: Release, wanted: Set<number>, kind: Kind): number {
   return (r.score * fills - WASTE_FACTOR * r.score * extras - PER_GRAB) / fills;
 }
 
-type Submit = (r: Release, opts: GrabOpts) => Promise<GrabResult>;
+type Submit = (r: Release, opts: GrabOpts & { fills: number[] }) => Promise<GrabResult>;
+type PreviousGrab = GrabResult & { fills: number[] };
 
-export async function grabWithRetries(first: Release[], all: Release[], wanted: number[], kind: Kind, opts: GrabOpts, submit: Submit) {
+function manualPick(release: Release, wanted: number[], kind: Kind): PlanPick {
+  const fills = kind === "movie" ? [release.movieTmdb!] : (release.covers ?? []).filter((id) => wanted.includes(id));
+  return { release, fills: fills.length ? fills : wanted };
+}
+
+export async function grabWithRetries(
+  first: PlanPick[] | Release[], all: Release[], wanted: number[], kind: Kind, opts: GrabOpts, submit: Submit,
+  previous?: Map<string, PreviousGrab>,
+) {
   const tried = new Set<string>();
   const settled = new Set<number>();
+  const uncertain = new Set<number>();
   const failed = new Map<number, GrabResult>();
-  let picks = first.map((release) => {
-    const fills = kind === "movie" ? [release.movieTmdb!] : (release.covers ?? []).filter((id) => wanted.includes(id));
-    return { release, fills: fills.length ? fills : wanted };
-  });
+  let picks = first.map((p) => "release" in p ? p : manualPick(p, wanted, kind));
   let sent = 0;
   let last: GrabResult | undefined;
   for (let round = 0; round < 4 && picks.length; round++) {
     const retry = new Set<number>();
     for (const { release, fills } of picks) {
-      if (fills.some((id) => settled.has(id) && failed.has(id))) continue;
+      // A pack downloads its extras too, even when the planner assigned them to a better single.
+      const covers = kind === "tv" && release.covers?.length ? release.covers : fills;
+      if (covers.some((id) => uncertain.has(id))) {
+        for (const id of fills) if (!uncertain.has(id)) retry.add(id);
+        continue;
+      }
       tried.add(release.key);
-      const result = await submit(release, { ...opts, force: round === 0 && opts.force, fills });
-      if (result.ok && !result.unconfirmed) {
-        last = result;
-        sent++;
+      const prior = previous?.get(release.key);
+      const skipped = prior?.ok && fills.every((id) => prior.fills.includes(id));
+      const result = skipped ? prior : await submit(release, { ...opts, force: round === 0 && opts.force, fills });
+      const confirmed = result.ok && !result.unconfirmed;
+      if (confirmed) {
+        if (!skipped) {
+          last = result;
+          sent++;
+        }
+      } else if (!result.retryable) {
+        for (const id of covers) uncertain.add(id);
       }
       for (const id of fills) {
-        if (result.ok && !result.unconfirmed) {
+        if (confirmed) {
           settled.add(id);
           failed.delete(id);
         } else if (!settled.has(id)) {
@@ -105,7 +122,7 @@ export async function grabWithRetries(first: Release[], all: Release[], wanted: 
     }
     const remaining = [...retry].filter((id) => !settled.has(id));
     if (!remaining.length || round === 3) break;
-    const eligible = all.filter((r) => !tried.has(r.key) && !r.covers?.some((id) => settled.has(id)));
+    const eligible = all.filter((r) => !tried.has(r.key) && !r.covers?.some((id) => settled.has(id) || uncertain.has(id)));
     picks = planFor(eligible, remaining, kind).picks;
   }
   const failures = [...failed.values()];
@@ -113,22 +130,32 @@ export async function grabWithRetries(first: Release[], all: Release[], wanted: 
 }
 
 export interface Grabber {
+  pendingPicks: PlanPick[];
   busy: Set<string>;
   results: Map<string, GrabResult>;
   grab: (r: Release, opts?: GrabOpts) => Promise<number>;
-  grabAll: (rs: Release[], opts?: GrabOpts) => Promise<number>;
+  grabAll: (rs: PlanPick[] | Release[], opts?: GrabOpts) => Promise<number>;
 }
 
 /** Tracks in-flight grabs and their outcomes, shared by the card and the sheet. */
-export function useGrabber(all: Release[], wanted: number[], kind: Kind, onGrab: Submit, review: () => void): Grabber {
+export function useGrabber(plan: LivePlan, wanted: number[], detail: LibraryItem, onGrab: Submit, review: () => void): Grabber {
   const [busy, setBusy] = useState<Set<string>>(new Set());
-  const [results, setResults] = useState<Map<string, GrabResult>>(new Map());
+  const [history, setHistory] = useState({ detail, grabs: new Map<string, PreviousGrab>() });
+  const results = useMemo(() => {
+    const current = new Map<string, PreviousGrab>();
+    if (history.detail !== detail) return current;
+    for (const [key, result] of history.grabs) {
+      const release = plan.all.find((r) => r.key === key);
+      if (!release) continue;
+      const pick = plan.picks.find((p) => p.release.key === key) ?? manualPick(release, wanted, detail.kind);
+      if (pick.fills.every((id) => result.fills.includes(id))) current.set(key, result);
+    }
+    return current;
+  }, [history, detail, plan, wanted]);
 
   const grabAll = useCallback(
-    async (rs: Release[], opts: GrabOpts = {}) => {
-      const { sent, last, error } = await grabWithRetries(rs, all, wanted, kind, opts, async (r, attempt) => {
-        const previous = results.get(r.key);
-        if (rs.length > 1 && previous?.ok) return previous;
+    async (rs: PlanPick[] | Release[], opts: GrabOpts = {}) => {
+      const { sent, last, error } = await grabWithRetries(rs, plan.all, wanted, detail.kind, opts, async (r, attempt) => {
         setBusy((s) => new Set(s).add(r.key));
         let out: GrabResult;
         try {
@@ -142,9 +169,12 @@ export function useGrabber(all: Release[], wanted: number[], kind: Kind, onGrab:
             return n;
           });
         }
-        setResults((m) => new Map(m).set(r.key, out));
+        setHistory((prev) => ({
+          detail,
+          grabs: new Map(prev.detail === detail ? prev.grabs : []).set(r.key, { ...out, fills: attempt.fills }),
+        }));
         return out;
-      });
+      }, rs.length > 1 ? results : undefined);
       if (error) {
         const { message, action } = grabFailure(error, review);
         const notify = sent || error.unconfirmed ? toast.warning : toast.error;
@@ -153,8 +183,10 @@ export function useGrabber(all: Release[], wanted: number[], kind: Kind, onGrab:
       } else if (last) toast.success(sent === 1 ? last.message : `Sent ${sent} releases to the download client`);
       return error ? 0 : sent;
     },
-    [all, wanted, kind, onGrab, results, review],
+    [plan.all, wanted, detail, onGrab, results, review],
   );
 
-  return { busy, results, grab: (r, opts) => grabAll([r], opts), grabAll };
+  // The confirmation must exclude the same previous sends as the multi-release grab.
+  const pendingPicks = plan.picks.length === 1 ? plan.picks : plan.picks.filter((p) => !results.get(p.release.key)?.ok);
+  return { busy, results, pendingPicks, grab: (r, opts) => grabAll([r], opts), grabAll };
 }

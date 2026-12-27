@@ -6,7 +6,7 @@ import { peek } from "@/lib/cache";
 import { keys, loadSeries, loadSeriesByTvdb, loadSettings } from "@/lib/prefetch";
 import { autoGet, run } from "@/lib/actions";
 import { bytes, epCode, pad, pct } from "@/lib/format";
-import { useGrabber, useLivePlan, type GrabOpts } from "@/lib/releases";
+import { useGrabber, useLivePlan } from "@/lib/releases";
 import { useRouter } from "@/lib/router";
 import { usePointerSelect } from "@/lib/select";
 import { useKeeper, useStore } from "@/lib/store";
@@ -69,6 +69,28 @@ function epState(e: EpisodeDetail): "have" | "live" | "miss" | "unaired" {
   if (e.queued) return "live";
   if (e.aired) return "miss";
   return "unaired";
+}
+
+export function episodeFiles(episodes: EpisodeDetail[], all?: EpisodeDetail[]) {
+  const key = (e: EpisodeDetail) => e.file?.id || e.file?.path;
+  const files = new Map<number | string, number>();
+  let unknown = false;
+  for (const e of episodes) {
+    if (!e.hasFile) continue;
+    const k = key(e);
+    if (k) files.set(k, e.file!.size);
+    else unknown = true;
+  }
+  const siblings: EpisodeDetail[] = [];
+  if (all) {
+    const selected = new Set(episodes.map((e) => e.id));
+    for (const e of all) {
+      const k = key(e);
+      if (k && e.hasFile && !selected.has(e.id) && files.has(k)) siblings.push(e);
+    }
+  }
+  const size = [...files.values()].reduce((sum, n) => sum + n, 0);
+  return { count: files.size, size, unknown, siblings };
 }
 
 function SeriesView({ d, reload, prefs }: { d: SeriesDetail; reload: () => void; prefs: { prefetch: boolean; watchFirst: boolean } }) {
@@ -203,15 +225,15 @@ function SeriesView({ d, reload, prefs }: { d: SeriesDetail; reload: () => void;
 
   const recovery = { review: () => setSheet(true), retry: search.retry };
   const grabber = useGrabber(
-    plan.all, selArr, "tv",
+    plan, selArr, d,
     useCallback(
-      async (r: Release, opts: GrabOpts) => {
-        const fills = opts.fills ?? [];
+      async (r, opts) => {
         const res = await api.grab({
           kind: "tv",
           seriesId: d.inLibrary ? d.id : 0,
           tvdbId: d.tvdbId,
-          episodeIds: fills.length ? fills : selArr,
+          tmdbId: d.tmdbId,
+          episodeIds: opts.fills,
           release: r,
           force: opts.force,
           watchFirst: opts.watchFirst,
@@ -220,7 +242,7 @@ function SeriesView({ d, reload, prefs }: { d: SeriesDetail; reload: () => void;
         return res;
       },
       // eslint-disable-next-line react-hooks/exhaustive-deps
-      [selKey, d],
+      [d],
     ),
     recovery.review,
   );
@@ -235,14 +257,14 @@ function SeriesView({ d, reload, prefs }: { d: SeriesDetail; reload: () => void;
   // answered; until then, or when the search failed, let the server search
   // and wait for a stable plan.
   const get = async () => {
-    const selected = search.done && plan.picks.length ? plan.picks.flatMap((p) => p.fills) : selArr;
+    const selected = search.done && plan.picks.length ? grabber.pendingPicks.flatMap((p) => p.fills) : selArr;
     const have = lib ? onDisk(selected) : [];
     if (have.length) {
       const rest = selected.filter((id) => !byId.get(id)?.hasFile);
       const all = have.length === selected.length;
       const a = await confirm({
         title: all ? (have.length === 1 ? `${label(have[0].id)} is already on disk` : "These are already on disk") : `${have.length} of these are already on disk`,
-        body: <p>Replacing deletes the current {have.length === 1 ? "file" : `${have.length} files`} ({bytes(sizeOf(have))}) and downloads again.</p>,
+        body: deletionWarning(have, true),
         confirm: have.length === 1 ? "Replace it" : `Replace ${have.length}`,
         alt: rest.length ? `Only get the ${rest.length} missing` : undefined,
         danger: true,
@@ -257,14 +279,12 @@ function SeriesView({ d, reload, prefs }: { d: SeriesDetail; reload: () => void;
         return;
       }
       if (!(await run(`Deleting ${describe(have)}…`, () => api.episodes(d, "delete", have.map((e) => e.id), { keepMonitored: true })))) return;
+      changed();
     }
     setBusy(true);
     try {
       if (search.done && plan.picks.length) {
-        const ok = await grabber.grabAll(
-          plan.picks.map((x) => x.release),
-          { watchFirst },
-        );
+        const ok = await grabber.grabAll(plan.picks, { watchFirst });
         if (ok && !plan.missing.length) markGot(selArr, ctaWhat);
       } else {
         const res = await autoGet({ kind: "tv", seriesId: d.inLibrary ? d.id : 0, tvdbId: d.tvdbId, tmdbId: d.tmdbId, episodeIds: selArr }, scopeTitle, recovery);
@@ -321,7 +341,19 @@ function SeriesView({ d, reload, prefs }: { d: SeriesDetail; reload: () => void;
   // ---- Managing what is on disk -------------------------------------------
 
   const onDisk = (ids: number[]) => ids.map((id) => byId.get(id)).filter((e): e is EpisodeDetail => !!e?.hasFile);
-  const sizeOf = (eps: EpisodeDetail[]) => eps.reduce((n, e) => n + (e.file?.size ?? 0), 0);
+  const deletionWarning = (eps: EpisodeDetail[], replacing: boolean) => {
+    const { count, size, unknown, siblings } = episodeFiles(eps, allEps);
+    return (
+      <>
+        <p>
+          Deletes {unknown ? "the selected files" : plural(count, "file")}{!unknown && size > 0 && ` (${bytes(size)})`}.
+          {" "}{replacing ? "Only the selected episodes will be requested again." : roarr ? "There is no recycle bin." : `${app} uses its recycle bin when one is set up. Otherwise the files are gone.`}
+        </p>
+        {siblings.length > 0 && <p className="text-bad">This also deletes {siblings.map((e) => label(e.id)).join(", ")} because the file is shared.</p>}
+        {unknown && <p className="text-bad">File details are unavailable. Any other episodes in the same files will also be deleted.</p>}
+      </>
+    );
+  };
   const describe = (eps: EpisodeDetail[]) => (eps.length === 1 ? label(eps[0].id) : plural(eps.length, "episode"));
   const changed = () => {
     reload();
@@ -356,10 +388,10 @@ function SeriesView({ d, reload, prefs }: { d: SeriesDetail; reload: () => void;
     if (!eps.length) return;
     const a = await confirm({
       title: `Delete ${describe(eps)} from disk?`,
-      body: <p>Frees {bytes(sizeOf(eps))}. {roarr ? "Deleted files are gone; there is no recycle bin." : `${app} uses its recycle bin when one is set up; otherwise the files are gone.`}</p>,
+      body: deletionWarning(eps, false),
       // roarr stops monitoring what it deletes by itself.
       options: roarr ? [TORRENT_OPTION] : [{ id: "unmonitor", label: "Stop monitoring", hint: `so ${app} does not download them again`, checked: true }],
-      confirm: eps.length === 1 ? "Delete file" : `Delete ${eps.length} files`,
+      confirm: "Delete",
       danger: true,
     });
     if (!a) return;
@@ -381,7 +413,7 @@ function SeriesView({ d, reload, prefs }: { d: SeriesDetail; reload: () => void;
     if (!eps.length) return;
     const a = await confirm({
       title: `Replace ${describe(eps)}?`,
-      body: <p>Deletes the current {eps.length === 1 ? "file" : "files"} ({bytes(sizeOf(eps))}) and downloads again.</p>,
+      body: deletionWarning(eps, true),
       options: [{ id: "pick", label: "Pick the release manually", checked: pick }],
       confirm: "Replace",
       danger: true,
@@ -495,7 +527,7 @@ function SeriesView({ d, reload, prefs }: { d: SeriesDetail; reload: () => void;
       </C.Item>
       {lib && tickedOnDisk.length > 0 && (
         <C.Item onSelect={() => replace(tickedOnDisk.map((e) => e.id))}>
-          <RefreshCw /> Replace {plural(tickedOnDisk.length, "file")}
+          <RefreshCw /> Replace {fileLabel}
         </C.Item>
       )}
       {lib && (
@@ -510,7 +542,7 @@ function SeriesView({ d, reload, prefs }: { d: SeriesDetail; reload: () => void;
         <>
           <C.Sep />
           <C.Item variant="destructive" onSelect={() => deleteFiles(tickedArr)}>
-            <Trash2 /> Delete {plural(tickedOnDisk.length, "file")}
+            <Trash2 /> Delete {fileLabel}
           </C.Item>
         </>
       )}
@@ -519,6 +551,8 @@ function SeriesView({ d, reload, prefs }: { d: SeriesDetail; reload: () => void;
 
   const tickedArr = scope === "custom" ? selArr : [];
   const tickedOnDisk = onDisk(tickedArr);
+  const files = episodeFiles(tickedOnDisk);
+  const fileLabel = files.unknown ? "files" : plural(files.count, "file");
   const tickedMissing = tickedArr.filter((id) => {
     const e = byId.get(id);
     return e && !e.hasFile && !e.queued;
@@ -536,13 +570,15 @@ function SeriesView({ d, reload, prefs }: { d: SeriesDetail; reload: () => void;
   }, []);
   const pointer = usePointerSelect({ selected: tickedKeys, onChange: onPaint, paintOnDrag: true, clearOnBlankClick: false });
 
-  const have = allEps.filter((e) => e.season > 0 && e.hasFile).length;
+  const onDiskIds = allEps.filter((e) => e.hasFile).map((e) => e.id);
   const n = selArr.length;
   const unmonitored = allEps.filter((e) => sel.has(e.id) && !e.hasFile && !e.queued && !isMon(e)).map((e) => e.id);
   const scopeTitle =
     scope === "all" ? "the whole show" : scope === "missing" ? `${n} missing episode${n === 1 ? "" : "s"}` : n === 1 ? label(selArr[0]) : `${n} episodes of ${d.title}`;
+  const ordered = useMemo(() => allEps.filter((e) => sel.has(e.id)).sort((a, b) => a.season - b.season || a.number - b.number), [allEps, sel]);
+  const labels = ordered.map((e) => label(e.id));
   const sheetTitle = d.title;
-  const sheetDetail = n === 1 ? label(selArr[0]) : scope === "season" ? `Season ${focusSeason}, ${n} episodes` : n <= 8 ? selArr.map(label).join(", ") : `${rangeLabel(selArr.map(label))}, ${n} episodes`;
+  const sheetDetail = n === 1 ? label(selArr[0]) : scope === "season" ? `Season ${focusSeason}, ${n} episodes` : labels.length <= 8 ? labels.join(", ") : `${rangeLabel(labels)}, ${n} episodes`;
   const regularSeasons = seasons.filter((s) => s.number > 0).length;
   // The release sheet's covers strip: every episode of the seasons the selection touches.
   const sheetCells = useMemo(() => {
@@ -562,7 +598,7 @@ function SeriesView({ d, reload, prefs }: { d: SeriesDetail; reload: () => void;
           ? n === 1
             ? label(selArr[0])
             : `${n} episodes`
-          : episodeRange(selArr.map((id) => byId.get(id)).filter((e): e is EpisodeDetail => !!e));
+          : episodeRange(ordered);
   const cta = got?.label && got.ids.join(",") === selKey ? got.label : n === 0 ? "Select episodes" : `Get ${ctaWhat}`;
 
   const options: GetOption[] = [
@@ -590,7 +626,7 @@ function SeriesView({ d, reload, prefs }: { d: SeriesDetail; reload: () => void;
             actions={
               lib && (
                 <ManageMenu item={d} onChanged={changed}>
-                  <DropdownMenuItem disabled={have === 0} onSelect={() => deleteFiles(allEps.filter((e) => e.hasFile).map((e) => e.id))}>
+                  <DropdownMenuItem disabled={!onDiskIds.length} onSelect={() => deleteFiles(onDiskIds)}>
                     <Trash2 /> Delete every file
                   </DropdownMenuItem>
                 </ManageMenu>
@@ -629,7 +665,7 @@ function SeriesView({ d, reload, prefs }: { d: SeriesDetail; reload: () => void;
               const seasonName = s.number === 0 ? "Specials" : `Season ${s.number}`;
               const seasonMon = s.episodes.length > 0 ? s.episodes.some(isMon) : s.monitored;
               const seasonMissing = aired.filter((e) => !e.hasFile && !e.queued).map((e) => e.id);
-              const seasonSize = s.episodes.reduce((n, e) => n + (e.file?.size ?? 0), 0);
+              const seasonFiles = episodeFiles(s.episodes);
               const format = seasonFormat(s.episodes);
               // The sweep: each grabbed cell lights after its share of 300 ms.
               const gotHere = s.episodes.filter((e) => gotSet.has(e.id));
@@ -661,7 +697,7 @@ function SeriesView({ d, reload, prefs }: { d: SeriesDetail; reload: () => void;
                         <RowMenu label={`${seasonName} actions`}>
                           <DropdownMenuLabel className="font-mono text-[11px] font-normal text-muted-foreground">
                             {seasonName}
-                            {seasonSize ? `, ${bytes(seasonSize)}` : ""}
+                            {!seasonFiles.unknown && seasonFiles.size ? `, ${bytes(seasonFiles.size)}` : ""}
                           </DropdownMenuLabel>
                           <DropdownMenuItem disabled={aired.length === 0} onSelect={() => tickOnly(aired.map((e) => e.id))}>
                             <ListChecks /> Select only this season
@@ -816,7 +852,7 @@ function SeriesView({ d, reload, prefs }: { d: SeriesDetail; reload: () => void;
         cells={sheetCells.cells}
         cellsLabel={sheetCells.label}
       />
-      <SelectionBar count={tickedArr.length} onClear={clearTicks} summary={tickedOnDisk.length > 0 && `${tickedOnDisk.length} on disk, ${bytes(sizeOf(tickedOnDisk))}`}>
+      <SelectionBar count={tickedArr.length} onClear={clearTicks} summary={tickedOnDisk.length > 0 && `${fileLabel} on disk${files.size && !files.unknown ? `, ${bytes(files.size)}` : ""}`}>
         <Button size="sm" className="shrink-0" disabled={!tickedMissing.length} onClick={() => getNow(tickedMissing)}>
           <Download /> Get missing
         </Button>

@@ -3,7 +3,7 @@ import { ListChecks, RefreshCw, Trash2 } from "lucide-react";
 import { api, type MovieDetail, type Release } from "@/lib/api";
 import { autoGet, run } from "@/lib/actions";
 import { bytes } from "@/lib/format";
-import { useGrabber, useLivePlan, type GrabOpts } from "@/lib/releases";
+import { useGrabber, useLivePlan, type Grabber } from "@/lib/releases";
 import { useRouter } from "@/lib/router";
 import { useKeeper, useStore } from "@/lib/store";
 import { peek } from "@/lib/cache";
@@ -60,9 +60,10 @@ function MovieView({ d, reload }: { d: MovieDetail; reload: () => void }) {
   const { navigate, search: params } = useRouter();
   const parts = d.collection?.movies ?? [];
   const inCollection = parts.length > 1;
-  const titles = useMemo(() => {
-    const m = new Map<number, string>([[d.tmdbId!, d.title]]);
-    for (const p of parts) m.set(p.tmdbId, p.title);
+  const movies = useMemo(() => {
+    const m = new Map<number, Pick<MovieDetail, "title" | "year" | "hasFile">>();
+    for (const p of parts) m.set(p.tmdbId, p);
+    m.set(d.tmdbId!, d);
     return m;
   }, [d, parts]);
   const missingParts = parts.filter((p) => !p.hasFile).map((p) => p.tmdbId);
@@ -75,7 +76,7 @@ function MovieView({ d, reload }: { d: MovieDetail; reload: () => void }) {
   const [got, setGot] = useState<{ key: string; label: string } | null>(null);
   const gotTimer = useRef(0);
   const markGot = (key: string) => {
-    const what = key.split(",").length === 1 ? (titles.get(+key) ?? d.title) : `${key.split(",").length} movies`;
+    const what = key.split(",").length === 1 ? (movies.get(+key)?.title ?? d.title) : `${key.split(",").length} movies`;
     setGot({ key, label: `Got ${what}` });
     clearTimeout(gotTimer.current);
     gotTimer.current = window.setTimeout(() => setGot(null), 2000);
@@ -111,9 +112,9 @@ function MovieView({ d, reload }: { d: MovieDetail; reload: () => void }) {
 
   const recovery = { review: () => setSheet(true), retry: search.retry };
   const grabber = useGrabber(
-    plan.all, selArr, "movie",
+    plan, selArr, d,
     useCallback(
-      async (r: Release, opts: GrabOpts) => {
+      async (r, opts) => {
         const res = await api.grab({ kind: "movie", movieId: libraryIdFor(r.movieTmdb!), tmdbId: r.movieTmdb, release: r, force: opts.force });
         if (res.ok) after(res.movieId, r.movieTmdb);
         return res;
@@ -153,28 +154,39 @@ function MovieView({ d, reload }: { d: MovieDetail; reload: () => void }) {
     if (ok) changed();
   };
 
-  // Replace = delete the file, then get the movie again.
-  const replace = async (pick = false) => {
+  const confirmReplacements = async (targets: number[], deleteCurrent = false, pick = false) => {
+    const names = [...movies]
+      .filter(([id, m]) => m.hasFile && targets.includes(id) && !(deleteCurrent && id === d.tmdbId))
+      .map(([, m]) => m.year ? `${m.title} (${m.year})` : m.title);
+    const count = names.length + Number(deleteCurrent);
+    if (!count) return true;
     const a = await confirm({
-      title: `Replace ${d.title}?`,
-      body: <p>Deletes the current file ({bytes(fileSize)}) and downloads the movie again.</p>,
-      options: [{ id: "pick", label: "Pick the release manually", checked: pick }],
+      title: count === 1 ? `Replace ${deleteCurrent ? d.title : names[0]}?` : `Replace ${count} movies?`,
+      body: (
+        <>
+          {deleteCurrent && <p>Deletes the current file for {d.title} ({bytes(fileSize)}) and downloads the movie again.</p>}
+          {names.length > 0 && <p className="max-h-[30vh] overflow-y-auto">Downloading can replace {names.length === 1 ? "the file" : "files"} on disk for {names.join(", ")}.</p>}
+        </>
+      ),
+      options: deleteCurrent ? [{ id: "pick", label: "Pick the release manually", checked: pick }] : undefined,
       confirm: "Replace",
       danger: true,
     });
     if (!a) return false;
+    if (!deleteCurrent) return true;
     if (!(await run(`Deleting ${d.title}…`, () => api.deleteMovieFile(d, { keepMonitored: true })))) return false;
-    setScope("this");
+    changed();
     if (a.checked.pick) {
+      if (targets.length === 1) setScope("this");
       setSheet(true);
-      changed();
       return false;
     }
     return true;
   };
 
-  const replaceNow = async () => {
-    if (!(await replace())) return;
+  const replaceNow = async (pick = false) => {
+    if (!(await confirmReplacements([d.tmdbId!], true, pick))) return;
+    setScope("this");
     const res = await autoGet({ kind: "movie", movies: [d.tmdbId!] }, d.title, recovery);
     if (res) {
       markGot(String(d.tmdbId));
@@ -182,17 +194,23 @@ function MovieView({ d, reload }: { d: MovieDetail; reload: () => void }) {
     }
   };
 
+  const grabFromSheet: Grabber["grabAll"] = async (releases, opts) => {
+    const targets = releases.map((p) => ("release" in p ? p.release : p).movieTmdb!);
+    return (await confirmReplacements(targets)) ? grabber.grabAll(releases, opts) : 0;
+  };
+
   const get = async () => {
-    const covered = !search.done || !plan.picks.length || !plan.missing.includes(d.tmdbId!);
-    if (covered && d.inLibrary && d.hasFile && sel.has(d.tmdbId!)) {
-      if (!(await replace())) return;
-    }
+    const picks = search.done && plan.picks.length ? plan.picks : null;
+    // Auto skips owned collection members. Only the current title is deleted up front.
+    const targets = picks ? grabber.pendingPicks.flatMap((p) => p.fills) : sel.has(d.tmdbId!) ? [d.tmdbId!] : [];
+    const deleteCurrent = d.inLibrary && d.hasFile && targets.includes(d.tmdbId!);
+    if (!(await confirmReplacements(targets, deleteCurrent))) return;
     setBusy(true);
     try {
-      if (search.done && plan.picks.length) {
-        if ((await grabber.grabAll(plan.picks.map((x) => x.release))) && !plan.missing.length) markGot(selKey);
+      if (picks) {
+        if ((await grabber.grabAll(picks)) && !plan.missing.length) markGot(selKey);
       } else {
-        const res = await autoGet({ kind: "movie", movies: selArr }, selArr.length === 1 ? (titles.get(selArr[0]) ?? d.title) : `${selArr.length} movies`, recovery);
+        const res = await autoGet({ kind: "movie", movies: selArr }, selArr.length === 1 ? (movies.get(selArr[0])?.title ?? d.title) : `${selArr.length} movies`, recovery);
         if (res) {
           if (!res.missing?.length) markGot(selKey);
           after(res.grabs?.find((g) => g.result.ok)?.result.movieId, selArr.length === 1 ? selArr[0] : undefined);
@@ -230,9 +248,10 @@ function MovieView({ d, reload }: { d: MovieDetail; reload: () => void }) {
         : n === 1
           ? selArr[0] === d.tmdbId && d.hasFile
             ? `Replace ${d.title}`
-            : `Get ${titles.get(selArr[0])}`
+            : `Get ${movies.get(selArr[0])?.title}`
           : `Get ${n} movies`;
-  const sheetDetail = n > 1 ? selArr.map((t) => titles.get(t)).join(", ") : d.year ? String(d.year) : undefined;
+  const selected = n === 1 ? movies.get(selArr[0]) : undefined;
+  const sheetDetail = n > 1 ? selArr.map((t) => movies.get(t)?.title).join(", ") : selected?.year ? String(selected.year) : undefined;
 
   return (
     <>
@@ -268,7 +287,7 @@ function MovieView({ d, reload }: { d: MovieDetail; reload: () => void }) {
                     <DropdownMenuItem disabled={!d.hasFile} onSelect={() => replaceNow()}>
                       <RefreshCw /> Replace
                     </DropdownMenuItem>
-                    <DropdownMenuItem disabled={!d.hasFile} onSelect={() => replace(true)}>
+                    <DropdownMenuItem disabled={!d.hasFile} onSelect={() => replaceNow(true)}>
                       <ListChecks /> Replace, pick release manually
                     </DropdownMenuItem>
                     <DropdownMenuItem variant="destructive" disabled={!d.hasFile} onSelect={deleteFile}>
@@ -350,14 +369,14 @@ function MovieView({ d, reload }: { d: MovieDetail; reload: () => void }) {
       <ReleaseSheet
         open={sheet}
         onOpenChange={setSheet}
-        title={n === 1 ? (titles.get(selArr[0]) ?? d.title) : (d.collection?.title ?? d.title)}
+        title={selected?.title ?? d.collection?.title ?? d.title}
         detail={sheetDetail}
         kind="movie"
         state={search}
         plan={plan}
         wanted={selArr}
-        grabber={grabber}
-        movieLabel={(t) => titles.get(t) ?? String(t)}
+        grabber={{ ...grabber, grab: (r, opts) => grabFromSheet([r], opts), grabAll: grabFromSheet }}
+        movieLabel={(t) => movies.get(t)?.title ?? String(t)}
       />
     </>
   );
