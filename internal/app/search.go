@@ -49,6 +49,28 @@ type Release struct {
 	Notes    []string `json:"notes,omitempty"`
 }
 
+func (r Release) downloadLink() string {
+	if r.DownloadURL != "" {
+		return r.DownloadURL
+	}
+	return r.MagnetURL
+}
+
+// A renamed torrent or a hybrid magnet can be blocked under a different ID.
+func (a *App) checkBlocked(rel Release) Release {
+	var ids []string
+	link := rel.downloadLink()
+	if scheme, _, _ := strings.Cut(link, ":"); strings.EqualFold(scheme, "magnet") {
+		ids = magnetIDs(link)
+		if rel.InfoHash == "" && len(ids) > 0 {
+			rel.InfoHash = ids[0]
+		}
+		ids = slices.DeleteFunc(ids, func(id string) bool { return id == rel.InfoHash })
+	}
+	rel = a.Verify.annotate(rel, ids...)
+	return a.Blocklist().annotate(rel, ids...)
+}
+
 // Target is what a search is for.
 type Target struct {
 	Kind   media.Kind
@@ -216,15 +238,14 @@ type annotator struct {
 	t          Target
 	show       release.Show
 	prefs      release.Prefs
-	runtime    float64 // minutes per episode
-	movies     map[int]*MovieDetail
+	runtime    float64           // minutes per episode
 	movieLangs map[int]Languages // per movie (TMDB id)
 }
 
 // newAnnotator scores with prefs, and with the languages langs returns for
 // each title (App.Languages).
 func newAnnotator(t Target, prefs release.Prefs, langs func(kind media.Kind, id int) Languages) *annotator {
-	a := &annotator{t: t, prefs: prefs, movies: map[int]*MovieDetail{}, movieLangs: map[int]Languages{}}
+	a := &annotator{t: t, prefs: prefs, movieLangs: map[int]Languages{}}
 	if t.Series != nil {
 		a.prefs = langs(media.TV, t.Series.TvdbID).apply(a.prefs)
 		a.show = showForMatching(t.Series)
@@ -237,7 +258,6 @@ func newAnnotator(t Target, prefs release.Prefs, langs func(kind media.Kind, id 
 		}
 	}
 	for _, m := range t.Movies {
-		a.movies[m.TmdbID] = m
 		a.movieLangs[m.TmdbID] = langs(media.Movie, m.TmdbID)
 	}
 	return a
@@ -274,22 +294,25 @@ func (an *annotator) annotate(r arr.SearchResult, movie *MovieDetail) Release {
 	if movie != nil {
 		rel.Kind = string(release.KindMovie)
 		rel.MovieID = movie.TmdbID
-		rel.Match = (r.ImdbID != 0 && "tt"+fmt.Sprintf("%07d", r.ImdbID) == movie.ImdbID) || (r.TmdbID != 0 && r.TmdbID == movie.TmdbID) ||
-			release.TitleMatches(rel.Info.Title, append([]string{movie.Title}, movie.Aliases...), movie.Year)
-		if rel.Info.Year != 0 && movie.Year != 0 && absInt(rel.Info.Year-movie.Year) > 1 {
+		switch {
+		case r.TmdbID != 0 && movie.TmdbID != 0:
+			rel.Match = r.TmdbID == movie.TmdbID
+		case r.ImdbID != 0 && movie.ImdbID != "":
+			rel.Match = fmt.Sprintf("tt%07d", r.ImdbID) == movie.ImdbID
+		default:
+			rel.Match = release.TitleMatches(rel.Info.Title, append([]string{movie.Title}, movie.Aliases...), movie.Year)
+		}
+		if rel.Info.Year != 0 && movie.Year != 0 && math.Abs(float64(rel.Info.Year-movie.Year)) > 1 {
 			rel.Match = false
 		}
-		if len(rel.Info.Seasons) > 0 || len(rel.Info.Episodes) > 0 {
+		if len(rel.Info.Seasons) > 0 || len(rel.Info.Episodes) > 0 || len(rel.Info.Absolute) > 0 {
 			rel.Match = false
 		}
 		rt := float64(movie.Runtime)
 		if rt == 0 {
 			rt = 115
 		}
-		p := an.prefs
-		if l, ok := an.movieLangs[movie.TmdbID]; ok {
-			p = l.apply(p)
-		}
+		p := an.movieLangs[movie.TmdbID].apply(an.prefs)
 		v := release.Score(cand, p, rt)
 		rel.Score, rel.Rejected, rel.Reasons, rel.Notes = v.Score, v.Rejected, v.Reasons, v.Notes
 		rejectSubtitles(&rel, p.SubtitleLanguages)
@@ -301,7 +324,11 @@ func (an *annotator) annotate(r arr.SearchResult, movie *MovieDetail) Release {
 	}
 
 	rel.Kind = string(release.Classify(rel.Info))
-	rel.Match = (r.TvdbID != 0 && r.TvdbID == an.t.Series.TvdbID) || release.TitleMatches(rel.Info.Title, an.show.Titles, an.show.Year)
+	if r.TvdbID != 0 && an.t.Series.TvdbID != 0 {
+		rel.Match = r.TvdbID == an.t.Series.TvdbID
+	} else {
+		rel.Match = release.TitleMatches(rel.Info.Title, an.show.Titles, an.show.Year)
+	}
 	if rel.Match {
 		rel.Covers = release.Covers(rel.Info, an.show)
 	}
@@ -335,7 +362,7 @@ func rejectSubtitles(rel *Release, need []string) {
 		return
 	}
 	for _, l := range need {
-		if containsStr(cl.Subs, verify.NormLang(l)) {
+		if slices.Contains(cl.Subs, verify.NormLang(l)) {
 			return
 		}
 	}
@@ -345,13 +372,6 @@ func rejectSubtitles(rel *Release, need []string) {
 	}
 	rel.Rejected = true
 	rel.Reasons = append(rel.Reasons, strings.Join(names, "/")+" subtitles")
-}
-
-func absInt(n int) int {
-	if n < 0 {
-		return -n
-	}
-	return n
 }
 
 // releaseKey identifies the same release across indexers.
@@ -393,7 +413,7 @@ func (s *Session) merge(r Release) (Release, bool) {
 		return cp, true
 	}
 	changed := false
-	if !containsStr(cur.Indexers, r.Indexer) {
+	if !slices.Contains(cur.Indexers, r.Indexer) {
 		cur.Indexers = append(cur.Indexers, r.Indexer)
 		changed = true
 	}
@@ -411,6 +431,9 @@ func (s *Session) merge(r Release) (Release, bool) {
 func (r *Release) ranksBefore(other *Release) bool {
 	if r.Rejected != other.Rejected {
 		return !r.Rejected
+	}
+	if r.Score == other.Score {
+		return r.Key < other.Key
 	}
 	return r.Score > other.Score
 }
@@ -433,15 +456,6 @@ func (s *Session) count() int {
 	return len(s.seen)
 }
 
-func containsStr(xs []string, s string) bool {
-	for _, x := range xs {
-		if x == s {
-			return true
-		}
-	}
-	return false
-}
-
 // Search streams annotated results for a target. emit is never called
 // concurrently.
 func (a *App) Search(ctx context.Context, t Target, sc Scope, emit func(SearchEvent)) (*Session, error) {
@@ -449,7 +463,9 @@ func (a *App) Search(ctx context.Context, t Target, sc Scope, emit func(SearchEv
 	if c.Search == nil {
 		return nil, fmt.Errorf("prowlarr %w", ErrNotConfigured)
 	}
-	an := newAnnotator(t, a.Settings.Get().Prefs, a.Languages)
+	settings := a.Settings.Get()
+	an := newAnnotator(t, settings.Prefs, a.Languages)
+	native := settings.Import.Native()
 	an.parsed = &a.parsed
 	sess := newSession()
 	start := time.Now()
@@ -465,7 +481,12 @@ func (a *App) Search(ctx context.Context, t Target, sc Scope, emit func(SearchEv
 		return c.Search.Run(ctx, req, plan, func(b search.Batch) {
 			out := make([]Release, 0, len(b.Results))
 			for _, r := range b.Results {
-				rel, changed := sess.merge(a.Blocklist().annotate(a.Verify.annotate(an.annotate(r, movie))))
+				rel := an.annotate(r, movie)
+				if native && rel.Protocol == "usenet" {
+					rel.Rejected = true
+					rel.Reasons = append(rel.Reasons, "native import only handles torrents")
+				}
+				rel, changed := sess.merge(a.checkBlocked(rel))
 				if changed {
 					out = append(out, rel)
 				}

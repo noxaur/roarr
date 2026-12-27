@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -178,7 +179,7 @@ func copyRecord(r *VerifyRecord) VerifyRecord {
 
 // annotate marks a search result whose release failed verification, so the
 // planner skips it and the release list shows why.
-func (v *Verification) annotate(rel Release) Release {
+func (v *Verification) annotate(rel Release, otherHashes ...string) Release {
 	if v == nil {
 		return rel
 	}
@@ -188,7 +189,8 @@ func (v *Verification) annotate(rel Release) Release {
 		if !r.Blocked() {
 			continue
 		}
-		if strings.EqualFold(r.Release, rel.Title) || rel.InfoHash != "" && strings.EqualFold(r.Hash, rel.InfoHash) {
+		if strings.EqualFold(r.Release, rel.Title) || rel.InfoHash != "" && strings.EqualFold(r.Hash, rel.InfoHash) ||
+			slices.Contains(otherHashes, strings.ToLower(r.Hash)) {
 			reason := "thrown away after download"
 			if r.Failed() {
 				reason = "failed verification: " + r.Verdict.Summary

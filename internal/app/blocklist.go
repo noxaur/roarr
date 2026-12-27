@@ -117,7 +117,7 @@ func (b *Blocklist) List() []Blocked {
 // Match finds the entry for a release by info-hash or by name. The name
 // catches the same release from another indexer, or re-hashed by a
 // private tracker.
-func (b *Blocklist) Match(title, hash string) (Blocked, bool) {
+func (b *Blocklist) Match(title, hash string, otherHashes ...string) (Blocked, bool) {
 	if b == nil {
 		return Blocked{}, false
 	}
@@ -127,6 +127,11 @@ func (b *Blocklist) Match(title, hash string) (Blocked, bool) {
 	if e, ok := b.list[hash]; ok && hash != "" {
 		return e, true
 	}
+	for _, h := range otherHashes {
+		if e, ok := b.list[strings.ToLower(h)]; ok {
+			return e, true
+		}
+	}
 	if id, ok := b.names[name]; ok && name != "" {
 		return b.list[id], true
 	}
@@ -135,8 +140,8 @@ func (b *Blocklist) Match(title, hash string) (Blocked, bool) {
 
 // annotate rejects a search result that is on the blocklist, so the
 // planner never picks it and the release list says why.
-func (b *Blocklist) annotate(rel Release) Release {
-	if e, ok := b.Match(rel.Title, rel.InfoHash); ok {
+func (b *Blocklist) annotate(rel Release, otherHashes ...string) Release {
+	if e, ok := b.Match(rel.Title, rel.InfoHash, otherHashes...); ok {
 		rel.Rejected = true
 		rel.Reasons = append(rel.Reasons, "blocklisted: "+e.Reason)
 	}

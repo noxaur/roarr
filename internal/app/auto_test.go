@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/noxaur/roarr/internal/arr"
+	"github.com/noxaur/roarr/internal/importer"
 	"github.com/noxaur/roarr/internal/media"
 	"github.com/noxaur/roarr/internal/qbit"
 	"github.com/noxaur/roarr/internal/release"
@@ -148,7 +149,6 @@ func TestAutoRefusesWhenQueueUnknown(t *testing.T) {
 	if _, err := a.Auto(context.Background(), AutoRequest{Kind: media.TV, SeriesID: 7, EpisodeIDs: []int{70}}); !errors.Is(err, errQueueUnknown) {
 		t.Fatalf("named episodes, queue down: %v", err)
 	}
-	// The pages still load.
 	if d, err := a.Series(context.Background(), 7, true); err != nil || len(d.Seasons) != 1 {
 		t.Fatalf("series page with the queue down: %+v, %v", d, err)
 	}
@@ -282,6 +282,114 @@ func TestAutoNoPick(t *testing.T) {
 		res := s.grabPlan(t.Context(), tc.kind, []int{7}, []Release{tc.rel}, 0, nil)
 		if res.Rejected != tc.rejected || res.IndexerErrors != 2 || res.Message != tc.message {
 			t.Errorf("for %+v got %+v", tc.rel, res)
+		}
+	}
+}
+
+func TestGrabPlanReplansOverlapsAfterUncertainSubmission(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		first    GrabResult
+		err      error
+		wantNext string
+	}{
+		{"lost response", GrabResult{}, errors.New("gateway timeout"), "single"},
+		{"history unavailable", GrabResult{OK: true, Unconfirmed: true}, nil, "single"},
+		{"confirmed", GrabResult{OK: true}, nil, "pack"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rels := []Release{
+				{Key: "first", Score: 99, Covers: []int{1}},
+				{Key: "pack", Score: 60, Covers: []int{1, 2}},
+				{Key: "single", Score: 40, Covers: []int{2}},
+			}
+			var got []string
+			res := newSession().grabPlan(t.Context(), media.TV, []int{1, 2}, rels, 0, func(r Release, ids []int) (GrabResult, error) {
+				got = append(got, r.Key)
+				if r.Key == "first" {
+					return tc.first, tc.err
+				}
+				return GrabResult{OK: true}, nil
+			})
+			if !slices.Equal(got, []string{"first", tc.wantNext}) || slices.Contains(res.Missing, 2) {
+				t.Fatalf("attempts %v, missing %v", got, res.Missing)
+			}
+		})
+	}
+}
+
+func TestGrabPlanProtectsUncertainPackExtras(t *testing.T) {
+	rels := []Release{
+		{Key: "first", Score: 99, Covers: []int{1, 3}},
+		{Key: "overlap", Score: 60, Covers: []int{2, 3}},
+	}
+	res := newSession().grabPlan(t.Context(), media.TV, []int{1, 2}, rels, 0, func(r Release, ids []int) (GrabResult, error) {
+		if r.Key != "first" {
+			t.Fatalf("grabbed %q after a lost response for the same extra episode", r.Key)
+		}
+		return GrabResult{}, errors.New("lost response")
+	})
+	if !slices.Equal(res.Missing, []int{1, 2}) {
+		t.Fatalf("missing %v", res.Missing)
+	}
+}
+
+func TestAutoSkipsNamedQueuedEpisodesWithoutExpandingSelection(t *testing.T) {
+	a, q, show := replaceApp(t)
+	show.Episodes = append(show.Episodes, importer.Episode{Season: 1, Number: 2, AirDate: "2020-03-04"})
+	if err := a.Native.Store().PutTitle(show); err != nil {
+		t.Fatal(err)
+	}
+	a.Native.Track(NativeJob{Hash: "active", TitleKey: show.Key(), Kind: media.TV, Wanted: [][2]int{{1, 1}}})
+	req := AutoRequest{Kind: media.TV, SeriesID: NativeID(show), EpisodeIDs: []int{10001}}
+	res, err := a.Auto(t.Context(), req)
+	if err != nil || res.Message != "Nothing is missing." || len(a.Native.Jobs()) != 1 {
+		t.Fatalf("queued episode: %+v %v", res, err)
+	}
+	setSearchResults(t, a, arr.SearchResult{Title: "Show.S01E02.720p.WEB-DL-GRP", IndexerID: 1, Protocol: "torrent", Seeders: ptr(10), Size: 1 << 30, MagnetURL: "magnet:?xt=urn:btih:" + goodHash})
+	req.EpisodeIDs = []int{10001, 10002}
+	res, err = a.Auto(t.Context(), req)
+	if err != nil || len(res.Grabs) != 1 || len(res.Missing) != 0 || !q.has(goodHash) {
+		t.Fatalf("remaining unmonitored selection: %+v %v", res, err)
+	}
+}
+
+func TestAutoSubmitsRepeatedMovieOnlyOnce(t *testing.T) {
+	a, _, _ := nativeLibraryApp(t)
+	if err := a.Native.Store().PutTitle(importer.Title{Kind: media.Movie, Title: "Movie", Year: 2024, TmdbID: 65}); err != nil {
+		t.Fatal(err)
+	}
+	setSearchResults(t, a, arr.SearchResult{Title: "Movie.2024.1080p.WEB-DL-GRP", TmdbID: 65, IndexerID: 1, Protocol: "torrent", Seeders: ptr(10), Size: 3 << 30, MagnetURL: "magnet:?xt=urn:btih:" + goodHash})
+	var adds atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v2/torrents/add":
+			adds.Add(1)
+			w.Write([]byte("Ok."))
+		case "/api/v2/torrents/info":
+			w.Write([]byte(`[{"hash":"` + goodHash + `"}]`))
+		}
+	}))
+	defer srv.Close()
+	a.clients.QBit = qbit.New(srv.URL, "", "")
+	res, err := a.Auto(t.Context(), AutoRequest{Kind: media.Movie, MovieTmdb: []int{65, 65}})
+	if err != nil || len(res.Grabs) != 1 || !res.Grabs[0].Result.OK || adds.Load() != 1 {
+		t.Fatalf("movie grabs: %+v %v, adds %d", res, err, adds.Load())
+	}
+}
+
+func TestAutoBreaksScoreTiesConsistently(t *testing.T) {
+	a := testApp(t, &Clients{})
+	s := newSession()
+	for _, key := range []string{"c", "b", "a"} {
+		s.merge(Release{Key: key, Score: 90, MovieID: 5, Covers: []int{1}})
+	}
+	for range 10 {
+		if got := pickMovies(1, s.All()).best[5]; got != "a" {
+			t.Fatalf("movie pick: %s", got)
+		}
+		if got := a.episodeOptions(s, false, nil); len(got) != 3 || got[0].Key != "a" {
+			t.Fatalf("episode order: %+v", got)
 		}
 	}
 }
