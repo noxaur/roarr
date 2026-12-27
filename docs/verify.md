@@ -2,8 +2,12 @@
 
 `internal/verify` judges whether a finished download is real, watchable
 media and what its release name says it is. `internal/app/verify.go` follows
-the downloads Sonarr and Radarr queue and acts on the verdict. A native
-download is verified when its first file is imported; the reasons are in
+the downloads Sonarr and Radarr queue and acts on the verdict. Direct
+watch-first packs can bypass the Sonarr queue, so the verifier also uses
+the planned episode files. It keeps their qBittorrent indices so a
+recheck after the watch job expires still ignores unselected videos.
+Executable files count even when deselected. A native download is
+verified when its first file is imported for the reasons in
 [native-import.md](native-import.md#hook-points).
 
 ## What each check decides
@@ -96,8 +100,17 @@ rejected: without ffmpeg no frame is looked at, and "looks like real media"
 would be a claim nobody tested. A warning or failure still wins over a
 skip, because what was checked is known to be wrong.
 
-A `skip` before the download is complete is tried again when it is: the
-first episode may still sit in the download client's incomplete folder.
+An early `skip` needs another check at completion because the first
+episode may still sit in the download client's incomplete folder.
+That verdict stays pending on disk so a restart preserves the final check.
+Canceling a manual recheck restores the previous state so a finished job
+stays out of the automatic replacement queue.
+
+Native rechecks use the original video and its matched subtitles. If the
+original has moved, the existing verdict stands. Other clients can leave
+the queue before a recheck, so roarr keeps the completed output path in
+`verify.json`. A dismissal takes effect only after its write succeeds,
+so a failed write keeps the same release blocked in memory and on disk.
 
 ## One probe, shared with transcode
 

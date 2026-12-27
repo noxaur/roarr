@@ -637,7 +637,9 @@ async function handle(req, res) {
     const r = findRec(m[1] ?? m[2]);
     if (!r) return notFound(res, "download not verified");
     if (!m[3]) return json(res, r);
+    if (m[3] === "recheck" && r.state === "pending") return json(res, { error: "the download is not ready to verify" }, 409);
     if (m[3] === "dismiss") {
+      if (process.env.MOCK_DISMISS_ERROR) return json(res, { error: process.env.MOCK_DISMISS_ERROR }, 500);
       r.dismissed = true;
       r.rejected = false;
       publishFeed(verifyMessage());

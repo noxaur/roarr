@@ -1,12 +1,14 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"net/http"
 	"os"
 	"path"
@@ -53,9 +55,20 @@ type VerifyRecord struct {
 	Rejected   bool            `json:"rejected,omitempty"`  // thrown away and re-grabbed, whatever the verdict
 	Regrab     *VerifyRegrab   `json:"regrab,omitempty"`
 
-	outputPath string // the *arr's download folder, when the client is not qBittorrent
+	outputPath string
+	sidecars   []verify.Sidecar
+	planned    []int // qBittorrent file indices selected by watch-first
 	seen       time.Time
 	triedEarly bool // checked once before the torrent finished
+}
+
+// Keep the original download location and subtitle selection in verify.json
+// without adding the client's paths to API responses.
+type savedVerification struct {
+	*VerifyRecord
+	OutputPath string           `json:"outputPath,omitempty"`
+	Sidecars   []verify.Sidecar `json:"sidecars,omitempty"`
+	Planned    []int            `json:"planned,omitempty"`
 }
 
 // Failed reports a failing verdict nobody has dismissed.
@@ -84,9 +97,10 @@ type Verification struct {
 	runner verify.Runner
 	sem    chan struct{} // one verification at a time: ffmpeg is heavy
 
-	mu   sync.Mutex
-	recs map[string]*VerifyRecord
-	rev  uint64 // advance under mu when Records can change
+	mu    sync.Mutex
+	recs  map[string]*VerifyRecord
+	rev   uint64 // advance under mu when Records can change
+	dirty bool   // includes private fields the live feed never sees
 	// saveMu makes snapshot, write and rename one step, so an older
 	// snapshot never replaces a newer file.
 	saveMu sync.Mutex
@@ -94,12 +108,18 @@ type Verification struct {
 
 func newVerification(a *App, dir string) *Verification {
 	v := &Verification{app: a, path: filepath.Join(dir, "verify.json"), tools: verify.FindTools(), runner: verify.ExecRunner{}, sem: make(chan struct{}, 1), recs: map[string]*VerifyRecord{}}
-	var recs []*VerifyRecord
+	var recs []savedVerification
 	if loadState(v.path, &recs) {
-		for _, r := range recs {
+		for _, entry := range recs {
+			r := entry.VerifyRecord
+			if r == nil {
+				continue
+			}
+			r.outputPath, r.sidecars, r.planned = entry.OutputPath, entry.Sidecars, entry.Planned
 			if r.State == "checking" {
 				r.State = "pending"
 			}
+			r.triedEarly = r.State == "pending" && r.Verdict != nil && r.Verdict.Level == verify.Skip
 			v.recs[r.Hash] = r
 		}
 	}
@@ -206,14 +226,30 @@ func (v *Verification) annotate(rel Release, otherHashes ...string) Release {
 // Dismiss accepts a download despite its verdict; the release is no longer
 // hidden.
 func (v *Verification) Dismiss(hash string) (VerifyRecord, error) {
-	ok := v.update(strings.ToLower(hash), func(r *VerifyRecord) {
-		r.Dismissed, r.Rejected = true, false
-	})
-	if !ok {
+	v.saveMu.Lock()
+	defer v.saveMu.Unlock()
+	v.mu.Lock()
+	r := v.recs[strings.ToLower(hash)]
+	if r == nil {
+		v.mu.Unlock()
 		return VerifyRecord{}, fmt.Errorf("download %s not verified", hash)
 	}
-	v.save()
-	return v.mustRecord(hash), nil
+	// Searches must still see the rejection while the write is in flight.
+	dismissed := *r
+	dismissed.Dismissed, dismissed.Rejected = true, false
+	b, err := v.marshalLocked(&dismissed)
+	v.mu.Unlock()
+	if err == nil {
+		err = writeState(v.path, b)
+	}
+	if err != nil {
+		return VerifyRecord{}, fmt.Errorf("could not save dismissal: %w", err)
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	r.Dismissed, r.Rejected = true, false
+	v.rev++
+	return copyRecord(r), nil
 }
 
 func (v *Verification) mustRecord(hash string) VerifyRecord {
@@ -221,22 +257,35 @@ func (v *Verification) mustRecord(hash string) VerifyRecord {
 	return r
 }
 
-func (v *Verification) save() {
+func (v *Verification) marshalLocked(dismissed *VerifyRecord) ([]byte, error) {
+	recs := make([]savedVerification, 0, len(v.recs))
+	for _, r := range v.recs {
+		if dismissed != nil && r.Hash == dismissed.Hash {
+			r = dismissed
+		}
+		recs = append(recs, savedVerification{VerifyRecord: r, OutputPath: r.outputPath, Sidecars: r.sidecars, Planned: r.planned})
+	}
+	return json.MarshalIndent(recs, "", " ")
+}
+
+func (v *Verification) save() error {
 	v.saveMu.Lock()
 	defer v.saveMu.Unlock()
 	v.mu.Lock()
-	recs := make([]*VerifyRecord, 0, len(v.recs))
-	for _, r := range v.recs {
-		recs = append(recs, r)
-	}
-	b, err := json.MarshalIndent(recs, "", " ")
+	v.dirty = false
+	b, err := v.marshalLocked(nil)
 	v.mu.Unlock()
 	if err == nil {
 		err = writeState(v.path, b)
 	}
 	if err != nil {
 		slog.Error("could not save verify state", "err", err)
+		v.mu.Lock()
+		v.dirty = true
+		v.mu.Unlock()
+		return fmt.Errorf("could not save verification state: %w", err)
 	}
+	return nil
 }
 
 func (v *Verification) loop(ctx context.Context) {
@@ -262,7 +311,12 @@ func (v *Verification) tick(ctx context.Context) {
 	c := v.app.C()
 	qctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	if c.Sonarr != nil {
-		if q, err := c.Sonarr.Queue(qctx, "includeSeries"); err == nil {
+		q, err := c.Sonarr.Queue(qctx, "includeSeries")
+		if c.QBit != nil && v.app.Watch != nil {
+			direct := v.followDirect()
+			q = slices.DeleteFunc(q, func(it arr.QueueRecord) bool { return direct[strings.ToLower(it.DownloadID)] })
+		}
+		if err == nil {
 			v.learn("sonarr", q)
 		}
 	}
@@ -275,14 +329,17 @@ func (v *Verification) tick(ctx context.Context) {
 	v.prune()
 
 	v.mu.Lock()
-	var pending []*VerifyRecord
+	dirty := v.dirty
+	var pending []VerifyRecord
 	for _, r := range v.recs {
 		if r.State == "pending" && r.Source != "roarr" { // native downloads: beforeImport
-			cp := *r
-			pending = append(pending, &cp)
+			pending = append(pending, *r)
 		}
 	}
 	v.mu.Unlock()
+	if dirty {
+		v.save()
+	}
 	if len(pending) == 0 {
 		return
 	}
@@ -323,7 +380,7 @@ func (v *Verification) tick(ctx context.Context) {
 			final = t.Progress >= 1
 			if final || !r.triedEarly {
 				var err error
-				files, ready, err = v.torrentFiles(ctx, c, t, r.Kind, pm)
+				files, ready, err = torrentFiles(ctx, c, t, r, pm)
 				if err != nil {
 					slog.WarnContext(ctx, "verify: cannot read torrent files", "hash", r.Hash, "err", err)
 					continue
@@ -332,103 +389,153 @@ func (v *Verification) tick(ctx context.Context) {
 			if added := time.Unix(t.AddedOn, 0); t.AddedOn > 0 && r.Added != added {
 				v.update(r.Hash, func(rec *VerifyRecord) { rec.Added = added })
 			}
-		} else if r.outputPath != "" {
+		} else if len(r.planned) == 0 && r.outputPath != "" {
 			files = walkFiles(pm.Map(r.outputPath))
 			ready = len(files) > 0
 		}
 		if !ready {
 			continue
 		}
-		vd := v.run(ctx, r.Hash, files, nil, true)
-		if vd != nil && vd.Level == verify.Skip && !final {
-			// The finished first episode may still sit in qBittorrent's
-			// incomplete folder; look again once the torrent is done.
-			v.update(r.Hash, func(rec *VerifyRecord) { rec.State, rec.triedEarly = "pending", true })
+		v.run(ctx, r.Hash, files, nil, true, final)
+	}
+}
+
+// Direct packs can finish before Sonarr ever sees them. If a queue row
+// does arrive, the watch plan still decides which episodes to verify.
+func (v *Verification) followDirect() map[string]bool {
+	direct := map[string]bool{}
+	for _, job := range v.app.Watch.Jobs() {
+		if !job.AddedPaused || job.Hash == "" {
+			continue
+		}
+		direct[job.Hash] = true
+		if job.AlternateID != "" {
+			direct[job.AlternateID] = true
+			continue
+		}
+		if !job.Started {
+			continue
+		}
+		ids := map[int]bool{}
+		var planned []int
+		for _, f := range job.Files {
+			if f.Skipped || len(f.EpisodeIDs) == 0 {
+				continue
+			}
+			planned = append(planned, f.Index)
+			for _, id := range f.EpisodeIDs {
+				ids[id] = true
+			}
+		}
+		if len(ids) > 0 {
+			v.follow(VerifyRecord{
+				Hash: job.Hash, Source: "sonarr", Kind: media.TV, SeriesID: job.SeriesID, TvdbID: job.TvdbID,
+				Title: job.SeriesTitle, Release: job.Title, EpisodeIDs: slices.Sorted(maps.Keys(ids)), Added: job.Created, planned: planned,
+			})
 		}
 	}
+	return direct
 }
 
 // learn adds new downloads from an *arr queue.
 func (v *Verification) learn(source string, q []arr.QueueRecord) {
-	v.mu.Lock()
-	defer v.mu.Unlock()
 	now := time.Now()
 	for _, it := range q {
-		hash := strings.ToLower(it.DownloadID)
-		if hash == "" {
+		if it.DownloadID == "" {
 			continue
 		}
-		r, ok := v.recs[hash]
-		if !ok {
-			r = &VerifyRecord{Hash: hash, Source: source, Release: it.Title, Added: now, State: "pending"}
-			if source == "sonarr" {
-				r.Kind, r.SeriesID = media.TV, it.SeriesID
-				if it.Series != nil {
-					r.Title, r.TvdbID = it.Series.Title, it.Series.TvdbID
-				}
-			} else {
-				r.Kind, r.MovieID = media.Movie, it.MovieID
-				if it.Movie != nil {
-					r.Title, r.TmdbID = it.Movie.Title, it.Movie.TmdbID
-				}
+		r := VerifyRecord{Hash: strings.ToLower(it.DownloadID), Source: source, Release: it.Title, Added: now}
+		if source == "sonarr" {
+			r.Kind, r.SeriesID = media.TV, it.SeriesID
+			if it.Series != nil {
+				r.SeriesID = cmp.Or(r.SeriesID, it.Series.ID)
+				r.Title, r.TvdbID = it.Series.Title, it.Series.TvdbID
 			}
-			v.addLocked(r)
+			ep := it.EpisodeID
+			if ep == 0 && it.Episode != nil {
+				ep = it.Episode.ID
+			}
+			if ep != 0 {
+				r.EpisodeIDs = []int{ep}
+			}
+		} else {
+			r.Kind, r.MovieID = media.Movie, it.MovieID
+			if it.Movie != nil {
+				r.MovieID = cmp.Or(r.MovieID, it.Movie.ID)
+				r.Title, r.TmdbID = it.Movie.Title, it.Movie.TmdbID
+			}
 		}
-		r.seen = now
-		// Records from before the ids were kept get them now.
-		if it.Series != nil && r.TvdbID == 0 && it.Series.TvdbID != 0 {
-			r.TvdbID = it.Series.TvdbID
-			v.rev++
-		}
-		if it.Movie != nil && r.TmdbID == 0 && it.Movie.TmdbID != 0 {
-			r.TmdbID = it.Movie.TmdbID
-			v.rev++
-		}
-		ep := it.EpisodeID
-		if ep == 0 && it.Episode != nil {
-			ep = it.Episode.ID
-		}
-		if ep != 0 && !containsInt(r.EpisodeIDs, ep) {
-			r.EpisodeIDs = append(r.EpisodeIDs, ep)
-			v.rev++
-		}
-		if st := strings.ToLower(it.Status); st == "completed" && it.OutputPath != "" {
+		if strings.EqualFold(it.Status, "completed") {
 			r.outputPath = it.OutputPath
 		}
+		v.follow(r)
 	}
 }
 
-func containsInt(xs []int, x int) bool {
-	for _, y := range xs {
-		if y == x {
-			return true
+func (v *Verification) follow(in VerifyRecord) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	r := v.recs[in.Hash]
+	if r == nil {
+		in.State, in.seen = "pending", time.Now()
+		v.addLocked(&in)
+		return
+	}
+	if in.Source != r.Source ||
+		r.SeriesID != 0 && in.SeriesID != 0 && r.SeriesID != in.SeriesID ||
+		r.MovieID != 0 && in.MovieID != 0 && r.MovieID != in.MovieID ||
+		r.TvdbID != 0 && in.TvdbID != 0 && r.TvdbID != in.TvdbID ||
+		r.TmdbID != 0 && in.TmdbID != 0 && r.TmdbID != in.TmdbID {
+		return
+	}
+	r.seen = time.Now()
+
+	// The first queue row can arrive before the download is identified.
+	prev := *r
+	r.outputPath = cmp.Or(in.outputPath, r.outputPath)
+	r.Release = cmp.Or(r.Release, in.Release)
+	r.SeriesID, r.MovieID = cmp.Or(r.SeriesID, in.SeriesID), cmp.Or(r.MovieID, in.MovieID)
+	r.TvdbID, r.TmdbID = cmp.Or(r.TvdbID, in.TvdbID), cmp.Or(r.TmdbID, in.TmdbID)
+	r.Title = cmp.Or(r.Title, in.Title)
+	// A queue row can include episodes watch-first left in the library.
+	if len(in.planned) > 0 {
+		r.planned, r.EpisodeIDs = in.planned, in.EpisodeIDs
+	} else if len(r.planned) == 0 {
+		for _, id := range in.EpisodeIDs {
+			if !slices.Contains(r.EpisodeIDs, id) {
+				r.EpisodeIDs = append(r.EpisodeIDs, id)
+			}
 		}
 	}
-	return false
+	if prev.Release != r.Release || prev.Title != r.Title ||
+		prev.SeriesID != r.SeriesID || prev.MovieID != r.MovieID || prev.TvdbID != r.TvdbID || prev.TmdbID != r.TmdbID ||
+		!slices.Equal(prev.EpisodeIDs, r.EpisodeIDs) {
+		v.rev++
+		v.dirty = true
+	} else if prev.outputPath != r.outputPath || !slices.Equal(prev.planned, r.planned) {
+		v.dirty = true
+	}
 }
 
 // prune forgets verdicts after 30 days and downloads that never finished.
 func (v *Verification) prune() {
 	v.mu.Lock()
-	changed := false
 	for k, r := range v.recs {
 		old := r.State == "done" && time.Since(r.Added) > 30*24*time.Hour ||
 			r.State == "pending" && time.Since(r.Added) > 7*24*time.Hour && time.Since(r.seen) > time.Hour
 		if old {
 			delete(v.recs, k)
 			v.rev++
-			changed = true
+			v.dirty = true
 		}
 	}
 	v.mu.Unlock()
-	if changed {
-		v.save()
-	}
 }
 
 func (v *Verification) addLocked(r *VerifyRecord) {
 	v.recs[r.Hash] = r
 	v.rev++
+	v.dirty = true
 }
 
 func (v *Verification) update(hash string, fn func(*VerifyRecord)) bool {
@@ -438,6 +545,7 @@ func (v *Verification) update(hash string, fn func(*VerifyRecord)) bool {
 	if ok {
 		fn(r)
 		v.rev++
+		v.dirty = true
 	}
 	return ok
 }
@@ -445,7 +553,7 @@ func (v *Verification) update(hash string, fn func(*VerifyRecord)) bool {
 // torrentFiles lists a torrent's files as roarr sees them, and whether the
 // download is ready to judge: finished, or its first episode is, or its file
 // list alone already shows junk.
-func (v *Verification) torrentFiles(ctx context.Context, c *Clients, t qbit.Torrent, kind media.Kind, pm importer.PathMap) ([]verify.File, bool, error) {
+func torrentFiles(ctx context.Context, c *Clients, t qbit.Torrent, r VerifyRecord, pm importer.PathMap) ([]verify.File, bool, error) {
 	if err := t.StorageError(); err != nil {
 		return nil, false, err
 	}
@@ -457,15 +565,23 @@ func (v *Verification) torrentFiles(ctx context.Context, c *Clients, t qbit.Torr
 	}
 	files := make([]verify.File, 0, len(qf))
 	progress := map[string]float64{}
+	planned := set(r.planned)
+	matched := len(planned) == 0
 	for _, f := range qf {
 		name := strings.TrimSuffix(filepath.ToSlash(f.Name), ".!qB")
-		// Episodes watch-first skipped are never downloaded; judge the rest.
-		// Other skipped files still count: a deselected .exe is still junk.
-		if f.Priority == qbit.PrioSkip && importer.IsVideo(name) {
-			continue
+		if verify.IsVideo(name) {
+			if f.Priority == qbit.PrioSkip || len(planned) > 0 && !planned[f.Index] {
+				continue
+			}
+			matched = true
 		}
 		files = append(files, verify.File{Name: name, Size: f.Size, Path: pm.Map(joinClientPath(t.SavePath, name))})
 		progress[name] = f.Progress
+	}
+	// A missing selection says nothing about the media. Executables still
+	// count even if they were deselected.
+	if !matched && !slices.ContainsFunc(files, func(f verify.File) bool { return verify.IsExecutable(f.Name) }) {
+		return nil, false, nil
 	}
 	if t.Progress >= 1 {
 		return files, true, nil
@@ -474,7 +590,7 @@ func (v *Verification) torrentFiles(ctx context.Context, c *Clients, t qbit.Torr
 	if payload.Level == verify.Fail {
 		return files, true, nil
 	}
-	if p, ok := verify.PickPrimary(videos, kind); ok && progress[p.Name] >= 1 {
+	if p, ok := verify.PickPrimary(videos, r.Kind); ok && progress[p.Name] >= 1 {
 		return files, true, nil
 	}
 	return files, false, nil
@@ -483,28 +599,37 @@ func (v *Verification) torrentFiles(ctx context.Context, c *Clients, t qbit.Torr
 // run verifies one download and acts on the verdict.
 // sidecars, when not nil, are the subtitle files already matched to the
 // video (native imports).
-func (v *Verification) run(ctx context.Context, hash string, files []verify.File, sidecars []verify.Sidecar, auto bool) *verify.Verdict {
+func (v *Verification) run(ctx context.Context, hash string, files []verify.File, sidecars []verify.Sidecar, auto, final bool) error {
 	select {
 	case v.sem <- struct{}{}:
 	case <-ctx.Done():
-		return nil
+		return ctx.Err()
 	}
 	defer func() { <-v.sem }()
 
 	r, ok := v.Record(hash)
 	if !ok {
-		return nil
+		return ErrNotFound
 	}
 	v.update(hash, func(rec *VerifyRecord) { rec.State = "checking" })
 	vf := &verify.Verifier{Tools: v.tools, Run: v.runner}
 	langs := v.languages(ctx, r)
 	vd := vf.Verify(ctx, verify.Target{Release: r.Release, Kind: r.Kind, RuntimeMin: v.runtime(ctx, r), Languages: langs.AudioLanguages, Subtitles: langs.SubtitleLanguages, Sidecars: sidecars, Files: files})
 	if ctx.Err() != nil {
-		v.update(hash, func(rec *VerifyRecord) { rec.State = "pending" })
-		return nil
+		v.update(hash, func(rec *VerifyRecord) { rec.State = r.State })
+		return ctx.Err()
 	}
-	v.update(hash, func(rec *VerifyRecord) { rec.State, rec.Verdict = "done", &vd })
-	v.save()
+	v.update(hash, func(rec *VerifyRecord) {
+		rec.State, rec.Verdict = "done", &vd
+		rec.triedEarly = r.State == "pending" && !final && vd.Level == verify.Skip
+		if rec.triedEarly {
+			rec.State = "pending"
+		}
+		if rec.Source == "roarr" && len(files) == 1 {
+			rec.outputPath, rec.sidecars = files[0].Path, sidecars
+		}
+	})
+	saveErr := v.save()
 	attrs := []any{"title", r.Title, "release", r.Release, "level", vd.Level, "summary", vd.Summary, "took", time.Duration(vd.TookMS) * time.Millisecond}
 	switch vd.Level {
 	case verify.Fail:
@@ -523,7 +648,7 @@ func (v *Verification) run(ctx context.Context, hash string, files []verify.File
 			}
 		}()
 	}
-	return &vd
+	return saveErr
 }
 
 // beforeImport is the before-import hook of the native backend. The first
@@ -531,7 +656,6 @@ func (v *Verification) run(ctx context.Context, hash string, files []verify.File
 // whole download; a failing verdict keeps every file of it out of the
 // library until someone dismisses it.
 func (v *Verification) beforeImport(ctx context.Context, c importer.Candidate) error {
-	// Verification reads video: runtime, frames, audio and subtitle languages.
 	if !v.Enabled() || c.Hash == "" {
 		return nil
 	}
@@ -554,10 +678,10 @@ func (v *Verification) beforeImport(ctx context.Context, c importer.Candidate) e
 		for _, s := range c.Subtitles {
 			sidecars = append(sidecars, verify.Sidecar{Name: s.File.Rel, Lang: verify.NormLang(s.Info.Lang), Forced: s.Info.Forced, Size: s.File.Size})
 		}
-		vd := v.run(vctx, hash, []verify.File{{Name: filepath.Base(c.Source), Path: c.Source, Size: size}}, sidecars, false)
+		err := v.run(vctx, hash, []verify.File{{Name: filepath.Base(c.Source), Path: c.Source, Size: size}}, sidecars, false, true)
 		cancel()
-		if vd == nil {
-			return fmt.Errorf("verification was interrupted: %w", importer.ErrRetryLater)
+		if err != nil {
+			return fmt.Errorf("verification was interrupted: %v: %w", err, importer.ErrRetryLater)
 		}
 	}
 	rec, ok := v.Record(hash)
@@ -620,6 +744,8 @@ func (v *Verification) runtime(ctx context.Context, r VerifyRecord) int {
 	return 0
 }
 
+var ErrVerifyNotReady = errors.New("the download is not ready to verify")
+
 // Recheck verifies a download again now.
 func (v *Verification) Recheck(ctx context.Context, hash string) (VerifyRecord, error) {
 	hash = strings.ToLower(hash)
@@ -633,28 +759,40 @@ func (v *Verification) Recheck(ctx context.Context, hash string) (VerifyRecord, 
 	c := v.app.C()
 	pm := pathMap("VERIFY_PATH_MAP", v.app.Settings.Get().Verify.PathMap)
 	var files []verify.File
-	if c.QBit != nil && len(hash) == 40 {
+	final := true
+	if r.Source == "roarr" {
+		src := r.outputPath
+		if src == "" && r.Verdict != nil {
+			src = r.Verdict.File
+		}
+		if info, err := os.Stat(src); err == nil && info.Mode().IsRegular() {
+			files = []verify.File{{Name: filepath.Base(src), Path: src, Size: info.Size()}}
+		}
+	} else if c.QBit != nil && len(hash) == 40 {
 		ts, err := c.QBit.Torrents(ctx, hash)
 		if err != nil {
 			return VerifyRecord{}, err
 		}
 		if len(ts) > 0 {
-			files, _, err = v.torrentFiles(ctx, c, ts[0], r.Kind, pm)
+			var ready bool
+			files, ready, err = torrentFiles(ctx, c, ts[0], r, pm)
 			if err != nil {
 				return VerifyRecord{}, err
 			}
+			if !ready {
+				return r, ErrVerifyNotReady
+			}
+			final = ts[0].Progress >= 1
 		}
 	}
-	if files == nil && r.outputPath != "" {
+	if files == nil && r.Source != "roarr" && len(r.planned) == 0 && r.outputPath != "" {
 		files = walkFiles(pm.Map(r.outputPath))
 	}
 	if files == nil {
 		return VerifyRecord{}, errors.New("the download's files are gone")
 	}
-	if v.run(ctx, hash, files, nil, false) == nil {
-		return VerifyRecord{}, ctx.Err()
-	}
-	return v.mustRecord(hash), nil
+	err := v.run(ctx, hash, files, r.sidecars, false, final)
+	return v.mustRecord(hash), err
 }
 
 // Regrab throws a download away and grabs the next best release. In order,
@@ -673,8 +811,6 @@ func (v *Verification) Regrab(ctx context.Context, hash string, auto bool) (Veri
 	// asked for something else.
 	v.update(hash, func(rec *VerifyRecord) { rec.Rejected, rec.Dismissed = true, false })
 	if r.Source == "roarr" {
-		// A native download: the verdict kept its files out of the library,
-		// so the native backend only has to drop it and pick again.
 		res, err := v.app.Native.Replace(ctx, hash, "thrown away after verification", true)
 		return v.finishRegrab(hash, auto, "", &res, err)
 	}
@@ -718,12 +854,7 @@ func (v *Verification) Regrab(ctx context.Context, hash string, auto bool) (Veri
 		// Episodes the library had before this download keep their files;
 		// only what is missing now is grabbed again.
 		if d, err := v.app.Series(ctx, r.SeriesID, true); err == nil {
-			has := map[int]bool{}
-			for _, s := range d.Seasons {
-				for _, e := range s.Episodes {
-					has[e.ID] = e.HasFile
-				}
-			}
+			has := d.episodesOnDisk()
 			var missing []int
 			for _, id := range r.EpisodeIDs {
 				if !has[id] {
@@ -749,7 +880,12 @@ func (v *Verification) finishRegrab(hash string, auto bool, note string, res *Au
 		g.Error = err.Error()
 	}
 	v.update(hash, func(rec *VerifyRecord) { rec.Regrab = g })
-	v.save()
+	if saveErr := v.save(); saveErr != nil {
+		if err == nil {
+			return v.mustRecord(hash), fmt.Errorf("the re-grab completed but its result was not saved: %w", saveErr)
+		}
+		err = errors.Join(err, saveErr)
+	}
 	rec := v.mustRecord(hash)
 	if g.Error == "" {
 		slog.Info("media verification: re-grabbed", "release", rec.Release, "auto", auto, "message", g.Message, "note", note)
@@ -859,7 +995,7 @@ func (v *Verification) deleteImported(ctx context.Context, c *Clients, r VerifyR
 		}
 		fileOf := map[int]int{}
 		for _, e := range eps {
-			if e.EpisodeFileID != 0 && containsInt(r.EpisodeIDs, e.ID) {
+			if e.EpisodeFileID != 0 && slices.Contains(r.EpisodeIDs, e.ID) {
 				fileOf[e.ID] = e.EpisodeFileID
 			}
 		}
@@ -882,17 +1018,23 @@ func (v *Verification) deleteImported(ctx context.Context, c *Clients, r VerifyR
 		for _, h := range hist {
 			byEpisode[h.EpisodeID] = append(byEpisode[h.EpisodeID], h)
 		}
-		del := map[int]bool{}
+		// One file can cover several episodes. Count it once even when
+		// only one episode has the matching import event.
+		remove := map[int]bool{}
 		for epID, fileID := range fileOf {
-			if p, id, ok := importedBy(byEpisode[epID], r.Hash); ok && id == fileID && samePath(p, pathOf[fileID]) {
-				del[fileID] = true
+			if remove[fileID] {
+				continue
+			}
+			p, id, ok := importedBy(byEpisode[epID], r.Hash)
+			remove[fileID] = ok && id == fileID && normClientPath(p) == normClientPath(pathOf[fileID])
+		}
+		var ids []int
+		for id, yes := range remove {
+			if yes {
+				ids = append(ids, id)
 			} else {
 				kept++
 			}
-		}
-		ids := make([]int, 0, len(del))
-		for id := range del {
-			ids = append(ids, id)
 		}
 		sort.Ints(ids)
 		if err := c.Sonarr.DeleteEpisodeFiles(ctx, ids); err != nil {
@@ -915,7 +1057,7 @@ func (v *Verification) deleteImported(ctx context.Context, c *Clients, r VerifyR
 		if err != nil {
 			return 0, 0, err
 		}
-		if p, id, ok := importedBy(hist, r.Hash); !ok || id != m.MovieFile.ID || !samePath(p, m.MovieFile.Path) {
+		if p, id, ok := importedBy(hist, r.Hash); !ok || id != m.MovieFile.ID || normClientPath(p) != normClientPath(m.MovieFile.Path) {
 			return 0, 1, nil
 		}
 		if err := c.Radarr.DeleteMovieFile(ctx, m.MovieFile.ID); err != nil {
@@ -951,10 +1093,6 @@ func importedBy(hist []arr.HistoryRecord, downloadID string) (string, int, bool)
 		return "", 0, false
 	}
 	return p, id, true
-}
-
-func samePath(a, b string) bool {
-	return a != "" && normClientPath(a) == normClientPath(b)
 }
 
 // pathMap reads a path-map setting. A rule it cannot read is logged under

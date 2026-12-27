@@ -90,7 +90,7 @@ func (s *Server) verifyDismiss(w http.ResponseWriter, r *http.Request) {
 	}
 	rec, err := s.app.Verify.Dismiss(r.PathValue("hash"))
 	if err != nil {
-		writeErr(w, 404, err)
+		writeErr(w, verifyStatus(s, r, err), err)
 		return
 	}
 	writeJSON(w, 200, rec)
@@ -99,6 +99,9 @@ func (s *Server) verifyDismiss(w http.ResponseWriter, r *http.Request) {
 func verifyStatus(s *Server, r *http.Request, err error) int {
 	if _, ok := s.app.Verify.Record(r.PathValue("hash")); !ok {
 		return 404
+	}
+	if errors.Is(err, app.ErrVerifyNotReady) {
+		return http.StatusConflict
 	}
 	return statusFor(err)
 }
