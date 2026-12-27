@@ -1,7 +1,9 @@
 package release
 
 import (
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -12,7 +14,6 @@ type Episode struct {
 	Number   int  `json:"number"`
 	Absolute int  `json:"absolute,omitempty"`
 	HasFile  bool `json:"hasFile"`
-	Aired    bool `json:"aired"`
 }
 
 // Show describes a series for matching purposes.
@@ -52,21 +53,15 @@ func SameNormalizedTitle(a, b string, year int) bool {
 		a, b = b, a
 	}
 	suffix, ok := strings.CutPrefix(a, b)
-	return ok && year > 0 && suffix == " "+itoa(year)
+	return ok && year > 0 && suffix == " "+strconv.Itoa(year)
 }
 
-func itoa(n int) string {
-	if n == 0 {
-		return "0"
+func intSet(ids []int) map[int]bool {
+	set := make(map[int]bool, len(ids))
+	for _, id := range ids {
+		set[id] = true
 	}
-	var b [12]byte
-	i := len(b)
-	for n > 0 {
-		i--
-		b[i] = byte('0' + n%10)
-		n /= 10
-	}
-	return string(b[i:])
+	return set
 }
 
 // Covers returns the IDs of the show's episodes that a release contains.
@@ -81,10 +76,7 @@ func Covers(i Info, s Show) []int {
 			}
 		}
 	case len(i.Absolute) > 0 && len(i.Episodes) == 0:
-		want := make(map[int]bool, len(i.Absolute))
-		for _, a := range i.Absolute {
-			want[a] = true
-		}
+		want := intSet(i.Absolute)
 		hasAbs := false
 		for _, e := range s.Episodes {
 			if e.Absolute > 0 {
@@ -93,6 +85,9 @@ func Covers(i Info, s Show) []int {
 			}
 		}
 		for _, e := range s.Episodes {
+			if len(i.Seasons) > 0 && !slices.Contains(i.Seasons, e.Season) {
+				continue
+			}
 			if hasAbs && e.Absolute > 0 && want[e.Absolute] {
 				out = append(out, e.ID)
 			} else if !hasAbs && e.Season == 1 && want[e.Number] {
@@ -100,20 +95,14 @@ func Covers(i Info, s Show) []int {
 			}
 		}
 	case len(i.Seasons) > 0 && len(i.Episodes) > 0:
-		want := make(map[int]bool, len(i.Episodes))
-		for _, n := range i.Episodes {
-			want[n] = true
-		}
+		want := intSet(i.Episodes)
 		for _, e := range s.Episodes {
 			if e.Season == i.Seasons[0] && want[e.Number] {
 				out = append(out, e.ID)
 			}
 		}
 	case len(i.Seasons) > 0:
-		want := make(map[int]bool, len(i.Seasons))
-		for _, n := range i.Seasons {
-			want[n] = true
-		}
+		want := intSet(i.Seasons)
 		for _, e := range s.Episodes {
 			if want[e.Season] {
 				out = append(out, e.ID)

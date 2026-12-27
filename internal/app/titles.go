@@ -758,7 +758,7 @@ func showForMatching(d *SeriesDetail) release.Show {
 	s := release.Show{Titles: append([]string{d.Title}, d.Aliases...), Year: d.Year, Anime: d.Anime}
 	for _, sn := range d.Seasons {
 		for _, e := range sn.Episodes {
-			s.Episodes = append(s.Episodes, release.Episode{ID: e.ID, Season: e.Season, Number: e.Number, Absolute: e.Absolute, HasFile: e.HasFile, Aired: e.Aired})
+			s.Episodes = append(s.Episodes, release.Episode{ID: e.ID, Season: e.Season, Number: e.Number, Absolute: e.Absolute, HasFile: e.HasFile})
 		}
 	}
 	return s

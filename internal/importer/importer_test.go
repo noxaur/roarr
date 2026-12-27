@@ -381,7 +381,7 @@ func TestEpisodesOfWithForeignEpisodeIDs(t *testing.T) {
 	for season := 1; season <= 2; season++ {
 		for n := 1; n <= 12; n++ {
 			id += 7
-			show.Episodes = append(show.Episodes, release.Episode{ID: id, Season: season, Number: n, Absolute: (season-1)*12 + n, Aired: true})
+			show.Episodes = append(show.Episodes, release.Episode{ID: id, Season: season, Number: n, Absolute: (season-1)*12 + n})
 		}
 	}
 	multi := release.Parse("The.Show.S01-S02.1080p.BluRay.x265-GRP")
@@ -394,6 +394,9 @@ func TestEpisodesOfWithForeignEpisodeIDs(t *testing.T) {
 		eps      []int
 		verified bool
 	}{
+		{"The.Show.S01-S02/The.Show.S02E03.5.1.1080p.mkv", multi, false, 2, []int{3}, true},
+		{"[Grp] The Show S02 - 03 [1080p].mkv", single, true, 0, nil, false},
+		{"[Grp] The Show S02 - 15 [1080p].mkv", single, true, 2, []int{3}, true},
 		{"The.Show.S01-S02/The.Show.S02E03.1080p.mkv", multi, false, 2, []int{3}, true},
 		{"The.Show.S01-S02/The.Show.S02E03E04.1080p.m2ts", multi, false, 2, []int{3, 4}, true},
 		{"The.Show.S01-S02/Season 2/Episode 05.mkv", multi, false, 2, []int{5}, true},

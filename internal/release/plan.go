@@ -74,10 +74,7 @@ func siftDown(heap []rankedOption, i int) {
 // It is the greedy weighted set-cover heuristic: repeatedly take the release
 // with the best value per newly covered episode.
 func PlanEpisodes(wanted []int, opts []Option) Plan {
-	remaining := make(map[int]bool, len(wanted))
-	for _, id := range wanted {
-		remaining[id] = true
-	}
+	remaining := intSet(wanted)
 	if len(remaining) == 0 {
 		return Plan{}
 	}

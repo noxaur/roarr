@@ -109,7 +109,7 @@ func (t Title) Show() release.Show {
 				a = abs
 			}
 		}
-		s.Episodes = append(s.Episodes, release.Episode{ID: EpisodeID(e.Season, e.Number), Season: e.Season, Number: e.Number, Absolute: a, Aired: true})
+		s.Episodes = append(s.Episodes, release.Episode{ID: EpisodeID(e.Season, e.Number), Season: e.Season, Number: e.Number, Absolute: a})
 	}
 	return s
 }
