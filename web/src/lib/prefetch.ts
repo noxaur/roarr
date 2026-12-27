@@ -1,5 +1,5 @@
-import { api, type SeriesDetail } from "./api";
-import { cached } from "./cache";
+import { api, type Kind, type MovieDetail, type SeriesDetail, type TitleLanguages } from "./api";
+import { cached, updateCached } from "./cache";
 import { match } from "./router";
 
 // Everything a page change waits on, fetched ahead: the page's code and its
@@ -49,6 +49,14 @@ export const keys = {
   movie: (id: number) => `movie:${id}`,
   movieTmdb: (tmdb: number) => `tmdb:${tmdb}`,
 };
+
+// A title may be cached under its library ID and several discovery links.
+export function updateTitleLanguages(kind: Kind, id: number, saved: TitleLanguages) {
+  const edit = (d: SeriesDetail | MovieDetail) =>
+    (kind === "tv" ? d.tvdbId : d.tmdbId) === id ? { ...d, customAudio: false, customSubtitles: false, ...saved } : d;
+  updateCached(`${kind}:`, edit);
+  updateCached(kind === "tv" ? "tvdb:" : "tmdb:", edit);
+}
 
 export const loadSeries = (id: number, fresh = false) => cached(keys.series(id), () => api.series(id, fresh).then(normSeries), FRESH, fresh);
 export const loadSeriesByTvdb = (tvdb: number, tmdb?: number, fresh = false) =>

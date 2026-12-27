@@ -5,6 +5,7 @@ import { api, type Kind, type MovieDetail, type SeriesDetail, type TitleLanguage
 import { peek } from "@/lib/cache";
 import { errText } from "@/lib/actions";
 import { bytes } from "@/lib/format";
+import { updateTitleLanguages } from "@/lib/prefetch";
 import { searchAdvice } from "@/lib/recovery";
 import type { useSearch } from "@/lib/useSearch";
 import type { LivePlan } from "@/lib/releases";
@@ -261,7 +262,9 @@ export function useTitleLanguages(kind: Kind, id: number | undefined, d: TitleLa
   const save = (which: "audio" | "subtitles") => async (languages: string[] | null) => {
     if (!id) return;
     try {
-      setSt(await api.setLanguages(kind, id, which, languages));
+      const saved = await api.setLanguages(kind, id, which, languages);
+      updateTitleLanguages(kind, id, saved);
+      setSt(saved);
     } catch (e) {
       toast.error(errText(e));
     }

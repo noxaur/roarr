@@ -6,6 +6,7 @@ interface Entry<T> {
   at: number;
   value?: T;
   promise?: Promise<T>;
+  edits?: ((value: T) => T)[];
 }
 
 const entries = new Map<string, Entry<unknown>>();
@@ -32,14 +33,18 @@ export function cached<T>(key: string, load: () => Promise<T>, maxAge = 0, fresh
   }
   const promise = load().then(
     (value) => {
-      if (entries.get(key)?.promise === promise) put(key, value);
+      const cur = entries.get(key) as Entry<T> | undefined;
+      if (cur?.promise === promise) {
+        for (const edit of cur.edits ?? []) value = edit(value);
+        put(key, value);
+      }
       return value;
     },
     (err) => {
       const cur = entries.get(key);
       if (cur?.promise === promise) {
         if (cur.value === undefined) entries.delete(key);
-        else cur.promise = undefined;
+        else entries.set(key, { at: cur.at, value: cur.value });
       }
       throw err;
     },
@@ -54,6 +59,16 @@ export function put<T>(key: string, value: T) {
   entries.set(key, { at: Date.now(), value });
   // Oldest first: Map keeps insertion order.
   while (entries.size > MAX) entries.delete(entries.keys().next().value!);
+}
+
+/** Preserve the age of cached data and apply saved edits to reads already in flight. */
+export function updateCached<T>(prefix: string, edit: (value: T) => T) {
+  for (const [key, raw] of entries) {
+    if (!key.startsWith(prefix)) continue;
+    const entry = raw as Entry<T>;
+    if (entry.value !== undefined) entry.value = edit(entry.value);
+    if (entry.promise) (entry.edits ??= []).push(edit);
+  }
 }
 
 /** Drops every key that starts with the prefix. */
