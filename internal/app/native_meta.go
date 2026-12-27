@@ -45,8 +45,6 @@ func (a *App) nativeShow(ctx context.Context, g GrabRequest) (*nativeTarget, err
 	var d *SeriesDetail
 	var err error
 	if g.SeriesID > 0 && (c.Sonarr != nil || a.nativeLib(media.TV)) {
-		// A show in a library: no TMDB round trip, so a grab works while
-		// Seerr is down.
 		d, err = a.Series(ctx, g.SeriesID, false)
 	} else {
 		d, err = a.SeriesByTvdb(ctx, g.TvdbID, g.TmdbID)
@@ -61,17 +59,18 @@ func (a *App) nativeShow(ctx context.Context, g GrabRequest) (*nativeTarget, err
 	if t.TvdbID == 0 {
 		t.TvdbID = g.TvdbID
 	}
+	a.Native.keepShowKey(&t)
 	if !d.Synthetic {
 		t.Episodes = episodesOf(d)
 		if old, ok := a.Native.store.Title(t.Key()); ok && a.nativeLib(media.TV) {
 			t.Partial = old.Partial // the native page lists the stored episodes
 		}
-	} else if c.Seerr != nil && t.TmdbID != 0 {
+	} else if c.Seerr != nil && t.TMDB() != 0 {
 		var seasons []int
 		for _, s := range d.Seasons {
 			seasons = append(seasons, s.Number)
 		}
-		eps, err := seerrEpisodes(ctx, c.Seerr, t.TmdbID, seasons)
+		eps, err := seerrEpisodes(ctx, c.Seerr, t.TMDB(), seasons)
 		if err != nil {
 			slog.Warn("native: TMDB episode lists incomplete; using episode counts", "title", t.Title, "err", err)
 		}
@@ -96,7 +95,7 @@ func (a *App) nativeShow(ctx context.Context, g GrabRequest) (*nativeTarget, err
 	case d.InLibrary:
 		tg.ArrID, tg.Href = d.ID, fmt.Sprintf("/tv/%d", d.ID)
 	default:
-		tg.Href = fmt.Sprintf("/tv/tvdb/%d?tmdb=%d", t.TvdbID, t.TmdbID)
+		tg.Href = fmt.Sprintf("/tv/tvdb/%d?tmdb=%d", t.TvdbID, t.TMDB())
 	}
 	byID := map[int][2]int{}
 	for _, s := range d.Seasons {

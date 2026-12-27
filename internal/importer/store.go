@@ -36,6 +36,17 @@ type storeData struct {
 	Version int                    `json:"version"`
 	Titles  map[string]Title       `json:"titles"`
 	Files   map[string]*FileRecord `json:"files"` // by library path
+
+	linkedShows map[string]int // only shows that learned their TMDB id after takeover
+}
+
+func (d *storeData) setTitle(key string, t Title) {
+	d.Titles[key] = t
+	if t.LinkedTmdbID != 0 {
+		d.linkedShows[key] = t.LinkedTmdbID
+	} else {
+		delete(d.linkedShows, key)
+	}
 }
 
 // Store is roarr's small library database: the titles it tracks and every
@@ -52,7 +63,7 @@ type Store struct {
 
 // OpenStore loads (or starts) the store at path.
 func OpenStore(path string) (*Store, error) {
-	s := &Store{path: path, d: storeData{Version: 1, Titles: map[string]Title{}, Files: map[string]*FileRecord{}}}
+	s := &Store{path: path, d: storeData{Version: 1, Titles: map[string]Title{}, Files: map[string]*FileRecord{}, linkedShows: map[string]int{}}}
 	b, err := os.ReadFile(path)
 	switch {
 	case err == nil:
@@ -77,6 +88,8 @@ func OpenStore(path string) (*Store, error) {
 		for key, title := range s.d.Titles {
 			if !title.Kind.Valid() {
 				delete(s.d.Titles, key)
+			} else if title.LinkedTmdbID != 0 {
+				s.d.linkedShows[key] = title.LinkedTmdbID
 			}
 		}
 	case !errors.Is(err, os.ErrNotExist):
@@ -162,7 +175,7 @@ func (s *Store) putTitleLocked(t Title, takeover bool, update func(*Title)) {
 	if update != nil {
 		update(&t)
 	}
-	s.d.Titles[key] = t
+	s.d.setTitle(key, t)
 }
 
 // Adopt saves a takeover batch against the current library. Files already
@@ -180,6 +193,7 @@ func (s *Store) Adopt(titles []Title, files []FileRecord) error {
 	// Only map entries change. Keep the originals until the rename succeeds.
 	old := s.d
 	s.d.Titles = maps.Clone(old.Titles)
+	s.d.linkedShows = maps.Clone(old.linkedShows)
 	s.d.Files = maps.Clone(old.Files)
 	for _, t := range titles {
 		s.putTitleLocked(t, true, nil)
@@ -206,7 +220,7 @@ func (s *Store) UpdateTitle(key string, fn func(*Title)) (bool, error) {
 		return false, nil
 	}
 	fn(&t)
-	s.d.Titles[key] = t
+	s.d.setTitle(key, t)
 	return true, s.saveLocked()
 }
 
@@ -251,6 +265,7 @@ func (s *Store) RemoveTitle(key string) error {
 		s.d.Titles[key] = old
 		return err
 	}
+	delete(s.d.linkedShows, key)
 	return nil
 }
 
@@ -270,6 +285,34 @@ func (s *Store) Title(key string) (Title, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	t, ok := s.d.Titles[key]
+	return t, ok
+}
+
+// FindTitle matches either external id. Keep the first match in key
+// order without sorting the library or scanning it for every TMDB miss.
+func (s *Store) FindTitle(kind media.Kind, tvdbID, tmdbID int) (Title, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var first string
+	if tvdbID == 0 {
+		t, ok := s.d.Titles[Title{Kind: kind, TmdbID: tmdbID}.Key()]
+		if ok || kind != media.TV {
+			return t, ok
+		}
+		for key, id := range s.d.linkedShows {
+			if id == tmdbID && (first == "" || key < first) {
+				first = key
+			}
+		}
+	} else {
+		for key, t := range s.d.Titles {
+			if t.Kind == kind && (first == "" || key < first) &&
+				(t.TvdbID == tvdbID || tmdbID != 0 && t.TMDB() == tmdbID) {
+				first = key
+			}
+		}
+	}
+	t, ok := s.d.Titles[first]
 	return t, ok
 }
 

@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -54,8 +55,7 @@ type Native struct {
 	searching map[string]bool // title keys with a missing search running
 
 	blocklist *Blocklist
-	bad       chan string     // failed jobs for replaceLoop
-	replacing map[string]bool // hashes queued or being replaced (under mu)
+	bad       chan *NativeJob // failed jobs for replaceLoop
 	takeover  TakeoverState   // under mu
 
 	// started is when this process began. Timeouts count from it at the
@@ -105,6 +105,8 @@ type NativeJob struct {
 	Archives   []string `json:"archives,omitempty"`
 	Unpacked   bool     `json:"unpacked,omitempty"`
 	UnpackDirs []string `json:"unpackDirs,omitempty"`
+
+	replacing bool // queued for replacement or being replaced (under mu)
 }
 
 // NativeFile is one video in a native job and its import state.
@@ -157,7 +159,7 @@ func (f NativeFile) waitingForSubs() bool {
 func newNative(a *App, dir string) *Native {
 	n := &Native{app: a, path: filepath.Join(dir, "native.json"), jobs: map[string]*NativeJob{}, kick: make(chan struct{}, 1),
 		refreshAt: map[string]time.Time{}, refreshPending: map[string]bool{}, searching: map[string]bool{},
-		blocklist: openBlocklist(dir), bad: make(chan string, 64), replacing: map[string]bool{}, started: time.Now()}
+		blocklist: openBlocklist(dir), bad: make(chan *NativeJob, 64), started: time.Now()}
 	st, err := importer.OpenStore(filepath.Join(dir, "library.json"))
 	if err != nil {
 		// Never overwrite a file we could not read: run from memory.
@@ -188,6 +190,20 @@ func (n *Native) Importer() *importer.Importer {
 	return importer.New(importer.Config{TVRoot: s.TVRoot, MovieRoot: s.MovieRoot, Mode: importer.ParseMode(s.Transfer)}, n.store, n.app.Hooks)
 }
 
+func (n *Native) keepShowKey(t *importer.Title) {
+	if t.Kind != media.TV || t.TvdbID == 0 {
+		return
+	}
+	if t.TmdbID != 0 {
+		if _, ok := n.store.Title(t.Key()); ok {
+			return
+		}
+	}
+	if old, ok := n.store.Title(importer.Title{Kind: media.TV, TvdbID: t.TvdbID}.Key()); ok {
+		t.LinkedTmdbID, t.TmdbID = cmp.Or(t.TmdbID, old.LinkedTmdbID), 0
+	}
+}
+
 // keepName reuses the name and year a title was first imported under, so
 // its library folder stays put when the metadata source changes.
 func (n *Native) keepName(t *importer.Title) {
@@ -200,7 +216,9 @@ func (n *Native) keepName(t *importer.Title) {
 // imported (HasFile) or is downloading (Queued), so "missing" means
 // missing in native mode too.
 func (n *Native) markOnDisk(d *SeriesDetail) {
-	key := importer.Title{Kind: media.TV, TmdbID: d.TmdbID, TvdbID: d.TvdbID}.Key()
+	t := importer.Title{Kind: media.TV, TmdbID: d.TmdbID, TvdbID: d.TvdbID}
+	n.keepShowKey(&t)
+	key := t.Key()
 	if _, ok := n.store.Title(key); !ok {
 		return
 	}
@@ -259,15 +277,6 @@ func (n *Native) grab(ctx context.Context, g GrabRequest) (GrabResult, error) {
 	if tg.Title.Poster == "" {
 		tg.Title.Poster = tg.Poster
 	}
-	// What you get is monitored, as in Sonarr/Radarr: the title, and the
-	// episodes you asked for.
-	ids := make([]int, 0, len(tg.Wanted))
-	for _, w := range tg.Wanted {
-		ids = append(ids, importer.EpisodeID(w[0], w[1]))
-	}
-	n.store.PutGrabbedTitle(tg.Title, func(t *importer.Title) {
-		monitorEpisodes(t, ids, true)
-	})
 	st := a.Settings.Get()
 	watch := st.Behaviour.WatchFirst
 	if g.WatchFirst != nil {
@@ -286,7 +295,16 @@ func (n *Native) grab(ctx context.Context, g GrabRequest) (GrabResult, error) {
 		warning = err.Error()
 		msg = warning + ". roarr is tracking it."
 	}
-	n.Track(NativeJob{Hash: hash, AlternateID: alternateID(err), Message: warning, Release: g.Release.Title, Kind: tg.Title.Kind, TitleKey: tg.Title.Key(), TitleName: tg.Title.Title,
+	// What you get is monitored, as in Sonarr/Radarr: the title, and the
+	// episodes you asked for.
+	ids := make([]int, 0, len(tg.Wanted))
+	for _, w := range tg.Wanted {
+		ids = append(ids, importer.EpisodeID(w[0], w[1]))
+	}
+	n.store.PutGrabbedTitle(tg.Title, func(t *importer.Title) {
+		monitorEpisodes(t, ids, true)
+	})
+	saveErr := n.Track(NativeJob{Hash: hash, AlternateID: alternateID(err), Message: warning, Release: g.Release.Title, Kind: tg.Title.Kind, TitleKey: tg.Title.Key(), TitleName: tg.Title.Title,
 		Href: tg.Href, Poster: tg.Poster, ArrID: tg.ArrID, Wanted: tg.Wanted, Watch: watch, AddedPaused: watch, Indexer: g.Release.Indexer})
 	n.forgetShows()
 	res := GrabResult{OK: true, Via: "roarr", Hash: hash, WatchFirst: watch, Message: msg}
@@ -302,11 +320,14 @@ func (n *Native) grab(ctx context.Context, g GrabRequest) (GrabResult, error) {
 	if watch && err == nil {
 		res.Message = "Sent to qBittorrent; episodes are imported one by one, in order, as they finish."
 	}
+	if saveErr != nil {
+		res.warn("roarr could not save native.json and will retry. Restarting now could lose this job.")
+	}
 	return res, nil
 }
 
 // Track starts following a torrent.
-func (n *Native) Track(j NativeJob) {
+func (n *Native) Track(j NativeJob) error {
 	j.Hash = strings.ToLower(j.Hash)
 	j.Created, j.State = time.Now(), "waiting"
 	if j.Files == nil {
@@ -315,11 +336,12 @@ func (n *Native) Track(j NativeJob) {
 	n.mu.Lock()
 	n.jobs[j.Hash] = &j
 	n.mu.Unlock()
-	n.save()
+	err := n.save()
 	select {
 	case n.kick <- struct{}{}:
 	default:
 	}
+	return err
 }
 
 // Jobs returns a snapshot of all jobs, newest first.
@@ -389,7 +411,7 @@ func (n *Native) Remove(hash string) {
 	removeUnpacked(dirs)
 }
 
-func (n *Native) save() {
+func (n *Native) save() error {
 	n.saveMu.Lock()
 	defer n.saveMu.Unlock()
 	n.mu.Lock()
@@ -409,6 +431,7 @@ func (n *Native) save() {
 	if firstFailure {
 		slog.Error("could not save native downloads", "err", err)
 	}
+	return err
 }
 
 func (n *Native) loop(ctx context.Context) {
@@ -467,10 +490,10 @@ func (n *Native) tick(ctx context.Context) {
 	// that failed before a restart or whose replacement waited for a search.
 	n.mu.Lock()
 	for _, j := range n.jobs {
-		if j.State == "failed" && j.Bad && j.Replacement == "" && !n.replacing[j.Hash] {
+		if j.State == "failed" && j.Bad && j.Replacement == "" && !j.replacing {
 			select {
-			case n.bad <- j.Hash:
-				n.replacing[j.Hash] = true
+			case n.bad <- j:
+				j.replacing = true
 			default: // the queue is full: the next tick offers it again
 			}
 		}
@@ -637,7 +660,7 @@ func (n *Native) advance(ctx context.Context, c *Clients, j *NativeJob) {
 		j.Message = "the release is packed in archives; roarr unpacks them when the download is complete"
 	case pending == 0 && failed > 0:
 		j.State, j.Message = "failed", fmt.Sprintf("%d of %d file(s) could not be imported: %s", failed, failed+imported, lastErr)
-	case pending == 0 && subsWaiting > 0 && (j.CompletedAt.IsZero() || time.Since(j.CompletedAt) < 10*time.Minute):
+	case pending == 0 && subsWaiting > 0 && (j.CompletedAt.IsZero() || n.since(j.CompletedAt) < 10*time.Minute):
 		// Videos are in; subtitles are still downloading or being retried.
 		j.State = "importing"
 	case pending == 0:
@@ -645,7 +668,7 @@ func (n *Native) advance(ctx context.Context, c *Clients, j *NativeJob) {
 	case spaceErr != "":
 		j.State, j.Message = "importing", "Waiting for library space. Retrying every minute. "+spaceErr
 		j.CompletedAt = time.Time{}
-	case !j.CompletedAt.IsZero() && time.Since(j.CompletedAt) > 30*time.Minute:
+	case !j.CompletedAt.IsZero() && n.since(j.CompletedAt) > 30*time.Minute:
 		j.State, j.Message = "failed", fmt.Sprintf("%d file(s) were never imported", pending)
 	case t.Progress >= 1:
 		j.State = "importing"
@@ -678,7 +701,7 @@ func (n *Native) set(j *NativeJob, fn func()) {
 // claimed it or replaced it, or it is no longer the tracked job. Call with
 // mu held.
 func (n *Native) retiredLocked(j *NativeJob) bool {
-	return j.State == "replaced" || n.replacing[j.Hash] || n.jobs[j.Hash] != j
+	return j.State == "replaced" || j.replacing || n.jobs[j.Hash] != j
 }
 
 func (n *Native) fail(j *NativeJob, msg string) bool {

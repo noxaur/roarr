@@ -78,7 +78,7 @@ kind stays in Sonarr or Radarr. Arr mode does not change.
 
 | Item | Native library |
 |---|---|
-| Library id | The TMDB id of the title. A title with no TMDB id gets 1073741824 + its TVDB id. `/tv/{id}` and `/movie/{id}` use this id. |
+| Library id | The TMDB id at first import, or 1073741824 + the TVDB id if TMDB is unknown. A later TMDB match supplies metadata while the original id and key keep links, jobs and file records together. |
 | Episode id | `season × 10000 + episode` (S01E02 is 10002). |
 | Library list | Every title that roarr tracks: titles you got, with their files. |
 | On disk | Videos that roarr imported, and other videos in the title folder (`Season NN/` for shows). |
@@ -90,7 +90,7 @@ kind stays in Sonarr or Radarr. Arr mode does not change.
 A title is monitored until you turn it off or delete its movie file. These episodes of a monitored
 show are monitored:
 
-- The episodes that you got (the grab monitors them), until you delete them.
+- Episodes that qBittorrent accepted, until you delete them. A refused grab leaves monitoring alone.
 - The episodes that you monitor yourself (episode, season).
 - Episodes that air after roarr started to track the show. Specials
   (season 0) only when you monitor them.
@@ -257,8 +257,14 @@ qBittorrent lists the hash and tries another release when the list is
 empty. Once an add succeeds, an empty list can mean the torrent is still
 arriving. Tracking the accepted hash through the normal timeout avoids
 starting two downloads. A failed list request never proves absence.
+If roarr cannot save the job to `native.json`, the grab and Auto summary
+warn that a restart could lose it. The next poll retries the save even
+when the torrent has made no progress.
 
-When a download fails because of the release, roarr replaces it: the
+Queued replacements belong to the failed job. Removing it and adding the
+same hash again leaves the new download alone.
+
+When a download fails because of the release, roarr replaces it. The
 release goes on the blocklist (`/config/blocklist.json`), the torrent and
 its data leave qBittorrent, and the planner picks again for the episodes
 (or the movie) that are still missing. The new download shows in the

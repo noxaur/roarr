@@ -1,6 +1,7 @@
 package importer
 
 import (
+	"cmp"
 	"fmt"
 	"path"
 	"sort"
@@ -23,6 +24,9 @@ type Title struct {
 	Aliases  []string   `json:"aliases,omitempty"`
 	Anime    bool       `json:"anime,omitempty"`
 	Episodes []Episode  `json:"episodes,omitempty"`
+	// A TMDB id learned after takeover supplies metadata without changing
+	// a TVDB key that files and active downloads already reference.
+	LinkedTmdbID int `json:"linkedTmdbId,omitempty"`
 	// Partial means the episode list may miss whole seasons (a metadata
 	// lookup failed). Absolute numbers are then not derived from it, and
 	// files named only by an absolute number match nothing.
@@ -58,6 +62,8 @@ type Episode struct {
 	Title    string `json:"title,omitempty"`
 	AirDate  string `json:"airDate,omitempty"`
 }
+
+func (t Title) TMDB() int { return cmp.Or(t.TmdbID, t.LinkedTmdbID) }
 
 // Key identifies a title in the store: "tv:tmdb:1399", "movie:tmdb:27205",
 // with TVDB/IMDb/name fallbacks when TMDB is unknown.
