@@ -7,7 +7,10 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func renameNoReplaceOS(oldpath, newpath string) error {
+// renameNoReplace reports fs.ErrExist if the destination is taken,
+// or errNoReplaceUnsupported if the move cannot be made atomically.
+// Either error leaves the source in place.
+func renameNoReplace(oldpath, newpath string) error {
 	err := unix.Renameat2(unix.AT_FDCWD, oldpath, unix.AT_FDCWD, newpath, unix.RENAME_NOREPLACE)
 	switch {
 	case err == nil:

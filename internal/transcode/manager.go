@@ -58,12 +58,14 @@ type Job struct {
 	QueuedAt   time.Time  `json:"queuedAt"`
 	StartedAt  time.Time  `json:"startedAt,omitzero"`
 	FinishedAt time.Time  `json:"finishedAt,omitzero"`
+
+	recheck *Item // another import reported while this path was running
 }
 
 // Status is what the API shows.
 type Status struct {
 	Enabled     bool   `json:"enabled"`
-	Available   bool   `json:"available"` // ffmpeg with an AV1 encoder found
+	Available   bool   `json:"available"` // encoder found and queue writable
 	Encoder     string `json:"encoder,omitempty"`
 	Error       string `json:"error,omitempty"`
 	Concurrency int    `json:"concurrency"`
@@ -91,15 +93,17 @@ type Status struct {
 
 // Manager owns the queue.
 type Manager struct {
-	run    Runner
-	path   string // state file
-	tools  verify.Tools
-	onDone func(Job)
+	run     Runner
+	path    string // state file
+	loadErr error  // input could not be read or moved aside
+	tools   verify.Tools
+	onDone  func(Job)
 
 	mu       sync.Mutex
 	opts     Options
 	enc      string
 	encErr   string
+	saveErr  error
 	detected bool
 	jobs     []*Job
 	saved    int64
@@ -114,8 +118,9 @@ type Manager struct {
 
 	saveMu                  sync.Mutex              // serializes submissions and saves
 	beforeSwap, afterBackup func()                  // test hooks
-	renameFn, linkFn        func(a, b string) error // test hooks (nil = os.Rename / os.Link)
+	linkFn                  func(a, b string) error // test hook (nil = os.Link)
 	noReplaceFn             func(a, b string) error // test hook (nil = renameNoReplace)
+	removeBackupFn          func(string) error      // test hook (nil = os.Remove)
 }
 
 // active is a job whose ffmpeg may be running.
@@ -132,7 +137,9 @@ func New(r Runner, tools verify.Tools, dir string) *Manager {
 		r = ExecRunner{}
 	}
 	m := &Manager{run: r, path: filepath.Join(dir, "transcode.json"), tools: tools, kick: make(chan struct{}, 1), active: map[*Job]*active{}, stopped: make(chan struct{}), now: time.Now}
-	m.load()
+	if m.loadErr = m.load(); m.loadErr != nil {
+		slog.Error("transcode: cannot load queue", "err", m.loadErr)
+	}
 	return m
 }
 
@@ -246,8 +253,8 @@ func pickEncoder(encoders string) (string, error) {
 	return "", errors.New("this ffmpeg has no AV1 encoder (libsvtav1 or libaom-av1)")
 }
 
-// Submit queues a file. It returns false when conversion is off or the file
-// is already queued.
+// Submit queues a file. It reports whether a new entry was saved. A failed
+// write leaves the job in memory for the scheduler to retry.
 func (m *Manager) Submit(it Item) bool {
 	added, _ := m.submit([]Item{it}, false)
 	return added
@@ -271,18 +278,26 @@ func (m *Manager) submit(items []Item, history bool) (bool, error) {
 		m.mu.Unlock()
 		return false, nil
 	}
-	wanted := make(map[string]bool, len(items))
-	for _, it := range items {
-		wanted[it.Path] = true
+	if m.loadErr != nil {
+		m.mu.Unlock()
+		return false, m.loadErr
+	}
+	wanted := make(map[string]*Item, len(items))
+	for i := range items {
+		wanted[items[i].Path] = &items[i]
 	}
 	for _, j := range m.jobs {
-		if j.State == Queued || j.State == Running {
+		if it := wanted[j.Path]; it != nil && (j.State == Queued || j.State == Running) {
+			if j.State == Running {
+				next := *it
+				j.recheck = &next
+			}
 			delete(wanted, j.Path)
 		}
 	}
 	pending := make([]*Job, 0, len(wanted))
 	for _, it := range items {
-		if !wanted[it.Path] {
+		if wanted[it.Path] == nil {
 			continue
 		}
 		delete(wanted, it.Path)
@@ -296,20 +311,25 @@ func (m *Manager) submit(items []Item, history bool) (bool, error) {
 			Kind: it.Kind, TitleID: it.TitleID, State: Queued, QueuedAt: now,
 		})
 	}
+	retry := m.saveErr != nil
 	m.mu.Unlock()
 	if len(pending) == 0 {
+		if history && retry {
+			return false, m.persist(nil)
+		}
 		return false, nil
 	}
 	// Workers must not start a batch that history will retry. Native imports
 	// have no history to replay, so keep them in memory even if saving fails.
-	if err := m.persist(pending); err != nil && history {
+	err := m.persist(pending)
+	if err != nil && history {
 		return false, err
 	}
 	m.mu.Lock()
 	m.jobs = append(m.jobs, pending...)
 	m.mu.Unlock()
 	m.wake()
-	return true, nil
+	return err == nil, err
 }
 
 // Status returns a snapshot: running jobs, then queued, then finished
@@ -334,6 +354,11 @@ func (m *Manager) status(kind media.Kind, titleID int, summary bool) Status {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	st := Status{Enabled: m.opts.Enabled, Available: m.enc != "", Encoder: m.enc, Error: m.encErr, Concurrency: m.opts.Concurrency, BytesSaved: m.saved}
+	if m.loadErr != nil {
+		st.Available, st.Error = false, m.loadErr.Error()
+	} else if m.saveErr != nil {
+		st.Available, st.Error = false, "Cannot save transcode queue, retrying: "+m.saveErr.Error()
+	}
 	st.Paused, st.Held, st.Scheduled = m.paused, m.heldLocked(), len(m.opts.Schedule) > 0
 	now := m.now()
 	st.NextChange = NextChange(m.opts.Schedule, now)
@@ -422,6 +447,13 @@ func (m *Manager) Wait() { <-m.stopped }
 func (m *Manager) startReady(ctx context.Context) {
 	for {
 		m.mu.Lock()
+		if m.saveErr != nil {
+			m.mu.Unlock()
+			if m.save() != nil {
+				return
+			}
+			continue
+		}
 		if ctx.Err() != nil || !m.opts.Enabled || m.enc == "" || m.heldLocked() {
 			m.mu.Unlock()
 			return
@@ -475,6 +507,18 @@ func (m *Manager) process(ctx context.Context, j *Job, opts Options, enc string)
 	requeue := func() { m.update(j, func(j *Job) { j.State, j.Percent, j.Speed = Queued, 0, "" }) }
 	path := j.Path
 	st, err := os.Stat(path)
+	expected := st
+	defer func() {
+		m.mu.Lock()
+		it := j.recheck
+		j.recheck = nil
+		m.mu.Unlock()
+		if it != nil {
+			if current, err := os.Stat(path); err == nil && (expected == nil || !sameFile(expected, current)) {
+				m.Submit(*it)
+			}
+		}
+	}()
 	if err != nil {
 		m.finish(j, Failed, "cannot read file (is the media folder mounted in roarr at the same path as in Sonarr/Radarr?): "+err.Error())
 		return
@@ -495,8 +539,16 @@ func (m *Manager) process(ctx context.Context, j *Job, opts Options, enc string)
 		return
 	}
 	tmp := tempPath(path)
-	_ = os.Remove(tmp)
-	defer os.Remove(tmp) // no-op after a successful rename
+	if err := discardTemp(path, tmp); err != nil {
+		m.finish(j, Failed, err.Error())
+		return
+	}
+	installed := false
+	defer func() {
+		if !installed {
+			_ = discardTemp(path, tmp)
+		}
+	}()
 	m.update(j, func(j *Job) { j.SrcBytes, j.CRF, j.Encoder = src.Size, CRFFor(opts, src), enc })
 
 	args := BuildArgs(opts, enc, src, path, tmp)
@@ -572,13 +624,20 @@ func (m *Manager) process(ctx context.Context, j *Job, opts Options, enc string)
 		m.finish(j, Failed, err.Error())
 		return
 	}
-	saved := src.Size - out.Size
+	installed = true
+	expected = ost // a repeated event must not requeue our own output
+	warning := m.cleanupSwap(path)
+	m.converted(j, src.Size, out.Size, warning)
+	slog.Info("transcode: converted", "file", filepath.Base(path), "saved", src.Size-out.Size, "encoder", enc)
+}
+
+func (m *Manager) converted(j *Job, before, after int64, warning string) {
+	saved := before - after
 	m.mu.Lock()
 	m.saved += saved
-	j.SavedBytes = saved
+	j.SrcBytes, j.OutBytes, j.SavedBytes = before, after, saved
 	m.mu.Unlock()
-	m.finish(j, Done, "")
-	slog.Info("transcode: converted", "file", filepath.Base(path), "saved", saved, "encoder", enc)
+	m.finish(j, Done, warning)
 	if m.onDone != nil {
 		m.onDone(*j)
 	}
@@ -595,23 +654,20 @@ func sameFile(a, b os.FileInfo) bool {
 // overwriting (moved in with an atomic no-replace rename when the filesystem
 // has no hard links), so a file that appears in the gap is never clobbered.
 // Where no atomic no-replace move exists the job fails and the backup is
-// kept. The backup is deleted only after the new file is in place, and
-// before tmp: while the backup exists next to a linked-in result, tmp still
-// names the same file as path, which is how recoverSwaps knows the result.
+// kept. The caller cleans up only after the new file is in place.
 // An existing backup from an earlier job is never deleted or overwritten.
 func (m *Manager) swap(path, tmp string, orig os.FileInfo) error {
 	if now, err := os.Stat(path); err != nil || !sameFile(orig, now) {
 		return errors.New("the original changed during conversion, result discarded")
 	}
 	bak := backupPath(path)
-	if _, err := os.Lstat(bak); err == nil {
-		return fmt.Errorf("an earlier backup is kept at %s; remove it to allow this file to be converted", bak)
-	}
 	if m.beforeSwap != nil {
 		m.beforeSwap()
 	}
-	rename, link, noReplace := orDefault(m.renameFn, os.Rename), orDefault(m.linkFn, os.Link), orDefault(m.noReplaceFn, renameNoReplace)
-	if err := rename(path, bak); err != nil {
+	link, noReplace := orDefault(m.linkFn, os.Link), orDefault(m.noReplaceFn, renameNoReplace)
+	if err := moveOriginal(noReplace, path, bak); errors.Is(err, fs.ErrExist) {
+		return fmt.Errorf("an earlier backup is kept at %s; remove it to allow this file to be converted", bak)
+	} else if err != nil {
 		return fmt.Errorf("cannot replace the original: %w", err)
 	}
 	if m.afterBackup != nil {
@@ -639,9 +695,23 @@ func (m *Manager) swap(path, tmp string, orig os.FileInfo) error {
 			return restore(noReplace, link, bak, path, "cannot replace the original: "+rerr.Error())
 		}
 	}
-	_ = os.Remove(bak)
-	_ = os.Remove(tmp)
 	return nil
+}
+
+// While the backup exists, tmp must keep naming the linked-in result.
+// That is how recovery can prove which file was installed.
+func (m *Manager) cleanupSwap(path string) string {
+	bak := backupPath(path)
+	remove := m.removeBackupFn
+	if remove == nil {
+		remove = os.Remove
+	}
+	if err := remove(bak); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		slog.Warn("transcode: cannot remove original after conversion", "backup", bak, "err", err)
+		return fmt.Sprintf("converted, but could not remove backup %s: %v", bak, err)
+	}
+	_ = os.Remove(tempPath(path))
+	return ""
 }
 
 func orDefault(f, def func(a, b string) error) func(a, b string) error {
@@ -652,7 +722,7 @@ func orDefault(f, def func(a, b string) error) func(a, b string) error {
 }
 
 // recoverSwaps repairs what a crash inside swap left next to the files of
-// known jobs. It runs before any job starts, so no temporary file is in use.
+// known jobs. It runs before any encoder starts.
 // An original is put back when nothing is in its place. Its backup is
 // deleted only when the file in place is provably the result; otherwise
 // both are kept and the waiting job fails.
@@ -674,7 +744,7 @@ func (m *Manager) recoverSwaps() {
 		bak, tmp := backupPath(path), tempPath(path)
 		if old, err := os.Lstat(bak); err == nil {
 			msg := ""
-			cur, err := os.Stat(path)
+			cur, err := os.Lstat(path)
 			switch {
 			case errors.Is(err, fs.ErrNotExist):
 				// Died between moving the original aside and putting the result in.
@@ -685,30 +755,24 @@ func (m *Manager) recoverSwaps() {
 				}
 			case err != nil:
 				msg = fmt.Sprintf("an earlier backup is kept at %s and the file in place cannot be read: %v", bak, err)
-			case os.SameFile(old, cur):
+			case cur.Mode().IsRegular() && os.SameFile(old, cur):
 				// Died while the original was linked back: the backup is a second name for it.
 				_ = os.Remove(bak)
 			default:
 				res, err := os.Lstat(tmp)
-				if err != nil || !os.SameFile(res, cur) {
+				if err != nil || !cur.Mode().IsRegular() || !os.SameFile(res, cur) {
 					msg = fmt.Sprintf("an earlier backup is kept at %s and roarr cannot tell whether the file in place replaces it; compare the two and remove the backup to allow this file to be converted", bak)
 					break
 				}
 				// Died after the result was linked in: finish the swap.
-				_ = os.Remove(bak)
-				_ = os.Remove(tmp)
+				warning := m.cleanupSwap(path)
 				if waiting {
-					saved := old.Size() - cur.Size()
-					m.mu.Lock()
-					m.saved += saved
-					j.SrcBytes, j.OutBytes, j.SavedBytes = old.Size(), cur.Size(), saved
-					m.mu.Unlock()
-					m.finish(j, Done, "")
+					m.converted(j, old.Size(), cur.Size(), warning)
 					waiting, changed = false, true
-					slog.Info("transcode: finished an interrupted swap", "file", filepath.Base(path), "saved", saved)
-					if m.onDone != nil {
-						m.onDone(*j)
-					}
+					slog.Info("transcode: finished an interrupted swap", "file", filepath.Base(path), "saved", old.Size()-cur.Size())
+				} else if j.State == Done && j.Message != warning {
+					m.update(j, func(j *Job) { j.Message = warning })
+					changed = true
 				}
 			}
 			if msg != "" {
@@ -720,7 +784,9 @@ func (m *Manager) recoverSwaps() {
 			}
 		}
 		if waiting {
-			_ = os.Remove(tmp)
+			if err := discardTemp(path, tmp); err != nil {
+				slog.Warn("transcode: will retry temporary file cleanup when the job starts", "err", err)
+			}
 		}
 	}
 	if changed {
@@ -742,6 +808,32 @@ func restore(noReplace, link func(a, b string) error, bak, path, reason string) 
 	return fmt.Errorf("%s; restoring failed (%v), the original is kept as %s", reason, err, bak)
 }
 
+// A library symlink can depend on the temporary name even when there
+// is no backup. A second hard link remains readable after removal.
+func discardTemp(path, tmp string) error {
+	file, err := os.Lstat(path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if file != nil && file.Mode()&os.ModeSymlink != 0 {
+		target, err := os.Stat(path)
+		if err != nil {
+			return err
+		}
+		result, err := os.Stat(tmp)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		if result != nil && os.SameFile(target, result) {
+			return fmt.Errorf("keeping %s because the library link %s points to it", tmp, path)
+		}
+	}
+	if err := os.Remove(tmp); !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
 func backupPath(path string) string {
 	return filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+".roarr-orig.bak")
 }
@@ -756,14 +848,25 @@ type state struct {
 	Paused     bool   `json:"paused,omitempty"`
 }
 
-func (m *Manager) load() {
+func (m *Manager) load() error {
 	b, err := os.ReadFile(m.path)
-	if err != nil {
-		return
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
 	}
-	var s state
-	if json.Unmarshal(b, &s) != nil {
-		return
+	if err != nil {
+		return fmt.Errorf("cannot read transcode queue: %w", err)
+	}
+	var s *state
+	if err = json.Unmarshal(b, &s); err == nil && (s == nil || slices.Contains(s.Jobs, nil)) {
+		err = errors.New("null queue or job")
+	}
+	if err != nil {
+		aside := m.path + ".corrupt-" + time.Now().Format("20060102-150405.000000000")
+		if rerr := moveNoReplace(renameNoReplace, os.Link, m.path, aside); rerr != nil {
+			return fmt.Errorf("cannot move invalid transcode queue (%v) aside: %w", err, rerr)
+		}
+		slog.Error("transcode: invalid queue moved aside, starting empty", "movedTo", aside, "err", err)
+		return nil
 	}
 	m.saved, m.paused = s.BytesSaved, s.Paused
 	for _, j := range s.Jobs {
@@ -773,12 +876,16 @@ func (m *Manager) load() {
 		}
 		m.jobs = append(m.jobs, j)
 	}
+	return nil
 }
 
-func (m *Manager) save() {
+func (m *Manager) save() error {
+	if m.loadErr != nil {
+		return m.loadErr
+	}
 	m.saveMu.Lock()
 	defer m.saveMu.Unlock()
-	_ = m.persist(nil)
+	return m.persist(nil)
 }
 
 // persist writes a snapshot while saveMu keeps other submissions and saves out.
@@ -794,12 +901,18 @@ func (m *Manager) persist(pending []*Job) error {
 	}
 	b, err := json.Marshal(state{Jobs: append(m.jobs, pending...), BytesSaved: m.saved, Paused: m.paused})
 	m.mu.Unlock()
-	if err != nil {
-		return err
+	if err == nil {
+		tmp := m.path + ".tmp"
+		if err = os.WriteFile(tmp, b, 0o600); err == nil {
+			err = os.Rename(tmp, m.path)
+		}
 	}
-	tmp := m.path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return err
+	m.mu.Lock()
+	firstFailure := err != nil && m.saveErr == nil
+	m.saveErr = err
+	m.mu.Unlock()
+	if firstFailure {
+		slog.Error("transcode: cannot save queue, retrying", "err", err)
 	}
-	return os.Rename(tmp, m.path)
+	return err
 }

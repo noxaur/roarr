@@ -11,11 +11,25 @@ import (
 // rename that refuses to overwrite. Nothing was moved.
 var errNoReplaceUnsupported = errors.New("atomic rename without overwrite is not supported here")
 
-// renameNoReplace moves oldpath to newpath in one step and fails with an
-// error matching fs.ErrExist when newpath exists, even if it appears at the
-// last moment. It returns errNoReplaceUnsupported, with nothing moved, when
-// the platform or filesystem cannot do that.
-func renameNoReplace(oldpath, newpath string) error { return renameNoReplaceOS(oldpath, newpath) }
+// moveOriginal must move the source in one step. Linking and then unlinking
+// it could delete an upgrade imported between the two calls. Without a
+// no-replace rename, reserve the private backup name exclusively first.
+func moveOriginal(noReplace func(a, b string) error, path, bak string) error {
+	if err := noReplace(path, bak); !errors.Is(err, errNoReplaceUnsupported) {
+		return err
+	}
+	reservation, err := os.OpenFile(bak, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	if err = reservation.Close(); err == nil {
+		err = os.Rename(path, bak)
+	}
+	if err != nil {
+		_ = os.Remove(bak)
+	}
+	return err
+}
 
 // moveNoReplace puts src at dst without ever overwriting dst: an atomic
 // no-replace rename where available, else a hard link plus removing src.
