@@ -14,22 +14,20 @@ function hash(s: string): number {
   return h;
 }
 
-export function PosterImg({ src, title, year, className }: { src?: string; title: string; year?: number; className?: string }) {
-  const [failed, setFailed] = useState(false);
-  if (src && !failed)
-    return <img src={src} alt="" loading="lazy" decoding="async" onError={() => setFailed(true)} className={cn("size-full object-cover", className)} />;
+export function PosterImg({ src, title, className }: { src?: string; title: string; className?: string }) {
+  const [failed, setFailed] = useState<string>();
+  if (src && src !== failed)
+    return <img src={src} alt="" loading="lazy" decoding="async" onError={() => setFailed(src)} className={cn("size-full object-cover", className)} />;
   return (
     <div
       className={cn("@container relative flex size-full flex-col justify-end overflow-hidden p-2 pb-6 text-foreground/85", className)}
       style={{ background: `var(--spine-${(hash(title) % SPINES) + 1})` }}
-      data-year={year}
     >
       <span className="line-clamp-2 text-[8px] leading-3 font-semibold tracking-[0.08em] uppercase @max-[60px]:hidden">{title}</span>
     </div>
   );
 }
 
-/** Small square-ish thumbnail for list rows. */
 export function Thumb({ src, title, className }: { src?: string; title: string; className?: string }) {
   return (
     <div className={cn("aspect-[2/3] w-12 shrink-0 overflow-hidden rounded-[2px] bg-muted", className)}>

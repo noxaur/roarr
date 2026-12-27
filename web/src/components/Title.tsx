@@ -89,14 +89,12 @@ export function Crumbs({ section }: { section: "Shows" | "Movies" }) {
 export function TitleHead({
   poster,
   title,
-  year,
   meta,
   state,
   actions,
 }: {
   poster?: string;
   title: string;
-  year?: number;
   meta: (string | number | null | undefined | false)[];
   state?: ReactNode;
   actions?: ReactNode;
@@ -104,7 +102,7 @@ export function TitleHead({
   return (
     <div className="flex gap-6">
       <div className="aspect-[2/3] w-16 shrink-0 overflow-hidden rounded-[2px] bg-muted sm:w-[84px]">
-        <PosterImg src={poster} title={title} year={year} />
+        <PosterImg src={poster} title={title} />
       </div>
       <div className="min-w-0 flex-1 pt-1">
         <div className="flex items-start gap-4">
@@ -144,7 +142,6 @@ export function GetCard({
   cta,
   onGet,
   busy,
-  disabled,
   plan,
   wantedCount,
   search,
@@ -160,7 +157,6 @@ export function GetCard({
   cta: string;
   onGet: () => void;
   busy: boolean;
-  disabled: boolean;
   plan: LivePlan;
   wantedCount: number;
   search: ReturnType<typeof useSearch>;
@@ -169,8 +165,9 @@ export function GetCard({
   onChoose: () => void;
   chooseLabel?: string;
   /** The title's language pickers (useTitleLanguages). */
-  languages?: { audio: ReactNode; subtitles: ReactNode };
+  languages: { audio: ReactNode; subtitles: ReactNode };
 }) {
+  const disabled = wantedCount === 0;
   const advice = disabled ? undefined : searchAdvice(search, plan);
   const get = { label: cta, run: onGet };
   const choose = { label: chooseLabel, run: onChoose };
@@ -216,18 +213,16 @@ export function GetCard({
         </RadioGroup>
       )}
 
-      {languages && (
-        <div className="mb-3 space-y-2 text-[13px] text-muted-foreground">
-          <div className="flex items-center justify-between gap-3">
-            Audio
-            {languages.audio}
-          </div>
-          <div className="flex items-center justify-between gap-3">
-            Subtitles
-            {languages.subtitles}
-          </div>
+      <div className="mb-3 space-y-2 text-[13px] text-muted-foreground">
+        <div className="flex items-center justify-between gap-3">
+          Audio
+          {languages.audio}
         </div>
-      )}
+        <div className="flex items-center justify-between gap-3">
+          Subtitles
+          {languages.subtitles}
+        </div>
+      </div>
 
       {advice && (
         <p role="status" className="mb-3 text-[13px] text-muted-foreground">
@@ -241,7 +236,7 @@ export function GetCard({
         </span>
         {primary.run === onGet && plan.picks.length > 0 && plan.size > 0 && <span className="font-mono text-[12px] tabular">{bytes(plan.size)}</span>}
       </Button>
-      <Button variant="outline" className="mt-2 w-full justify-start" onClick={secondary.run} disabled={wantedCount === 0 || busy}>
+      <Button variant="outline" className="mt-2 w-full justify-start" onClick={secondary.run} disabled={disabled || busy}>
         {secondary.label}
       </Button>
     </div>
@@ -290,7 +285,7 @@ export function TitleSkeleton({ section, known }: { section: "Shows" | "Movies";
       <TitleLayout
         head={
           known ? (
-            <TitleHead poster={known.poster} title={known.title} year={known.year} meta={[known.year]} />
+            <TitleHead poster={known.poster} title={known.title} meta={[known.year]} />
           ) : (
             <div className="flex gap-6">
               <Skeleton className="aspect-[2/3] w-16 shrink-0 sm:w-[84px]" />

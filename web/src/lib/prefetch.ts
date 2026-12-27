@@ -1,5 +1,5 @@
 import { api, type Kind, type MovieDetail, type SeriesDetail, type TitleLanguages } from "./api";
-import { cached, updateCached } from "./cache";
+import { cached, peek, updateCached } from "./cache";
 import { match } from "./router";
 
 // Everything a page change waits on, fetched ahead: the page's code and its
@@ -64,8 +64,9 @@ export const loadSeriesByTvdb = (tvdb: number, tmdb?: number, fresh = false) =>
 export const loadMovie = (id: number, fresh = false) => cached(keys.movie(id), () => api.movie(id), FRESH, fresh);
 export const loadMovieByTmdb = (tmdb: number, fresh = false) => cached(keys.movieTmdb(tmdb), () => api.movieByTmdb(tmdb), FRESH, fresh);
 
-/** Settings change rarely; a minute-old copy is fine for reading preferences. */
-export const loadSettings = () => cached("settings", api.settings, 60_000);
+const SETTINGS_FRESH = 60_000;
+export const loadSettings = () => cached("settings", api.settings, SETTINGS_FRESH);
+export const savedBehaviour = () => peek<Awaited<ReturnType<typeof api.settings>>>("settings", SETTINGS_FRESH)?.settings.behaviour;
 
 /** Starts loading the code and the data that the page at `to` needs. */
 export function prefetch(to: string) {
@@ -73,6 +74,7 @@ export function prefetch(to: string) {
   const path = u.pathname;
   const quiet = (p: Promise<unknown>) => p.catch(() => {});
   let m: Record<string, string> | null;
+  if (path.startsWith("/tv/")) quiet(loadSettings());
   if ((m = match("/tv/tvdb/:tvdb", path))) {
     quiet(pages.series());
     quiet(loadSeriesByTvdb(+m.tvdb, +(u.searchParams.get("tmdb") ?? 0) || undefined));

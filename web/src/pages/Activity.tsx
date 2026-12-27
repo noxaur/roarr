@@ -13,37 +13,12 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { useConfirm } from "@/components/Confirm";
 import { Bar, Empty, Notice, PageHeader, SectionHead } from "@/components/kit";
 import { VerdictActions, VerdictBadge, VerdictChecks } from "@/components/Verdict";
+import { useRemoveDownload } from "@/components/Downloads";
 
-/**
- * Everything in flight, with the ones that need a decision first. For a
- * stuck or failed download the choices are: pick another release, let roarr
- * pick again, remove it, or remove it and blocklist that release.
- */
 export function ActivityPage() {
   const { activity, activityErrors, library, reloadActivity, reloadLibrary, verify } = useStore();
   const confirm = useConfirm();
-
-  const remove = async (item: ActivityItem, blocklist: boolean) => {
-    const a = await confirm({
-      title: blocklist ? `Remove and blocklist ${item.title}?` : `Remove ${item.title}?`,
-      body: (
-        <>
-          <p>{blocklist ? "The download is removed from the client and this release is blocklisted, so it is never picked again." : "The download is removed from the client."}</p>
-          <p className="font-mono text-xs break-all text-foreground/70">{item.release}</p>
-        </>
-      ),
-      confirm: blocklist ? "Remove and blocklist" : "Remove",
-      danger: true,
-    });
-    if (!a) return;
-    try {
-      await api.removeActivity(item.id, blocklist);
-      toast.success(blocklist ? `Removed and blocklisted ${item.title}` : `Removed ${item.title}`);
-      reloadActivity();
-    } catch (e) {
-      toast.error(errText(e));
-    }
-  };
+  const remove = useRemoveDownload();
 
   const retry = async (item: ActivityItem) => {
     const request = retryRequest(item, library);

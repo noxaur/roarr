@@ -9,7 +9,7 @@ import { foldedTitles, libraryHref } from "@/lib/rank";
 import { Link, useRouter } from "@/lib/router";
 import { usePointerSelect } from "@/lib/select";
 import { ARR_KEEPERS, appNames, titleKeepers } from "@/lib/keeper";
-import { keyIsBusy, useShell } from "@/lib/shell";
+import { keyIsBusy, LIBRARY_FILTERS as FILTERS, useShell } from "@/lib/shell";
 import { isActive, useStore } from "@/lib/store";
 import { done } from "@/lib/undo";
 import { cn } from "@/lib/utils";
@@ -37,19 +37,12 @@ import { Bar, CellStrip, Dot, Empty, Kbd, Notice, SameWidth, libraryCells, type 
 import { removeTitlePrompt, SelectionBar } from "@/components/Manage";
 import { PosterImg } from "@/components/Poster";
 
-type Filter = "all" | "missing" | "downloading" | "unmonitored" | "pinned";
+type Filter = (typeof FILTERS)[number][0];
 type Kind = LibraryItem["kind"];
 type Sort = "title" | "year" | "missing" | "size";
 type View = "grid" | "list";
 type Size = "s" | "m" | "l";
 
-const FILTERS: [Filter, string][] = [
-  ["all", "Everything"],
-  ["missing", "Missing"],
-  ["downloading", "Downloading"],
-  ["unmonitored", "Not monitored"],
-  ["pinned", "Pinned"],
-];
 const SORTS: [Sort, string][] = [
   ["title", "Title A–Z"],
   ["year", "Newest first"],
@@ -105,7 +98,7 @@ export function Home({ kind }: { kind?: Kind }) {
   const [find, setFind] = useState("");
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [cursor, setCursor] = useState<string | null>(null);
-  const [peek, setPeek] = useState<LibraryItem | null>(null);
+  const [peekKey, setPeekKey] = useState<string | null>(null);
   const [menuFor, setMenuFor] = useState<string | null>(null);
   const anchor = useRef<string | null>(null);
   const findRef = useRef<HTMLInputElement>(null);
@@ -173,8 +166,10 @@ export function Home({ kind }: { kind?: Kind }) {
   const libraryLoaded = complete || items.length > 0;
 
   const byKey = useMemo(() => new Map(library.map((i) => [i.key, i])), [library]);
+  const peek = peekKey ? byKey.get(peekKey) ?? null : null;
   // Selection survives filtering but never points at titles that are gone.
   useEffect(() => {
+    setPeekKey((key) => (key && byKey.has(key) ? key : null));
     setSelected((s) => {
       const n = new Set([...s].filter((k) => byKey.has(k)));
       return n.size === s.size ? s : n;
@@ -315,7 +310,7 @@ export function Home({ kind }: { kind?: Kind }) {
   };
 
   // Stable row handlers and keyboard shortcuts need the order and selection on screen.
-  const state = { items, cursor, selected, peek, getMissing, toggleMonitor, togglePin, remove, copyTitle, toggle, selectAll, invert, focusKey, columns, targetsOf };
+  const state = { items, cursor, selected, getMissing, toggleMonitor, togglePin, remove, copyTitle, toggle, selectAll, invert, focusKey, columns, targetsOf };
   const latest = useRef(state);
   useLayoutEffect(() => {
     latest.current = state;
@@ -335,7 +330,7 @@ export function Home({ kind }: { kind?: Kind }) {
   useEffect(() => {
     const on = (e: KeyboardEvent) => {
       const A = latest.current;
-      const { items, cursor, selected, peek } = A;
+      const { items, cursor, selected } = A;
       if (e.key === "Escape" && !e.defaultPrevented && !document.querySelector("[role=dialog],[role=alertdialog],[role=menu]")) {
         if (document.activeElement === findRef.current) {
           setFind("");
@@ -348,7 +343,7 @@ export function Home({ kind }: { kind?: Kind }) {
       if (e.key === " " && e.target instanceof HTMLElement && e.target.closest("button, a:not([data-sel])")) return;
       const mod = e.metaKey || e.ctrlKey;
       const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
-      let i = items.findIndex((x) => x.key === cursor);
+      const i = items.findIndex((x) => x.key === cursor);
       const cur = i >= 0 ? items[i] : undefined;
       if (mod) {
         if (k === "a") {
@@ -360,7 +355,6 @@ export function Home({ kind }: { kind?: Kind }) {
         }
         return;
       }
-      if (i < 0) i = -1;
       const move = (d: number) => {
         const n = items[Math.max(0, Math.min(items.length - 1, i < 0 ? 0 : i + d))];
         if (n) A.focusKey(n.key);
@@ -376,7 +370,7 @@ export function Home({ kind }: { kind?: Kind }) {
         ArrowUp: () => move(-A.columns()),
         k: () => move(-A.columns()),
         x: () => cur && A.toggle(cur.key),
-        " ": () => cur && setPeek(peek ? null : cur),
+        " ": () => cur && setPeekKey(cur.key),
         g: () => A.getMissing(targets()),
         m: () => A.toggleMonitor(targets()),
         p: () => A.togglePin(targets()),
@@ -419,7 +413,7 @@ export function Home({ kind }: { kind?: Kind }) {
           <ContextMenuItem onSelect={() => navigate(libraryHref(menuOne))}>
             <ExternalLink /> Open <ContextMenuShortcut>↵</ContextMenuShortcut>
           </ContextMenuItem>
-          <ContextMenuItem onSelect={() => setPeek(menuOne)}>
+          <ContextMenuItem onSelect={() => setPeekKey(menuOne.key)}>
             <Eye /> Quick look <ContextMenuShortcut>Space</ContextMenuShortcut>
           </ContextMenuItem>
           <ContextMenuItem onSelect={() => open(libraryHref(menuOne), "_blank")}>
@@ -626,7 +620,7 @@ export function Home({ kind }: { kind?: Kind }) {
       ))}
 
       <div className="flex flex-wrap gap-1">
-        {FILTERS.filter(([k]) => k === "all" || counts[k] > 0 || k === filter).map(([k, l], n) => (
+        {FILTERS.map(([k, l], n) => (k === "all" || counts[k] > 0 || k === filter) && (
           <button
             key={k}
             onClick={() => setFilter(k)}
@@ -729,11 +723,11 @@ export function Home({ kind }: { kind?: Kind }) {
 
       <QuickLook
         item={peek}
-        onClose={() => setPeek(null)}
+        onClose={() => setPeekKey(null)}
         status={peek ? statusOf(peek, isDownloading(peek)) : undefined}
         getLabel={peek && canGet(peek) ? getLabel(peek) : undefined}
         onGet={(it) => {
-          setPeek(null);
+          setPeekKey(null);
           getMissing([it]);
         }}
       />
@@ -745,7 +739,7 @@ function statusOf(it: LibraryItem, downloading: boolean): [string, Tone] {
   if (downloading) return ["Downloading", "live"];
   const miss = missingOf(it);
   if (miss > 0) return [it.kind === "movie" ? "Missing" : `${miss} missing`, it.monitored ? "miss" : "none"];
-  return ["On disk", "have"];
+  return it.have > 0 ? ["On disk", "have"] : ["No files", "none"];
 }
 
 interface ShelfItemProps {
@@ -775,7 +769,7 @@ const ShelfItem = memo(function ShelfItem({ it, view, active, selected, pinned, 
         className={cn("group -m-2 block min-w-0 rounded-[2px] p-2 outline-none focus-visible:ring-2 focus-visible:ring-ring/60", active && "bg-card")}
       >
         <div className={cn("relative aspect-[2/3] overflow-hidden rounded-[2px] bg-muted", selected && "ring-2 ring-white ring-offset-2 ring-offset-background")}>
-          <PosterImg src={it.poster} title={it.title} year={it.year} />
+          <PosterImg src={it.poster} title={it.title} />
           <span
             data-tick
             aria-hidden
@@ -879,7 +873,7 @@ function QuickLook({
         {item && (
           <div className="flex min-w-0 flex-col sm:flex-row">
             <div className="aspect-[2/3] w-full shrink-0 bg-muted max-sm:max-w-[28dvh] max-sm:self-center sm:w-[180px]">
-              <PosterImg src={item.poster} title={item.title} year={item.year} />
+              <PosterImg src={item.poster} title={item.title} />
             </div>
             <div className="flex min-w-0 flex-1 flex-col gap-5 p-6">
               <div>

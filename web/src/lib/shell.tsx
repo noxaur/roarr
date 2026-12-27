@@ -1,5 +1,13 @@
 import { createContext, useContext } from "react";
 
+export const LIBRARY_FILTERS = [
+  ["all", "Everything"],
+  ["missing", "Missing"],
+  ["downloading", "Downloading"],
+  ["unmonitored", "Not monitored"],
+  ["pinned", "Pinned"],
+] as const;
+
 // App-wide overlays any page can open: search, the downloads drawer and the
 // keyboard shortcut sheet.
 
