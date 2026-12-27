@@ -1,4 +1,5 @@
-import type { ActivityItem, VerifyRecord } from "./api";
+import type { AutoBody } from "./actions";
+import type { ActivityItem, LibraryItem, VerifyRecord } from "./api";
 import { byHash, forActivity, isBlocking, orphans } from "./verify";
 
 const autoRetry = (a: ActivityItem) => a.status === "stalled" && a.source === "roarr";
@@ -24,6 +25,17 @@ export function downloadMessages(a: ActivityItem) {
     messages.add(a.status === "stalled" ? "No data is arriving. Wait for peers or try another release." : `Check ${source} for details. No reason was reported.`);
   }
   return [...messages];
+}
+
+export function retryRequest({ kind, href, source, downloadId, episodeIds }: ActivityItem, library: LibraryItem[]): AutoBody | undefined {
+  if (!href || (kind !== "movie" && kind !== "tv")) return;
+  if (source === "roarr") return downloadId ? { kind, replaceNative: { hash: downloadId, href } } : undefined;
+  const target = href.match(/^\/(tv|movie)\/([1-9]\d*)$/);
+  if (!target || target[1] !== kind) return;
+  const id = Number(target[2]);
+  if (kind === "tv") return episodeIds?.length ? { kind, seriesId: id, episodeIds } : undefined;
+  const tmdbId = library.find((x) => x.kind === kind && x.id === id)?.tmdbId;
+  if (tmdbId) return { kind, movies: [tmdbId] };
 }
 
 export function downloadGroups(activity: ActivityItem[], verify: VerifyRecord[]) {
