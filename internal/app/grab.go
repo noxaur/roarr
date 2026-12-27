@@ -57,7 +57,7 @@ type GrabResult struct {
 }
 
 func (r *GrabResult) warn(msg string) {
-	r.warning = msg
+	r.warning = strings.TrimSpace(r.warning + " " + msg)
 	r.Message += " " + msg
 }
 
@@ -150,7 +150,7 @@ func (a *App) ensureSeries(ctx context.Context, g *GrabRequest) (*SeriesDetail, 
 		if err != nil {
 			return nil, err
 		}
-		s, err := c.Sonarr.Add(ctx, arr.AddSeries{TvdbID: g.TvdbID, QualityProfileID: profile, RootFolder: root, Monitor: "none"})
+		s, err := c.Sonarr.Add(ctx, arr.AddSeries{TvdbID: g.TvdbID, QualityProfileID: profile, RootFolder: root})
 		if err != nil {
 			return nil, fmt.Errorf("adding show to Sonarr: %w", err)
 		}
@@ -264,34 +264,23 @@ func (a *App) grabEpisodes(ctx context.Context, g GrabRequest) (res GrabResult, 
 	wanted, covers := realEpisodes(d, g)
 	// Monitor everything the release brings that is not on disk yet, so the
 	// decision engine does not refuse it as "not monitored".
-	hasFile := d.episodesOnDisk()
-	toMonitor := []int{}
-	seen := map[int]bool{}
-	seasons := map[int]bool{}
-	for _, id := range append(append([]int{}, covers...), wanted...) {
-		if !hasFile[id] && !seen[id] {
-			seen[id] = true
-			toMonitor = append(toMonitor, id)
-		}
+	pick := set(covers)
+	for _, id := range wanted {
+		pick[id] = true
 	}
-	for _, s := range d.Seasons {
-		for _, e := range s.Episodes {
-			for _, id := range toMonitor {
-				if id == e.ID {
-					seasons[e.Season] = true
-				}
+	var toMonitor []int
+	var episodes []arr.Episode
+	for _, season := range d.Seasons {
+		for _, ep := range season.Episodes {
+			if !ep.HasFile && pick[ep.ID] {
+				toMonitor = append(toMonitor, ep.ID)
 			}
+			episodes = append(episodes, arr.Episode{ID: ep.ID, SeasonNumber: ep.Season, Monitored: ep.Monitored})
 		}
 	}
-	if err := c.Sonarr.MonitorEpisodes(ctx, toMonitor, true); err != nil {
-		slog.Warn("could not monitor episodes", "err", err)
-	}
-	var seasonList []int
-	for s := range seasons {
-		seasonList = append(seasonList, s)
-	}
-	if err := c.Sonarr.EnsureSeasonsMonitored(ctx, d.ID, seasonList); err != nil {
-		slog.Warn("could not monitor seasons", "err", err)
+	monitorErr := c.Sonarr.MonitorSelection(ctx, d.ID, toMonitor, episodes)
+	if monitorErr != nil {
+		slog.Warn("could not monitor selection", "err", monitorErr)
 	}
 
 	res = GrabResult{SeriesID: d.ID}
@@ -351,6 +340,9 @@ func (a *App) grabEpisodes(ctx context.Context, g GrabRequest) (res GrabResult, 
 		a.Watch.Track(WatchJob{Hash: res.Hash, AlternateID: alternate, Message: warning, Title: g.Release.Title, Kind: media.TV, SeriesID: d.ID, TvdbID: d.TvdbID, SeriesTitle: d.Title, Wanted: wanted, Covers: covers, AddedPaused: g.Force})
 		res.WatchFirst = true
 		res.Message += " Episodes will be imported one by one as they finish."
+	}
+	if monitorErr != nil {
+		res.warn("Check monitoring in Sonarr. " + monitorErr.Error())
 	}
 	return res, nil
 }

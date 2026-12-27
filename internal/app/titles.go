@@ -689,9 +689,7 @@ func (a *App) Discover(ctx context.Context, q string) ([]DiscoverItem, error) {
 		movies []arr.Movie
 	)
 	if c.Sonarr != nil {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			s, err := c.Sonarr.Lookup(ctx, q)
 			mu.Lock()
 			defer mu.Unlock()
@@ -699,12 +697,10 @@ func (a *App) Discover(ctx context.Context, q string) ([]DiscoverItem, error) {
 				errs = append(errs, err)
 			}
 			series = s
-		}()
+		})
 	}
 	if c.Radarr != nil {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			m, err := c.Radarr.Lookup(ctx, q)
 			mu.Lock()
 			defer mu.Unlock()
@@ -712,7 +708,7 @@ func (a *App) Discover(ctx context.Context, q string) ([]DiscoverItem, error) {
 				errs = append(errs, err)
 			}
 			movies = m
-		}()
+		})
 	}
 	wg.Wait()
 	// Interleave so the best show and best movie both appear near the top.

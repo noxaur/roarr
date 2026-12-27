@@ -1,6 +1,12 @@
 package arr
 
-import "testing"
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"testing"
+)
 
 func TestMapRemotePath(t *testing.T) {
 	ms := []RemotePathMapping{
@@ -46,4 +52,93 @@ func TestMatchCached(t *testing.T) {
 			t.Errorf("MatchCached(%q,%q,%q) = %q,%v want %q", c.guid, c.hash, c.title, got.GUID, ok, c.want)
 		}
 	}
+}
+
+func TestQueueReadsPastFiveThousand(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		if page < 1 || page > 21 || r.URL.Query().Get("pageSize") != "250" {
+			t.Errorf("unexpected page %s", r.URL)
+			http.Error(w, "bad page", 400)
+			return
+		}
+		var rows []map[string]int
+		for i := (page-1)*250 + 1; i <= min(5001, page*250); i++ {
+			rows = append(rows, map[string]int{"id": i})
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"totalRecords": 5001, "records": rows})
+	}))
+	defer srv.Close()
+	rows, err := NewSonarr(srv.URL, "k").Queue(t.Context(), "")
+	if err != nil || len(rows) != 5001 || rows[5000].ID != 5001 {
+		t.Fatalf("read %d of 5001 queue records, err = %v", len(rows), err)
+	}
+}
+
+func TestQueueRejectsIncompletePages(t *testing.T) {
+	for name, pages := range map[string][]string{
+		"no total":       {`{"records":[]}`},
+		"no records":     {`{"totalRecords":0}`},
+		"early end":      {`{"totalRecords":1,"records":[]}`},
+		"excess records": {`{"totalRecords":0,"records":[{"id":1}]}`},
+		"endless pages":  {`{"totalRecords":101,"records":[{"id":1}]}`},
+		"repeated page":  {`{"page":1,"totalRecords":2,"records":[{"id":1}]}`},
+		// Removing row 1 shifts row 3 onto the page we already read.
+		"shrinking queue": {
+			`{"page":1,"totalRecords":4,"records":[{"id":1},{"id":2}]}`,
+			`{"page":2,"totalRecords":3,"records":[{"id":4}]}`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+				w.Write([]byte(pages[min(page, len(pages))-1]))
+			}))
+			defer srv.Close()
+			if rows, err := NewRadarr(srv.URL, "k").Queue(t.Context(), ""); err == nil {
+				t.Fatalf("confirmed incomplete queue with %d rows", len(rows))
+			}
+		})
+	}
+}
+
+func TestEmptyResponsesAndMissingTitles(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/v3/series":
+			w.WriteHeader(http.StatusOK)
+		case "GET /api/v3/series/lookup":
+			w.Write([]byte(`[null]`))
+		case "GET /api/v3/movie/lookup/tmdb", "GET /api/v3/series/9":
+			w.Write([]byte("null"))
+		case "PUT /api/v3/episode/monitor":
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL)
+		}
+	}))
+	defer srv.Close()
+	s := NewSonarr(srv.URL, "k")
+	ctx := t.Context()
+	if _, err := s.AllSeries(ctx); err == nil {
+		t.Error("treated a missing body as an empty library")
+	}
+	if err := s.MonitorEpisodes(ctx, []int{2}, true); err != nil {
+		t.Error(err)
+	}
+	t.Run("series", func(t *testing.T) {
+		if _, err := s.Add(ctx, AddSeries{TvdbID: 9}); err == nil {
+			t.Error("added null series")
+		}
+	})
+	t.Run("movie", func(t *testing.T) {
+		if _, err := NewRadarr(srv.URL, "k").AddMovie(ctx, 1, 2, "/movies"); err == nil {
+			t.Error("added null movie")
+		}
+	})
+	t.Run("monitor", func(t *testing.T) {
+		if err := s.MonitorSelection(ctx, 9, []int{2}, []Episode{{ID: 2, SeasonNumber: 1}}); err == nil {
+			t.Error("updated null series")
+		}
+	})
 }

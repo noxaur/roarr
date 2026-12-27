@@ -20,13 +20,9 @@ type Feed struct {
 	mu      sync.Mutex
 	value   json.RawMessage
 	current func() bool
-	subs    map[*feedSub]struct{}
+	subs    map[chan json.RawMessage]struct{}
 	stop    context.CancelFunc
 	kick    chan struct{}
-}
-
-type feedSub struct {
-	ch chan json.RawMessage
 }
 
 // NewFeed polls load every interval while the feed has subscribers.
@@ -36,7 +32,7 @@ func NewFeed(load func(context.Context) any, interval time.Duration) *Feed {
 
 // A load may also return a cheap check that its value is still current.
 func newFeed(load func(context.Context) (any, func() bool), interval time.Duration) *Feed {
-	return &Feed{load: load, interval: interval, subs: map[*feedSub]struct{}{}, kick: make(chan struct{}, 1)}
+	return &Feed{load: load, interval: interval, subs: map[chan json.RawMessage]struct{}{}, kick: make(chan struct{}, 1)}
 }
 
 // Subscribe returns the latest value (nil before the first poll), every later
@@ -45,8 +41,8 @@ func newFeed(load func(context.Context) (any, func() bool), interval time.Durati
 func (f *Feed) Subscribe() (json.RawMessage, <-chan json.RawMessage, func()) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	s := &feedSub{ch: make(chan json.RawMessage, 1)}
-	f.subs[s] = struct{}{}
+	ch := make(chan json.RawMessage, 1)
+	f.subs[ch] = struct{}{}
 	if f.stop == nil {
 		ctx, cancel := context.WithCancel(context.Background())
 		f.stop = cancel
@@ -55,16 +51,13 @@ func (f *Feed) Subscribe() (json.RawMessage, <-chan json.RawMessage, func()) {
 	cancel := func() {
 		f.mu.Lock()
 		defer f.mu.Unlock()
-		if _, ok := f.subs[s]; !ok {
-			return
-		}
-		delete(f.subs, s)
+		delete(f.subs, ch)
 		if len(f.subs) == 0 && f.stop != nil {
 			f.stop()
 			f.stop = nil
 		}
 	}
-	return f.value, s.ch, cancel
+	return f.value, ch, cancel
 }
 
 // Kick polls again now (coalesced), if the feed is running.
@@ -120,16 +113,16 @@ func (f *Feed) poll(parent context.Context) bool {
 		return true
 	}
 	f.value = b
-	for s := range f.subs {
+	for ch := range f.subs {
 		select {
-		case s.ch <- b:
+		case ch <- b:
 		default:
 			// State, not events: replace the stale value with the newest.
 			select {
-			case <-s.ch:
+			case <-ch:
 			default:
 			}
-			s.ch <- b
+			ch <- b
 		}
 	}
 	return true
@@ -144,12 +137,6 @@ type activityMessage struct {
 func newActivityFeed(a *App) *Feed {
 	return NewFeed(func(ctx context.Context) any {
 		items, errs := a.Activity(ctx)
-		if items == nil {
-			items = []ActivityItem{}
-		}
-		if errs == nil {
-			errs = map[string]string{}
-		}
 		return activityMessage{Type: "activity", Items: items, Errors: errs}
 	}, 2*time.Second)
 }
@@ -164,11 +151,7 @@ func newVerifyFeed(a *App) *Feed {
 	return newFeed(func(context.Context) (any, func() bool) {
 		v := a.Verify
 		enabled, rev := v.Enabled(), v.revision()
-		items := v.Records(0, 0)
-		if items == nil {
-			items = []VerifyRecord{}
-		}
-		return verifyMessage{Type: "verify", Enabled: enabled, Items: items}, func() bool {
+		return verifyMessage{Type: "verify", Enabled: enabled, Items: v.Records(0, 0)}, func() bool {
 			return v.revision() == rev && v.Enabled() == enabled
 		}
 	}, 2*time.Second)

@@ -245,9 +245,10 @@ func TestRegrabNoHistoryDeletesNothing(t *testing.T) {
 // file is touched and no replacement is searched.
 func TestRegrabStopsWhenRemovalFails(t *testing.T) {
 	cases := map[string]func(*fakeStack){
-		"queue unreadable": func(f *fakeStack) { f.queueFail = true },
-		"queue removal":    func(f *fakeStack) { f.removeFail = true },
-		"torrent stays":    func(f *fakeStack) { f.keepTorrent = true },
+		"queue unreadable":   func(f *fakeStack) { f.queueFail = true },
+		"queue records null": func(f *fakeStack) { f.queue = nil },
+		"queue removal":      func(f *fakeStack) { f.removeFail = true },
+		"torrent stays":      func(f *fakeStack) { f.keepTorrent = true },
 	}
 	for name, setup := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -270,10 +271,8 @@ func TestRegrabStopsWhenRemovalFails(t *testing.T) {
 			if f.called("GET /api/v3/episode") || f.called("GET /api/v3/history") || len(f.deleted) != 0 {
 				t.Fatalf("library was touched: %v", f.calls)
 			}
-			if name == "queue unreadable" || name == "queue removal" {
-				if f.called("qbit /api/v2/torrents/delete") {
-					t.Fatal("torrent deleted although the queue step failed")
-				}
+			if !f.keepTorrent && f.called("qbit /api/v2/torrents/delete") {
+				t.Fatal("torrent deleted although the queue step failed")
 			}
 		})
 	}

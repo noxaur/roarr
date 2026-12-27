@@ -82,7 +82,7 @@ func (p *Prowlarr) AllIndexers(ctx context.Context) ([]Indexer, error) {
 	return out, err
 }
 
-// IndexerStatus lists indexers Prowlarr has temporarily disabled after failures.
+// DisabledIndexers lists indexers Prowlarr has temporarily disabled after failures.
 func (p *Prowlarr) DisabledIndexers(ctx context.Context) (map[int]time.Time, error) {
 	var out []struct {
 		IndexerID    int       `json:"indexerId"`

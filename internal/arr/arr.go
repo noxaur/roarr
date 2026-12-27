@@ -258,8 +258,7 @@ type PushDecision struct {
 	TemporarilyRejected bool `json:"temporarilyRejected"`
 }
 
-// Push sends a release to the decision engine. If accepted, the *arr sends it
-// to its download client immediately and tracks it for import.
+// Push returns the decisions for a release. History confirms the download.
 func (c *Client) Push(ctx context.Context, r PushRelease) ([]PushDecision, error) {
 	var raw json.RawMessage
 	if err := c.send(ctx, http.MethodPost, "/release/push", r, &raw); err != nil {
@@ -388,32 +387,41 @@ func (c *Client) queue(ctx context.Context, include string, filter url.Values) (
 			q.Set(inc, "true")
 		}
 	}
+	// Keep title reads bounded when an older server ignores the filter.
+	limit := 20
+	if filter == nil {
+		limit = 100
+	}
 	var all []QueueRecord
-	for page := 1; page <= 20; page++ {
+	var total int
+	for page := 1; page <= limit; page++ {
 		q.Set("page", strconv.Itoa(page))
 		var res struct {
+			Page         *int          `json:"page"`
 			TotalRecords *int          `json:"totalRecords"`
 			Records      []QueueRecord `json:"records"`
 		}
 		if err := c.get(ctx, "/queue", q, &res); err != nil {
 			return nil, err
 		}
-		all = append(all, res.Records...)
-		if res.TotalRecords == nil || res.Records == nil {
+		if res.TotalRecords == nil || res.Records == nil || (res.Page != nil && *res.Page != page) {
 			break
 		}
-		if len(all) >= *res.TotalRecords {
+		// A removal can shift an unread download onto an earlier page.
+		if page == 1 {
+			total = *res.TotalRecords
+		} else if *res.TotalRecords != total {
+			break
+		}
+		all = append(all, res.Records...)
+		if len(all) == total {
 			return all, nil
 		}
-		if len(res.Records) == 0 {
+		if len(res.Records) == 0 || len(all) > total {
 			break
 		}
 	}
-	// Auto relies on the title queue to decide what is safe to grab.
-	if filter != nil {
-		return all, fmt.Errorf("%s: incomplete download queue", c.Service)
-	}
-	return all, nil
+	return all, fmt.Errorf("%s: incomplete download queue", c.Service)
 }
 
 // RemoveQueue deletes a queue item (optionally from the download client).

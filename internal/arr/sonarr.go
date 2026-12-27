@@ -113,13 +113,11 @@ func (s *Sonarr) LookupRaw(ctx context.Context, term string) ([]map[string]any, 
 	return out, err
 }
 
-// AddOptions for a new series.
+// AddSeries specifies where to add a new show.
 type AddSeries struct {
 	TvdbID           int
 	QualityProfileID int
 	RootFolder       string
-	// Monitor is Sonarr's monitor preset: "none", "all", "future", ...
-	Monitor string
 }
 
 // Add adds a series to Sonarr without triggering a Sonarr search (roarr does
@@ -129,7 +127,7 @@ func (s *Sonarr) Add(ctx context.Context, a AddSeries) (Series, error) {
 	if err != nil {
 		return Series{}, err
 	}
-	if len(hits) == 0 {
+	if len(hits) == 0 || hits[0] == nil {
 		return Series{}, fmt.Errorf("sonarr: no series with tvdb id %d", a.TvdbID)
 	}
 	body := hits[0]
@@ -140,11 +138,7 @@ func (s *Sonarr) Add(ctx context.Context, a AddSeries) (Series, error) {
 	body["rootFolderPath"] = a.RootFolder
 	body["monitored"] = true
 	body["seasonFolder"] = true
-	monitor := a.Monitor
-	if monitor == "" {
-		monitor = "none"
-	}
-	body["addOptions"] = map[string]any{"monitor": monitor, "searchForMissingEpisodes": false, "searchForCutoffUnmetEpisodes": false}
+	body["addOptions"] = map[string]any{"monitor": "none", "searchForMissingEpisodes": false, "searchForCutoffUnmetEpisodes": false}
 	var out Series
 	err = s.send(ctx, http.MethodPost, "/series", body, &out)
 	return out, err
@@ -158,39 +152,77 @@ func (s *Sonarr) MonitorEpisodes(ctx context.Context, ids []int, monitored bool)
 	return s.send(ctx, http.MethodPut, "/episode/monitor", map[string]any{"episodeIds": ids, "monitored": monitored}, nil)
 }
 
-// EnsureSeasonsMonitored flips the season-level monitored flag on so that
-// Sonarr's decision engine accepts season packs for them.
-func (s *Sonarr) EnsureSeasonsMonitored(ctx context.Context, seriesID int, seasons []int) error {
+// MonitorSelection needs the episode list from before any monitoring changes.
+func (s *Sonarr) MonitorSelection(ctx context.Context, seriesID int, ids []int, episodes []Episode) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	selected := make(map[int]bool, len(ids))
+	for _, id := range ids {
+		selected[id] = true
+	}
+	seasons := map[int]bool{}
+	found := 0
+	for _, ep := range episodes {
+		if selected[ep.ID] {
+			seasons[ep.SeasonNumber] = true
+			found++
+		}
+	}
+	if found != len(selected) {
+		return fmt.Errorf("sonarr: selected episodes are missing from series %d", seriesID)
+	}
+
 	var raw map[string]any
 	if err := s.get(ctx, "/series/"+strconv.Itoa(seriesID), nil, &raw); err != nil {
 		return err
 	}
-	want := map[int]bool{}
-	for _, n := range seasons {
-		want[n] = true
+	if raw == nil {
+		return fmt.Errorf("sonarr: missing series %d", seriesID)
 	}
-	changed := false
-	if m, _ := raw["monitored"].(bool); !m {
-		raw["monitored"] = true
-		changed = true
-	}
+	monitored, _ := raw["monitored"].(bool)
+	raw["monitored"] = true
+	changed := map[int]bool{}
 	list, _ := raw["seasons"].([]any)
 	for _, it := range list {
-		season, _ := it.(map[string]any)
-		n, _ := season["seasonNumber"].(float64)
-		if want[int(n)] {
-			if m, _ := season["monitored"].(bool); !m {
-				season["monitored"] = true
-				changed = true
-			}
+		sn, _ := it.(map[string]any)
+		n, ok := sn["seasonNumber"].(float64)
+		if !ok || !seasons[int(n)] {
+			continue
+		}
+		delete(seasons, int(n))
+		if on, _ := sn["monitored"].(bool); !on {
+			sn["monitored"] = true
+			changed[int(n)] = true
 		}
 	}
-	if !changed {
+	if len(seasons) > 0 {
+		return fmt.Errorf("sonarr: selected season missing from series %d", seriesID)
+	}
+	if err := s.MonitorEpisodes(ctx, ids, true); err != nil {
+		return err
+	}
+	if monitored && len(changed) == 0 {
 		return nil
 	}
-	// Changing the season flag would monitor every episode in it; keep the
-	// episode-level choices untouched by not cascading.
-	return s.Do(ctx, http.MethodPut, s.prefix+"/series/"+strconv.Itoa(seriesID), url.Values{"moveFiles": {"false"}}, raw, nil)
+	// Sonarr applies changed season flags to every episode. A disconnect
+	// during that write must not prevent us from restoring the exceptions.
+	var restore []int
+	for _, ep := range episodes {
+		if changed[ep.SeasonNumber] && !ep.Monitored && !selected[ep.ID] {
+			restore = append(restore, ep.ID)
+		}
+	}
+	if len(restore) > 0 {
+		ctx = context.WithoutCancel(ctx)
+	}
+	if err := s.Do(ctx, http.MethodPut, s.prefix+"/series/"+strconv.Itoa(seriesID), url.Values{"moveFiles": {"false"}}, raw, nil); err != nil {
+		return fmt.Errorf("episode monitoring saved, but updating the series failed: %w", err)
+	}
+	if err := s.MonitorEpisodes(ctx, restore, false); err != nil {
+		return fmt.Errorf("season enabled, but restoring unmonitored episodes failed: %w", err)
+	}
+	return nil
 }
 
 // ManualImportItem is one file Sonarr can see in a download folder.
@@ -323,7 +355,7 @@ func (s *Sonarr) SetMonitored(ctx context.Context, seriesID int, monitored bool)
 	return s.send(ctx, http.MethodPut, "/series/editor", map[string]any{"seriesIds": []int{seriesID}, "monitored": monitored}, nil)
 }
 
-// SetSeasonMonitored flips one season's flag without touching its episodes.
+// Changing the season flag also changes every episode in it.
 func (s *Sonarr) SetSeasonMonitored(ctx context.Context, seriesID, season int, monitored bool) error {
 	var raw map[string]any
 	if err := s.get(ctx, "/series/"+strconv.Itoa(seriesID), nil, &raw); err != nil {
@@ -332,11 +364,15 @@ func (s *Sonarr) SetSeasonMonitored(ctx context.Context, seriesID, season int, m
 	list, _ := raw["seasons"].([]any)
 	for _, it := range list {
 		sn, _ := it.(map[string]any)
-		if n, _ := sn["seasonNumber"].(float64); int(n) == season {
+		if n, ok := sn["seasonNumber"].(float64); ok && int(n) == season {
+			if current, ok := sn["monitored"].(bool); ok && current == monitored {
+				return nil
+			}
 			sn["monitored"] = monitored
+			return s.Do(ctx, http.MethodPut, s.prefix+"/series/"+strconv.Itoa(seriesID), url.Values{"moveFiles": {"false"}}, raw, nil)
 		}
 	}
-	return s.Do(ctx, http.MethodPut, s.prefix+"/series/"+strconv.Itoa(seriesID), url.Values{"moveFiles": {"false"}}, raw, nil)
+	return fmt.Errorf("sonarr: no season %d in series %d", season, seriesID)
 }
 
 // SearchEpisodes has Sonarr run its own search for episodes.

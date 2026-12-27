@@ -84,14 +84,14 @@ func TestVerifyFeedWithTiedAddedTimes(t *testing.T) {
 	}}
 	f := newVerifyFeed(a)
 	// Drive poll synchronously so the timer cannot add an extra poll.
-	sub := &feedSub{ch: make(chan json.RawMessage, 1)}
+	sub := make(chan json.RawMessage, 1)
 	f.subs[sub] = struct{}{}
 	var polls, sends, bytes int
 	poll := func() json.RawMessage {
 		polls++
 		f.poll(t.Context())
 		select {
-		case b := <-sub.ch:
+		case b := <-sub:
 			sends++
 			bytes += len(b)
 			return b

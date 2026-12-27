@@ -2,6 +2,7 @@ package arr
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -84,6 +85,9 @@ func (r *Radarr) AddMovie(ctx context.Context, tmdbID, profileID int, root strin
 	body, err := r.LookupTmdb(ctx, tmdbID)
 	if err != nil {
 		return Movie{}, err
+	}
+	if body == nil {
+		return Movie{}, fmt.Errorf("radarr: no movie with tmdb id %d", tmdbID)
 	}
 	if id, _ := body["id"].(float64); id > 0 {
 		return r.Movie(ctx, int(id))

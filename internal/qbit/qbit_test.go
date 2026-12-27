@@ -328,3 +328,23 @@ func TestLegacyHashFilterAndPriorities(t *testing.T) {
 		})
 	}
 }
+
+func TestSecondDenialStopsRetry(t *testing.T) {
+	var attempts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v2/auth/login" {
+			io.WriteString(w, "Ok.")
+			return
+		}
+		if attempts.Add(1) > 2 {
+			t.Error("retried more than once")
+			return
+		}
+		http.Error(w, "session refused", http.StatusForbidden)
+	}))
+	defer srv.Close()
+	_, err := New(srv.URL, "user", "password").Version(t.Context())
+	if attempts.Load() != 2 || err == nil || !strings.Contains(err.Error(), "session refused") {
+		t.Fatalf("%d attempts, err %v", attempts.Load(), err)
+	}
+}

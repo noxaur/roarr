@@ -140,7 +140,7 @@ func (c *Client) do(ctx context.Context, method, path string, form url.Values, p
 			return errors.New("invalid single torrent identifier")
 		}
 	}
-	for attempt := 0; attempt < 2; attempt++ {
+	for attempt := 0; ; attempt++ {
 		c.mu.Lock()
 		if !c.loggedIn {
 			if err := c.login(ctx); err != nil {
@@ -206,7 +206,6 @@ func (c *Client) do(ctx context.Context, method, path string, form url.Values, p
 		}
 		return decodeResponse(res.Body, out)
 	}
-	return &httpx.Error{Service: "qbittorrent", Message: "forbidden"}
 }
 
 func decodeResponse(body io.Reader, out any) error {
@@ -261,15 +260,12 @@ type Torrent struct {
 	Progress     float64 `json:"progress"`
 	Size         int64   `json:"size"`
 	DLSpeed      int64   `json:"dlspeed"`
-	ETA          int64   `json:"eta"`
-	NumSeeds     int     `json:"num_seeds"`
 	Category     string  `json:"category"`
 	SavePath     string  `json:"save_path"`
 	ContentPath  string  `json:"content_path"`
 	DownloadPath string  `json:"download_path"` // incomplete-files folder, when qBittorrent uses one
 	SeqDL        bool    `json:"seq_dl"`
 	AddedOn      int64   `json:"added_on"`
-	CompletionOn int64   `json:"completion_on"`
 }
 
 // Stopped covers both the 4.x and 5.x names.
@@ -338,12 +334,11 @@ func (c *Client) torrents(ctx context.Context, form url.Values, hs []string) ([]
 
 // File is one file inside a torrent.
 type File struct {
-	Index        int     `json:"index"`
-	Name         string  `json:"name"`
-	Size         int64   `json:"size"`
-	Progress     float64 `json:"progress"`
-	Priority     int     `json:"priority"`
-	Availability float64 `json:"availability"`
+	Index    int     `json:"index"`
+	Name     string  `json:"name"`
+	Size     int64   `json:"size"`
+	Progress float64 `json:"progress"`
+	Priority int     `json:"priority"`
 }
 
 // Files lists a torrent's files.

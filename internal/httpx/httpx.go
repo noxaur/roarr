@@ -32,8 +32,7 @@ var Transport = &http.Transport{
 	ResponseHeaderTimeout: 0, // per-request contexts decide
 }
 
-// UserAgent is sent on every request. Some reverse proxies (Cloudflare)
-// reject empty or obviously scripted agents.
+// Some reverse proxies reject empty or obviously scripted user agents.
 const UserAgent = "Mozilla/5.0 (X11; Linux x86_64) roarr/1 (+https://github.com/noxaur/roarr)"
 
 // Error is an upstream failure with enough context to show a user.
@@ -60,9 +59,6 @@ type Client struct {
 
 // New returns a client for base with the given static headers.
 func New(service, base string, header http.Header) *Client {
-	if header == nil {
-		header = http.Header{}
-	}
 	return &Client{
 		Service: service,
 		Base:    strings.TrimRight(base, "/"),
@@ -116,7 +112,7 @@ func (c *Client) Do(ctx context.Context, method, path string, query url.Values, 
 		_, _ = io.Copy(io.Discard, res.Body)
 		return nil
 	}
-	if err := json.NewDecoder(res.Body).Decode(out); err != nil && !errors.Is(err, io.EOF) {
+	if err := json.NewDecoder(res.Body).Decode(out); err != nil {
 		return &Error{Service: c.Service, Message: "bad response: " + err.Error()}
 	}
 	return nil
