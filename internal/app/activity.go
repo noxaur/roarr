@@ -167,9 +167,12 @@ func (a *App) Activity(ctx context.Context) ([]ActivityItem, map[string]string) 
 				g.Messages = append(g.Messages, err.Error())
 			}
 		}
-		if j, ok := watch[g.DownloadID]; ok {
+		if j, ok := watch[g.DownloadID]; ok && g.Source == "sonarr" {
 			jj := j
 			g.Watch = &jj
+			if j.State == "failed" {
+				g.Status = "failed"
+			}
 		}
 		if g.Kind == media.TV {
 			g.Subtitle = describeDownload(a.activityTitles.parse(g.Release), episodes[k])
@@ -185,19 +188,22 @@ func (a *App) Activity(ctx context.Context) ([]ActivityItem, map[string]string) 
 	// Watch-first jobs whose download already left the queue still show
 	// until they are done, so the per-episode import trail stays visible.
 	for _, j := range jobs {
-		if j.State == "done" || j.State == "failed" {
+		if j.State == "done" {
 			continue
 		}
 		seen := false
 		for _, g := range out {
-			if g.DownloadID == j.Hash && j.Hash != "" {
+			if j.Hash != "" && g.Watch != nil && g.DownloadID == j.Hash {
 				seen = true
 			}
 		}
 		if !seen {
 			jj := j
-			it := ActivityItem{ID: "watch:" + JobKey(j), Source: "sonarr", Kind: media.TV, Title: j.SeriesTitle, Release: j.Title, Status: "downloading", Progress: j.Progress, Speed: j.Speed, Href: fmt.Sprintf("/tv/%d", j.SeriesID), DownloadID: j.Hash, Watch: &jj}
+			it := ActivityItem{ID: "watch:" + jobKey(&j), Source: "sonarr", Kind: media.TV, Title: j.SeriesTitle, Release: j.Title, Status: "downloading", Progress: j.Progress, Speed: j.Speed, Href: fmt.Sprintf("/tv/%d", j.SeriesID), DownloadID: j.Hash, Watch: &jj}
 			it.Subtitle = describeDownload(a.activityTitles.parse(j.Title), nil)
+			if j.State == "failed" {
+				it.Status = "failed"
+			}
 			for _, f := range j.Files {
 				it.Size += f.Size
 				it.SizeLeft += int64(float64(f.Size) * (1 - f.Progress))
@@ -334,7 +340,7 @@ func (a *App) RemoveActivity(ctx context.Context, id string, blocklist bool) err
 			}
 		}
 		if it.Watch != nil {
-			a.Watch.Remove(JobKey(*it.Watch))
+			a.Watch.Remove(jobKey(it.Watch))
 		}
 		if it.DownloadID != "" {
 			a.Watch.Remove(it.DownloadID)

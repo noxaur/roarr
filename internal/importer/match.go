@@ -215,6 +215,16 @@ func dedupe(ps []Placement) ([]Placement, []Skip) {
 	return out, skips
 }
 
+// FolderSeason returns the nearest parent naming a single season, or -1.
+func FolderSeason(rel string) int {
+	for d := path.Dir(rel); d != "." && d != "/"; d = path.Dir(d) {
+		if seasons := release.Parse(path.Base(d)).Seasons; len(seasons) == 1 {
+			return seasons[0]
+		}
+	}
+	return -1
+}
+
 // EpisodesOf works out which episodes a file in a TV download holds: the
 // season and the episode numbers in it. rel is the file's path inside the
 // torrent and pack the parsed torrent name. It tries the file name, then
@@ -226,15 +236,7 @@ func EpisodesOf(rel string, pack release.Info, show release.Show, anime bool) (s
 	rel = strings.TrimSuffix(strings.ReplaceAll(rel, `\`, "/"), ".!qB")
 	base := path.Base(rel)
 	info := release.Parse(base)
-	// Folder season: the nearest parent that names exactly one season.
-	dirSeason := -1
-	for d := path.Dir(rel); d != "." && d != "/" && d != ""; d = path.Dir(d) {
-		di := release.Parse(path.Base(d))
-		if len(di.Seasons) == 1 {
-			dirSeason = di.Seasons[0]
-			break
-		}
-	}
+	dirSeason := FolderSeason(rel)
 	if dirSeason < 0 && len(pack.Seasons) == 1 {
 		dirSeason = pack.Seasons[0]
 	}

@@ -56,11 +56,19 @@ func TestWatchPlanMatchesLikeTheImporter(t *testing.T) {
 			http.Error(w, "unexpected "+r.URL.Path, 404)
 			return
 		}
-		p, _ := strconv.Atoi(r.FormValue("priority"))
+		p, err := strconv.Atoi(r.FormValue("priority"))
+		if err != nil {
+			t.Error(err)
+			return
+		}
 		mu.Lock()
 		defer mu.Unlock()
 		for _, id := range strings.Split(r.FormValue("id"), "|") {
-			n, _ := strconv.Atoi(id)
+			n, err := strconv.Atoi(id)
+			if err != nil {
+				t.Error(err)
+				return
+			}
 			prio[n] = p
 		}
 	}))
@@ -131,7 +139,7 @@ func TestWatchMarkImportedBySonarr(t *testing.T) {
 	sonarr := arr.NewSonarr(srv.URL, "k")
 	a := testApp(t, &Clients{})
 	w := newWatchFirst(a, t.TempDir())
-	j := &WatchJob{SeriesID: 7, Files: []WatchFile{
+	j := &WatchJob{SeriesID: 7, Progress: 1, Files: []WatchFile{
 		{EpisodeIDs: []int{101, 102}},
 		{EpisodeIDs: []int{101}, Skipped: true},
 		{EpisodeIDs: []int{101}, Imported: true, ImportedAt: "earlier"},
@@ -243,6 +251,7 @@ func TestWatchTickSharesQueueForMissingHashes(t *testing.T) {
 	if pages.Load() != 2 || polls.Load() != 2 {
 		t.Fatalf("got %d queue pages and %d torrent polls, want 2 each", pages.Load(), polls.Load())
 	}
+	w = newWatchFirst(w.app, filepath.Dir(w.path))
 	for hash, title := range map[string]string{"abc": "Show.S01", "def": "Show.S02"} {
 		if j := w.jobs[hash]; j == nil || j.Hash != hash || j.Title != title {
 			t.Fatalf("job for %s = %+v, want %s", hash, j, title)
@@ -284,6 +293,17 @@ func TestWatchTickRetriesFailedQueueBeforeTimingOut(t *testing.T) {
 				t.Fatalf("after tick %d, %s is %s, want %s", tick+1, j.Title, j.State, state)
 			}
 		}
+	}
+	w.app.Watch, w.app.Library, w.app.Native = w, newLibrary(w.app), newNative(w.app, t.TempDir())
+	items, _ := w.app.Activity(t.Context())
+	if len(items) != 2 || items[0].ID == items[1].ID || items[0].Status != "failed" || items[1].Status != "failed" {
+		t.Fatalf("watch jobs without a torrent hash: %+v", items)
+	}
+	if err := w.app.RemoveActivity(t.Context(), items[0].ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if jobs := newWatchFirst(w.app, filepath.Dir(w.path)).Jobs(); len(jobs) != 1 || jobs[0].Title != items[1].Release {
+		t.Fatalf("remaining jobs: %+v", jobs)
 	}
 }
 
@@ -382,7 +402,7 @@ func TestWatchUnreadableSeriesIsNotDone(t *testing.T) {
 	w.Track(WatchJob{Hash: "abc", Title: "Show.S01.1080p-GRP", Kind: media.TV, SeriesID: 7})
 	w.tick(t.Context())
 	got := w.Jobs()[0]
-	if got.State == "done" || got.Started {
+	if got.State != "waiting" || got.Started {
 		t.Fatalf("job with no readable series: state %q started %v, want it waiting to plan again", got.State, got.Started)
 	}
 }
@@ -440,5 +460,239 @@ func TestWatchClientFailureIsNotMissingMetadata(t *testing.T) {
 		if got.State == "failed" || got.Resumed || !strings.Contains(got.Message, want) {
 			t.Fatalf("want %q after restart, got %+v", want, got)
 		}
+	}
+}
+
+func TestWatchImportMatchesSeasonBeforeBasename(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		items    string
+		wantPath string
+	}{
+		{"full path", `[{"path":"/dl/Pack/Season 1/05.mkv","episodes":[{"id":105}]},{"path":"/dl/Pack/Season 2/05.mkv","episodes":[{"id":205}]}]`, "/dl/Pack/Season 2/05.mkv"},
+		{"relative path", `[{"name":"05","path":"a/05.mkv"},{"relativePath":"Season 2/05.mkv","path":"b/05.mkv"}]`, "b/05.mkv"},
+		{"ambiguous", `[{"path":"a/05.mkv"},{"path":"b/05.mkv"}]`, ""},
+		{"conflicting episode on exact path", `[{"path":"/dl/Pack/Season 2/05.mkv","episodes":[{"id":105}]}]`, ""},
+		{"conflicting series", `[{"path":"/dl/Pack/Season 2/05.mkv","series":{"id":8}}]`, ""},
+		{"unseen duplicate", `[{"path":"/dl/Pack/Season 1/05.mkv"}]`, ""},
+		{"ambiguous relative path", `[{"relativePath":"Season 2/05.mkv","path":"b/05.mkv"}]`, ""},
+		{"wrong episode", `[{"path":"/dl/Pack/Season 1/05.mkv","episodes":[{"id":105}]}]`, ""},
+		{"unique basename", `[{"path":"b/05.mkv"}]`, "b/05.mkv"},
+		{"other season only", `[{"path":"/dl/Pack/Season 1/05.mkv","relativePath":"Season 1/05.mkv","name":"05"}]`, ""},
+		{"other season in release folder", `[{"path":"/dl/Show.S01.1080p/05.mkv"}]`, ""},
+		{"only sample visible", `[{"path":"/dl/Pack/Sample/05.mkv","relativePath":"Sample/05.mkv"}]`, ""},
+		{"conflicting season", `[{"path":"b/05.mkv","seasonNumber":1}]`, ""},
+		{"conflicting episode series", `[{"path":"b/05.mkv","episodes":[{"id":205,"seriesId":8}]}]`, ""},
+		{"missing path", `[{"relativePath":"Season 2/05.mkv","name":"05"}]`, ""},
+		{"other extension", `[{"path":"b/05.avi","name":"05"}]`, ""},
+		{"unfinished", `[{"path":"b/05.mkv.!qB","relativePath":"Season 2/05.mkv"}]`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var submitted atomic.Bool
+			watch := testWatch(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v3/manualimport":
+					fmt.Fprint(w, tc.items)
+				case "/api/v3/command":
+					submitted.Store(true)
+					var cmd struct {
+						Files []struct {
+							Path       string
+							EpisodeIDs []int
+						}
+					}
+					if err := json.NewDecoder(r.Body).Decode(&cmd); err != nil {
+						t.Error(err)
+					}
+					if len(cmd.Files) != 1 || cmd.Files[0].Path != tc.wantPath || !reflect.DeepEqual(cmd.Files[0].EpisodeIDs, []int{205}) {
+						t.Errorf("unexpected import %+v", cmd.Files)
+					}
+					fmt.Fprint(w, `{"id":1}`)
+				case "/api/v3/command/1":
+					fmt.Fprint(w, `{"status":"completed"}`)
+				default:
+					http.NotFound(w, r)
+				}
+			})
+			j := &WatchJob{Hash: "abc", SeriesID: 7, Files: []WatchFile{{Name: "Pack/Season 2/05.mkv", Season: 2, Progress: 1, EpisodeIDs: []int{205}}}}
+			switch tc.name {
+			case "unseen duplicate", "full path", "relative path":
+				j.Files = append(j.Files, WatchFile{Index: 1, Name: "Pack/Season 1/05.mkv", Skipped: true, EpisodeIDs: []int{105}})
+			case "ambiguous relative path":
+				j.Files = append(j.Files, WatchFile{Index: 1, Name: "Other/Season 2/05.mkv", EpisodeIDs: []int{205}})
+			}
+			watch.importReady(t.Context(), watch.app.C(), j, qbit.Torrent{})
+			if submitted.Load() != (tc.wantPath != "") {
+				t.Fatalf("submitted=%v, wanted path %q", submitted.Load(), tc.wantPath)
+			}
+		})
+	}
+}
+
+func TestWatchExpirySurvivesRestart(t *testing.T) {
+	w := testWatch(t, func(rw http.ResponseWriter, r *http.Request) { t.Errorf("polled an expired job: %s", r.URL) })
+	w.Track(WatchJob{Hash: badHash})
+	j := w.jobs[badHash]
+	j.Created, j.State = time.Now().Add(-8*24*time.Hour), "done"
+	w.save()
+	w.tick(t.Context())
+	if got := newWatchFirst(w.app, filepath.Dir(w.path)).Jobs(); len(got) != 0 {
+		t.Fatalf("expired job restored: %+v", got)
+	}
+}
+
+func TestWatchCompletionRequiresAnImport(t *testing.T) {
+	for _, tc := range []struct {
+		name, video, command, state string
+		owned, imported             bool
+	}{
+		{"unmatched", "Show.S03E01.mkv", "", "failed", false, false},
+		{"already owned", "Show.S01E01.mkv", "", "done", true, false},
+		{"rejected", "Show.S01E01.mkv", "", "failed", false, false},
+		{"failed command", "Show.S01E01.mkv", "failed", "failed", false, false},
+		{"upgrade imported despite error", "Show.S01E01.mkv", "failed", "done", true, true},
+		{"failed upgrade", "Show.S01E01.mkv", "failed", "failed", true, false},
+		{"imported despite error", "Show.S01E01.mkv", "failed", "done", false, true},
+		{"completed", "Show.S01E01.mkv", "completed", "done", false, true},
+		{"completed without import", "Show.S01E01.mkv", "completed", "failed", false, false},
+		{"completed without upgrade", "Show.S01E01.mkv", "completed", "failed", true, false},
+		{"previously planned upgrade", "Show.S01E01.mkv", "completed", "done", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, _, dir := nativeLibraryApp(t)
+			var submitted atomic.Bool
+			son := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v3/series/7":
+					fmt.Fprint(w, `{"id":7,"title":"Show"}`)
+				case "/api/v3/episode":
+					fileID := 23
+					if submitted.Load() && tc.imported {
+						fileID++
+					}
+					fmt.Fprintf(w, `[{"id":101,"seasonNumber":1,"episodeNumber":1,"hasFile":%t,"episodeFileId":%d}]`, tc.owned || (submitted.Load() && tc.imported), fileID)
+				case "/api/v3/queue":
+					fmt.Fprint(w, `{"totalRecords":0,"records":[]}`)
+				case "/api/v3/manualimport":
+					if tc.name == "rejected" {
+						fmt.Fprint(w, `[{"path":"/dl/Show.S01E01.mkv","rejections":[{"type":"permanent","reason":"rejected"}]}]`)
+					} else {
+						fmt.Fprint(w, `[{"path":"/dl/Show.S01E01.mkv"}]`)
+					}
+				case "/api/v3/command":
+					submitted.Store(true)
+					fmt.Fprint(w, `{"id":1}`)
+				case "/api/v3/command/1":
+					fmt.Fprintf(w, `{"status":%q,"message":"import failed"}`, tc.command)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer son.Close()
+			a.clients.Sonarr = arr.NewSonarr(son.URL, "k")
+			a.clients.QBit = qbit.New(fakeArr(t, map[string]string{
+				"/api/v2/torrents/info":     fmt.Sprintf(`[{"hash":%q,"progress":0.6,"state":"downloading","seq_dl":true}]`, badHash),
+				"/api/v2/torrents/files":    fmt.Sprintf(`[{"index":0,"name":%q,"progress":1,"priority":1}]`, tc.video),
+				"/api/v2/torrents/filePrio": "Ok.", "/api/v2/app/webapiVersion": "2.11.0",
+			}), "", "")
+			a.Watch = newWatchFirst(a, dir)
+			var wanted []int
+			if tc.owned && tc.name != "already owned" {
+				wanted = []int{101}
+			}
+			a.Watch.Track(WatchJob{Hash: badHash, Title: "Show.S01-S03", SeriesID: 7, Kind: media.TV, AddedPaused: true, Wanted: wanted})
+			if tc.name == "previously planned upgrade" {
+				job := a.Watch.jobs[badHash]
+				job.Started, job.State = true, "downloading"
+				job.Files = []WatchFile{{Name: tc.video, Season: 1, Episode: 1, EpisodeIDs: []int{101}}}
+				a.Watch.save()
+				a.Watch = newWatchFirst(a, dir)
+			}
+			a.Watch.tick(t.Context())
+			j := a.Watch.Jobs()[0]
+			if j.State != tc.state || submitted.Load() != (tc.command != "") || !j.FirstReady.IsZero() != tc.imported {
+				t.Fatalf("job %+v, submitted=%v", j, submitted.Load())
+			}
+			if (len(j.Files) == 0) != (tc.name == "unmatched") {
+				t.Fatalf("unexpected plan: %+v", j.Files)
+			}
+			if len(j.Files) > 0 {
+				f := j.Files[0]
+				if f.Skipped != (tc.name == "already owned") || f.Imported != tc.imported || (f.Error != "") != (tc.state == "failed") {
+					t.Fatalf("file %+v", f)
+				}
+			}
+			items, _ := a.Activity(t.Context())
+			if tc.state == "failed" && (j.Message == "" || len(items) != 1 || items[0].Status != "failed") {
+				t.Fatalf("hidden failure: %+v in %+v", j, items)
+			}
+			if tc.state == "done" && len(items) > 0 {
+				t.Fatalf("completed jobs in activity: %+v", items)
+			}
+		})
+	}
+}
+
+func TestWatchPartialImportAfterRestart(t *testing.T) {
+	var commands, reads atomic.Int32
+	w := testWatch(t, func(rw http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v2/torrents/info":
+			fmt.Fprint(rw, `[{"hash":"abc","state":"downloading","progress":0.7}]`)
+		case "/api/v2/torrents/files":
+			fmt.Fprint(rw, `[{"index":0,"name":"01.mkv","progress":1},{"index":1,"name":"02.mkv","progress":1},{"index":2,"name":"03.mkv","progress":1}]`)
+		case "/api/v3/manualimport":
+			fmt.Fprint(rw, `[{"path":"/dl/01.mkv"},{"path":"/dl/02.mkv"},{"path":"/dl/03.mkv","rejections":[{"type":"permanent","reason":"sample"}]}]`)
+		case "/api/v3/command":
+			commands.Add(1)
+			fmt.Fprint(rw, `{"id":9}`)
+		case "/api/v3/command/9":
+			fmt.Fprint(rw, `{"status":"completed"}`)
+		case "/api/v3/episode":
+			if reads.Add(1) == 1 {
+				http.Error(rw, "unavailable", 503)
+				return
+			}
+			fmt.Fprint(rw, `[{"id":101,"hasFile":true,"episodeFileId":12},{"id":102,"hasFile":false}]`)
+		case "/api/v3/queue":
+			fmt.Fprint(rw, `{"totalRecords":1,"records":[{"id":5,"seriesId":7,"downloadId":"ABC","status":"downloading"}]}`)
+		default:
+			t.Errorf("unexpected request %s", r.URL)
+		}
+	})
+	w.Track(WatchJob{Hash: "abc", SeriesID: 7, Started: true, Files: []WatchFile{
+		{Index: 0, Name: "01.mkv", EpisodeIDs: []int{101}},
+		{Index: 1, Name: "02.mkv", EpisodeIDs: []int{102}},
+		{Index: 2, Name: "03.mkv", EpisodeIDs: []int{103}},
+	}})
+	w.tick(t.Context())
+	w = newWatchFirst(w.app, filepath.Dir(w.path))
+	if j := w.Jobs()[0]; j.Files[0].Imported || j.Files[1].Imported || j.Files[2].Error != "sample" || j.State == "failed" {
+		t.Fatalf("unconfirmed imports on restart: %+v", j)
+	}
+	w.tick(t.Context())
+	j := w.Jobs()[0]
+	if commands.Load() != 1 || reads.Load() != 2 || j.State != "failed" || !j.Files[0].Imported || j.Files[1].Imported || j.Files[1].Error == "" || j.Files[2].Error != "sample" {
+		t.Fatalf("commands=%d reads=%d job=%+v", commands.Load(), reads.Load(), j)
+	}
+	w.app.Watch = w
+	w.app.Native = newNative(w.app, t.TempDir())
+	items, _ := w.app.Activity(t.Context())
+	if len(items) != 1 || items[0].ID != "sonarr:abc" || items[0].Status != "failed" || items[0].Watch == nil {
+		t.Fatalf("failed watch job still in Sonarr's queue: %+v", items)
+	}
+}
+
+func TestWatchFailureDoesNotAttachToMovieQueue(t *testing.T) {
+	a, _, dir := nativeLibraryApp(t)
+	a.Watch = newWatchFirst(a, dir)
+	a.Watch.Track(WatchJob{Hash: "abc", Title: "Show.S02", SeriesID: 7})
+	a.Watch.jobs["abc"].State = "failed"
+	a.clients.Radarr = arr.NewRadarr(fakeArr(t, map[string]string{
+		"/api/v3/queue": `{"totalRecords":1,"records":[{"id":1,"movie":{"id":42},"downloadId":"ABC","status":"downloading"}]}`,
+	}), "k")
+	rows, _ := a.Activity(t.Context())
+	if len(rows) != 2 || rows[0].Status != "downloading" || rows[0].Watch != nil || rows[1].ID != "watch:abc" || rows[1].Status != "failed" {
+		t.Fatalf("activity rows: %+v", rows)
 	}
 }

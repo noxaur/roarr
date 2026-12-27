@@ -34,6 +34,7 @@ type EpisodeDetail struct {
 	Queued    bool      `json:"queued,omitempty"`
 	Runtime   int       `json:"runtime,omitempty"`
 	File      *FileInfo `json:"file,omitempty"`
+	fileID    int       // also available from Sonarr without loading file details
 }
 
 // FileInfo describes a file on disk.
@@ -220,6 +221,7 @@ func (a *App) sonarrSeries(ctx context.Context, id int, full bool) (*SeriesDetai
 		ed := EpisodeDetail{ID: e.ID, Season: e.SeasonNumber, Number: e.EpisodeNumber, Absolute: e.AbsoluteEpisodeNumber, Title: e.Title,
 			Aired: e.Aired(), HasFile: e.HasFile, Monitored: e.Monitored, Queued: queued[e.ID], Runtime: e.Runtime}
 		if e.HasFile {
+			ed.fileID = e.EpisodeFileID
 			ed.File = fileInfo(byFile[e.EpisodeFileID])
 		}
 		if !e.AirDateUTC.IsZero() {

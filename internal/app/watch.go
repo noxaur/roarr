@@ -51,6 +51,11 @@ type WatchJob struct {
 	Speed       int64       `json:"speed"`
 	FirstReady  time.Time   `json:"firstReady,omitempty"` // when episode 1 became watchable
 	CompletedAt time.Time   `json:"completedAt,omitempty"`
+
+	PreviousFiles map[int]int `json:"previousFiles,omitempty"` // wanted episode to original Sonarr file ID, zero if missing
+	// File index to failure message if Sonarr's episode list cannot confirm
+	// the command. An empty message allows retrying a failed submission.
+	PendingImports map[int]string `json:"pendingImports,omitempty"`
 }
 
 // WatchFile is one episode file inside the pack.
@@ -98,9 +103,6 @@ func newWatchFirst(a *App, dir string) *WatchFirst {
 	}
 	return w
 }
-
-// JobKey identifies a job in Remove.
-func JobKey(j WatchJob) string { return jobKey(&j) }
 
 func jobKey(j *WatchJob) string {
 	if j.Hash != "" {
@@ -189,11 +191,13 @@ func (w *WatchFirst) tick(ctx context.Context) {
 		return
 	}
 	w.mu.Lock()
+	changed := false
 	var active []*WatchJob
 	for _, j := range w.jobs {
 		if j.State == "done" || j.State == "failed" {
 			if time.Since(j.Created) > 7*24*time.Hour {
 				delete(w.jobs, jobKey(j))
+				changed = true
 			}
 			continue
 		}
@@ -201,10 +205,10 @@ func (w *WatchFirst) tick(ctx context.Context) {
 	}
 	w.mu.Unlock()
 	var queue watchQueue
-	changed := false
 	for _, j := range active {
 		tctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-		if w.step(tctx, c, j, &queue) {
+		hash := j.Hash
+		if w.step(tctx, c, j, &queue) || j.Hash != hash {
 			changed = true
 		}
 		cancel()
@@ -313,12 +317,18 @@ func (w *WatchFirst) step(ctx context.Context, c *Clients, j *WatchJob, queue *w
 	first := !j.Started
 	w.mu.Unlock()
 
-	if first {
+	if first || len(j.Wanted) > 0 && j.PreviousFiles == nil {
 		if err := w.plan(ctx, c, j, files); err != nil {
 			// Without the episode list nothing maps to an episode, and an
 			// empty plan would read as "done": plan again next tick.
 			return w.pollError(j, err)
 		}
+	}
+	if len(j.Files) == 0 {
+		w.mu.Lock()
+		j.State, j.Message = "failed", "No files matched an episode of this series in Sonarr."
+		w.mu.Unlock()
+		return true
 	}
 	w.syncProgress(j, files)
 	if err := w.prioritise(ctx, c, j); err != nil {
@@ -349,10 +359,11 @@ func (w *WatchFirst) step(ctx context.Context, c *Clients, j *WatchJob, queue *w
 	}
 	w.setMsg(j, "")
 	w.importReady(ctx, c, j, t)
+	if err := w.markImportedBySonarr(ctx, c.Sonarr, j); err != nil {
+		w.pollError(j, fmt.Errorf("cannot confirm imports in Sonarr: %w", err))
+		return true
+	}
 	if t.Progress >= 1 {
-		// The *arr's own completed-download handling may have imported the
-		// rest already; count those as done.
-		w.markImportedBySonarr(ctx, c.Sonarr, j)
 		w.mu.Lock()
 		if j.CompletedAt.IsZero() {
 			j.CompletedAt = time.Now()
@@ -362,42 +373,54 @@ func (w *WatchFirst) step(ctx context.Context, c *Clients, j *WatchJob, queue *w
 
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	pending := 0
+	pending, failed := 0, 0
 	for _, f := range j.Files {
-		if !f.Skipped && !f.Imported && f.Error == "" {
+		if f.Skipped || f.Imported {
+			continue
+		}
+		if f.Error != "" {
+			failed++
+		} else {
 			pending++
 		}
 	}
 	switch {
-	case pending == 0:
+	case pending+failed == 0:
 		j.State, j.Message = "done", ""
-	case !j.CompletedAt.IsZero() && time.Since(j.CompletedAt) > 10*time.Minute:
-		j.State, j.Message = "failed", fmt.Sprintf("%d episode(s) were never imported; check Sonarr's queue", pending)
+	case pending == 0 || !j.CompletedAt.IsZero() && time.Since(j.CompletedAt) > 10*time.Minute:
+		j.State, j.Message = "failed", "Sonarr could not import "+plural(pending+failed, "episode file")+"."
+	case failed > 0:
+		j.Message = "Sonarr could not import " + plural(failed, "episode file") + "."
 	}
 	return true
 }
 
-// markImportedBySonarr flags files whose episodes Sonarr already has.
-func (w *WatchFirst) markImportedBySonarr(ctx context.Context, sonarr *arr.Sonarr, j *WatchJob) {
+// A command can skip individual files or fail after importing them.
+// At torrent completion Sonarr can also import files on its own.
+func (w *WatchFirst) markImportedBySonarr(ctx context.Context, sonarr *arr.Sonarr, j *WatchJob) error {
 	eligible := func(f WatchFile) bool {
-		return !f.Imported && !f.Skipped && len(f.EpisodeIDs) > 0
+		_, submitted := j.PendingImports[f.Index]
+		return (submitted || j.Progress >= 1) && !f.Imported && !f.Skipped && len(f.EpisodeIDs) > 0
 	}
 	w.mu.Lock()
 	needed := slices.ContainsFunc(j.Files, eligible)
 	w.mu.Unlock()
 	if !needed {
-		return
+		return nil
 	}
 
 	episodes, err := sonarr.Episodes(ctx, j.SeriesID)
 	if err != nil {
-		return
+		return err
 	}
-	has := make(map[int]bool, len(episodes))
+	current := make(map[int]int, len(episodes))
 	for _, e := range episodes {
-		has[e.ID] = e.HasFile
+		if e.HasFile {
+			current[e.ID] = e.EpisodeFileID
+		}
 	}
-	imported := false
+	imported := 0
+	at := time.Now()
 	w.mu.Lock()
 	for i := range j.Files {
 		f := &j.Files[i]
@@ -406,18 +429,34 @@ func (w *WatchFirst) markImportedBySonarr(ctx context.Context, sonarr *arr.Sonar
 		}
 		all := true
 		for _, id := range f.EpisodeIDs {
-			all = all && has[id]
+			now, present := current[id]
+			before, known := j.PreviousFiles[id]
+			unknown := !known && slices.Contains(j.Wanted, id)
+			unchanged := before != 0 && (now == 0 || before == now)
+			if !present || unknown || unchanged {
+				all = false
+				break
+			}
 		}
 		if all {
-			f.Imported = true
-			f.ImportedAt = time.Now().Format(time.RFC3339)
-			imported = true
+			f.Imported, f.Error = true, ""
+			f.ImportedAt = at.Format(time.RFC3339)
+			if j.FirstReady.IsZero() {
+				j.FirstReady = at
+			}
+			imported++
+		} else if msg, submitted := j.PendingImports[f.Index]; submitted {
+			f.Error = msg
 		}
 	}
+	j.PendingImports = nil
 	w.mu.Unlock()
-	if imported {
+	if imported > 0 {
+		slog.Info("watch-first: imported episodes", "title", j.SeriesTitle, "files", imported)
+		w.refreshJellyfin(j)
 		w.app.forget(GrabRequest{SeriesID: j.SeriesID})
 	}
+	return nil
 }
 
 func (w *WatchFirst) timeout(j *WatchJob, checkedAt time.Time, d time.Duration, msg string) bool {
@@ -448,19 +487,28 @@ func (w *WatchFirst) setMsg(j *WatchJob, msg string) bool {
 
 // plan maps torrent files to episodes and decides which to skip.
 func (w *WatchFirst) plan(ctx context.Context, c *Clients, j *WatchJob, files []qbit.File) error {
-	d, err := w.app.Series(ctx, j.SeriesID, true)
+	d, err := w.app.sonarrSeries(ctx, j.SeriesID, false)
 	if err != nil {
 		return fmt.Errorf("cannot read the series from Sonarr yet: %w", err)
 	}
+	wanted := set(j.Wanted)
+	if len(wanted) > 0 {
+		previous := make(map[int]int, len(wanted))
+		for _, sn := range d.Seasons {
+			for _, e := range sn.Episodes {
+				if wanted[e.ID] && (!e.HasFile || e.fileID != 0) {
+					previous[e.ID] = e.fileID
+				}
+			}
+		}
+		w.mu.Lock()
+		j.PreviousFiles = previous
+		w.mu.Unlock()
+	}
+	if j.Started {
+		return nil // Resumed an older plan without its original file IDs.
+	}
 	show := showForMatching(d)
-	have := map[int]bool{}
-	for _, e := range show.Episodes {
-		have[e.ID] = e.HasFile
-	}
-	wanted := map[int]bool{}
-	for _, id := range j.Wanted {
-		wanted[id] = true
-	}
 	packInfo := release.Parse(j.Title)
 	var wf []WatchFile
 	var skip []int
@@ -477,22 +525,18 @@ func (w *WatchFirst) plan(ctx context.Context, c *Clients, j *WatchJob, files []
 		season, eps, _ := importer.EpisodesOf(f.Name, packInfo, show, show.Anime)
 		// qBittorrent marks unfinished files "name.mkv.!qB" until each completes.
 		file := WatchFile{Index: f.Index, Name: strings.TrimSuffix(f.Name, ".!qB"), Size: f.Size, Season: season}
+		need := false
 		for _, e := range show.Episodes {
 			if e.Season == season && slices.Contains(eps, e.Number) {
 				if len(file.EpisodeIDs) == 0 {
 					file.Episode = e.Number
 				}
 				file.EpisodeIDs = append(file.EpisodeIDs, e.ID)
+				need = need || wanted[e.ID] || !e.HasFile
 			}
 		}
 		if len(file.EpisodeIDs) == 0 {
 			continue // names no episode Sonarr lists
-		}
-		need := false
-		for _, id := range file.EpisodeIDs {
-			if wanted[id] || !have[id] {
-				need = true
-			}
 		}
 		if !need {
 			file.Skipped = true
@@ -577,9 +621,13 @@ func (w *priorityWindow) apply(ctx context.Context, c *qbit.Client, hash string)
 // importReady imports every completed, not yet imported episode file.
 func (w *WatchFirst) importReady(ctx context.Context, c *Clients, j *WatchJob, t qbit.Torrent) {
 	w.mu.Lock()
+	if len(j.PendingImports) > 0 {
+		w.mu.Unlock()
+		return
+	}
 	var ready []WatchFile
 	for _, f := range j.Files {
-		if !f.Skipped && !f.Imported && f.Error == "" && f.Progress >= 1 {
+		if !f.Skipped && !f.Imported && f.Error == "" && f.Progress >= 1 && len(f.EpisodeIDs) > 0 {
 			ready = append(ready, f)
 		}
 	}
@@ -613,22 +661,34 @@ func (w *WatchFirst) importReady(ctx context.Context, c *Clients, j *WatchJob, t
 		return
 	}
 	var batch []arr.ManualImportItem
-	var batchFiles []int
-	results := map[int]string{}
+	pending := map[int]string{}
+	rejected := map[int]string{}
 	for _, f := range ready {
-		it, ok := matchImportItem(items, f.Name)
+		it, ok := matchImportItem(items, f, j.Files)
 		if !ok {
 			continue // Sonarr has not seen the finished file yet
 		}
-		if reason := permanentRejection(it); reason != "" {
-			results[f.Index] = reason
+		if it.Series != nil && it.Series.ID != 0 && it.Series.ID != seriesID {
 			continue
 		}
 		if len(it.Episodes) == 0 {
-			ids := f.EpisodeIDs
-			for _, id := range ids {
+			for _, id := range f.EpisodeIDs {
 				it.Episodes = append(it.Episodes, arr.Episode{ID: id})
 			}
+		} else {
+			missing := set(f.EpisodeIDs)
+			for _, e := range it.Episodes {
+				if e.SeriesID == 0 || e.SeriesID == seriesID {
+					delete(missing, e.ID)
+				}
+			}
+			if len(missing) != 0 || len(it.Episodes) != len(f.EpisodeIDs) {
+				continue
+			}
+		}
+		if reason := permanentRejection(it); reason != "" {
+			rejected[f.Index] = reason
+			continue
 		}
 		// Sonarr imports the file but then fails the command with a null
 		// reference when the download id names a download it does not track.
@@ -636,70 +696,92 @@ func (w *WatchFirst) importReady(ctx context.Context, c *Clients, j *WatchJob, t
 			it.DownloadID = strings.ToUpper(hash)
 		}
 		batch = append(batch, it)
-		batchFiles = append(batchFiles, f.Index)
+		pending[f.Index] = ""
 	}
 	if len(batch) > 0 {
 		cmd, err := c.Sonarr.ImportFiles(ctx, batch, seriesID)
 		if err != nil {
+			w.setMsg(j, "Sonarr could not start the import: "+err.Error())
 			slog.Warn("watch-first: import failed", "err", err)
-			return
-		}
-		wctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		done, err := c.Sonarr.WaitCommand(wctx, cmd.ID)
-		cancel()
-		if err != nil || done.Status != "completed" {
-			msg := "import failed"
-			if done.Message != "" {
+		} else {
+			wctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			done, err := c.Sonarr.WaitCommand(wctx, cmd.ID)
+			cancel()
+			msg := "Sonarr did not import this file."
+			if err != nil {
+				msg = err.Error()
+			} else if done.Status != "completed" && done.Message != "" {
 				msg = done.Message
 			}
-			for _, idx := range batchFiles {
-				results[idx] = msg
+			for idx := range pending {
+				pending[idx] = msg
 			}
-		} else {
-			for _, idx := range batchFiles {
-				results[idx] = ""
-			}
-			w.refreshJellyfin(j)
 		}
 	}
 	w.mu.Lock()
-	now := time.Now()
 	for i := range j.Files {
-		msg, ok := results[j.Files[i].Index]
-		if !ok {
-			continue
-		}
-		if msg == "" {
-			j.Files[i].Imported = true
-			j.Files[i].ImportedAt = now.Format(time.RFC3339)
-			if j.FirstReady.IsZero() {
-				j.FirstReady = now
-			}
-		} else {
-			j.Files[i].Error = msg
+		if reason := rejected[j.Files[i].Index]; reason != "" {
+			j.Files[i].Error = reason
 		}
 	}
+	j.PendingImports = pending
 	w.mu.Unlock()
-	if len(batchFiles) > 0 {
-		slog.Info("watch-first: imported episodes", "title", j.SeriesTitle, "files", len(batchFiles))
-		w.app.forget(GrabRequest{SeriesID: seriesID})
-	}
 }
 
-func matchImportItem(items []arr.ManualImportItem, name string) (arr.ManualImportItem, bool) {
+func matchImportItem(items []arr.ManualImportItem, file WatchFile, planned []WatchFile) (arr.ManualImportItem, bool) {
+	name := normClientPath(file.Name)
 	base := path.Base(name)
+	var match arr.ManualImportItem
+	best, count := 0, 0
 	for _, it := range items {
-		p := filepath.ToSlash(it.Path)
-		if strings.HasSuffix(p, "/"+name) || strings.HasSuffix(p, "/"+base) || it.RelativePath == name || it.Name == strings.TrimSuffix(base, path.Ext(base)) {
-			return it, true
+		p, rel := normClientPath(it.Path), normClientPath(it.RelativePath)
+		if path.Base(p) != base {
+			continue
+		}
+		score := 1
+		switch {
+		case name != base && (p == name || strings.HasSuffix(p, "/"+name) || rel == name):
+			score = 3
+		case strings.Contains(rel, "/") && strings.HasSuffix(name, "/"+rel):
+			score = 2
+		}
+		if score > best {
+			match, best, count = it, score, 1
+		} else if score == best {
+			count++
 		}
 	}
-	return arr.ManualImportItem{}, false
+	if count != 1 || match.SeasonNumber != nil && *match.SeasonNumber != file.Season {
+		return arr.ManualImportItem{}, false
+	}
+	// Sonarr may only see one of two identically named episodes so far.
+	if best < 3 {
+		p := normClientPath(match.Path)
+		if season := importer.FolderSeason(p); season >= 0 && season != file.Season {
+			return arr.ManualImportItem{}, false
+		}
+		suffix := base
+		if best == 2 {
+			suffix = normClientPath(match.RelativePath)
+		} else if strings.Contains(normClientPath(match.RelativePath), "/") || importer.Classify(p) != importer.ClassVideo {
+			return arr.ManualImportItem{}, false
+		}
+		for _, f := range planned {
+			other := normClientPath(f.Name)
+			if other != name && (other == suffix || strings.HasSuffix(other, "/"+suffix)) {
+				return arr.ManualImportItem{}, false
+			}
+		}
+	}
+	return match, true
 }
 
 func permanentRejection(it arr.ManualImportItem) string {
 	for _, r := range it.Rejections {
 		if strings.EqualFold(r.Type, "permanent") {
+			if r.Reason == "" {
+				return "Sonarr rejected this file."
+			}
 			return r.Reason
 		}
 	}
