@@ -526,3 +526,82 @@ func TestRemovedFailureDoesNotRetireAnotherJobWithSameHash(t *testing.T) {
 		})
 	}
 }
+
+func TestManualRetryKeepsUnresolvedDownload(t *testing.T) {
+	for name, wanted := range map[string][][2]int{
+		"no target": nil, "unknown episode": {{9, 1}}, "partial pack": {{1, 1}, {9, 1}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, fq, show := replaceApp(t)
+			fq.torrents[deadHash] = qbit.Torrent{Hash: deadHash}
+			if err := a.Native.Track(NativeJob{Hash: deadHash, Kind: media.TV, TitleKey: show.Key(), Release: "Show", Wanted: wanted}); err != nil {
+				t.Fatal(err)
+			}
+			_, err := a.Native.Replace(t.Context(), deadHash, "retry", false)
+			if _, blocked := a.Native.blocklist.Match("Show", deadHash); err == nil || !fq.has(deadHash) || blocked || a.Native.Jobs()[0].Replacement != "" {
+				t.Fatalf("unresolved retry: err=%v, deleted=%v, blocked=%v", err, fq.deleted, blocked)
+			}
+		})
+	}
+}
+
+func TestManualRetryKeepsMovieWhenLookupFails(t *testing.T) {
+	for name, response := range map[string]string{
+		"no match": `[]`, "different movie": `[{"tmdbId":43,"title":"Other"}]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, fq, _ := replaceApp(t)
+			a.clients.Radarr = arr.NewRadarr(fakeArr(t, map[string]string{"/api/v3/movie/lookup": response}), "k")
+			movie := importer.Title{Kind: media.Movie, Title: "Film", TmdbID: 42}
+			if err := a.Native.Store().PutTitle(movie); err != nil {
+				t.Fatal(err)
+			}
+			fq.torrents[deadHash] = qbit.Torrent{Hash: deadHash}
+			if err := a.Native.Track(NativeJob{Hash: deadHash, Kind: media.Movie, TitleKey: movie.Key(), Release: "Film"}); err != nil {
+				t.Fatal(err)
+			}
+			_, err := a.Native.Replace(t.Context(), deadHash, "retry", false)
+			if _, blocked := a.Native.blocklist.Match("Film", deadHash); err == nil || !fq.has(deadHash) || blocked {
+				t.Fatalf("movie retry: err=%v, deleted=%v, blocked=%v", err, fq.deleted, blocked)
+			}
+		})
+	}
+}
+
+func TestRetryPreviewUsesOnlyOriginalEpisodes(t *testing.T) {
+	a, fq, show := replaceApp(t)
+	sonarr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v3/series/lookup" {
+			t.Errorf("unexpected request %s", r.URL)
+		}
+		_, _ = w.Write([]byte(`[{"title":"Show","year":2020,"tvdbId":55,"seasons":[{"seasonNumber":1,"statistics":{"totalEpisodeCount":3}}]}]`))
+	}))
+	defer sonarr.Close()
+	a.clients.Sonarr = arr.NewSonarr(sonarr.URL, "k")
+	show.TvdbID, show.TmdbID = 55, 0
+	if err := a.Native.Store().PutTitle(show); err != nil {
+		t.Fatal(err)
+	}
+	fq.torrents[deadHash] = qbit.Torrent{Hash: deadHash}
+	if err := a.Native.Track(NativeJob{Hash: deadHash, Kind: media.TV, TitleKey: show.Key(), Release: "Show.S01E01.1080p.WEB-DL-DEAD", Wanted: [][2]int{{1, 1}}}); err != nil {
+		t.Fatal(err)
+	}
+	checkQueued := func() {
+		t.Helper()
+		d, err := a.SeriesByTvdb(t.Context(), show.TvdbID, 0)
+		if err != nil || !episode(d, 1, 1).Queued {
+			t.Fatalf("original download missing from preview: %+v %v", d, err)
+		}
+	}
+	checkQueued()
+	fq.refuseDelete = true
+	if _, err := a.Native.Replace(t.Context(), deadHash, "retry", false); err == nil || !fq.has(deadHash) {
+		t.Fatalf("expected the client to refuse removal: %v", err)
+	}
+	checkQueued()
+	fq.refuseDelete = false
+	res, err := a.Native.Replace(t.Context(), deadHash, "retry", false)
+	if err != nil || !fq.has(goodHash) || fq.has(deadHash) || len(res.Missing) != 0 || len(res.Grabs) != 1 || res.Grabs[0].Fills != 1 {
+		t.Fatalf("preview retry: %+v, %v", res, err)
+	}
+}

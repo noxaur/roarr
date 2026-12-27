@@ -8,7 +8,7 @@ import { bytes, fold } from "@/lib/format";
 import { libraryHref } from "@/lib/rank";
 import { Link, useRouter } from "@/lib/router";
 import { usePointerSelect } from "@/lib/select";
-import { ARR_KEEPERS, appNames } from "@/lib/keeper";
+import { ARR_KEEPERS, appNames, titleKeepers } from "@/lib/keeper";
 import { keyIsBusy, useShell } from "@/lib/shell";
 import { isActive, useStore } from "@/lib/store";
 import { done } from "@/lib/undo";
@@ -32,9 +32,9 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/compone
 import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Segmented } from "@/components/ui/segmented";
 import { Skeleton } from "@/components/ui/skeleton";
-import { TORRENT_OPTION, useConfirm } from "@/components/Confirm";
+import { useConfirm } from "@/components/Confirm";
 import { Bar, CellStrip, Dot, Empty, Kbd, Notice, SameWidth, libraryCells, type Tone } from "@/components/kit";
-import { SelectionBar } from "@/components/Manage";
+import { removeTitlePrompt, SelectionBar } from "@/components/Manage";
 import { PosterImg } from "@/components/Poster";
 
 type Filter = "all" | "missing" | "downloading" | "unmonitored" | "pinned";
@@ -60,6 +60,12 @@ const MIN: Record<Size, number> = { s: 124, m: 164, l: 224 };
 
 const missingOf = (it: LibraryItem) => Math.max(0, it.total - it.have);
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
+
+export function missingRequest(it: LibraryItem, downloading: boolean): Parameters<typeof api.auto>[0] | undefined {
+  if (!missingOf(it)) return;
+  if (it.kind === "tv") return { kind: "tv", seriesId: it.id, missingOnly: true };
+  if (!downloading && it.tmdbId) return { kind: "movie", movies: [it.tmdbId] };
+}
 
 /** A setting remembered in this browser. */
 function useStored<T extends string>(key: string, initial: T, allowed: readonly string[]): [T, (v: T) => void] {
@@ -107,7 +113,7 @@ function usePinned(): [Set<string>, (next: Set<string>) => void] {
 export function Home({ kind }: { kind?: Kind }) {
   const { library, libraryLoaded: complete, libraryErrors, activity, reloadLibrary, patchLibrary, reloadActivity, appStatus } = useStore();
   const keepers = appStatus?.library ?? ARR_KEEPERS;
-  const appsOf = (xs: LibraryItem[]) => appNames(keepers, xs.map((i) => i.kind));
+  const appsOf = (xs: LibraryItem[]) => appNames(titleKeepers(xs, keepers), xs.map((i) => i.kind));
   const { navigate, search } = useRouter();
   const { openSearch, toggleDownloads, openShortcuts } = useShell();
   const confirm = useConfirm();
@@ -210,13 +216,20 @@ export function Home({ kind }: { kind?: Kind }) {
   );
 
   // ---------- actions ----------
+  const canGet = (it: LibraryItem) => !!missingRequest(it, isDownloading(it));
+  const getLabel = (it: LibraryItem) => {
+    if (it.kind === "movie") return "Get it";
+    return isDownloading(it) ? "Get missing" : `Get ${plural(missingOf(it), "missing episode")}`;
+  };
   const getMissing = async (xs: LibraryItem[]) => {
-    const todo = xs.filter((it) => missingOf(it) > 0 && !isDownloading(it));
-    if (!todo.length) return toast("Nothing missing there");
-    for (const it of todo) {
-      if (it.kind === "tv") await autoGet({ kind: "tv", seriesId: it.id }, `the missing episodes of ${it.title}`);
-      else if (it.tmdbId) await autoGet({ kind: "movie", movies: [it.tmdbId] }, it.title);
+    let requested = false;
+    for (const it of xs) {
+      const body = missingRequest(it, isDownloading(it));
+      if (!body) continue;
+      requested = true;
+      await autoGet(body, it.kind === "tv" ? `the missing episodes of ${it.title}` : it.title);
     }
+    if (!requested) return toast("Nothing missing there");
     reloadActivity();
     setTimeout(() => reloadLibrary(), 1500);
   };
@@ -262,17 +275,13 @@ export function Home({ kind }: { kind?: Kind }) {
   const remove = async (xs: LibraryItem[]) => {
     if (!xs.length) return;
     const one = xs.length === 1 ? xs[0] : null;
-    const a = await confirm({
-      title: one ? `Remove ${one.title}?` : `Remove ${plural(xs.length, "title")}?`,
-      body: <p>{appsOf(xs)} forget{appsOf(xs).includes(" and ") ? "" : "s"} about {one ? "it" : "them"}. Getting something later adds {one ? "it" : "them"} back.</p>,
-      options: [{ id: "files", label: "Delete the files from disk too" }, ...(xs.some((i) => keepers[i.kind] === "roarr") ? [TORRENT_OPTION] : [])],
-      confirm: one ? `Remove from ${appsOf(xs)}` : `Remove ${xs.length}`,
-      danger: true,
-    });
+    const owners = titleKeepers(xs, keepers);
+    const native = xs.some((it) => owners[it.kind] === "roarr");
+    const a = await confirm(removeTitlePrompt(appsOf(xs), one ? one.title : xs.length, native));
     if (!a) return;
     const ok = await run(
       `Removing ${one ? one.title : plural(xs.length, "title")}…`,
-      () => Promise.all(xs.map((it) => api.removeTitle(it, a.checked.files, a.checked.files && a.checked.torrent))),
+      () => Promise.all(xs.map((it) => api.removeTitle(it, a.checked.files, owners[it.kind] === "roarr" && a.checked.torrent))),
       a.checked.files ? "Removed, files deleted" : "Removed from the library",
     );
     if (ok) {
@@ -341,7 +350,7 @@ export function Home({ kind }: { kind?: Kind }) {
     const on = (e: KeyboardEvent) => {
       const A = latest.current;
       const { items, cursor, selected, peek } = A;
-      if (e.key === "Escape" && !document.querySelector("[role=dialog],[role=alertdialog],[role=menu]")) {
+      if (e.key === "Escape" && !e.defaultPrevented && !document.querySelector("[role=dialog],[role=alertdialog],[role=menu]")) {
         if (document.activeElement === findRef.current) {
           setFind("");
           findRef.current?.blur();
@@ -432,9 +441,9 @@ export function Home({ kind }: { kind?: Kind }) {
         </>
       )}
       <ContextMenuSeparator />
-      {menuTargets.some((i) => missingOf(i) > 0) && (
+      {menuTargets.some(canGet) && (
         <ContextMenuItem onSelect={() => getMissing(menuTargets)}>
-          <Download /> {menuOne ? (menuOne.kind === "movie" ? "Get it" : `Get ${plural(missingOf(menuOne), "missing episode")}`) : "Get everything missing"}
+          <Download /> {menuOne ? getLabel(menuOne) : "Get everything missing"}
           <ContextMenuShortcut>G</ContextMenuShortcut>
         </ContextMenuItem>
       )}
@@ -716,7 +725,7 @@ export function Home({ kind }: { kind?: Kind }) {
           Invert
         </BarBtn>
         <span className="mx-1 h-5 w-px shrink-0 bg-border" />
-        <Button size="sm" className="shrink-0" disabled={!selItems.some((i) => missingOf(i) > 0)} onClick={() => getMissing(selItems)}>
+        <Button size="sm" className="shrink-0" disabled={!selItems.some(canGet)} onClick={() => getMissing(selItems)}>
           <Download /> Get missing
         </Button>
         <BarBtn onClick={() => toggleMonitor(selItems)} hint="M">
@@ -735,7 +744,7 @@ export function Home({ kind }: { kind?: Kind }) {
         item={peek}
         onClose={() => setPeek(null)}
         status={peek ? statusOf(peek, isDownloading(peek)) : undefined}
-        downloading={peek ? isDownloading(peek) : false}
+        getLabel={peek && canGet(peek) ? getLabel(peek) : undefined}
         onGet={(it) => {
           setPeek(null);
           getMissing([it]);
@@ -867,13 +876,13 @@ function QuickLook({
   item,
   onClose,
   status,
-  downloading,
+  getLabel,
   onGet,
 }: {
   item: LibraryItem | null;
   onClose: () => void;
   status?: [string, Tone];
-  downloading: boolean;
+  getLabel?: string;
   onGet: (it: LibraryItem) => void;
 }) {
   const { navigate } = useRouter();
@@ -925,9 +934,9 @@ function QuickLook({
                 >
                   Open
                 </Button>
-                {missingOf(item) > 0 && !downloading && (
+                {getLabel && (
                   <Button variant="outline" onClick={() => onGet(item)}>
-                    <Download /> {item.kind === "movie" ? "Get it" : `Get ${missingOf(item)} missing`}
+                    <Download /> {getLabel}
                   </Button>
                 )}
                 <Button

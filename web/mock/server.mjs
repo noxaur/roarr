@@ -23,6 +23,7 @@ const movies = [
 ];
 
 const pad = (n) => String(n).padStart(2, "0");
+const episodeTotal = (episodes) => episodes.filter((e) => e.hasFile || (e.aired && e.monitored)).length;
 let epId = 1000;
 const series = shows.map((s) => {
   const seasons = s.seasons.map((count, si) => ({
@@ -64,7 +65,7 @@ const series = shows.map((s) => {
     monitored: s.monitored !== false,
     anime: s.anime,
     have: all.filter((e) => e.hasFile).length,
-    total: all.length,
+    total: episodeTotal(all),
     sizeOnDisk: all.filter((e) => e.hasFile).reduce((n, e) => n + e.file.size, 0),
     tvdbId: 70000 + s.id,
     inLibrary: true,
@@ -188,7 +189,7 @@ const activity = {
           priority: 7, episodeIds: [epOf(4, 1, 5)], error: "Import failed: sample file detected." }],
       },
     },
-    { id: "a5", source: "roarr", kind: "tv", title: "Slow Horses", subtitle: "S04", downloadId: "5104e504", release: "Slow.Horses.S04.1080p.ATVP.WEB-DL.DDP5.1.H.264-NTb", href: "/tv/5", status: "stalled", progress: 0.31, size: 14e9, sizeLeft: 9.7e9 },
+    { id: "a5", episodeIds: series.find((s) => s.id === 5).seasons[3].episodes.map((e) => e.id), source: "roarr", kind: "tv", title: "Slow Horses", subtitle: "S04", downloadId: "5104e504", release: "Slow.Horses.S04.1080p.ATVP.WEB-DL.DDP5.1.H.264-NTb", href: "/tv/5", status: "stalled", progress: 0.31, size: 14e9, sizeLeft: 9.7e9 },
     { id: "a7", source: "roarr", kind: "tv", title: "Severance", subtitle: "S02E08", release: "Severance.S02E08.1080p.WEB-DL", href: "/tv/1", status: "replacing", messages: ["No data arrived for an hour."], progress: 0.2, size: 2e9, sizeLeft: 1.6e9 },
     { id: "a6", source: "radarr", kind: "movie", title: "The French Dispatch", subtitle: "2021", downloadId: "f4e9c012", release: "The.French.Dispatch.2021.1080p.BluRay.x264-GROUP", href: "/movie/12", status: "paused", progress: 0.44, size: 9e9, sizeLeft: 5e9 },
   ],
@@ -550,10 +551,12 @@ function autoResult(body) {
   } else {
     const episodes = targets[0].seasons.flatMap((s) => s.episodes);
     wanted = episodes.filter((e) => {
-      if (e.queued) return false;
-      if (body.episodeIds?.length) return body.episodeIds.includes(e.id);
-      if (body.seasons?.length && !body.seasons.includes(e.season)) return false;
-      return e.season > 0 && e.aired && !e.hasFile;
+      if (e.queued || (body.missingOnly && !e.monitored)) return false;
+      if (body.episodeIds?.length) {
+        if (!body.episodeIds.includes(e.id)) return false;
+        if (!body.missingOnly) return true;
+      } else if ((!body.missingOnly && !e.season) || (body.seasons?.length && !body.seasons.includes(e.season))) return false;
+      return e.aired && !e.hasFile;
     });
   }
   const ids = movie ? targets.map((m) => m.tmdbId) : wanted.map((e) => e.id);
@@ -838,7 +841,10 @@ async function handle(req, res) {
         item.sizeOnDisk = d.sizeOnDisk = all.reduce((size, e) => size + (e.file?.size ?? 0), 0);
       } else if (action === "monitor" || action === "unmonitor") for (const e of eps) e.monitored = action === "monitor";
       else if (action !== "search") return json(res, { error: `unknown action "${action}"` }, 400);
-      if (action !== "search") publish({ upsert: [item] });
+      if (action !== "search") {
+        item.total = d.total = episodeTotal(all);
+        publish({ upsert: [item] });
+      }
       return json(res, { ok: true, message: `mock: ${action} ${eps.length} episode(s)`, count: eps.length });
     }
   }
@@ -857,7 +863,7 @@ async function handle(req, res) {
   if ((m = route.match(/^POST \/api\/activity\/([^/]+)\/replace$/))) {
     const item = activity.items.find((a) => a.downloadId === m[1] && a.source === "roarr");
     if (!item) return notFound(res, "not in the queue");
-    const result = autoResult({ kind: "tv", seriesId: +item.href.split("/").pop() });
+    const result = autoResult({ kind: "tv", seriesId: +item.href.split("/").pop(), episodeIds: item.episodeIds });
     return result ? json(res, result) : notFound(res, "title not found");
   }
   if (route === "POST /api/auto") {
