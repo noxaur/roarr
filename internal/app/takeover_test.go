@@ -117,7 +117,6 @@ func TestTakeoverAdoptsSonarrAndRadarr(t *testing.T) {
 	if f, ok := n.movieFile(movie); !ok || f.Path != film || f.Record == nil {
 		t.Fatalf("movie file %+v", f)
 	}
-	// Running it again changes nothing.
 	if err := a.runTakeover(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -292,22 +291,29 @@ func TestTakeoverRefusesInMemoryFallback(t *testing.T) {
 
 func TestStandaloneDropsSonarrAndRadarr(t *testing.T) {
 	a, _, _ := nativeLibraryApp(t)
-	s, _ := a.Settings.Update(func(s *config.Settings) { s.Sonarr = config.Service{URL: "http://sonarr:8989", APIKey: "k"} })
-	a.rebuild(s)
-	if a.C().Sonarr == nil {
-		t.Fatal("native mode without standalone stopped using Sonarr")
+	s, err := a.Settings.Update(func(s *config.Settings) {
+		s.Sonarr = config.Service{URL: "http://sonarr:8989", APIKey: "k"}
+		s.Radarr = config.Service{URL: "http://radarr:7878", APIKey: "k"}
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	s, _ = a.Settings.Update(func(s *config.Settings) { s.Import.Standalone = true })
 	a.rebuild(s)
-	if a.C().Sonarr != nil || !a.nativeLib(media.TV) {
-		t.Fatal("standalone still uses Sonarr")
+	if a.C().Sonarr == nil || a.C().Radarr == nil {
+		t.Fatal("native mode without standalone needs both configured clients")
 	}
-	if son, _ := a.arrSources(); son == nil {
-		t.Fatal("a takeover can no longer read the configured Sonarr")
+	s, err = a.Settings.Update(func(s *config.Settings) { s.Import.Standalone = true })
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.rebuild(s)
+	if a.C().Sonarr != nil || a.C().Radarr != nil || !a.nativeLib(media.TV) || !a.nativeLib(media.Movie) {
+		t.Fatal("standalone still uses Sonarr or Radarr")
+	}
+	if son, rad := a.arrSources(); son == nil || rad == nil {
+		t.Fatal("takeover needs both configured sources after the switch")
 	}
 }
-
-// Review round 1 fixes.
 
 func TestTakeoverStopsWhenRootFoldersCannotBeListed(t *testing.T) {
 	a, _, _ := nativeLibraryApp(t)
@@ -361,8 +367,6 @@ func TestSeerrShowPageMarksOnlyAiredEpisodes(t *testing.T) {
 		t.Fatal("a special as the newest episode hides every aired episode")
 	}
 }
-
-// Review round 3 fixes.
 
 func TestTakeoverFindsTMDBForTVDBOnlyShows(t *testing.T) {
 	a, _, _ := nativeLibraryApp(t)

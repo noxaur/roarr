@@ -29,7 +29,6 @@ import (
 // through Seerr), and then switches roarr to run the library itself
 // (IMPORT_MODE=native, standalone). Nothing on disk moves.
 
-// TakeoverState is the progress of a takeover.
 type TakeoverState struct {
 	Running  bool      `json:"running"`
 	Started  time.Time `json:"started,omitzero"`

@@ -2,6 +2,7 @@ package arr
 
 import (
 	"context"
+	"fmt"
 	"net/url"
 	"strconv"
 	"strings"
@@ -34,8 +35,16 @@ func (c *Client) RecentImports(ctx context.Context, page, pageSize int) ([]Impor
 	if err := c.get(ctx, "/history", q, &res); err != nil {
 		return nil, err
 	}
+	// Only an explicit empty page can establish a zero cursor. Otherwise
+	// the next successful poll would queue the entire existing library.
+	if res.Records == nil {
+		return nil, fmt.Errorf("%s history response is missing records", c.Service)
+	}
 	out := make([]Import, 0, len(res.Records))
 	for _, r := range res.Records {
+		if r.ID <= 0 {
+			return nil, fmt.Errorf("%s history record has no valid ID", c.Service)
+		}
 		out = append(out, Import{ID: r.ID, SeriesID: r.SeriesID, MovieID: r.MovieID, Path: r.Data.ImportedPath})
 	}
 	return out, nil

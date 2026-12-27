@@ -3,12 +3,16 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/noxaur/roarr/internal/arr"
@@ -21,9 +25,6 @@ import (
 func historyOf(ids ...int) func(int) ([]arr.Import, error) {
 	return func(page int) ([]arr.Import, error) {
 		lo, hi := (page-1)*importPageSize, page*importPageSize
-		if lo > len(ids) {
-			return nil, nil
-		}
 		var out []arr.Import
 		for _, id := range ids[lo:min(hi, len(ids))] {
 			out = append(out, arr.Import{ID: id, Path: "/m/" + strconv.Itoa(id) + ".mkv"})
@@ -51,12 +52,16 @@ func TestNewImportsFirstRunDoesNotBackfill(t *testing.T) {
 	}
 }
 
-func TestNewImportsPagesThroughBacklog(t *testing.T) {
-	var ids []int
-	for id := 650; id > 0; id-- {
-		ids = append(ids, id)
+func descendingHistory(n int) func(int) ([]arr.Import, error) {
+	ids := make([]int, n)
+	for i := range ids {
+		ids[i] = n - i
 	}
-	fresh, next, err := newImports(historyOf(ids...), 100, true)
+	return historyOf(ids...)
+}
+
+func TestNewImportsPagesThroughBacklog(t *testing.T) {
+	fresh, next, err := newImports(descendingHistory(650), 100, true)
 	if err != nil || len(fresh) != 550 || next != 650 {
 		t.Fatalf("got %d fresh, next %d, err %v", len(fresh), next, err)
 	}
@@ -66,18 +71,12 @@ func TestNewImportsPagesThroughBacklog(t *testing.T) {
 }
 
 func TestNewImportsErrorKeepsCursor(t *testing.T) {
-	calls := 0
+	history := descendingHistory(500)
 	fetch := func(page int) ([]arr.Import, error) {
-		if calls++; calls == 2 {
+		if page == 2 {
 			return nil, errors.New("down")
 		}
-		return historyOf(func() []int {
-			var ids []int
-			for id := 500; id > 0; id-- {
-				ids = append(ids, id)
-			}
-			return ids
-		}()...)(page)
+		return history(page)
 	}
 	fresh, next, err := newImports(fetch, 10, true)
 	if err == nil || len(fresh) != 0 || next != 10 {
@@ -111,7 +110,16 @@ func TestTranscodeImportsCommitsBeforeNextSource(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 			defer cancel()
 			var cur map[string]int
-			if !loadState(cursor, &cur) || cur["sonarr"] != wantCursor || cur["radarr"] != 1 {
+			if !loadState(cursor, &cur) {
+				t.Error("missing cursor")
+			}
+			got := cur["sonarr"]
+			for k, id := range cur {
+				if strings.HasPrefix(k, "sonarr@") {
+					got = id
+				}
+			}
+			if len(cur) != 2 || got != wantCursor || cur["radarr"] != 1 {
 				t.Errorf("cursor while waiting for Radarr: %v, want Sonarr %d", cur, wantCursor)
 			}
 			if n := a.Transcode.Status().Counts.Queued; n != wantJobs {
@@ -145,4 +153,71 @@ func TestTranscodeImportsCommitsBeforeNextSource(t *testing.T) {
 		jobs[1].Path != "/media/b.mkv" || jobs[1].Title != "b.mkv" {
 		t.Errorf("reloaded jobs: %+v", jobs)
 	}
+
+	var latest atomic.Int32
+	latest.Store(1)
+	replacement := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v3/history" {
+			http.NotFound(w, r)
+			return
+		}
+		fmt.Fprintf(w, `{"records":[{"id":%d,"seriesId":9,"data":{"importedPath":"/tv/new.mkv"}}]}`, latest.Load())
+	}))
+	defer replacement.Close()
+	a.clients.Sonarr = arr.NewSonarr(replacement.URL, "k")
+	poll(1, 2)
+	latest.Store(2)
+	a.clients.Sonarr = arr.NewSonarr(replacement.URL+"/", "rotated key")
+	poll(2, 3)
+	poll(2, 3)
+	jobs = a.Transcode.Status().Jobs
+	if len(jobs) != 3 || jobs[2].Path != "/media/new.mkv" || jobs[2].TitleID != 9 {
+		t.Errorf("replacement server jobs: %+v", jobs)
+	}
+}
+
+func TestTranscodeImportsWaitsForValidHistory(t *testing.T) {
+	a := testApp(t, &Clients{})
+	a.DataDir = t.TempDir()
+	a.Library = newLibrary(a)
+	a.Transcode = transcode.New(nil, verify.Tools{}, a.DataDir)
+	a.Transcode.SetOptions(transcode.Options{Enabled: true})
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		setHistory := func(base, body string) {
+			rad := arr.NewRadarr(base, "k")
+			rad.HTTP.Transport = handlerTransport(func(w http.ResponseWriter, r *http.Request) {
+				fmt.Fprint(w, body)
+			})
+			a.mu.Lock()
+			a.clients = &Clients{Radarr: rad}
+			a.mu.Unlock()
+		}
+		setHistory("http://radarr/old", `{"records":[]}`)
+		go a.transcodeImports(ctx)
+		synctest.Wait()
+		poll := func(body string) {
+			setHistory("http://radarr/new", body)
+			time.Sleep(time.Minute)
+			synctest.Wait()
+		}
+		cursor := filepath.Join(a.DataDir, "transcode-cursor.json")
+		initial, err := os.ReadFile(cursor)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, body := range []string{"", "null", "{}", `{"records":null}`, `{"records":[null]}`} {
+			poll(body)
+			if got, err := os.ReadFile(cursor); err != nil || string(got) != string(initial) {
+				t.Errorf("history %q changed cursor from %s to %s: %v", body, initial, got, err)
+			}
+		}
+		poll(`{"records":[{"id":20,"movieId":3,"data":{"importedPath":"/old.mkv"}}]}`)
+		poll(`{"records":[{"id":21,"movieId":4,"data":{"importedPath":"/new.mkv"}}]}`)
+		jobs := a.Transcode.Status().Jobs
+		if len(jobs) != 1 || jobs[0].Path != "/new.mkv" || jobs[0].Kind != media.Movie || jobs[0].TitleID != 4 {
+			t.Errorf("only the new import should convert: %+v", jobs)
+		}
+	})
 }

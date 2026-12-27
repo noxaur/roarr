@@ -2,11 +2,14 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"path/filepath"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/noxaur/roarr/internal/arr"
@@ -59,11 +62,10 @@ func (a *App) afterTranscode(j transcode.Job) {
 	a.Library.Refresh(ctx)
 }
 
-// transcodeImports polls both *arr histories for new imports.
 func (a *App) transcodeImports(ctx context.Context) {
 	cursorPath := filepath.Join(a.DataDir, "transcode-cursor.json")
-	cursor := map[string]int{}
-	if !loadState(cursorPath, &cursor) {
+	var cursor map[string]int
+	if !loadState(cursorPath, &cursor) || cursor == nil {
 		cursor = map[string]int{}
 	}
 	t := time.NewTicker(time.Minute)
@@ -71,15 +73,19 @@ func (a *App) transcodeImports(ctx context.Context) {
 	retryCursor := false
 	for {
 		c := a.C()
-		for _, src := range []struct {
-			name string
-			cl   *arr.Client
-		}{{"sonarr", sonarrClient(c)}, {"radarr", radarrClient(c)}} {
-			if src.cl == nil {
+		for _, kind := range media.Kinds {
+			cl := c.Arr(kind)
+			if cl == nil {
 				continue
 			}
-			last, seen := cursor[src.name]
-			cl := src.cl
+			name := cl.Service
+			key := fmt.Sprintf("%s@%x", name, sha256.Sum256([]byte(cl.Base)))
+			last, bound := cursor[key]
+			seen := bound
+			if !bound {
+				// Older state only recorded the service name.
+				last, seen = cursor[name]
+			}
 			fresh, next, err := newImports(func(page int) ([]arr.Import, error) {
 				return cl.RecentImports(ctx, page, importPageSize)
 			}, last, seen)
@@ -87,15 +93,15 @@ func (a *App) transcodeImports(ctx context.Context) {
 				return
 			}
 			if err != nil {
-				slog.Debug("transcode: history", "service", src.name, "err", err)
+				slog.Debug("transcode: history", "service", name, "err", err)
 				continue // cursor stays; the next poll retries everything
 			}
 			pm := pathMap("TRANSCODE_PATH_MAP", a.Settings.Get().Transcode.PathMap)
 			items := make([]transcode.Item, 0, len(fresh))
 			for _, im := range fresh {
-				it := transcode.Item{Path: pm.Map(im.Path), Kind: media.TV, TitleID: im.SeriesID}
-				if src.name == "radarr" {
-					it.Kind, it.TitleID = media.Movie, im.MovieID
+				it := transcode.Item{Path: pm.Map(im.Path), Kind: kind, TitleID: im.SeriesID}
+				if kind == media.Movie {
+					it.TitleID = im.MovieID
 				}
 				if l, ok := a.Library.Find(string(it.Kind) + ":" + strconv.Itoa(it.TitleID)); ok {
 					it.Title = l.Title
@@ -103,17 +109,25 @@ func (a *App) transcodeImports(ctx context.Context) {
 				items = append(items, it)
 			}
 			if err := a.Transcode.SubmitHistory(items); err != nil {
-				slog.Warn("transcode: cannot save imports", "service", src.name, "err", err)
+				slog.Warn("transcode: cannot save imports", "service", name, "err", err)
 				continue
 			}
-			if next != last || !seen || retryCursor {
-				cursor[src.name] = next
-				b, _ := json.Marshal(cursor)
-				err := writeState(cursorPath, b)
-				retryCursor = err != nil
-				if err != nil {
-					slog.Warn("transcode: cannot save cursor", "err", err)
+			if bound && next == last && !retryCursor {
+				continue
+			}
+			if !bound {
+				for k := range cursor {
+					if k == name || strings.HasPrefix(k, name+"@") {
+						delete(cursor, k)
+					}
 				}
+			}
+			cursor[key] = next
+			b, _ := json.Marshal(cursor)
+			err = writeState(cursorPath, b)
+			retryCursor = err != nil
+			if err != nil {
+				slog.Warn("transcode: cannot save cursor", "err", err)
 			}
 		}
 		select {
@@ -161,18 +175,4 @@ func newImports(fetch func(page int) ([]arr.Import, error), last int, seen bool)
 	// Oldest first, so episodes convert in the order they arrived.
 	sort.Slice(fresh, func(i, k int) bool { return fresh[i].ID < fresh[k].ID })
 	return fresh, next, nil
-}
-
-func sonarrClient(c *Clients) *arr.Client {
-	if c.Sonarr == nil {
-		return nil
-	}
-	return c.Sonarr.Client
-}
-
-func radarrClient(c *Clients) *arr.Client {
-	if c.Radarr == nil {
-		return nil
-	}
-	return c.Radarr.Client
 }
