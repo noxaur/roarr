@@ -3,6 +3,7 @@
 package seerr
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"net/http"
@@ -37,49 +38,35 @@ func Poster(path, size string) string {
 
 // MediaInfo is Seerr's library/request state for a title.
 type MediaInfo struct {
-	ID     int `json:"id"`
-	TmdbID int `json:"tmdbId"`
 	TvdbID int `json:"tvdbId"`
 	// 1 unknown, 2 pending, 3 processing, 4 partially available, 5 available
 	Status int `json:"status"`
 }
 
+// Summary is the title metadata shared by discovery and the inbox.
+type Summary struct {
+	Title        string `json:"title"`
+	Name         string `json:"name"`
+	ReleaseDate  string `json:"releaseDate"`
+	FirstAirDate string `json:"firstAirDate"`
+	PosterPath   string `json:"posterPath"`
+}
+
 // Result is one search hit.
 type Result struct {
-	ID           int        `json:"id"` // TMDB id
-	MediaType    string     `json:"mediaType"`
-	Title        string     `json:"title"`
-	Name         string     `json:"name"`
-	ReleaseDate  string     `json:"releaseDate"`
-	FirstAirDate string     `json:"firstAirDate"`
-	PosterPath   string     `json:"posterPath"`
-	BackdropPath string     `json:"backdropPath"`
-	Overview     string     `json:"overview"`
-	VoteAverage  float64    `json:"voteAverage"`
-	Popularity   float64    `json:"popularity"`
-	MediaInfo    *MediaInfo `json:"mediaInfo"`
+	ID        int    `json:"id"` // TMDB id
+	MediaType string `json:"mediaType"`
+	Summary
+	Overview    string     `json:"overview"`
+	VoteAverage float64    `json:"voteAverage"`
+	MediaInfo   *MediaInfo `json:"mediaInfo"`
 }
 
 // DisplayTitle returns title or name.
-func (r Result) DisplayTitle() string {
-	if r.Title != "" {
-		return r.Title
-	}
-	return r.Name
-}
+func (r Summary) DisplayTitle() string { return cmp.Or(r.Title, r.Name) }
 
-// Year returns the release/first-air year.
-func (r Result) Year() int {
-	d := r.ReleaseDate
-	if d == "" {
-		d = r.FirstAirDate
-	}
-	if len(d) >= 4 {
-		y, _ := strconv.Atoi(d[:4])
-		return y
-	}
-	return 0
-}
+// Year returns the release or first-air year.
+func (r Summary) Year() int { return year(cmp.Or(r.ReleaseDate, r.FirstAirDate)) }
 
 // Status pings Seerr.
 func (c *Client) Status(ctx context.Context) (string, error) {
@@ -123,7 +110,6 @@ type TV struct {
 	Seasons []struct {
 		SeasonNumber int    `json:"seasonNumber"`
 		EpisodeCount int    `json:"episodeCount"`
-		Name         string `json:"name"`
 		AirDate      string `json:"airDate"`
 	} `json:"seasons"`
 	Keywords []struct {
@@ -135,7 +121,6 @@ type TV struct {
 		SeasonNumber  int `json:"seasonNumber"`
 		EpisodeNumber int `json:"episodeNumber"`
 	} `json:"lastEpisodeToAir"`
-	MediaInfo *MediaInfo `json:"mediaInfo"`
 }
 
 // TV fetches TV details by TMDB id.
@@ -159,7 +144,6 @@ func year(d string) int {
 // SeasonEpisode is one episode of a TMDB season.
 type SeasonEpisode struct {
 	EpisodeNumber int    `json:"episodeNumber"`
-	SeasonNumber  int    `json:"seasonNumber"`
 	Name          string `json:"name"`
 	AirDate       string `json:"airDate"`
 }
@@ -205,7 +189,6 @@ type Movie struct {
 		ID   int    `json:"id"`
 		Name string `json:"name"`
 	} `json:"collection"`
-	MediaInfo *MediaInfo `json:"mediaInfo"`
 }
 
 // Year is the release year.
@@ -220,12 +203,8 @@ func (c *Client) Movie(ctx context.Context, tmdbID int) (Movie, error) {
 
 // Collection is a TMDB collection.
 type Collection struct {
-	ID           int      `json:"id"`
-	Name         string   `json:"name"`
-	Overview     string   `json:"overview"`
-	PosterPath   string   `json:"posterPath"`
-	BackdropPath string   `json:"backdropPath"`
-	Parts        []Result `json:"parts"`
+	Name  string   `json:"name"`
+	Parts []Result `json:"parts"`
 }
 
 // Collection fetches a collection by TMDB id.
@@ -242,30 +221,32 @@ type Request struct {
 	Type      string    `json:"type"`   // movie | tv
 	Is4K      bool      `json:"is4k"`
 	CreatedAt time.Time `json:"createdAt"`
+	UpdatedAt time.Time `json:"updatedAt"`
 	Media     struct {
-		TmdbID    int    `json:"tmdbId"`
-		TvdbID    int    `json:"tvdbId"`
-		MediaType string `json:"mediaType"`
-		Status    int    `json:"status"`
+		TmdbID   int `json:"tmdbId"`
+		TvdbID   int `json:"tvdbId"`
+		Status   int `json:"status"`
+		Status4K int `json:"status4k"`
 	} `json:"media"`
 	Seasons []struct {
 		SeasonNumber int `json:"seasonNumber"`
-		Status       int `json:"status"`
 	} `json:"seasons"`
 	RequestedBy struct {
 		DisplayName string `json:"displayName"`
-		Avatar      string `json:"avatar"`
 	} `json:"requestedBy"`
 }
 
-// Requests lists requests. filter: all|pending|approved|processing|available|unavailable|failed.
-func (c *Client) Requests(ctx context.Context, filter string, take int) ([]Request, error) {
+// Requests returns a page and the total number of requests matching the filter.
+func (c *Client) Requests(ctx context.Context, filter, sort string, take, skip int) ([]Request, int, error) {
 	var res struct {
-		Results []Request `json:"results"`
+		Results  []Request `json:"results"`
+		PageInfo struct {
+			Results int `json:"results"`
+		} `json:"pageInfo"`
 	}
-	q := url.Values{"take": {strconv.Itoa(take)}, "skip": {"0"}, "filter": {filter}, "sort": {"added"}}
+	q := url.Values{"take": {strconv.Itoa(take)}, "skip": {strconv.Itoa(skip)}, "filter": {filter}, "sort": {sort}}
 	err := c.Get(ctx, "/api/v1/request", q, &res)
-	return res.Results, err
+	return res.Results, res.PageInfo.Results, err
 }
 
 // PendingCount is how many requests wait for approval.

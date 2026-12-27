@@ -3,6 +3,7 @@ import { Download } from "lucide-react";
 import { toast } from "sonner";
 import { api, type RequestItem } from "@/lib/api";
 import { autoGet, errText } from "@/lib/actions";
+import { discoverHref } from "@/lib/rank";
 import { ago } from "@/lib/format";
 import { Link } from "@/lib/router";
 import { useStore } from "@/lib/store";
@@ -19,42 +20,30 @@ const FILTERS = [
 ] as const;
 type Filter = (typeof FILTERS)[number][0];
 
-function href(r: RequestItem) {
-  if (r.inLibrary && r.libraryId) return r.kind === "tv" ? `/tv/${r.libraryId}` : `/movie/${r.libraryId}`;
-  return r.kind === "tv" ? `/tv/tvdb/${r.tvdbId ?? 0}?tmdb=${r.tmdbId}` : `/movie/tmdb/${r.tmdbId}`;
-}
-
 export function RequestsPage() {
   const { reloadActivity, reloadLibrary, appStatus } = useStore();
   const [filter, setFilter] = useState<Filter>("pending");
-  const [items, setItems] = useState<RequestItem[] | null>(null);
+  const [inbox, setInbox] = useState<Awaited<ReturnType<typeof api.requests>>>();
+  const { items, configured = true, autoFetch } = inbox ?? {};
   const [error, setError] = useState<string | null>(null);
-  const [configured, setConfigured] = useState(true);
   const [busy, setBusy] = useState<Record<number, string>>({});
-  // When Seerr auto-fetch is on, approving already triggers a grab.
-  const [rawAutoFetch, setAutoFetch] = useState(false);
-  const autoFetch = appStatus?.seerrAutoFetch ?? rawAutoFetch;
+  const [revision, setRevision] = useState(0);
+  const liveAutoFetch = appStatus?.seerrAutoFetch;
 
-  const load = () =>
-    api
-      .requests(filter)
-      .then((r) => {
-        setItems(r.items);
-        setConfigured(r.configured);
-        setError(null);
-      })
-      .catch((e) => setError(String(e.message ?? e)));
   useEffect(() => {
-    setItems(null);
-    load();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filter]);
+    if (liveAutoFetch !== undefined) setInbox((r) => r && { ...r, autoFetch: liveAutoFetch });
+  }, [liveAutoFetch]);
+
   useEffect(() => {
-    api
-      .settings()
-      .then((s) => setAutoFetch(s.settings.behaviour.seerrAutoFetch))
-      .catch(() => {});
-  }, []);
+    let current = true;
+    setInbox(undefined);
+    setError(null);
+    api.requests(filter).then(
+      (r) => { if (current) setInbox(r); },
+      (e) => { if (current) setError(errText(e)); },
+    );
+    return () => { current = false; };
+  }, [filter, revision]);
 
   const act = async (r: RequestItem, action: "approve" | "decline" | "get") => {
     setBusy((b) => ({ ...b, [r.id]: action }));
@@ -72,7 +61,7 @@ export function RequestsPage() {
           setTimeout(() => reloadLibrary(), 1200);
         }
       } else toast.success(`${action === "approve" ? "Approved" : "Declined"} ${r.title}`);
-      load();
+      setRevision((n) => n + 1);
     } catch (e) {
       toast.error(errText(e));
     } finally {
@@ -115,21 +104,22 @@ export function RequestsPage() {
           <section>
             {items.map((r) => {
               const pending = r.status === "pending";
-              const canGet = r.kind === "movie" || !!r.tvdbId || !!r.libraryId;
+              const canGet = !r.is4k && (r.kind === "movie" ? !!r.tmdbId : !!r.seasons?.length && !!(r.tmdbId || r.tvdbId || r.libraryId));
               const b = busy[r.id];
               return (
                 <div key={r.id} className="grid grid-cols-[40px_minmax(0,1fr)] items-center gap-x-4 gap-y-3 border-t py-3 sm:grid-cols-[44px_minmax(0,1fr)_auto] sm:gap-x-5">
                   <Thumb src={r.poster} title={r.title} className="w-10 sm:w-11" />
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                      <Link to={href(r)} className="text-[14px] font-medium hover:underline">
+                      <Link to={discoverHref(r)} className="text-[14px] font-medium hover:underline">
                         {r.title}
                       </Link>
-                      <span className="meta">{[r.kind === "tv" ? "Show" : "Movie", r.year, r.seasons?.length ? `Season ${r.seasons.join(", ")}` : null].filter(Boolean).join(", ")}</span>
+                      <span className="meta">{[r.kind === "tv" ? "Show" : "Movie", r.is4k && "4K", r.year, r.seasons?.length ? `Season ${r.seasons.join(", ")}` : null].filter(Boolean).join(", ")}</span>
                       {!pending && <State tone={r.status === "declined" ? "bad" : "have"}>{r.status}</State>}
                       {r.available === "available" && <State tone="have">Available</State>}
                       {r.available === "partial" && <State tone="live">Partly available</State>}
                     </div>
+                    {r.is4k && r.available !== "available" && <p className="meta mt-1">roarr can’t fetch a separate 4K edition.</p>}
                     <div className="meta mt-1">
                       {r.requestedBy}, {ago(r.createdAt)}
                     </div>
@@ -140,9 +130,9 @@ export function RequestsPage() {
                         <Button variant="ghost" size="sm" disabled={!!b} onClick={() => act(r, "decline")}>
                           {b === "decline" && <Spinner />} Decline
                         </Button>
-                        {autoFetch || !canGet ? (
+                        {autoFetch !== false || !canGet ? (
                           <Button size="sm" disabled={!!b} onClick={() => act(r, "approve")}>
-                            {b === "approve" && <Spinner />} Approve{autoFetch ? " and get" : ""}
+                            {b === "approve" && <Spinner />} Approve{autoFetch && canGet ? " and get" : ""}
                           </Button>
                         ) : (
                           <>
@@ -157,7 +147,7 @@ export function RequestsPage() {
                       </>
                     ) : (
                       <Button asChild variant="outline" size="sm">
-                        <Link to={href(r)}>Open</Link>
+                        <Link to={discoverHref(r)}>Open</Link>
                       </Button>
                     )}
                   </div>

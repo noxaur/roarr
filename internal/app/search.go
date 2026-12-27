@@ -397,6 +397,7 @@ type Session struct {
 	mu            sync.Mutex
 	seen          map[string]*Release
 	indexerErrors map[int]bool
+	answered      bool
 }
 
 func newSession() *Session { return &Session{seen: map[string]*Release{}} }

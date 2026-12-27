@@ -279,6 +279,7 @@ export interface ActivityItem {
 }
 
 export interface RequestItem {
+  is4k?: boolean;
   id: number;
   status: string;
   kind: Kind;
@@ -700,7 +701,7 @@ export const api = {
   replaceNative: (hash: string) => call<AutoResult>("POST", `/api/activity/${encodeURIComponent(hash)}/replace`, {}),
   removeActivity: (id: string, blocklist: boolean) =>
     call<{ ok: boolean }>("DELETE", `/api/activity/${encodeURIComponent(id)}${blocklist ? "?blocklist=1" : ""}`),
-  requests: (filter: string) => call<{ items: RequestItem[]; configured: boolean }>("GET", `/api/requests?filter=${filter}`),
+  requests: (filter: string) => call<{ items: RequestItem[]; configured: boolean; autoFetch: boolean }>("GET", `/api/requests?filter=${filter}`),
   requestAction: (id: number, action: "approve" | "decline") => call<{ ok: boolean }>("POST", `/api/requests/${id}/${action}`, {}),
   /** keepMonitored: a delete in roarr's library keeps the episodes monitored (Replace). */
   episodes: (item: LibraryTarget, action: EpisodeAction, episodeIds: number[], o: DeleteOptions = {}) =>

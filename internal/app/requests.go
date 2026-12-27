@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -27,6 +28,7 @@ type RequestItem struct {
 	Seasons     []int      `json:"seasons,omitempty"`
 	RequestedBy string     `json:"requestedBy"`
 	CreatedAt   time.Time  `json:"createdAt"`
+	Is4K        bool       `json:"is4k,omitempty"`
 	Available   string     `json:"available"` // unknown | pending | processing | partial | available
 	InLibrary   bool       `json:"inLibrary"`
 	LibraryID   int        `json:"libraryId,omitempty"`
@@ -61,7 +63,7 @@ func (a *App) Requests(ctx context.Context, filter string) ([]RequestItem, error
 	if filter == "" {
 		filter = "all"
 	}
-	reqs, err := c.Seerr.Requests(ctx, filter, 60)
+	reqs, _, err := c.Seerr.Requests(ctx, filter, "added", 60, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -69,7 +71,12 @@ func (a *App) Requests(ctx context.Context, filter string) ([]RequestItem, error
 	byTitle := make(map[titleKey][]int, len(reqs))
 	for i, r := range reqs {
 		kind, _ := media.Parse(r.Type)
-		it := RequestItem{ID: r.ID, Status: requestStatus[r.Status], Kind: kind, TmdbID: r.Media.TmdbID, TvdbID: r.Media.TvdbID, RequestedBy: r.RequestedBy.DisplayName, CreatedAt: r.CreatedAt, Available: mediaStatus[r.Media.Status]}
+		status := r.Media.Status
+		if r.Is4K {
+			status = r.Media.Status4K
+		}
+		it := RequestItem{ID: r.ID, Status: requestStatus[r.Status], Kind: kind, TmdbID: r.Media.TmdbID, TvdbID: r.Media.TvdbID,
+			RequestedBy: r.RequestedBy.DisplayName, CreatedAt: r.CreatedAt, Is4K: r.Is4K, Available: mediaStatus[status]}
 		for _, s := range r.Seasons {
 			it.Seasons = append(it.Seasons, s.SeasonNumber)
 		}
@@ -93,10 +100,7 @@ func (a *App) Requests(ctx context.Context, filter string) ([]RequestItem, error
 	for i := range out {
 		d := DiscoverItem{Kind: out[i].Kind, TmdbID: out[i].TmdbID, TvdbID: out[i].TvdbID}
 		a.markLibrary(&d)
-		out[i].InLibrary, out[i].LibraryID = d.InLibrary, d.LibraryID
-		if out[i].TvdbID == 0 {
-			out[i].TvdbID = d.TvdbID
-		}
+		out[i].InLibrary, out[i].LibraryID, out[i].TvdbID = d.InLibrary, d.LibraryID, d.TvdbID
 	}
 	return out, nil
 }
@@ -108,20 +112,13 @@ func (a *App) meta(ctx context.Context, s *seerr.Client, key titleKey) titleMeta
 	if ok && time.Since(m.at) < 24*time.Hour {
 		return m
 	}
-	var res struct {
-		Title        string `json:"title"`
-		Name         string `json:"name"`
-		ReleaseDate  string `json:"releaseDate"`
-		FirstAirDate string `json:"firstAirDate"`
-		PosterPath   string `json:"posterPath"`
-	}
+	var res seerr.Summary
 	path := fmt.Sprintf("/api/v1/%s/%d", key.kind, key.tmdbID)
 	if err := s.Get(ctx, path, nil, &res); err != nil {
 		slog.Debug("seerr meta failed", "path", path, "err", err)
 		return titleMeta{title: fmt.Sprintf("TMDB %d", key.tmdbID)}
 	}
-	r := seerr.Result{Title: res.Title, Name: res.Name, ReleaseDate: res.ReleaseDate, FirstAirDate: res.FirstAirDate}
-	m = titleMeta{title: r.DisplayTitle(), year: r.Year(), poster: seerr.Poster(res.PosterPath, "w342"), at: time.Now()}
+	m = titleMeta{title: res.DisplayTitle(), year: res.Year(), poster: seerr.Poster(res.PosterPath, "w342"), at: time.Now()}
 	metaMu.Lock()
 	metaCache[key] = m
 	metaMu.Unlock()
@@ -144,7 +141,7 @@ func (a *App) RequestAction(ctx context.Context, id int, action string) error {
 }
 
 // SeerrAutoFetch reports whether roarr grabs approved Seerr requests: when
-// SEERR_AUTO_FETCH is on, and always when roarr runs the library, because
+// SEERR_AUTO_FETCH is on, and always after a standalone takeover, because
 // Seerr then has no Sonarr or Radarr to send them to.
 func (a *App) SeerrAutoFetch() bool {
 	s := a.Settings.Get()
@@ -156,7 +153,7 @@ func (a *App) SeerrAutoFetch() bool {
 func (a *App) seerrLoop(ctx context.Context) {
 	path := filepath.Join(a.DataDir, "seerr-handled.json")
 	handled := map[int]time.Time{}
-	if !loadState(path, &handled) {
+	if !loadState(path, &handled) || handled == nil {
 		handled = map[int]time.Time{}
 	}
 	t := time.NewTicker(90 * time.Second)
@@ -182,17 +179,39 @@ func (a *App) seerrLoop(ctx context.Context) {
 	}
 }
 
-// seerrPass fetches every approved request that is not handled yet and
-// whose media is not available, and reports whether handled changed. A
-// request is handled once Auto has answered for it; one whose Auto failed
-// is tried again on the next pass.
+// An approval updates a request even if it spent weeks in the inbox.
+// Seerr exposes the modification time, but no separate approval time.
+func recentApprovals(ctx context.Context, s *seerr.Client) ([]seerr.Request, error) {
+	const size = 30
+	since := time.Now().Add(-7 * 24 * time.Hour)
+	var requests []seerr.Request
+	for skip := 0; ; skip += size {
+		page, total, err := s.Requests(ctx, "approved", "modified", size, skip)
+		if err != nil {
+			return requests, err
+		}
+		for _, r := range page {
+			at := cmp.Or(r.UpdatedAt, r.CreatedAt)
+			if at.IsZero() {
+				continue
+			}
+			if at.Before(since) {
+				return requests, nil
+			}
+			requests = append(requests, r)
+		}
+		if len(page) < size || total > 0 && skip+len(page) >= total {
+			return requests, nil
+		}
+	}
+}
+
 func (a *App) seerrPass(ctx context.Context, s *seerr.Client, handled map[int]time.Time) bool {
 	rctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	reqs, err := s.Requests(rctx, "approved", 30)
+	reqs, err := recentApprovals(rctx, s)
 	cancel()
 	if err != nil {
 		slog.Warn("seerr auto-fetch: listing requests failed", "err", err)
-		return false
 	}
 	changed := false
 	for id, at := range handled {
@@ -202,7 +221,8 @@ func (a *App) seerrPass(ctx context.Context, s *seerr.Client, handled map[int]ti
 		}
 	}
 	for _, r := range reqs {
-		if _, done := handled[r.ID]; done || r.Media.Status >= 4 || time.Since(r.CreatedAt) > 7*24*time.Hour {
+		// The planner cannot select a separate 4K library or quality profile.
+		if _, done := handled[r.ID]; done || r.Status != 2 || r.Is4K || r.Media.Status >= 5 {
 			continue
 		}
 		kind, ok := media.Parse(r.Type)
@@ -211,8 +231,15 @@ func (a *App) seerrPass(ctx context.Context, s *seerr.Client, handled map[int]ti
 		}
 		ar := AutoRequest{Kind: kind, TvdbID: r.Media.TvdbID, TmdbID: r.Media.TmdbID}
 		if kind == media.Movie {
+			if r.Media.Status == 4 || ar.TmdbID == 0 {
+				continue
+			}
 			ar.MovieTmdb = []int{r.Media.TmdbID}
 		} else {
+			// Auto treats an empty list as a request for the entire show.
+			if len(r.Seasons) == 0 {
+				continue
+			}
 			for _, s := range r.Seasons {
 				ar.Seasons = append(ar.Seasons, s.SeasonNumber)
 			}
@@ -222,6 +249,10 @@ func (a *App) seerrPass(ctx context.Context, s *seerr.Client, handled map[int]ti
 		cancel()
 		if err != nil {
 			slog.Warn("seerr auto-fetch failed, will retry", "request", r.ID, "err", err)
+			continue
+		}
+		if res.unanswered {
+			slog.Warn("seerr auto-fetch: no indexer answered, will retry", "request", r.ID)
 			continue
 		}
 		handled[r.ID] = time.Now()

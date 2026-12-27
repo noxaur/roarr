@@ -69,7 +69,7 @@ environment variable is locked there.
 | `TRUSTED_PROXIES` | — | Reverse proxies (IPs or CIDRs, comma separated) whose `X-Forwarded-For` roarr believes when it throttles failed sign-ins. Without it, every client behind the proxy shares one limit. |
 | `WATCH_FIRST` | `true` | Download packs in episode order and import as each finishes. |
 | `PREFETCH` | `true` | Start searching a show as soon as its page opens. |
-| `SEERR_AUTO_FETCH` | `false` | Grab newly approved Seerr requests automatically. Turn on Seerr's "prevent search" for its Sonarr/Radarr servers so they don't search too. Always on when roarr runs the library. |
+| `SEERR_AUTO_FETCH` | `false` | Grab newly approved Seerr requests automatically. Turn on Seerr's "prevent search" for its Sonarr/Radarr servers so they don't search too. Always on after a standalone takeover. |
 | `IMPORT_MODE` | `arr` | `arr`: Sonarr/Radarr download and import. `native`: roarr sends torrents to qBittorrent and imports them itself. See [Native import](#native-import). |
 | `TV_ROOT`, `MOVIES_ROOT` | — | Native mode: library folders, as roarr sees them. |
 | `IMPORT_TRANSFER` | `hardlink` | Native mode: `hardlink` (copies when a link is impossible), `copy` or `move`. |
@@ -219,10 +219,11 @@ to qBittorrent using the category configured in Sonarr or Radarr. If the
 app has no enabled qBittorrent client, you may need to import the download
 manually. Watch-first packs are still imported by roarr.
 
-**Requests.** The Seerr inbox: **Approve & get** approves a request and
-fetches it in one go, or approve and decline as usual. With `SEERR_AUTO_FETCH`
-on, every approved request is fetched automatically with roarr's search and
-planner.
+**Requests.** Use **Approve and get** to approve a Seerr request and fetch
+it in one go. With `SEERR_AUTO_FETCH` on, roarr checks approved requests
+updated in the last seven days. You can approve or decline separate 4K
+editions in the inbox. Their downloads stay with the service configured
+in Seerr.
 
 **Fakes are caught.** Each download is checked once its files are on disk;
 a pack is checked as soon as its first episode is complete. roarr:
@@ -319,7 +320,8 @@ removes only files that roarr knows, and only inside `TV_ROOT` and
 - replaces a download that is dead, stalls for an hour, fails verification
   or holds nothing usable: it blocklists the release, removes the torrent
   and grabs the next best one;
-- grabs Seerr requests once they are approved.
+- grabs approved Seerr requests after a standalone takeover. For a new
+  native setup without Sonarr or Radarr, turn on `SEERR_AUTO_FETCH`.
 
 Releases packed in ZIP, RAR, 7-Zip, tar or single-file compressed archives
 are unpacked before the import.
