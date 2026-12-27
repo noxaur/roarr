@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -1058,5 +1060,66 @@ func TestKeepNumberingIgnoresSpecialsDatedAhead(t *testing.T) {
 	got := n.keepNumbering(show, tmdb)
 	if len(got) != 3 || got[2].Season != 2 {
 		t.Fatalf("a special dated ahead hid a new episode: %+v", got)
+	}
+}
+
+func TestTitleDeletionKeepsSharedTorrentAndDeletesLastReferenceOnce(t *testing.T) {
+	a, qb, dir := nativeLibraryApp(t)
+	for id := 1; id <= 2; id++ {
+		title := importer.Title{Kind: media.Movie, TmdbID: id, Title: fmt.Sprintf("Film %d", id)}
+		if err := a.Native.Store().PutTitle(title); err != nil {
+			t.Fatal(err)
+		}
+		p := filepath.Join(dir, "movies", title.Title, "Film.mkv")
+		writeLib(t, p)
+		if err := a.Native.Store().Put(importer.FileRecord{TitleKey: title.Key(), Path: p, Hash: "shared"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for id := 1; id <= 2; id++ {
+		title := importer.Title{Kind: media.Movie, TmdbID: id}
+		a.Native.Track(NativeJob{Kind: media.Movie, TitleKey: title.Key(), Hash: "shared"})
+		a.Native.jobs["shared"].State = "done"
+		if err := a.RemoveTitle(t.Context(), media.Movie, id, true, true); err != nil {
+			t.Fatal(err)
+		}
+		if got := qb.got(); len(got) != id-1 {
+			t.Fatalf("after title %d deleted torrents %v", id, got)
+		}
+	}
+}
+
+func TestRetryTorrentRemovalAfterLibraryDeletion(t *testing.T) {
+	a, _, dir := nativeLibraryApp(t)
+	title := importer.Title{Kind: media.Movie, Title: "Film", TmdbID: 7}
+	if err := a.Native.Store().PutTitle(title); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "movies", "Film", "Film.mkv")
+	writeLib(t, path)
+	if err := a.Native.Store().Put(importer.FileRecord{TitleKey: title.Key(), Path: path, Hash: deadHash}, importer.FileRecord{TitleKey: "movie:tmdb:9", Path: filepath.Join(dir, "missing.mkv"), Hash: deadHash}); err != nil {
+		t.Fatal(err)
+	}
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v2/torrents/delete" || r.FormValue("hashes") != deadHash || r.FormValue("deleteFiles") != "true" {
+			t.Errorf("unexpected request %s %v", r.URL, r.Form)
+		}
+		if requests.Add(1) == 1 {
+			http.Error(w, "offline", 503)
+		}
+	}))
+	defer srv.Close()
+	a.clients.QBit = qbit.New(srv.URL, "", "")
+	result, err := a.DeleteMovieFile(t.Context(), 7, true, false)
+	if err != nil || !strings.Contains(result.Message, "offline") || fileExists(path) {
+		t.Fatalf("%+v %v", result, err)
+	}
+	a.Native = newNative(a, a.DataDir)
+	if jobs := a.Native.Jobs(); len(jobs) != 1 || !jobs[0].Cleanup {
+		t.Fatalf("lost cleanup %+v", jobs)
+	}
+	if _, err := a.DeleteMovieFile(t.Context(), 7, true, false); err != nil || requests.Load() != 2 || len(a.Native.Jobs()) != 0 {
+		t.Fatalf("retry %v requests %d", err, requests.Load())
 	}
 }

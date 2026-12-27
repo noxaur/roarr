@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/noxaur/roarr/internal/extract"
@@ -65,6 +66,8 @@ type Native struct {
 // NativeJob is one torrent roarr downloads and imports itself.
 type NativeJob struct {
 	Hash        string     `json:"hash"`
+	AlternateID string     `json:"alternateId,omitempty"`
+	Cleanup     bool       `json:"cleanup,omitempty"`
 	Release     string     `json:"release"`
 	Kind        media.Kind `json:"kind"`
 	TitleKey    string     `json:"titleKey"`
@@ -119,6 +122,7 @@ type NativeFile struct {
 	Note       string             `json:"note,omitempty"`
 	Error      string             `json:"error,omitempty"`
 	Attempts   int                `json:"attempts,omitempty"`
+	SpaceRetry time.Time          `json:"spaceRetry,omitzero"`
 	// SubsPlaced lists the subtitles (by path in the torrent) already next
 	// to the imported video. Subtitles that finish after their video, or
 	// whose transfer failed, are placed on later passes.
@@ -271,7 +275,7 @@ func (n *Native) grab(ctx context.Context, g GrabRequest) (GrabResult, error) {
 	}
 	info := release.Parse(g.Release.Title)
 	watch = watch && g.Kind == media.TV && info.IsPack()
-	var hash string
+	var hash, warning string
 	msg := "Sent to qBittorrent; roarr imports it into the library when it finishes."
 	if hash, err = a.addToQBit(ctx, qbit.Add{Category: st.Import.Category, SavePath: st.Import.SavePath, Paused: watch}, g.Release); err != nil {
 		if hash == "" {
@@ -279,12 +283,10 @@ func (n *Native) grab(ctx context.Context, g GrabRequest) (GrabResult, error) {
 		}
 		// The add succeeded. Track the hash through the normal
 		// appearance timeout instead of starting a second download.
-		msg = err.Error() + ". roarr is tracking it."
+		warning = err.Error()
+		msg = warning + ". roarr is tracking it."
 	}
-	if hash == "" {
-		return GrabResult{}, errors.New("qBittorrent took the release but roarr could not learn its info-hash, so it cannot import it")
-	}
-	n.Track(NativeJob{Hash: hash, Release: g.Release.Title, Kind: tg.Title.Kind, TitleKey: tg.Title.Key(), TitleName: tg.Title.Title,
+	n.Track(NativeJob{Hash: hash, AlternateID: alternateID(err), Message: warning, Release: g.Release.Title, Kind: tg.Title.Kind, TitleKey: tg.Title.Key(), TitleName: tg.Title.Title,
 		Href: tg.Href, Poster: tg.Poster, ArrID: tg.ArrID, Wanted: tg.Wanted, Watch: watch, AddedPaused: watch, Indexer: g.Release.Indexer})
 	n.forgetShows()
 	res := GrabResult{OK: true, Via: "roarr", Hash: hash, WatchFirst: watch, Message: msg}
@@ -297,7 +299,7 @@ func (n *Native) grab(ctx context.Context, g GrabRequest) (GrabResult, error) {
 	} else {
 		res.SeriesID = libID
 	}
-	if watch {
+	if watch && err == nil {
 		res.Message = "Sent to qBittorrent; episodes are imported one by one, in order, as they finish."
 	}
 	return res, nil
@@ -401,8 +403,12 @@ func (n *Native) save() {
 		err = writeState(n.path, b)
 	}
 	n.mu.Lock()
+	firstFailure := err != nil && !n.saveFailed
 	n.saveFailed = err != nil
 	n.mu.Unlock()
+	if firstFailure {
+		slog.Error("could not save native downloads", "err", err)
+	}
 }
 
 func (n *Native) loop(ctx context.Context) {
@@ -439,7 +445,7 @@ func (n *Native) tick(ctx context.Context) {
 			if len(j.UnpackDirs) > 0 {
 				scratch, j.UnpackDirs, changed = append(scratch, j.UnpackDirs...), nil, true
 			}
-			unresolved := j.Bad && j.Replacement == "" // its torrent is still there
+			unresolved := j.Cleanup || j.Bad && j.Replacement == "" // its torrent is still there
 			if time.Since(j.Created) > 7*24*time.Hour && !unresolved {
 				delete(n.jobs, j.Hash)
 				changed = true
@@ -505,9 +511,13 @@ func (n *Native) step(ctx context.Context, c *Clients, j *NativeJob) bool {
 func (n *Native) advance(ctx context.Context, c *Clients, j *NativeJob) {
 	qctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	ts, err := c.QBit.Torrents(qctx, j.Hash)
+	ids := []string{j.Hash}
+	if j.AlternateID != "" {
+		ids = append(ids, j.AlternateID)
+	}
+	ts, err := c.QBit.Torrents(qctx, ids...)
 	if err != nil {
-		n.set(j, func() { j.Message = err.Error() })
+		n.clientError(j, err)
 		return
 	}
 	if len(ts) == 0 {
@@ -519,28 +529,42 @@ func (n *Native) advance(ctx context.Context, c *Clients, j *NativeJob) {
 		return
 	}
 	t := ts[0]
-	files, err := c.QBit.Files(qctx, j.Hash)
 	n.set(j, func() {
-		if t.Progress > j.Progress || j.ProgressAt.IsZero() {
+		if j.AlternateID != "" {
+			delete(n.jobs, j.Hash)
+			j.Hash, j.AlternateID = strings.ToLower(t.Hash), ""
+			n.jobs[j.Hash] = j
+		}
+		if t.Progress > j.Progress || j.ProgressAt.IsZero() || (j.QState == "error" && t.State != "error") {
 			j.ProgressAt = time.Now()
 		}
 		j.Seen, j.QState, j.Progress, j.Speed, j.Size = true, t.State, t.Progress, t.DLSpeed, t.Size
 	})
-	if t.Progress < 1 && strings.HasPrefix(t.State, "stalledDL") && n.since(j.ProgressAt) > stallAfter {
-		n.failRelease(j, fmt.Sprintf("no data arrived for %s: nobody seeds this release", stallAfter))
+	if err := t.StorageError(); err != nil {
+		n.clientError(j, err)
 		return
 	}
+	files, err := c.QBit.Files(qctx, j.Hash)
 	if err != nil {
 		// qBittorrent did not answer: say so and ask again next tick. Only
 		// an answer with no files means the metadata is missing.
-		n.set(j, func() { j.Message = err.Error() })
+		n.clientError(j, err)
+		return
+	}
+	if t.Progress < 1 && strings.HasPrefix(t.State, "stalledDL") && n.since(j.ProgressAt) > stallAfter {
+		n.failRelease(j, fmt.Sprintf("no data arrived for %s: nobody seeds this release", stallAfter))
 		return
 	}
 	if len(files) == 0 {
 		// A magnet has no file list until peers send the metadata, and a
 		// stopped torrent never asks for it.
-		if st := strings.ToLower(t.State); j.AddedPaused && !j.Resumed && (strings.Contains(st, "stopped") || strings.Contains(st, "paused")) {
-			_ = c.QBit.Start(qctx, j.Hash)
+		if j.AddedPaused && !j.Resumed && t.Stopped() {
+			if err := c.QBit.Start(qctx, j.Hash); err != nil {
+				n.clientError(j, err)
+				return
+			}
+			n.set(j, func() { j.Message = "starting torrent to fetch metadata" })
+			return
 		}
 		n.set(j, func() { j.Message = "waiting for torrent metadata from peers" })
 		if n.since(j.Created) >= 30*time.Minute {
@@ -550,18 +574,24 @@ func (n *Native) advance(ctx context.Context, c *Clients, j *NativeJob) {
 	}
 	if !j.Planned {
 		n.plan(qctx, c, j, files)
+		if !j.Planned || j.final() {
+			return
+		}
 	}
 	n.syncProgress(j, files)
 	if j.Watch {
-		n.prioritise(qctx, c, j)
+		if err := n.prioritise(qctx, c, j); err != nil {
+			n.clientError(j, err)
+			return
+		}
 	}
 	if j.AddedPaused && !j.Resumed {
-		st := strings.ToLower(t.State)
-		if strings.Contains(st, "paused") || strings.Contains(st, "stopped") {
+		if t.Stopped() {
 			if err := c.QBit.Start(qctx, j.Hash); err != nil {
-				slog.Warn("native: could not start torrent", "err", err)
+				n.clientError(j, err)
+				return
 			}
-		} else if !strings.Contains(st, "checking") {
+		} else if !strings.HasPrefix(t.State, "checking") {
 			n.set(j, func() { j.Resumed = true })
 		}
 	}
@@ -583,8 +613,11 @@ func (n *Native) advance(ctx context.Context, c *Clients, j *NativeJob) {
 	}
 	j.Message = "" // a successful poll clears any previous client error
 	pending, failed, imported, subsWaiting := 0, 0, 0, 0
-	var lastErr string
+	var lastErr, spaceErr string
 	for _, f := range j.Files {
+		if !f.SpaceRetry.IsZero() {
+			spaceErr = f.Note
+		}
 		if f.waitingForSubs() {
 			subsWaiting++
 		}
@@ -609,12 +642,24 @@ func (n *Native) advance(ctx context.Context, c *Clients, j *NativeJob) {
 		j.State = "importing"
 	case pending == 0:
 		j.State, j.Message = "done", ""
+	case spaceErr != "":
+		j.State, j.Message = "importing", "Waiting for library space. Retrying every minute. "+spaceErr
+		j.CompletedAt = time.Time{}
 	case !j.CompletedAt.IsZero() && time.Since(j.CompletedAt) > 30*time.Minute:
 		j.State, j.Message = "failed", fmt.Sprintf("%d file(s) were never imported", pending)
 	case t.Progress >= 1:
 		j.State = "importing"
 	default:
 		j.State = "downloading"
+	}
+}
+
+func (n *Native) clientError(j *NativeJob, err error) {
+	msg := err.Error()
+	changed := false
+	n.set(j, func() { changed = j.Message != msg; j.Message = msg })
+	if changed && !errors.Is(err, context.Canceled) {
+		slog.Warn("native: qBittorrent poll failed", "hash", j.Hash, "err", err)
 	}
 }
 
@@ -711,15 +756,20 @@ func (n *Native) plan(ctx context.Context, c *Clients, j *NativeJob, files []qbi
 	}
 	if len(skipIdx) > 0 {
 		if err := c.QBit.SetFilePriority(ctx, j.Hash, skipIdx, qbit.PrioSkip); err != nil {
-			slog.Warn("native: could not skip files", "err", err)
+			n.clientError(j, err)
+			return
 		}
 	}
 	if len(subs) > 0 {
-		_ = c.QBit.SetFilePriority(ctx, j.Hash, subs, qbit.PrioMax) // tiny; ready before their video
+		if err := c.QBit.SetFilePriority(ctx, j.Hash, subs, qbit.PrioMax); err != nil {
+			n.clientError(j, err)
+			return
+		}
 	}
 	if j.Watch && len(archives) == 0 {
 		if err := c.QBit.SetSequential(ctx, j.Hash, watchSequential); err != nil {
-			slog.Warn("native: sequential toggle failed", "err", err)
+			n.clientError(j, err)
+			return
 		}
 	}
 	n.mu.Lock()
@@ -892,36 +942,16 @@ func (n *Native) syncProgress(j *NativeJob, files []qbit.File) {
 }
 
 // prioritise applies the watch-first rolling window (see watch.go).
-func (n *Native) prioritise(ctx context.Context, c *Clients, j *NativeJob) {
+func (n *Native) prioritise(ctx context.Context, c *Clients, j *NativeJob) error {
 	n.mu.Lock()
-	want := map[int]int{}
-	slot := 0
+	var window priorityWindow
 	for _, f := range j.Files {
-		if f.Skipped || f.Progress >= 1 {
-			continue
-		}
-		p := qbit.PrioNormal
-		switch {
-		case slot == 0:
-			p = qbit.PrioMax
-		case slot < watchWindow:
-			p = qbit.PrioHigh
-		}
-		slot++
-		if f.Priority != p {
-			want[f.Index] = p
+		if !f.Skipped && f.Progress < 1 {
+			window.add(f.Index, f.Priority)
 		}
 	}
 	n.mu.Unlock()
-	byPrio := map[int][]int{}
-	for idx, p := range want {
-		byPrio[p] = append(byPrio[p], idx)
-	}
-	for p, ids := range byPrio {
-		if err := c.QBit.SetFilePriority(ctx, j.Hash, ids, p); err != nil {
-			slog.Warn("native: priority update failed", "err", err)
-		}
-	}
+	return window.apply(ctx, c.QBit, j.Hash)
 }
 
 // resolve finds a torrent file on roarr's side: qBittorrent's save path
@@ -967,7 +997,7 @@ func (n *Native) importReady(ctx context.Context, j *NativeJob, t qbit.Torrent, 
 	var ready, subsDue []int
 	for i, f := range j.Files {
 		switch {
-		case !f.Skipped && !f.Imported && f.Error == "" && f.Progress >= 1:
+		case !f.Skipped && !f.Imported && f.Error == "" && f.Progress >= 1 && !time.Now().Before(f.SpaceRetry):
 			ready = append(ready, i)
 		case f.waitingForSubs():
 			subsDue = append(subsDue, i)
@@ -1023,8 +1053,12 @@ func (n *Native) importReady(ctx context.Context, j *NativeJob, t qbit.Torrent, 
 		res, err := im.Import(ctx, importer.Request{Title: title, Placement: p, Release: j.Release, Hash: j.Hash, Replace: replace, Subtitles: f.Placement.Subtitles})
 		n.mu.Lock()
 		ff := &j.Files[i]
+		ff.SpaceRetry = time.Time{}
 		switch {
 		case n.retiredLocked(j):
+		case errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT):
+			ff.SpaceRetry = time.Now().Add(time.Minute)
+			ff.Note = err.Error()
 		case errors.Is(err, importer.ErrRetryLater):
 			ff.Note = err.Error()
 		case errors.Is(err, importer.ErrBadRelease):
@@ -1179,11 +1213,8 @@ func (n *Native) activity() []ActivityItem {
 		if j.Message != "" {
 			it.Messages = append(it.Messages, j.Message)
 		} else if it.Status == "failed" {
-			switch strings.ToLower(j.QState) {
-			case "missingfiles":
-				it.Messages = append(it.Messages, "qBittorrent cannot find the downloaded files. Check the download folder.")
-			case "error":
-				it.Messages = append(it.Messages, "qBittorrent stopped the download. Check the torrent in qBittorrent for details.")
+			if err := (qbit.Torrent{State: j.QState}).StorageError(); err != nil {
+				it.Messages = append(it.Messages, err.Error())
 			}
 		}
 		switch {

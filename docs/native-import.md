@@ -121,7 +121,8 @@ Safety rules:
 - Folders that are empty after the delete are removed, up to the library
   folder. The library folder itself stays.
 - `removeTorrent` removes a torrent only when no other library file came
-  from it and it is not downloading.
+  from it and it is not downloading. If qBittorrent refuses cleanup after
+  library deletion, a failed job retains the hash for an explicit retry.
 - A file that holds more than one episode (`S01E01-E02`) is deleted when
   you delete one of its episodes.
 - There is no recycle bin. A deleted file is gone.
@@ -212,6 +213,38 @@ date, RSS, upgrade) checks monitoring again just before each grab, and
 drops what stopped being monitored: a search takes seconds, and a delete or
 an unmonitor in that time must win. A search you ask for does not check. Grabs show in the activity feed. The result is
 in the log.
+
+## qBittorrent compatibility
+
+The [4.x WebUI](https://github.com/qbittorrent/qBittorrent/wiki/WebUI-API-(qBittorrent-4.1))
+and [5.x WebUI](https://github.com/qbittorrent/qBittorrent/wiki/WebUI-API-(qBittorrent-5.0))
+use different replies for login and add. roarr reads the reply directly so
+a grab needs no version probe. The first batch of priority changes checks
+the Web API version because versions before 2.2 interpret a list of IDs as
+file zero. Only a missing `start` endpoint warrants the
+4.x `resume` call. Retrying after a server error could hide the failure.
+
+A [hybrid torrent](https://www.bittorrent.org/beps/bep_0052.html) can have
+two IDs depending on the libtorrent build. roarr uses the ID returned by
+qBittorrent 5.2 or looks for both the v1 hash and the first 20 bytes of the
+v2 hash on older servers. An accepted hybrid keeps both IDs across restarts
+until the first successful lookup. A magnet without a usable ID is refused before
+submission because roarr could lose track of a stopped download.
+
+Both import modes retry watch-first setup before starting a stopped pack.
+A stopped magnet with an empty file list has to start first to fetch metadata.
+Client and storage errors stay on the job while polling continues. A failed
+delete stops replacement before library files are removed or another grab
+starts.
+
+qBittorrent reports a full disk as `error` and does not resume just because
+space returns. Its torrent list provides no more specific cause. Once a
+minute roarr asks for errored torrents and starts only unfinished ones
+tracked by native import, watch-first or an active Sonarr/Radarr queue.
+The timer runs independently of browser sessions and media verification.
+A successful start can still fail at the next write, so the next poll
+decides whether to retry. Paused, stopped and missing-file states stay
+untouched by recovery.
 
 ## Failed downloads and the blocklist
 
@@ -451,10 +484,15 @@ one took the first match instead of the longest, and two missed a drive
 letter in another case.
 
 A hardlink is only possible when the source and the destination are in
-one filesystem and in one Docker bind mount. If the link fails (`EXDEV`,
-`EPERM` and similar errors), roarr copies the file. roarr writes a copy to
-a hidden temporary file and then renames it. Thus, Jellyfin never sees
-part of a file.
+one filesystem and in one Docker bind mount. roarr falls back to copying
+only across filesystems or when hardlinks are unsupported or forbidden.
+A full disk or exhausted quota during video import leaves the job pending
+for another attempt once a minute, even after a restart. A copy would need
+more space and could turn a temporary problem into a permanent duplicate.
+roarr writes a copy to a hidden temporary file and then renames it so
+Jellyfin never sees part of a file. The importer saves ownership and
+removes the replaced records in one write before discarding the original
+videos. If that write fails it undoes placement and restores the originals.
 
 ## Hook points
 

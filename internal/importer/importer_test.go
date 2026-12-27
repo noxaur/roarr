@@ -970,3 +970,70 @@ func TestSparseEpisodeName(t *testing.T) {
 		t.Fatalf("parsed %q as %v", token, got)
 	}
 }
+
+func TestHardlinkStorageFailureDoesNotCopy(t *testing.T) {
+	orig := linkFile
+	defer func() { linkFile = orig }()
+	dir := t.TempDir()
+	src, dst := filepath.Join(dir, "source"), filepath.Join(dir, "dest")
+	write(t, src, "data")
+	for _, cause := range []error{syscall.ENOSPC, syscall.EDQUOT, syscall.EIO} {
+		linkFile = func(string, string) error { return &os.LinkError{Op: "link", Err: cause} }
+		if _, err := Transfer(src, dst, ModeHardlink); !errors.Is(err, cause) {
+			t.Fatalf("expected %v, got %v", cause, err)
+		}
+		if ents, err := os.ReadDir(dir); err != nil || len(ents) != 1 || ents[0].Name() != "source" {
+			t.Fatalf("files=%v err=%v", ents, err)
+		}
+	}
+}
+
+func TestImportRestoresOldVideoWhenRecordCannotBeSaved(t *testing.T) {
+	for _, mode := range []Mode{ModeHardlink, ModeCopy, ModeMove} {
+		t.Run(string(mode), func(t *testing.T) {
+			im, dir, _ := newImporter(t)
+			im.cfg.Mode = mode
+			title := Title{Kind: media.Movie, Title: "Film", TmdbID: 7}
+			src := filepath.Join(dir, "downloads", "film.mkv")
+			write(t, src, "new")
+			p := Placement{Video: SourceFile{Rel: "film.mkv", Path: src}}
+			dst, err := im.Destination(title, p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			write(t, dst, "old")
+			if err := im.store.Put(FileRecord{TitleKey: title.Key(), Path: dst, Hash: "old"}); err != nil {
+				t.Fatal(err)
+			}
+			tmp := im.store.path + ".tmp"
+			if err := os.Mkdir(tmp, 0700); err != nil {
+				t.Fatal(err)
+			}
+			req := Request{Title: title, Placement: p, Hash: "new", Replace: true}
+			if _, err := im.Import(t.Context(), req); err == nil {
+				t.Fatal("reported successful import")
+			}
+			for path, want := range map[string]string{src: "new", dst: "old"} {
+				if b, err := os.ReadFile(path); err != nil || string(b) != want {
+					t.Fatalf("%s: %q %v", path, b, err)
+				}
+			}
+			if rec, _ := im.store.Record(dst); rec.Hash != "old" {
+				t.Fatalf("lost ownership %+v", rec)
+			}
+			if err := os.Remove(tmp); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := im.Import(t.Context(), req); err != nil {
+				t.Fatal(err)
+			}
+			reloaded, err := OpenStore(im.store.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rec, _ := reloaded.Record(dst); rec.Hash != "new" {
+				t.Fatalf("missing record %+v", rec)
+			}
+		})
+	}
+}

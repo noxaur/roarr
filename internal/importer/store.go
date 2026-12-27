@@ -334,6 +334,30 @@ func (s *Store) Put(rs ...FileRecord) error {
 	return s.saveLocked()
 }
 
+// replaceVideo commits ownership before the importer discards the old
+// videos. A failed write must leave the previous records available.
+func (s *Store) replaceVideo(rec FileRecord, old []string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	previous := map[string]*FileRecord{rec.Path: s.d.Files[rec.Path]}
+	for _, p := range old {
+		previous[p] = s.d.Files[p]
+		delete(s.d.Files, p)
+	}
+	s.d.Files[rec.Path] = &rec
+	if err := s.saveLocked(); err != nil {
+		for p, r := range previous {
+			if r == nil {
+				delete(s.d.Files, p)
+			} else {
+				s.d.Files[p] = r
+			}
+		}
+		return err
+	}
+	return nil
+}
+
 // Forget drops the records of library paths that were removed.
 func (s *Store) Forget(paths ...string) error {
 	if len(paths) == 0 {

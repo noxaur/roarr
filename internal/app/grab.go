@@ -302,13 +302,19 @@ func (a *App) grabEpisodes(ctx context.Context, g GrabRequest) (res GrabResult, 
 		isPack = true
 	}
 
+	var warning, alternate string
 	if g.Force {
 		hash, err := a.directAdd(ctx, c.Sonarr.Client, "tvCategory", g.Release, watch && isPack)
-		if err != nil {
+		if err != nil && hash == "" {
 			return GrabResult{}, err
 		}
 		res.OK, res.Via, res.Hash = true, "qbittorrent", hash
 		res.Message = "Sent straight to qBittorrent; Sonarr will import it."
+		if err != nil {
+			warning = err.Error()
+			alternate = alternateID(err)
+			res.Message = warning + "."
+		}
 	} else {
 		push := pushFor(g.Release)
 		push.SeriesID = d.ID
@@ -327,7 +333,7 @@ func (a *App) grabEpisodes(ctx context.Context, g GrabRequest) (res GrabResult, 
 		}
 	}
 	if watch && isPack && c.QBit != nil {
-		a.Watch.Track(WatchJob{Hash: res.Hash, Title: g.Release.Title, Kind: media.TV, SeriesID: d.ID, TvdbID: d.TvdbID, SeriesTitle: d.Title, Wanted: wanted, Covers: covers, AddedPaused: g.Force})
+		a.Watch.Track(WatchJob{Hash: res.Hash, AlternateID: alternate, Message: warning, Title: g.Release.Title, Kind: media.TV, SeriesID: d.ID, TvdbID: d.TvdbID, SeriesTitle: d.Title, Wanted: wanted, Covers: covers, AddedPaused: g.Force})
 		res.WatchFirst = true
 		res.Message += " Episodes will be imported one by one as they finish."
 	}
@@ -364,10 +370,13 @@ func (a *App) grabMovie(ctx context.Context, g GrabRequest) (res GrabResult, err
 	res = GrabResult{MovieID: g.MovieID}
 	if g.Force {
 		hash, err := a.directAdd(ctx, c.Radarr.Client, "movieCategory", g.Release, false)
-		if err != nil {
+		if err != nil && hash == "" {
 			return GrabResult{}, err
 		}
 		res.OK, res.Via, res.Hash, res.Message = true, "qbittorrent", hash, "Sent straight to qBittorrent; Radarr will import it."
+		if err != nil {
+			res.Message = err.Error()
+		}
 		return res, nil
 	}
 	push := pushFor(g.Release)
@@ -741,12 +750,14 @@ func (a *App) directAdd(ctx context.Context, src *arr.Client, catField string, r
 		return "", fmt.Errorf("qbittorrent %w (set QBIT_URL / QBIT_PASSWORD)", ErrNotConfigured)
 	}
 	category := ""
-	if dcs, err := src.DownloadClients(ctx); err == nil {
-		for _, d := range dcs {
-			if d.Implementation == "QBittorrent" && d.Enable {
-				category = d.FieldString(catField)
-				break
-			}
+	dcs, err := src.DownloadClients(ctx)
+	if err != nil {
+		return "", fmt.Errorf("reading the qBittorrent category from %s: %w", src.Service, err)
+	}
+	for _, d := range dcs {
+		if d.Implementation == "QBittorrent" && d.Enable {
+			category = d.FieldString(catField)
+			break
 		}
 	}
 	if category == "" {
@@ -755,17 +766,32 @@ func (a *App) directAdd(ctx context.Context, src *arr.Client, catField string, r
 	return a.addToQBit(ctx, qbit.Add{Category: category, Paused: paused}, r)
 }
 
+// Older clients can accept a hybrid without telling us which ID they use.
+type pendingHybrid struct {
+	error
+	alternate string
+}
+
+func (e pendingHybrid) Unwrap() error { return e.error }
+func alternateID(err error) string {
+	var pending pendingHybrid
+	if errors.As(err, &pending) {
+		return pending.alternate
+	}
+	return ""
+}
+
 // addToQBit fetches the release (or uses its magnet) and adds it to
 // qBittorrent with add's category, save path and paused state. It returns
 // a hash alongside an error only when the add succeeded but listing it
-// failed, so native import can keep tracking it.
+// failed, so native import and watch-first can keep tracking it.
 func (a *App) addToQBit(ctx context.Context, add qbit.Add, r Release) (string, error) {
 	c := a.C()
 	if c.QBit == nil {
 		return "", fmt.Errorf("qbittorrent %w (set QBIT_URL / QBIT_PASSWORD)", ErrNotConfigured)
 	}
 	category, paused := add.Category, add.Paused
-	hash := strings.ToLower(r.InfoHash)
+	var ids []string
 	link := r.DownloadURL
 	if link == "" {
 		link = r.MagnetURL
@@ -773,73 +799,87 @@ func (a *App) addToQBit(ctx context.Context, add qbit.Add, r Release) (string, e
 	if link == "" {
 		return "", releaseError{errors.New("this release has no download link")}
 	}
-	if strings.HasPrefix(link, "magnet:") {
+	if scheme, _, _ := strings.Cut(link, ":"); strings.EqualFold(scheme, "magnet") {
 		add.URL = link
-		if h := magnetHash(link); h != "" {
-			hash = h
-		}
+		ids = magnetIDs(link)
 	} else {
 		body, magnet, err := fetchTorrent(ctx, link)
 		if err != nil {
+			if ctx.Err() != nil {
+				return "", ctx.Err()
+			}
 			return "", releaseError{err}
 		}
 		if magnet != "" {
 			add.URL = magnet
-			if h := magnetHash(magnet); h != "" {
-				hash = h
-			}
+			ids = magnetIDs(magnet)
 		} else {
-			h, err := torrent.InfoHash(body)
+			h, err := torrent.IDs(body)
 			if err != nil {
 				// An indexer error page or a login redirect, not a torrent.
 				return "", releaseError{fmt.Errorf("the download link did not return a torrent file (%v)", err)}
 			}
-			add.Torrent, hash = body, h
+			add.Torrent, ids = body, h
 		}
 	}
-	slog.Info("adding torrent to qbittorrent", "qbit", c.QBit.Base, "category", category, "hash", hash, "paused", paused, "file", len(add.Torrent) > 0)
-	if err := c.QBit.AddTorrent(ctx, add); err != nil {
-		if !errors.Is(err, qbit.ErrRejected) || hash == "" {
+	if len(ids) == 0 {
+		return "", releaseError{errors.New("cannot track a magnet without a valid BitTorrent info hash")}
+	}
+	slog.Info("adding torrent to qbittorrent", "category", category, "hashes", ids, "paused", paused, "file", len(add.Torrent) > 0)
+	id, err := c.QBit.AddWithID(ctx, add)
+	if err != nil {
+		if !errors.Is(err, qbit.ErrRejected) {
 			return "", submissionError(err)
 		}
 		// Already in qBittorrent (an earlier grab): reuse it.
-		ts, terr := c.QBit.Torrents(ctx, hash)
+		ts, terr := c.QBit.Torrents(ctx, ids...)
 		if terr != nil {
 			return "", fmt.Errorf("could not check whether qBittorrent already has this torrent: %w", terr)
 		}
 		if len(ts) == 0 {
 			return "", err
 		}
+		hash := strings.ToLower(ts[0].Hash)
 		if category != "" && ts[0].Category != category {
-			_ = c.QBit.SetCategory(ctx, hash, category)
+			if err := c.QBit.SetCategory(ctx, hash, category); err != nil {
+				return "", err
+			}
 		}
 		if !paused {
-			_ = c.QBit.Start(ctx, hash)
+			if err := c.QBit.Start(ctx, hash); err != nil {
+				return "", err
+			}
 		}
 		return hash, nil
 	}
 	// Adding is asynchronous for magnets and links; make sure it landed.
-	if hash != "" {
-		deadline := time.Now().Add(qbitListWait)
-		for {
-			ts, err := c.QBit.Torrents(ctx, hash)
-			if err == nil && len(ts) > 0 {
-				break
+	if id != "" {
+		ids = []string{id}
+	}
+	pending := func(err error) (string, error) {
+		if len(ids) > 1 {
+			err = pendingHybrid{err, ids[1]}
+		}
+		return ids[0], err
+	}
+	deadline := time.Now().Add(qbitListWait)
+	for {
+		ts, err := c.QBit.Torrents(ctx, ids...)
+		if err == nil && len(ts) > 0 {
+			return strings.ToLower(ts[0].Hash), nil
+		}
+		if time.Now().After(deadline) {
+			if err != nil {
+				return pending(fmt.Errorf("qBittorrent accepted the torrent but could not list it: %w", err))
 			}
-			if time.Now().After(deadline) {
-				if err != nil {
-					return hash, fmt.Errorf("qBittorrent accepted the torrent but could not list it: %w", err)
-				}
-				return hash, errors.New("qBittorrent accepted the torrent but it has not appeared in its list yet")
-			}
-			select {
-			case <-ctx.Done():
-				return hash, ctx.Err()
-			case <-time.After(qbitListPoll):
-			}
+			return pending(errors.New("qBittorrent accepted the torrent but it has not appeared in its list yet"))
+		}
+		select {
+		case <-ctx.Done():
+			return pending(ctx.Err())
+		case <-time.After(qbitListPoll):
 		}
 	}
-	return hash, nil
 }
 
 // How long an add waits for qBittorrent to list the new torrent.
@@ -848,27 +888,42 @@ var (
 	qbitListPoll = 300 * time.Millisecond
 )
 
-var btihRe = regexp.MustCompile(`(?i)xt=urn:btih:([0-9a-z]{32,40})`)
-
-// magnetHash returns the lowercase hex info-hash of a magnet link, whether it
-// carries the 40 character hex form or the 32 character base32 form.
-func magnetHash(m string) string {
-	s := btihRe.FindStringSubmatch(m)
-	if s == nil {
-		return ""
+// magnetIDs reads exact topics only. qBittorrent uses the first 20 bytes
+// of a BEP 52 hash for a v2 torrent ID.
+func magnetIDs(m string) []string {
+	u, err := url.Parse(m)
+	if err != nil || u.Scheme != "magnet" {
+		return nil
 	}
-	h := s[1]
-	switch len(h) {
-	case 40:
-		if _, err := hex.DecodeString(h); err == nil {
-			return strings.ToLower(h)
+	var v1, v2 string
+	for _, xt := range u.Query()["xt"] {
+		xt = strings.ToLower(xt)
+		if h, ok := strings.CutPrefix(xt, "urn:btih:"); ok {
+			switch len(h) {
+			case 40:
+				if _, err := hex.DecodeString(h); err == nil {
+					v1 = h
+				}
+			case 32:
+				if b, err := base32.StdEncoding.DecodeString(strings.ToUpper(h)); err == nil {
+					v1 = hex.EncodeToString(b)
+				}
+			}
 		}
-	case 32:
-		if b, err := base32.StdEncoding.DecodeString(strings.ToUpper(h)); err == nil {
-			return hex.EncodeToString(b)
+		if h, ok := strings.CutPrefix(xt, "urn:btmh:1220"); ok && len(h) == 64 {
+			if _, err := hex.DecodeString(h); err == nil {
+				v2 = h[:40]
+			}
 		}
 	}
-	return ""
+	var ids []string
+	if v1 != "" {
+		ids = append(ids, v1)
+	}
+	if v2 != "" {
+		ids = append(ids, v2)
+	}
+	return ids
 }
 
 // fetchTorrent downloads a .torrent (through Prowlarr's proxy link). Some
@@ -879,6 +934,9 @@ func fetchTorrent(ctx context.Context, link string) ([]byte, string, error) {
 		Transport: httpx.Transport,
 		Timeout:   30 * time.Second,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errors.New("too many torrent redirects")
+			}
 			if req.URL.Scheme == "magnet" {
 				magnet = req.URL.String()
 				return http.ErrUseLastResponse
@@ -888,7 +946,7 @@ func fetchTorrent(ctx context.Context, link string) ([]byte, string, error) {
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, link, nil)
 	if err != nil {
-		return nil, "", err
+		return nil, "", errors.New("invalid torrent download URL")
 	}
 	req.Header.Set("User-Agent", httpx.UserAgent)
 	res, err := cl.Do(req)
@@ -896,7 +954,7 @@ func fetchTorrent(ctx context.Context, link string) ([]byte, string, error) {
 		if magnet != "" {
 			return nil, magnet, nil
 		}
-		return nil, "", fmt.Errorf("fetching torrent: %w", err)
+		return nil, "", httpx.TransportError("fetching torrent", err)
 	}
 	defer res.Body.Close()
 	if loc := res.Header.Get("Location"); strings.HasPrefix(loc, "magnet:") {
@@ -908,6 +966,10 @@ func fetchTorrent(ctx context.Context, link string) ([]byte, string, error) {
 	if res.StatusCode >= 300 {
 		return nil, "", fmt.Errorf("fetching torrent: HTTP %d", res.StatusCode)
 	}
-	b, err := io.ReadAll(io.LimitReader(res.Body, 20<<20))
+	const maxTorrent = 20 << 20
+	b, err := io.ReadAll(io.LimitReader(res.Body, maxTorrent+1))
+	if len(b) > maxTorrent {
+		return nil, "", errors.New("torrent file exceeds 20 MiB")
+	}
 	return b, "", err
 }

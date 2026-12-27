@@ -72,12 +72,14 @@ func (n *Native) Replace(ctx context.Context, hash, reason string, discard bool)
 		return AutoResult{}, errSearchBusy
 	}
 	defer n.releaseSearch(job.TitleKey)
-	n.blocklist.Add(Blocked{Release: job.Release, Hash: hash, Indexer: job.Indexer, Kind: job.Kind, TitleKey: job.TitleKey, Title: job.TitleName, Reason: reason})
-	if c := n.app.C(); c.QBit != nil {
-		if err := c.QBit.Delete(ctx, hash, true); err != nil {
-			slog.Warn("native: could not remove a failed torrent", "release", job.Release, "err", err)
-		}
+	c := n.app.C()
+	if c.QBit == nil {
+		return AutoResult{}, fmt.Errorf("qbittorrent %w", ErrNotConfigured)
 	}
+	if err := c.QBit.Delete(ctx, hash, true); err != nil {
+		return AutoResult{}, fmt.Errorf("could not remove the failed torrent: %w", err)
+	}
+	n.blocklist.Add(Blocked{Release: job.Release, Hash: hash, Indexer: job.Indexer, Kind: job.Kind, TitleKey: job.TitleKey, Title: job.TitleName, Reason: reason})
 	title, _ := n.store.Title(job.TitleKey)
 	if discard {
 		var paths []string

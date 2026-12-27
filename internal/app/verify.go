@@ -229,10 +229,12 @@ func (v *Verification) save() {
 	}
 	b, err := json.MarshalIndent(recs, "", " ")
 	v.mu.Unlock()
-	if err != nil {
-		return
+	if err == nil {
+		err = writeState(v.path, b)
 	}
-	_ = writeState(v.path, b)
+	if err != nil {
+		slog.Error("could not save verify state", "err", err)
+	}
 }
 
 func (v *Verification) loop(ctx context.Context) {
@@ -283,6 +285,7 @@ func (v *Verification) tick(ctx context.Context) {
 		return
 	}
 	torrents := map[string]qbit.Torrent{}
+	listFailed := false
 	if c.QBit != nil {
 		var hashes []string
 		for _, r := range pending {
@@ -294,7 +297,10 @@ func (v *Verification) tick(ctx context.Context) {
 			tctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 			ts, err := c.QBit.Torrents(tctx, hashes...)
 			cancel()
-			if err == nil {
+			if err != nil {
+				listFailed = true
+				slog.WarnContext(ctx, "verify: cannot list torrents", "err", err)
+			} else {
 				for _, t := range ts {
 					torrents[strings.ToLower(t.Hash)] = t
 				}
@@ -306,12 +312,20 @@ func (v *Verification) tick(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
+		if listFailed && len(r.Hash) == 40 {
+			continue
+		}
 		var files []verify.File
 		ready, final := false, true
 		if t, ok := torrents[r.Hash]; ok {
 			final = t.Progress >= 1
 			if final || !r.triedEarly {
-				files, ready = v.torrentFiles(ctx, c, t, r.Kind, pm)
+				var err error
+				files, ready, err = v.torrentFiles(ctx, c, t, r.Kind, pm)
+				if err != nil {
+					slog.WarnContext(ctx, "verify: cannot read torrent files", "hash", r.Hash, "err", err)
+					continue
+				}
 			}
 			if added := time.Unix(t.AddedOn, 0); t.AddedOn > 0 && r.Added != added {
 				v.update(r.Hash, func(rec *VerifyRecord) { rec.Added = added })
@@ -429,12 +443,15 @@ func (v *Verification) update(hash string, fn func(*VerifyRecord)) bool {
 // torrentFiles lists a torrent's files as roarr sees them, and whether the
 // download is ready to judge: finished, or its first episode is, or its file
 // list alone already shows junk.
-func (v *Verification) torrentFiles(ctx context.Context, c *Clients, t qbit.Torrent, kind media.Kind, pm importer.PathMap) ([]verify.File, bool) {
+func (v *Verification) torrentFiles(ctx context.Context, c *Clients, t qbit.Torrent, kind media.Kind, pm importer.PathMap) ([]verify.File, bool, error) {
+	if err := t.StorageError(); err != nil {
+		return nil, false, err
+	}
 	fctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	qf, err := c.QBit.Files(fctx, t.Hash)
 	cancel()
 	if err != nil || len(qf) == 0 {
-		return nil, false
+		return nil, false, err
 	}
 	files := make([]verify.File, 0, len(qf))
 	progress := map[string]float64{}
@@ -449,16 +466,16 @@ func (v *Verification) torrentFiles(ctx context.Context, c *Clients, t qbit.Torr
 		progress[name] = f.Progress
 	}
 	if t.Progress >= 1 {
-		return files, true
+		return files, true, nil
 	}
 	payload, videos := verify.CheckPayload(files)
 	if payload.Level == verify.Fail {
-		return files, true
+		return files, true, nil
 	}
 	if p, ok := verify.PickPrimary(videos, kind); ok && progress[p.Name] >= 1 {
-		return files, true
+		return files, true, nil
 	}
-	return files, false
+	return files, false, nil
 }
 
 // run verifies one download and acts on the verdict.
@@ -620,7 +637,10 @@ func (v *Verification) Recheck(ctx context.Context, hash string) (VerifyRecord, 
 			return VerifyRecord{}, err
 		}
 		if len(ts) > 0 {
-			files, _ = v.torrentFiles(ctx, c, ts[0], r.Kind, pm)
+			files, _, err = v.torrentFiles(ctx, c, ts[0], r.Kind, pm)
+			if err != nil {
+				return VerifyRecord{}, err
+			}
 		}
 	}
 	if files == nil && r.outputPath != "" {

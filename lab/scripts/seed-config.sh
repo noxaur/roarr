@@ -31,31 +31,7 @@ arr radarr 7878 0123456789abcdef0123456789abcd02
 qbconf() {
 mkdir -p "$1/qBittorrent"
 [ -f "$1/qBittorrent/qBittorrent.conf" ] && return 0
-cat > "$1/qBittorrent/qBittorrent.conf" <<'CONF'
-[BitTorrent]
-Session\AddExtensionToIncompleteFiles=true
-Session\DefaultSavePath=/data/downloads
-Session\DHTEnabled=false
-Session\LSDEnabled=false
-Session\PeXEnabled=false
-Session\Port=6881
-Session\QueueingSystemEnabled=false
-Session\TempPathEnabled=false
-
-[LegalNotice]
-Accepted=true
-
-[Preferences]
-WebUI\Address=*
-WebUI\AuthSubnetWhitelist=@Invalid()
-WebUI\AuthSubnetWhitelistEnabled=false
-WebUI\CSRFProtection=false
-WebUI\HostHeaderValidation=false
-WebUI\LocalHostAuth=false
-WebUI\Password_PBKDF2="@ByteArray(ARQ77eY1NUZaQsuDHbIMCA==:0WMRkYTUWVT9wVvdDtHAjU9b3b7uB8NR1Gur2hmQCvCDpm39Q+PsJRJPaCU51dEiz+dTzh8qbPsL8WkFljQYFQ==)"
-WebUI\Port=8080
-WebUI\Username=admin
-CONF
+cp scripts/qBittorrent.conf "$1/qBittorrent/qBittorrent.conf"
 }
 qbconf state/qbittorrent
 for i in 1 2 3; do qbconf state/seed$i; done

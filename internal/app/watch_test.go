@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"reflect"
 	"sort"
 	"strconv"
@@ -47,6 +48,10 @@ func TestWatchPlanMatchesLikeTheImporter(t *testing.T) {
 	var mu sync.Mutex
 	prio := map[int]int{} // file index -> priority roarr set
 	qb := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v2/app/webapiVersion" {
+			fmt.Fprint(w, "2.11.0")
+			return
+		}
 		if r.URL.Path != "/api/v2/torrents/filePrio" {
 			http.Error(w, "unexpected "+r.URL.Path, 404)
 			return
@@ -402,5 +407,38 @@ func TestCorruptStateFileIsKeptAside(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(dir + "/" + aside); string(b) != `[{"hash":` {
 		t.Fatalf("aside copy = %q", b)
+	}
+}
+
+func TestWatchClientFailureIsNotMissingMetadata(t *testing.T) {
+	var stage atomic.Int32
+	w := testWatch(t, func(rw http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v2/torrents/info":
+			fmt.Fprint(rw, `[{"hash":"abc","state":"stoppedDL"}]`)
+		case "/api/v2/torrents/files":
+			if stage.Load() == 0 {
+				http.Error(rw, "file list unavailable", 503)
+				return
+			}
+			fmt.Fprint(rw, `[]`)
+		case "/api/v2/torrents/start":
+			if stage.Load() != 1 {
+				t.Error("tried to start after a failed file list")
+			}
+			http.Error(rw, "cannot start", 500)
+		default:
+			t.Errorf("unexpected request %s", r.URL)
+		}
+	})
+	w.Track(WatchJob{Hash: "abc", AddedPaused: true})
+	w.jobs["abc"].Created = time.Now().Add(-time.Hour)
+	for i, want := range []string{"file list unavailable", "cannot start"} {
+		stage.Store(int32(i))
+		w.tick(t.Context())
+		got := newWatchFirst(w.app, filepath.Dir(w.path)).Jobs()[0]
+		if got.State == "failed" || got.Resumed || !strings.Contains(got.Message, want) {
+			t.Fatalf("want %q after restart, got %+v", want, got)
+		}
 	}
 }
