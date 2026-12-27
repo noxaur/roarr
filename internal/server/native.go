@@ -38,7 +38,7 @@ func (s *Server) blocklist(w http.ResponseWriter, r *http.Request) {
 // unblock: DELETE /api/blocklist/{id}
 func (s *Server) unblock(w http.ResponseWriter, r *http.Request) {
 	if err := s.app.Blocklist().Remove(r.PathValue("id")); err != nil {
-		writeErr(w, http.StatusNotFound, err)
+		writeErr(w, statusFor(err), err)
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})

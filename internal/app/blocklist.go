@@ -2,8 +2,10 @@ package app
 
 import (
 	"encoding/json"
-	"errors"
+	"fmt"
+	"log/slog"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -60,10 +62,35 @@ func openBlocklist(dir string) *Blocklist {
 				continue
 			}
 			b.list[e.ID] = e
-			b.names[release.Normalize(e.Release)] = e.ID
+			b.indexName(e)
 		}
 	}
 	return b
+}
+
+func (b *Blocklist) indexName(e Blocked) {
+	name := release.Normalize(e.Release)
+	if prev, ok := b.list[b.names[name]]; !ok || e.At.After(prev.At) {
+		b.names[name] = e.ID
+	}
+}
+
+// Rehashed copies share a name. Keep it blocked while any copy survives.
+func (b *Blocklist) deleteLocked(id string) {
+	e, ok := b.list[id]
+	if !ok {
+		return
+	}
+	delete(b.list, id)
+	name := release.Normalize(e.Release)
+	if b.names[name] == id {
+		delete(b.names, name)
+		for _, other := range b.list {
+			if release.Normalize(other.Release) == name {
+				b.indexName(other)
+			}
+		}
+	}
 }
 
 // Add blocks a release. An entry for the same release is replaced.
@@ -79,26 +106,34 @@ func (b *Blocklist) Add(e Blocked) {
 	if e.At.IsZero() {
 		e.At = time.Now()
 	}
+	b.saveMu.Lock()
+	defer b.saveMu.Unlock()
 	b.mu.Lock()
+	b.deleteLocked(e.ID)
 	b.list[e.ID] = e
-	b.names[release.Normalize(e.Release)] = e.ID
+	b.indexName(e)
 	b.mu.Unlock()
-	b.save()
+	if err := b.save(b.List()); err != nil {
+		// The replacement search must still avoid this release.
+		slog.Error("could not persist blocklist entry", "id", e.ID, "err", err)
+	}
 }
 
 // Remove unblocks a release.
 func (b *Blocklist) Remove(id string) error {
+	b.saveMu.Lock()
+	defer b.saveMu.Unlock()
+	list := b.List()
+	i := slices.IndexFunc(list, func(e Blocked) bool { return e.ID == id })
+	if i < 0 {
+		return fmt.Errorf("blocklist entry %w", ErrNotFound)
+	}
+	if err := b.save(slices.Delete(list, i, i+1)); err != nil {
+		return err
+	}
 	b.mu.Lock()
-	e, ok := b.list[id]
-	delete(b.list, id)
-	if name := release.Normalize(e.Release); b.names[name] == id {
-		delete(b.names, name)
-	}
+	b.deleteLocked(id)
 	b.mu.Unlock()
-	if !ok {
-		return errors.New("not in the blocklist")
-	}
-	b.save()
 	return nil
 }
 
@@ -148,15 +183,13 @@ func (b *Blocklist) annotate(rel Release, otherHashes ...string) Release {
 	return rel
 }
 
-func (b *Blocklist) save() {
+func (b *Blocklist) save(list []Blocked) error {
 	if b.path == "" {
-		return
+		return nil
 	}
-	b.saveMu.Lock()
-	defer b.saveMu.Unlock()
-	raw, err := json.MarshalIndent(b.List(), "", " ")
+	raw, err := json.MarshalIndent(list, "", " ")
 	if err != nil {
-		return
+		return err
 	}
-	_ = writeState(b.path, raw)
+	return writeState(b.path, raw)
 }
