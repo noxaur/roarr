@@ -401,13 +401,12 @@ func (im *Importer) Import(ctx context.Context, req Request) (Result, error) {
 	}
 	res.Subtitles, res.SubtitleErrors = im.placeSubtitles(destBase, p.Subtitles, map[string]bool{})
 
-	_ = im.store.Forget(replace...)
 	rec := FileRecord{TitleKey: t.Key(), Season: p.Season, Episodes: p.Episodes, Path: dest, Subtitles: res.Subtitles, Size: si.Size(),
 		Release: req.Release, Hash: req.Hash, Source: src, Rank: newRank, Method: method, ImportedAt: time.Now().UTC()}
 	if t.Kind == media.Movie {
 		rec.Season, rec.Episodes = 0, nil
 	}
-	if err := im.store.Put(rec); err != nil {
+	if err := im.store.putReplacing(replace, rec); err != nil {
 		slog.Warn("import: could not save library.json", "err", err)
 	}
 	im.hooks.runAfter(ctx, Event{Candidate: cand, Path: dest, Subtitles: res.Subtitles, Method: method, Replaced: replace, At: rec.ImportedAt})

@@ -416,12 +416,16 @@ func TestTransferModes(t *testing.T) {
 
 	mv := filepath.Join(dir, "dl", "b.mkv")
 	write(t, mv, "move me")
-	how, err = Transfer(mv, filepath.Join(dir, "lib", "b.mkv"), ModeMove)
+	dest := filepath.Join(dir, "lib", "b.mkv")
+	how, err = Transfer(mv, dest, ModeMove)
 	if err != nil || how != "move" {
 		t.Fatalf("move: %s %v", how, err)
 	}
 	if _, err := os.Stat(mv); !os.IsNotExist(err) {
 		t.Fatal("move left the source behind")
+	}
+	if data, err := os.ReadFile(dest); err != nil || string(data) != "move me" {
+		t.Fatalf("moved file: %q, %v", data, err)
 	}
 }
 
@@ -968,5 +972,38 @@ func TestSparseEpisodeName(t *testing.T) {
 	}
 	if got := release.Parse("Show." + token + ".mkv").Episodes; !reflect.DeepEqual(got, []int{1, 3}) {
 		t.Fatalf("parsed %q as %v", token, got)
+	}
+}
+
+func TestMoveRecordsCopyWhenSourceCannotBeRemoved(t *testing.T) {
+	im, dir, hooks := newImporter(t)
+	im.cfg.Mode = ModeMove
+	dl := filepath.Join(dir, "download")
+	src := filepath.Join(dl, "Film.mkv")
+	write(t, src, "film")
+	if err := os.Chmod(dl, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(dl, 0o755) })
+	if err := os.WriteFile(filepath.Join(dl, "probe"), nil, 0o600); err == nil {
+		t.Skip("download directory remains writable")
+	}
+	var events []Event
+	hooks.AfterImport(func(_ context.Context, e Event) { events = append(events, e) })
+	title := Title{Kind: media.Movie, TmdbID: 1, Title: "Film"}
+	pl := Placement{Video: SourceFile{Rel: "Film.mkv", Path: src}}
+	res, err := im.Import(t.Context(), Request{Title: title, Placement: pl})
+	if err != nil || res.Method != "copy" || !exists(src) || len(events) != 1 || events[0].Method != "copy" {
+		t.Fatalf("move fallback: %+v, %v, events %+v", res, err, events)
+	}
+	if data, err := os.ReadFile(res.Path); err != nil || string(data) != "film" {
+		t.Fatalf("copy: %q, %v", data, err)
+	}
+	reopened, err := OpenStore(im.store.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, ok := reopened.Record(res.Path); !ok || r.Method != "copy" || r.TitleKey != title.Key() {
+		t.Fatalf("reopened copy: %+v", r)
 	}
 }

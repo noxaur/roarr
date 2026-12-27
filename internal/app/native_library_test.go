@@ -1060,3 +1060,64 @@ func TestKeepNumberingIgnoresSpecialsDatedAhead(t *testing.T) {
 		t.Fatalf("a special dated ahead hid a new episode: %+v", got)
 	}
 }
+
+func TestNativeDeleteNeedsDurableRecordRemoval(t *testing.T) {
+	a, fq, dir := nativeLibraryApp(t)
+	st := a.Native.Store()
+	show := importer.Title{Kind: media.TV, Title: "The Show", TmdbID: 7}
+	if err := st.PutTitle(show); err != nil {
+		t.Fatal(err)
+	}
+	video := filepath.Join(dir, "tv", "The Show", "Season 01", "The Show - S01E01.mkv")
+	sub := video + ".srt"
+	writeLib(t, video)
+	writeLib(t, sub)
+	if err := st.Put(importer.FileRecord{TitleKey: show.Key(), Path: video, Season: 1, Episodes: []int{1}, Subtitles: []string{sub}, Hash: "episode"}); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(a.DataDir, "library.json")
+	if err := os.Mkdir(path+".tmp", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	act := EpisodeAction{Action: "delete", EpisodeIDs: []int{10001}, KeepMonitored: true, RemoveTorrent: true}
+	res, err := a.SeriesEpisodes(t.Context(), 7, act)
+	if err == nil || !strings.Contains(err.Error(), "library.json") || res.OK || res.Count != 0 {
+		t.Errorf("failed save: %+v, %v", res, err)
+	}
+	if _, ok := st.Record(video); !ok || !fileExists(video) || !fileExists(sub) || len(fq.got()) != 0 {
+		t.Fatalf("record=%v, video=%v, subtitle=%v, torrent removals=%v", ok, fileExists(video), fileExists(sub), fq.got())
+	}
+	if err := a.RemoveTitle(t.Context(), media.TV, 7, true, false); err == nil {
+		t.Fatal("removing the title succeeded with an unwritable library")
+	}
+	if _, ok := st.Title(show.Key()); !ok || !fileExists(video) {
+		t.Fatal("failed title removal lost the title or its video")
+	}
+	if err := os.Remove(path + ".tmp"); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := a.SeriesEpisodes(t.Context(), 7, act); err != nil || res.Count != 1 || fileExists(video) || fileExists(sub) {
+		t.Fatalf("retry: %+v, %v", res, err)
+	}
+	writeLib(t, video)
+	a.Native = newNative(a, a.DataDir)
+	if _, err := a.SeriesEpisodes(t.Context(), 7, act); err == nil || !fileExists(video) {
+		t.Fatalf("hand-placed file after restart: %v", err)
+	}
+}
+
+func TestNativeInvalidFileRecordPreservesLibrary(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "library.json")
+	const invalid = `{"files":{"/tv/show.mkv":null}}`
+	if err := os.WriteFile(path, []byte(invalid), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	n := newNative(&App{}, dir)
+	if err := n.Store().PutTitle(importer.Title{Kind: media.Movie, TmdbID: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(path); err != nil || string(b) != invalid {
+		t.Fatalf("invalid library overwritten: %q, %v", b, err)
+	}
+}

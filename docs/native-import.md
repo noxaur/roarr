@@ -112,6 +112,10 @@ Safety rules:
 - roarr deletes a file only when `library.json` has a record of it.
   Videos placed by hand, by Sonarr or by Radarr stay. The result tells you
   how many stayed.
+- roarr saves the removal of the file records before deleting the videos.
+  A failed save leaves the files in place. Otherwise an old record could
+  authorize deleting a different file at the same path after a restart.
+  If a video cannot be removed, roarr restores its record.
 - The path must be inside `TV_ROOT` (shows) or `MOVIES_ROOT` (movies).
   roarr resolves symbolic links in the folders first. A path with `..`, a
   path outside the folder, a path through a link to another folder, and a
@@ -350,7 +354,9 @@ when it is replaced, since the configured roots can change.
 | The existing file is a multi-episode file that also holds other episodes | Skipped. roarr never deletes episodes that you would lose. |
 
 During a replacement, roarr first moves the old video aside. If the new
-video cannot be placed, roarr puts the old video back.
+video cannot be placed, roarr puts the old video back. A move that
+finishes copying but cannot remove the source counts as a copy. Retrying
+it would leave an untracked video blocking its own destination.
 
 A subtitle that finishes after its video is placed on a later pass, but
 only if that video is still the one from the same release. If another
