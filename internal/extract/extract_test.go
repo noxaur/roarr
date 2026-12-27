@@ -77,13 +77,8 @@ func lieAboutSize(t *testing.T, b []byte, name string, size uint64) []byte {
 	return nil
 }
 
-func makeTar(t *testing.T, p string, entries []entry, compress string) {
+func compressionWriter(t *testing.T, f *os.File, compress string) (io.Writer, func() error) {
 	t.Helper()
-	f, err := os.Create(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
 	var w io.Writer = f
 	var close func() error
 	switch compress {
@@ -112,6 +107,17 @@ func makeTar(t *testing.T, p string, entries []entry, compress string) {
 	default:
 		t.Fatalf("unknown compression %q", compress)
 	}
+	return w, close
+}
+
+func makeTar(t *testing.T, p string, entries []entry, compress string) {
+	t.Helper()
+	f, err := os.Create(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	w, close := compressionWriter(t, f, compress)
 	tw := tar.NewWriter(w)
 	for _, e := range entries {
 		h := &tar.Header{Name: e.name, Mode: int64(e.mode.Perm()), Size: int64(len(e.body)), Typeflag: tar.TypeReg}
@@ -144,33 +150,7 @@ func makeCompressed(t *testing.T, p, body, compress string) {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	var w io.Writer = f
-	var close func() error
-	switch compress {
-	case "gz":
-		z := gzip.NewWriter(f)
-		w, close = z, z.Close
-	case "bz2":
-		z, err := bzip2.NewWriter(f, &bzip2.WriterConfig{Level: bzip2.DefaultCompression})
-		if err != nil {
-			t.Fatal(err)
-		}
-		w, close = z, z.Close
-	case "xz":
-		z, err := xz.NewWriter(f)
-		if err != nil {
-			t.Fatal(err)
-		}
-		w, close = z, z.Close
-	case "zst":
-		z, err := zstd.NewWriter(f)
-		if err != nil {
-			t.Fatal(err)
-		}
-		w, close = z, z.Close
-	default:
-		t.Fatalf("unknown compression %q", compress)
-	}
+	w, close := compressionWriter(t, f, compress)
 	if _, err := w.Write([]byte(body)); err != nil {
 		t.Fatal(err)
 	}
@@ -269,6 +249,8 @@ func TestUnpackRar(t *testing.T) {
 	for _, style := range []struct{ name, first, second string }{
 		{"new", "Film.part01.rar", "Film.part02.rar"},
 		{"old", "Film.rar", "Film.r00"},
+		{"old with part number", "Film.part01.rar", "Film.part01.r00"},
+		{"uppercase", "Film.RAR", "Film.R00"},
 	} {
 		t.Run(style.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -289,6 +271,18 @@ func TestUnpackRar(t *testing.T) {
 				t.Errorf("video has %d bytes, want 8895", len(got))
 			}
 		})
+	}
+}
+
+func TestOldRarVolumeRollover(t *testing.T) {
+	dir := t.TempDir()
+	for _, ext := range []string{"R98", "R99", "S00", "S01"} {
+		if err := os.WriteFile(filepath.Join(dir, "Film."+ext), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := SetSize(filepath.Join(dir, "Film.R98")); err != nil || got != 4 {
+		t.Fatalf("SetSize across R99 = %d, %v, want 4", got, err)
 	}
 }
 
@@ -382,7 +376,7 @@ func TestUnpackSafeEntriesOnly(t *testing.T) {
 	if !slices.Equal(sorted(names), want) {
 		t.Fatalf("unpacked %v, want %v", sorted(names), want)
 	}
-	for _, p := range []string{filepath.Join(dir, "escape.mkv"), filepath.Join(dir, "dl", "escape.mkv"), filepath.Join(dir, "escape2.mkv"), "/abs.mkv", filepath.Join(out, "link.mkv")} {
+	for _, p := range []string{filepath.Join(dir, "escape.mkv"), filepath.Join(dir, "dl", "escape.mkv"), filepath.Join(dir, "dl", "escape2.mkv"), "/abs.mkv", filepath.Join(out, "link.mkv")} {
 		if _, err := os.Lstat(p); err == nil {
 			t.Errorf("%s was written", p)
 		}
@@ -479,6 +473,9 @@ func TestArchiveKinds(t *testing.T) {
 		"x.part02.rar":     {false, true},
 		"x.r00":            {false, true},
 		"x.r01":            {false, true},
+		"x.s00":            {false, true},
+		"x.S01.!qB":        {false, true},
+		"x.Z99":            {false, true},
 		"x.7z":             {true, false},
 		"x.7z.001":         {true, false},
 		"x.7z.002":         {false, true},

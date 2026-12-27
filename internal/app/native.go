@@ -737,15 +737,18 @@ func (n *Native) plan(ctx context.Context, c *Clients, j *NativeJob, files []qbi
 	}
 	var archives []string
 	if len(nf) == 0 {
-		for _, f := range files {
-			rel := strings.TrimSuffix(f.Name, ".!qB")
-			switch {
-			case extract.IsArchive(rel):
-				archives = append(archives, rel)
-				keep[f.Index] = true
-			case extract.IsVolume(rel):
-				keep[f.Index] = true // every volume of the set, not just the first
+		for _, f := range src {
+			if !extract.IsArchive(f.Rel) {
+				continue
 			}
+			archives = append(archives, f.Rel)
+			extract.WalkVolumes(f.Rel, func(part string) bool {
+				i, ok := index[part]
+				if ok {
+					keep[i] = true
+				}
+				return ok
+			})
 		}
 	}
 	var skipIdx []int
@@ -856,6 +859,7 @@ func (n *Native) unpack(ctx context.Context, j *NativeJob, t qbit.Torrent) bool 
 	n.mu.Unlock()
 	var src []importer.SourceFile
 	var dirs []string
+	defer func() { removeUnpacked(dirs) }() // until the job takes ownership
 	for _, rel := range archives {
 		p := n.resolve(t, rel)
 		size, err := extract.SetSize(p)
@@ -865,16 +869,24 @@ func (n *Native) unpack(ctx context.Context, j *NativeJob, t qbit.Torrent) bool 
 		dir := filepath.Join(filepath.Dir(p), extract.UnpackDir(j.Hash))
 		dirs = append(dirs, dir)
 		names, err := extract.Unpack(ctx, p, dir, extract.UnpackLimit(size))
+		if ctx.Err() != nil {
+			return false
+		}
 		if err != nil {
-			n.set(j, func() { j.UnpackDirs = dirs })
-			return n.failRelease(j, "could not unpack "+path.Base(rel)+": "+err.Error())
+			msg := "could not unpack " + path.Base(rel) + ": " + err.Error()
+			var pathErr *os.PathError
+			var linkErr *os.LinkError
+			if errors.As(err, &pathErr) || errors.As(err, &linkErr) || errors.Is(err, importer.ErrOutsideLibrary) {
+				return n.fail(j, msg)
+			}
+			return n.failRelease(j, msg)
 		}
 		base := path.Join(path.Dir(rel), extract.UnpackDir(j.Hash))
 		for _, name := range names {
 			fp := filepath.Join(dir, filepath.FromSlash(name))
 			fi, err := os.Stat(fp)
 			if err != nil {
-				continue
+				return n.fail(j, "could not read unpacked file: "+err.Error())
 			}
 			src = append(src, importer.SourceFile{Rel: path.Join(base, name), Path: fp, Size: fi.Size()})
 		}
@@ -887,10 +899,10 @@ func (n *Native) unpack(ctx context.Context, j *NativeJob, t qbit.Torrent) bool 
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.retiredLocked(j) {
-		go removeUnpacked(dirs) // tick already let go of this job
 		return false
 	}
 	j.Unpacked, j.UnpackDirs, j.Files, j.Skipped, j.Message = true, dirs, nf, append(j.Skipped, skips...), ""
+	dirs = nil
 	if j.Files == nil {
 		j.Files = []NativeFile{}
 	}
@@ -904,10 +916,15 @@ func (n *Native) unpack(ctx context.Context, j *NativeJob, t qbit.Torrent) bool 
 // library keeps its own links or copies of the files.
 func removeUnpacked(dirs []string) {
 	for _, d := range dirs {
-		if strings.HasPrefix(filepath.Base(d), ".roarr-unpacked-") {
-			if err := os.RemoveAll(d); err != nil {
-				slog.Warn("native: could not remove unpacked files", "dir", d, "err", err)
-			}
+		if !strings.HasPrefix(filepath.Base(d), ".roarr-unpacked-") {
+			continue
+		}
+		st, err := os.Lstat(d)
+		if err == nil && st.IsDir() {
+			err = os.RemoveAll(d)
+		}
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			slog.Warn("native: could not remove unpacked files", "dir", d, "err", err)
 		}
 	}
 }
