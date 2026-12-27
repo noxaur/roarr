@@ -3,7 +3,10 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 
@@ -93,4 +96,35 @@ func TestImportsSummary(t *testing.T) {
 	if err := json.Unmarshal(get("?title=" + show.Key())["files"], &files); err != nil || len(files) != 1 || files[0].Path != "episode.mkv" {
 		t.Fatalf("filtered files: %+v, %v", files, err)
 	}
+}
+
+func TestUnblockReportsSaveFailure(t *testing.T) {
+	a, srv := newLiveTestServer(t)
+	a.Blocklist().Add(app.Blocked{Hash: "abc", Release: "Show.S01"})
+	tmp := filepath.Join(a.DataDir, "blocklist.json.tmp")
+	if err := os.Mkdir(tmp, 0700); err != nil {
+		t.Fatal(err)
+	}
+	remove := func(want int) {
+		t.Helper()
+		req, err := http.NewRequestWithContext(t.Context(), "DELETE", srv.URL+"/api/blocklist/abc", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("X-Roarr", "1")
+		res, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		if res.StatusCode != want {
+			t.Fatalf("unblock: got %d, want %d", res.StatusCode, want)
+		}
+	}
+	remove(http.StatusInternalServerError)
+	if err := os.Remove(tmp); err != nil {
+		t.Fatal(err)
+	}
+	remove(http.StatusOK)
+	remove(http.StatusNotFound)
 }

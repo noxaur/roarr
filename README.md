@@ -215,7 +215,9 @@ same replace and delete controls. Everything destructive asks first.
 (`/release/push`), so their download clients, categories, history, blocklist
 and import pipeline all apply. If the *arr declines a release you explicitly
 chose, roarr shows the reason and offers **Download anyway**. That sends it
-to qBittorrent in the *arr's category, and the *arr still imports it.
+to qBittorrent using the category configured in Sonarr or Radarr. If the
+app has no enabled qBittorrent client, you may need to import the download
+manually. Watch-first packs are still imported by roarr.
 
 **Requests.** The Seerr inbox: **Approve & get** approves a request and
 fetches it in one go, or approve and decline as usual. With `SEERR_AUTO_FETCH`

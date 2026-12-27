@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -176,6 +177,10 @@ func TestGrabMovieReportsFailedProfileRestore(t *testing.T) {
 	if !strings.Contains(res.Message, "still on") || !strings.Contains(res.Message, arr.BypassProfileName) || !strings.Contains(res.Message, "database is locked") {
 		t.Fatalf("message = %q, want the failed restore", res.Message)
 	}
+	msg := summarize(AutoResult{Grabs: []AutoGrab{{Result: res}}})
+	if !strings.Contains(msg, "still on") || !strings.Contains(msg, "database is locked") {
+		t.Fatalf("auto hid failed restore: %q", msg)
+	}
 }
 
 // Rejections a profile cannot fix are skipped the way Radarr's own "grab
@@ -263,6 +268,7 @@ func TestSwapOrigin(t *testing.T) {
 		{"http://localhost:9696", "prowlarr:9696", "http://prowlarr:9696/1/download?apikey=k&link=abc"},
 		{"http://other:9696", "http://prowlarr:9696", link}, // not a Prowlarr link
 		{"http://localhost:9696", "", link},
+		{"http://localhost:9696", "https://localhost:9696", "https://localhost:9696/1/download?apikey=k&link=abc"},
 	}
 	for _, c := range cases {
 		if got := swapOrigin(link, c.from, c.to); got != c.want {
@@ -514,7 +520,7 @@ func TestAwaitEpisodesWaitsForSonarrRefresh(t *testing.T) {
 	refreshWait = 20 * time.Millisecond
 	start := time.Now()
 	d, err = await(context.Background(), func(context.Context) (*SeriesDetail, error) { return &SeriesDetail{}, nil }, hasEpisodes)
-	if err != nil || d == nil || hasEpisodes(d) || time.Since(start) > time.Second {
+	if err != nil || d == nil || hasEpisodes(d) || time.Since(start) < refreshWait || time.Since(start) > time.Second {
 		t.Fatalf("empty show: d=%v err=%v took=%v", d, err, time.Since(start))
 	}
 }
@@ -538,8 +544,8 @@ func TestGrabAnywayIsBounded(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	start := time.Now()
-	err := testApp(t, &Clients{Sonarr: c}).grabAnyway(ctx, c.Client, url.Values{"seriesId": {"1"}}, nil, Release{Title: "x"})
-	if err == nil || time.Since(start) > time.Second {
+	err := testApp(t, &Clients{Sonarr: c}).grabAnyway(ctx, c.Client, url.Values{"seriesId": {"1"}}, nil, &Release{Title: "x"})
+	if err == nil || !strings.Contains(err.Error(), "timed out") || time.Since(start) < grabAnywayWait || time.Since(start) > time.Second {
 		t.Fatalf("err=%v took=%v, want a timeout after %v", err, time.Since(start), grabAnywayWait)
 	}
 	if ctx.Err() != nil {
@@ -554,6 +560,9 @@ func TestBypassIsUndoneWhenTheSwitchIsCutShort(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	var sets []int
 	set := func(ctx context.Context, id int) error {
+		if err := ctx.Err(); err != nil {
+			t.Fatalf("cannot set profile %d: %v", id, err)
+		}
 		sets = append(sets, id)
 		if id == 9 {
 			cancel() // the grab is cancelled after Sonarr took the switch
@@ -591,8 +600,6 @@ func TestGrabThatAddsAMovieDropsItsCachedPage(t *testing.T) {
 	}
 }
 
-// A release a delay profile holds back is not downloading, so it is not
-// approved: the user asked for it now.
 func TestDelayedPushIsNotApproved(t *testing.T) {
 	if ok, _ := approved([]arr.PushDecision{{DownloadAllowed: true, TemporarilyRejected: true, Rejections: []string{"Waiting for better quality"}}}); ok {
 		t.Fatal("a delayed release counted as approved")
@@ -763,5 +770,167 @@ func TestPendingHybridSurvivesRestart(t *testing.T) {
 	got := newNative(a, a.DataDir).Jobs()
 	if len(got) != 1 || got[0].Hash != goodHash || got[0].AlternateID != "" || !got[0].Seen {
 		t.Fatalf("restored %+v", got)
+	}
+}
+
+func sonarrPackApp(t *testing.T, handler http.HandlerFunc) *App {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v3/series/7", func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"id":7,"title":"Show","monitored":true,"qualityProfileId":1,"seasons":[{"seasonNumber":1,"monitored":true},{"seasonNumber":2,"monitored":true}]}`))
+	})
+	mux.HandleFunc("GET /api/v3/episode", func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`[{"id":70,"seasonNumber":1,"episodeNumber":1},{"id":71,"seasonNumber":1,"episodeNumber":2},{"id":72,"seasonNumber":2,"episodeNumber":1}]`))
+	})
+	mux.HandleFunc("PUT /api/v3/episode/monitor", func(w http.ResponseWriter, r *http.Request) {})
+	mux.HandleFunc("PUT /api/v3/series/editor", func(w http.ResponseWriter, r *http.Request) {})
+	mux.HandleFunc("/", handler)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	a := testApp(t, &Clients{Sonarr: arr.NewSonarr(srv.URL, "k"), QBit: qbit.New(srv.URL, "", "")})
+	a.Library = newLibrary(a)
+	a.Watch = newWatchFirst(a, t.TempDir())
+	return a
+}
+
+func TestWatchFirstTracksCachedCopy(t *testing.T) {
+	for _, tc := range []struct {
+		name, original, cached, hash string
+		watch                        bool
+	}{
+		{"different hash", "torrent", "torrent", goodHash, true},
+		{"queue lookup", "torrent", "torrent", "", true},
+		{"cached usenet", "torrent", "usenet", "", false},
+		{"cached torrent", "usenet", "torrent", goodHash, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeRadarr{profile: 1, alwaysReject: true}
+			var polled atomic.Value
+			const title = "Show S01 1080p WEB DL GRP"
+			a := sonarrPackApp(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.Method + " " + r.URL.Path {
+				case "GET /api/v3/release":
+					json.NewEncoder(w).Encode([]arr.CachedRelease{{GUID: "cached", IndexerID: 4, Title: title, Size: 123456789, InfoHash: tc.hash, Protocol: tc.cached}})
+				case "GET /api/v3/queue":
+					w.Write([]byte(`{"records":[{"seriesId":7,"title":"` + title + `","downloadId":"` + goodHash + `"}]}`))
+				case "GET /api/v2/torrents/info":
+					polled.Store(r.URL.Query().Get("hashes"))
+					w.Write([]byte("[]"))
+				default:
+					f.ServeHTTP(w, r)
+				}
+			})
+			res, err := a.Grab(t.Context(), GrabRequest{Kind: media.TV, SeriesID: 7, EpisodeIDs: []int{70, 71}, WatchFirst: ptr(true),
+				Release: Release{Title: "Show.S01.1080p.WEB-DL-GRP", GUID: "original", InfoHash: deadHash, Size: 123456789, Protocol: tc.original}})
+			a.Watch.tick(t.Context())
+			if err != nil || !res.OK || res.Hash != tc.hash || f.grabbed["guid"] != "cached" || res.WatchFirst != tc.watch {
+				t.Fatalf("submitted %v, result %+v, error %v, watched %v", f.grabbed, res, err, polled.Load())
+			}
+			if got := polled.Load(); tc.watch && got != goodHash || !tc.watch && got != nil {
+				t.Fatalf("polled qBittorrent for %v, accepted %s", got, tc.cached)
+			}
+		})
+	}
+}
+
+func TestWatchFirstResumesLateMultiSeasonPack(t *testing.T) {
+	defer func(old time.Duration) { qbitListWait = old }(qbitListWait)
+	qbitListWait = 0
+	var lists, starts atomic.Int32
+	a := sonarrPackApp(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v3/downloadclient":
+			w.Write([]byte(`[{"implementation":"QBittorrent","enable":true,"fields":[{"name":"tvCategory","value":"shows"}]}]`))
+		case "/api/v2/torrents/add":
+			if r.FormValue("stopped") != "true" || r.FormValue("paused") != "true" {
+				t.Error("expected a paused add")
+			}
+			w.Write([]byte("Ok."))
+		case "/api/v2/torrents/info":
+			if lists.Add(1) == 1 {
+				w.Write([]byte("[]"))
+				return
+			}
+			w.Write([]byte(`[{"hash":"` + goodHash + `","state":"stoppedDL"}]`))
+		case "/api/v2/torrents/files":
+			w.Write([]byte("[]"))
+		case "/api/v2/torrents/start":
+			if r.FormValue("hashes") == goodHash {
+				starts.Add(1)
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	res, err := a.Grab(t.Context(), GrabRequest{Kind: media.TV, SeriesID: 7, WatchFirst: ptr(false),
+		Release: Release{Title: "Show.S01-S02.1080p.WEB-DL-GRP", MagnetURL: "magnet:?xt=urn:btih:" + goodHash}})
+	a.Watch.tick(t.Context())
+	if err != nil || !res.OK || !res.WatchFirst || res.Retryable || res.Hash != goodHash || !strings.Contains(res.Message, "accepted") || starts.Load() != 1 {
+		t.Fatalf("result %+v, error %v, starts %d", res, err, starts.Load())
+	}
+}
+
+func TestDirectGrabRadarrClient(t *testing.T) {
+	for _, tc := range []struct {
+		name, clients, category string
+		warn                    bool
+	}{
+		{"missing", `[]`, "", true},
+		{"disabled", `[{"implementation":"QBittorrent","enable":false}]`, "", true},
+		{"empty category", `[{"implementation":"QBittorrent","enable":true,"fields":[{"name":"movieCategory","value":""}]}]`, "", false},
+		{"category", `[{"implementation":"QBittorrent","enable":true,"fields":[{"name":"movieCategory","value":"movies"}]}]`, "movies", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeRadarr{profile: 1}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v3/downloadclient":
+					w.Write([]byte(tc.clients))
+				case "/api/v2/torrents/add":
+					if got := r.FormValue("category"); got != tc.category {
+						t.Errorf("category %q, want %q", got, tc.category)
+					}
+					w.Write([]byte("Ok."))
+				case "/api/v2/torrents/info":
+					json.NewEncoder(w).Encode([]qbit.Torrent{{Hash: goodHash, State: "downloading"}})
+				default:
+					f.ServeHTTP(w, r)
+				}
+			}))
+			defer srv.Close()
+			a := testApp(t, &Clients{Radarr: arr.NewRadarr(srv.URL, "k"), QBit: qbit.New(srv.URL, "", "")})
+			g := GrabRequest{Kind: media.Movie, MovieID: 5, Force: true, Release: Release{Title: "Movie.2024.1080p", MagnetURL: "magnet:?xt=urn:btih:" + goodHash}}
+			res, err := a.Backend().GrabMovie(t.Context(), g)
+			if err != nil || !res.OK || res.Hash != goodHash || strings.Contains(res.Message, "manual import") != tc.warn {
+				t.Fatalf("grab %+v, error %v, want warning %t", res, err, tc.warn)
+			}
+		})
+	}
+}
+
+func TestDirectGrabReportsCategoryFailure(t *testing.T) {
+	f := &fakeRadarr{profile: 1}
+	var failed atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v3/downloadclient":
+			fmt.Fprint(w, `[{"implementation":"QBittorrent","enable":true,"fields":[{"name":"movieCategory","value":"movies"}]}]`)
+		case "/api/v2/torrents/add":
+			w.WriteHeader(409)
+		case "/api/v2/torrents/info":
+			fmt.Fprintf(w, `[{"hash":"%s","state":"stoppedDL","category":"unrelated"}]`, goodHash)
+		case "/api/v2/torrents/setCategory", "/api/v2/torrents/start", "/api/v2/torrents/resume":
+			failed.Add(1)
+			http.Error(w, "refused", 500)
+		default:
+			f.ServeHTTP(w, r)
+		}
+	}))
+	defer srv.Close()
+	a := testApp(t, &Clients{Radarr: arr.NewRadarr(srv.URL, "k"), QBit: qbit.New(srv.URL, "", "")})
+	a.Library = newLibrary(a)
+	res, err := a.Grab(t.Context(), GrabRequest{Kind: media.Movie, MovieID: 5, Force: true, Release: Release{Title: "Movie.2024.1080p.WEB-DL-GRP", MagnetURL: "magnet:?xt=urn:btih:" + goodHash}})
+	if failed.Load() != 1 || err == nil || res.OK || res.Retryable {
+		t.Fatalf("category recovery failures=%d result=%+v err=%v", failed.Load(), res, err)
 	}
 }

@@ -669,7 +669,7 @@ async function handle(req, res) {
   if (route === "GET /api/blocklist") return json(res, { items: blocklist });
   if ((m = route.match(/^DELETE \/api\/blocklist\/([^/]+)$/))) {
     const i = blocklist.findIndex((b) => b.id === decodeURIComponent(m[1]));
-    if (i < 0) return json(res, { error: "not blocklisted" }, 404);
+    if (i < 0) return json(res, { error: "blocklist entry not found" }, 404);
     blocklist.splice(i, 1);
     return json(res, { ok: true });
   }
