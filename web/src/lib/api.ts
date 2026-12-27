@@ -630,16 +630,15 @@ export function setUnauthorizedHandler(f: () => void) {
   onUnauthorized = f;
 }
 
-/** Sends a request. Resolves to the answer when it is 2xx or 304; throws an ApiError otherwise. */
-async function send(method: string, path: string, body?: unknown, headers?: Record<string, string>): Promise<Response> {
+async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
   const res = await fetch(path, {
     method,
-    headers: { "X-Roarr": "1", ...(body !== undefined ? { "Content-Type": "application/json" } : {}), ...headers },
+    headers: { "X-Roarr": "1", ...(body !== undefined ? { "Content-Type": "application/json" } : {}) },
     body: body !== undefined ? JSON.stringify(body) : undefined,
     credentials: "same-origin",
   });
   if (res.status === 401 && !path.startsWith("/api/login")) onUnauthorized();
-  if (!res.ok && res.status !== 304) {
+  if (!res.ok) {
     let msg = res.statusText;
     try {
       const j = await res.json();
@@ -652,10 +651,8 @@ async function send(method: string, path: string, body?: unknown, headers?: Reco
     }
     throw new ApiError(res.status, msg);
   }
-  return res;
+  return res.json();
 }
-
-const call = async <T>(method: string, path: string, body?: unknown) => (await send(method, path, body)).json() as Promise<T>;
 
 type LibraryTarget = Pick<LibraryItem, "kind" | "id" | "source">;
 
@@ -733,7 +730,6 @@ export const api = {
   transcodePause: (paused: boolean, { summary = false } = {}) =>
     call<TranscodeStatus>("POST", `/api/transcode/${paused ? "pause" : "resume"}${summary ? "?summary=1" : ""}`, {}),
   imports: () => call<ImportsSummary>("GET", "/api/imports?summary=1"),
-  blocklist: () => call<{ items: Blocked[] }>("GET", "/api/blocklist"),
   unblock: (id: string) => call<{ ok: boolean }>("DELETE", `/api/blocklist/${encodeURIComponent(id)}`),
   takeoverPlan: () => call<TakeoverPlan>("GET", "/api/takeover"),
   startTakeover: () => call<TakeoverPlan>("POST", "/api/takeover", {}),

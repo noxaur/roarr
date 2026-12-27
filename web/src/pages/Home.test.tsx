@@ -12,6 +12,7 @@ const shelf = {
     kind: "tv", key: `tv:${id}`, id, title: `Show ${id}`, monitored: true, have: 1, total: 1,
   })),
   libraryErrors: {},
+  pinned: new Set<string>(),
   libraryLoaded: false,
   activity: [],
 };
