@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Lock, Plus, RefreshCw, X } from "lucide-react";
 import { toast } from "sonner";
-import { api, type ServiceStatus, type Settings } from "@/lib/api";
+import { api, type ServiceStatus, type Settings, type StatusAnswer } from "@/lib/api";
 import { errText } from "@/lib/actions";
 import { cached, forgetTitles, peek, put } from "@/lib/cache";
 import { countChanges, withTakeover } from "@/lib/settings";
@@ -12,7 +12,7 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { SectionHead, Spinner } from "@/components/kit";
+import { Notice, SectionHead, Spinner } from "@/components/kit";
 import { Field, LockedInput, Num, Segmented, Sub, Toggle } from "@/components/AdminFields";
 import { LanguagePicker } from "@/components/LanguagePicker";
 import { ChecksTab, ImportTab, TranscodeTab } from "./AdminMedia";
@@ -48,38 +48,54 @@ export function SettingsPage() {
   const [locked, setLocked] = useState<Record<string, boolean>>(first?.locked ?? {});
   const edited = useRef(false);
   const takeoverPending = useRef(false);
-  const [status, setStatus] = useState<Record<string, ServiceStatus>>({});
-  const [version, setVersion] = useState("");
-  const [standalone, setStandalone] = useState(false);
+  const [status, setStatus] = useState<StatusAnswer>();
+  const [statusError, setStatusError] = useState("");
+  const probe = useRef(0);
   const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
   const [checking, setChecking] = useState(false);
   const [tab, setTab] = useState(() => location.hash.slice(1) || "picking");
 
-  const loadStatus = (fresh = false) => {
+  const loadStatus = async (fresh = false) => {
+    const id = ++probe.current;
     setChecking(true);
-    return api
-      .status(fresh)
-      .then((r) => {
-        setStatus(r.services);
-        setVersion(r.version);
-        setStandalone(r.standalone);
-      })
-      .catch(() => {})
-      .finally(() => setChecking(false));
+    try {
+      const next = await api.status(fresh);
+      if (id !== probe.current) return;
+      setStatus(next);
+      setStatusError("");
+    } catch (e) {
+      if (id !== probe.current) return;
+      setStatusError(errText(e));
+    } finally {
+      if (id === probe.current) setChecking(false);
+    }
   };
-  useEffect(() => {
-    // Check the cached copy against the server, unless the form is already being changed.
-    cached("settings", api.settings, 5_000).then((answer) => {
-      if (edited.current) return;
-      const r = peek<SettingsAnswer>("settings") ?? answer;
-      setS(r.settings);
-      setSaved(r.settings);
-      setLocked(r.locked);
-    });
-    loadStatus();
-  }, []);
 
-  if (!s || !saved) return <Skeleton className="h-[480px]" />;
+  const load = () => {
+    setError("");
+    cached("settings", api.settings, 5_000)
+      .then((answer) => {
+        if (edited.current) return;
+        const r = peek<SettingsAnswer>("settings") ?? answer;
+        setS(r.settings);
+        setSaved(r.settings);
+        setLocked(r.locked);
+      })
+      .catch((e) => setError(errText(e)));
+    loadStatus();
+  };
+  useEffect(load, []);
+
+  if (!s || !saved) {
+    if (!error) return <Skeleton className="h-[480px]" />;
+    return (
+      <div className="space-y-4">
+        <Notice tone="bad">{error}</Notice>
+        <Button variant="outline" onClick={load}>Retry</Button>
+      </div>
+    );
+  }
 
   const changes = countChanges(saved, s);
   const update = (f: (x: Settings) => void) => {
@@ -133,6 +149,7 @@ export function SettingsPage() {
 
   const p = s.prefs;
   const b = s.behaviour;
+  const standalone = saved.import.mode === "native" && !!saved.import.standalone;
 
   return (
     <Tabs
@@ -146,7 +163,7 @@ export function SettingsPage() {
     >
       <div>
         <h1 className="text-[24px] leading-8 font-semibold">Admin</h1>
-        <p className="meta mt-1 font-mono">roarr {version}</p>
+        <p className="meta mt-1 font-mono">roarr {status?.version}</p>
         <TabsList className="mt-6 h-auto! w-full flex-row flex-wrap items-stretch gap-1 rounded-none bg-transparent p-0 md:flex-col">
           {(
             [
@@ -170,22 +187,23 @@ export function SettingsPage() {
         </TabsList>
       </div>
 
-      <div className="min-w-0 pt-1">
+      <fieldset disabled={saving} inert={saving} className="min-w-0 pt-1">
         <TabsContent value="connections">
           <SectionHead title="Connections" className="mb-3">
             <Button variant="outline" size="xs" className="ml-auto" disabled={checking} onClick={() => loadStatus(true)}>
               {checking ? <Spinner className="size-3" /> : <RefreshCw />} Check again
             </Button>
           </SectionHead>
+          {statusError && <Notice tone="bad" className="mb-3">{statusError}</Notice>}
           {SERVICES.map((svc) => (
-            <ServiceRow key={svc.key} svc={svc} cfg={s[svc.key]} status={status[svc.key]} locked={locked} update={update} />
+            <ServiceRow key={svc.key} svc={svc} cfg={s[svc.key]} status={statusError ? undefined : status?.services[svc.key]} locked={locked} update={update} />
           ))}
         </TabsContent>
 
         <TabsContent value="picking" className="space-y-1">
           <SectionHead title="Release rules" className="mb-3" />
-          <Field label="Resolutions" hint="In order of preference. Others are rejected.">
-            <Ranked value={p.resolutions} options={RES_ORDER} label={resName} onChange={(v) => update((x) => (x.prefs.resolutions = v))} />
+          <Field label="Resolutions" hint="Choose at least one, in order of preference. Others are rejected.">
+            <Ranked required value={p.resolutions} options={RES_ORDER} label={resName} onChange={(v) => update((x) => (x.prefs.resolutions = v))} />
           </Field>
           <Field label="Video codecs" hint="In order of preference. Unlisted codecs get no bonus.">
             <Ranked value={p.videoCodecs ?? []} options={VIDEO_CODECS} label={codecName} onChange={(v) => update((x) => (x.prefs.videoCodecs = v))} />
@@ -232,17 +250,17 @@ export function SettingsPage() {
         <TabsContent value="behaviour" className="space-y-1">
           <SectionHead title="Behaviour" className="mb-3" />
           <Field label="Watch first" hint="Download packs episode by episode and import each as it finishes. Needs qBittorrent.">
-            <Toggle checked={b.watchFirst} disabled={locked.WATCH_FIRST} onChange={(v) => update((x) => (x.behaviour.watchFirst = v))}>
+            <Toggle checked={b.watchFirst} locked={locked.WATCH_FIRST} onChange={(v) => update((x) => (x.behaviour.watchFirst = v))}>
               On by default
             </Toggle>
           </Field>
           <Field label="Search early" hint="Search a show as soon as its page opens.">
-            <Toggle checked={b.prefetch} disabled={locked.PREFETCH} onChange={(v) => update((x) => (x.behaviour.prefetch = v))}>
+            <Toggle checked={b.prefetch} locked={locked.PREFETCH} onChange={(v) => update((x) => (x.behaviour.prefetch = v))}>
               Prefetch
             </Toggle>
           </Field>
-          <Field label="Seerr requests" hint={standalone ? "Always on: roarr runs the library, so Seerr has no Sonarr or Radarr to send requests to." : "Fetch approved requests automatically. Turn on Seerr's prevent-search for its Sonarr/Radarr servers to avoid double grabs."}>
-            <Toggle checked={b.seerrAutoFetch || standalone} disabled={locked.SEERR_AUTO_FETCH || standalone} onChange={(v) => update((x) => (x.behaviour.seerrAutoFetch = v))}>
+          <Field label="Seerr requests" hint={standalone ? "Always on because roarr runs the library and handles approved Seerr requests." : "Fetch approved requests automatically. Turn on Seerr's prevent-search for its Sonarr/Radarr servers to avoid double grabs."}>
+            <Toggle checked={b.seerrAutoFetch || standalone} locked={locked.SEERR_AUTO_FETCH} disabled={standalone} onChange={(v) => update((x) => (x.behaviour.seerrAutoFetch = v))}>
               Get approved requests
             </Toggle>
           </Field>
@@ -259,7 +277,7 @@ export function SettingsPage() {
         </TabsContent>
 
         <TabsContent value="checks" className="space-y-1">
-          <ChecksTab s={s} locked={locked} update={update} />
+          <ChecksTab s={s} saved={saved.verify} locked={locked} update={update} />
         </TabsContent>
 
         <TabsContent value="av1" className="space-y-1">
@@ -282,7 +300,7 @@ export function SettingsPage() {
           </Field>
           {s.authMode === "jellyfin" && (
             <Field label="Admins only">
-              <Toggle checked={s.jellyfinAdminOnly} disabled={locked.JELLYFIN_ADMIN_ONLY} onChange={(v) => update((x) => (x.jellyfinAdminOnly = v))}>
+              <Toggle checked={s.jellyfinAdminOnly} locked={locked.JELLYFIN_ADMIN_ONLY} onChange={(v) => update((x) => (x.jellyfinAdminOnly = v))}>
                 Only Jellyfin administrators
               </Toggle>
             </Field>
@@ -298,7 +316,7 @@ export function SettingsPage() {
             </Field>
           )}
         </TabsContent>
-      </div>
+      </fieldset>
 
       {changes > 0 && (
         <div className="fixed inset-x-0 bottom-6 z-40 flex justify-center px-4">
@@ -338,8 +356,10 @@ function ServiceRow({
     if (broken) setOpen(true);
   }, [broken]);
   const lockedUrl = locked[`${svc.env}_URL`];
-  const allLocked = lockedUrl && (svc.user ? locked[`${svc.env}_PASSWORD`] : locked[`${svc.env}_API_KEY`]);
-  const line = status?.ok ? [`v${status.version}`, `${status.ms} ms`, svc.hint].join(", ") : status?.configured ? status.error : svc.hint;
+  const allLocked = lockedUrl && (svc.user ? locked[`${svc.env}_USERNAME`] && locked[`${svc.env}_PASSWORD`] : locked[`${svc.env}_API_KEY`]);
+  const line = status?.ok
+    ? [status.version && `v${status.version}`, status.ms ? `${status.ms} ms` : "<1 ms", svc.hint].filter(Boolean).join(", ")
+    : status?.configured ? status.error : svc.hint;
 
   return (
     <div className={cn("border-t", open && "my-2 rounded-[2px] border-transparent bg-card px-4 md:-mx-4")}>
@@ -385,7 +405,7 @@ function ServiceRow({
 }
 
 /** Ordered preference list: chips in rank order (× removes), then the unused options (+ appends last). */
-function Ranked<T extends string | number>({ value, options, label, onChange }: { value: T[]; options: readonly T[]; label: (v: T) => string; onChange: (v: T[]) => void }) {
+function Ranked<T extends string | number>({ value, options, label, onChange, required }: { required?: boolean; value: T[]; options: readonly T[]; label: (v: T) => string; onChange: (v: T[]) => void }) {
   return (
     <div className="flex flex-wrap gap-2">
       {value.map((v, i) => (
@@ -394,7 +414,8 @@ function Ranked<T extends string | number>({ value, options, label, onChange }: 
           {label(v)}
           <button
             aria-label={`Remove ${label(v)}`}
-            className="grid size-6 cursor-pointer place-items-center rounded-[2px] text-muted-foreground hover:bg-background/40 hover:text-foreground"
+            disabled={required && value.length === 1}
+            className="grid size-6 cursor-pointer place-items-center rounded-[2px] text-muted-foreground hover:bg-background/40 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
             onClick={() => onChange(value.filter((y) => y !== v))}
           >
             <X className="size-3" />
@@ -412,7 +433,6 @@ function Ranked<T extends string | number>({ value, options, label, onChange }: 
   );
 }
 
-/** Comma-separated list; parsed on blur so typing a comma isn't swallowed. */
 function ListInput({ value, placeholder, onChange }: { value: string[] | null; placeholder: string; onChange: (v: string[]) => void }) {
   const joined = (value ?? []).join(", ");
   const [text, setText] = useState(joined);

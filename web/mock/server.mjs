@@ -271,7 +271,7 @@ const findRec = (h) => verifyRecs.find((r) => r.hash === h.toLowerCase());
 
 // The activity, verify, status and requests feeds, sent whole on connect and on every change.
 const activityMessage = () => ({ type: "activity", items: activity.items, errors: activity.errors });
-const verifyMessage = () => ({ type: "verify", enabled: true, items: verifyRecs });
+const verifyMessage = () => ({ type: "verify", enabled: settings.settings.verify.enabled ?? true, items: verifyRecs });
 const standaloneMode = () => settings.settings.import.mode === "native" && !!settings.settings.import.standalone;
 const appStatus = () => ({ version: "mock", importMode: settings.settings.import.mode, standalone: standaloneMode(), library: keepers(), seerrAutoFetch: settings.settings.behaviour.seerrAutoFetch || standaloneMode(), languages: LANGUAGES });
 const statusMessage = () => ({ type: "status", ...appStatus() });
@@ -676,13 +676,14 @@ async function handle(req, res) {
     if (next.authPassword) next.authPassword = "••••••••";
     settings.settings = next;
     json(res, settings);
+    publishFeed(verifyMessage());
     publishFeed(statusMessage());
     return;
   }
   if (route === "GET /api/settings") return json(res, settings);
   if (route === "GET /api/verify") {
-    const items = u.searchParams.get("summary") === "1" ? [] : verifyRecs;
-    return json(res, { enabled: true, items, tools: { ffprobe: "/usr/bin/ffprobe", ffmpeg: "/usr/bin/ffmpeg" } });
+    const { enabled, items } = verifyMessage();
+    return json(res, { enabled, items: u.searchParams.get("summary") === "1" ? [] : items, tools: { ffprobe: "/usr/bin/ffprobe", ffmpeg: "/usr/bin/ffmpeg" } });
   }
   if (route === "POST /api/verify/refresh") {
     publishFeed(verifyMessage());

@@ -96,6 +96,21 @@ test("removing a title invalidates pending updates and its discovery link", asyn
   expect((await detail.json()).inLibrary).toBe(false);
 });
 
+test("saving Checks updates the live feed and the verification summary", async () => {
+  const next = await live();
+  const { settings } = await api("/settings");
+  expect((await next("verify")).enabled).toBe(true);
+  for (const enabled of [false, undefined]) {
+    settings.verify.enabled = enabled;
+    await api("/settings", settings, "PUT");
+    const summary = await api("/verify?summary=1");
+    expect(summary).toMatchObject({ enabled: enabled ?? true, items: [] });
+    const feed = await next("verify");
+    expect(feed.enabled).toBe(summary.enabled);
+    expect(feed.items).toEqual((await api("/verify")).items);
+  }
+});
+
 test("Admin respects locked and omitted settings and rejects unusable sign-in", async () => {
   const { settings } = await api("/settings");
   const { settings: saved } = await api("/settings", {

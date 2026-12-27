@@ -57,7 +57,6 @@ export function LockedInput({
   );
 }
 
-/** A lock: an environment variable sets this value. */
 export function EnvLock({ className }: { className?: string }) {
   return (
     <span title="Set by an environment variable" className={cn("inline-grid text-muted-foreground", className)}>
@@ -90,12 +89,12 @@ export function Field({ label, hint, children }: { label: string; hint?: ReactNo
   );
 }
 
-export function Toggle({ checked, disabled, onChange, children }: { checked: boolean; disabled?: boolean; onChange: (v: boolean) => void; children: ReactNode }) {
+export function Toggle({ checked, disabled, locked, onChange, children }: { checked: boolean; disabled?: boolean; locked?: boolean; onChange: (v: boolean) => void; children: ReactNode }) {
   return (
-    <label className={cn("flex cursor-pointer items-center gap-3 text-[14px]", disabled && "cursor-not-allowed opacity-60")}>
-      <Switch checked={checked} disabled={disabled} onCheckedChange={onChange} />
+    <label className={cn("flex cursor-pointer items-center gap-3 text-[14px]", (disabled || locked) && "cursor-not-allowed opacity-60")}>
+      <Switch checked={checked} disabled={disabled || locked} onCheckedChange={onChange} />
       <span>{children}</span>
-      {disabled && <EnvLock />}
+      {locked && <EnvLock />}
     </label>
   );
 }
@@ -138,7 +137,7 @@ export function Num({
         disabled={disabled}
         onChange={(e) => {
           setDraft(e.target.value);
-          const n = parseNum(e.target.value, min, max);
+          const n = parseNum(e.target.value, min, max, step);
           if (n !== null) onChange(n);
         }}
         onBlur={() => setDraft(null)}
@@ -150,7 +149,6 @@ export function Num({
   );
 }
 
-/** A segmented control for a setting, with the lock when an environment variable sets it. */
 export function Segmented<T extends string>(p: { label: string; value: T; options: readonly (readonly [T, string])[]; disabled?: boolean; onChange: (v: T) => void }) {
   return (
     <div className="flex items-center gap-2">
