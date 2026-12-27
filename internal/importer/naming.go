@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -61,20 +62,23 @@ func TitleWithYear(title string, year int) string {
 // treats as specials.
 func SeasonFolder(season int) string { return fmt.Sprintf("Season %02d", season) }
 
-// EpisodeToken is "S01E02", or "S01E02-E03" for a multi-episode file (the
-// form Jellyfin recognises as one file holding a range).
+// Only consecutive episodes can be named as a range.
 func EpisodeToken(season int, episodes []int) string {
-	if len(episodes) == 0 {
-		return fmt.Sprintf("S%02d", season)
+	if len(episodes) == 1 {
+		return fmt.Sprintf("S%02dE%02d", season, episodes[0])
 	}
-	lo, hi := episodes[0], episodes[0]
-	for _, e := range episodes {
-		lo, hi = min(lo, e), max(hi, e)
+	eps := slices.Clone(episodes)
+	slices.Sort(eps)
+	eps = slices.Compact(eps)
+	if len(eps) > 1 && eps[len(eps)-1]-eps[0] == len(eps)-1 {
+		return fmt.Sprintf("S%02dE%02d-E%02d", season, eps[0], eps[len(eps)-1])
 	}
-	if lo == hi {
-		return fmt.Sprintf("S%02dE%02d", season, lo)
+	var token strings.Builder
+	fmt.Fprintf(&token, "S%02d", season)
+	for _, ep := range eps {
+		fmt.Fprintf(&token, "E%02d", ep)
 	}
-	return fmt.Sprintf("S%02dE%02d-E%02d", season, lo, hi)
+	return token.String()
 }
 
 // EpisodePath returns the library path (without extension) of an episode:

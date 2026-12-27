@@ -145,7 +145,7 @@ func (im *Importer) Existing(t Title, season int, episodes []int) []string {
 			add(f.Path)
 		}
 		if dir := im.TitleFolder(t); dir != "" {
-			for _, p := range videosIn(dir) {
+			for _, p := range im.unrecordedVideos(dir) {
 				if Classify(filepath.Base(p)) == ClassVideo {
 					add(p)
 				}
@@ -171,8 +171,7 @@ func (im *Importer) Existing(t Title, season int, episodes []int) []string {
 	return out
 }
 
-// ExistingEpisodes checks a pack's unrequested episodes by season. A video
-// can name different episodes than its record, so both count for planning.
+// ExistingEpisodes checks a pack's unrequested episodes once per season.
 // Import checks the paths afresh with Existing before replacing anything.
 func (im *Importer) ExistingEpisodes(t Title, episodes map[int][]int) map[[2]int]bool {
 	have := map[[2]int]bool{}
@@ -215,12 +214,46 @@ func (im *Importer) seasonVideos(t Title, season int, visit func(string, []int))
 	if show == "" {
 		return
 	}
-	for _, path := range videosIn(SeasonDir(show, season)) {
+	for _, path := range im.unrecordedVideos(SeasonDir(show, season)) {
 		i := release.Parse(filepath.Base(path))
 		if len(i.Seasons) > 0 && i.Seasons[0] == season {
 			visit(path, i.Episodes)
 		}
 	}
+}
+
+// Sonarr can assign different episodes than the filename suggests. A mapped
+// folder can also name the very same directory through a different path.
+func (im *Importer) unrecordedVideos(dir string) []string {
+	paths := videosIn(dir)
+	unrecorded := map[string]bool{}
+	im.store.mu.RLock()
+	for _, path := range paths {
+		if _, ok := im.store.d.Files[path]; !ok {
+			unrecorded[filepath.Base(path)] = true
+		}
+	}
+	var possibleAliases []string
+	if len(unrecorded) > 0 {
+		for path := range im.store.d.Files {
+			if unrecorded[filepath.Base(path)] {
+				possibleAliases = append(possibleAliases, path)
+			}
+		}
+	}
+	im.store.mu.RUnlock()
+	if len(possibleAliases) > 0 {
+		folder, err := os.Stat(dir)
+		if err != nil {
+			return nil
+		}
+		for _, path := range possibleAliases {
+			if other, err := os.Stat(filepath.Dir(path)); err == nil && os.SameFile(folder, other) {
+				delete(unrecorded, filepath.Base(path))
+			}
+		}
+	}
+	return slices.DeleteFunc(paths, func(p string) bool { return !unrecorded[filepath.Base(p)] })
 }
 
 func videosIn(dir string) []string {
@@ -259,6 +292,7 @@ func (im *Importer) Import(ctx context.Context, req Request) (Result, error) {
 	if newRank < 0 {
 		newRank = QualityRank(req.Release)
 	}
+	root, _ := im.cfg.Root(t.Kind)
 	existing := im.Existing(t, p.Season, p.Episodes)
 	var replace []string
 	var keeps string // a file left alone because it holds more episodes
@@ -273,7 +307,7 @@ func (im *Importer) Import(ctx context.Context, req Request) (Result, error) {
 			continue
 		}
 		if t.Kind == media.TV {
-			if extra := im.extraEpisodes(old, p.Season, p.Episodes); extra != "" {
+			if extra := im.extraEpisodes(old, p.Episodes); extra != "" {
 				keeps = fmt.Sprintf("%s also holds %s; not replacing it", filepath.Base(old), extra)
 				continue
 			}
@@ -286,10 +320,26 @@ func (im *Importer) Import(ctx context.Context, req Request) (Result, error) {
 		case newRank <= oldRank:
 			return Result{Skipped: true, Reason: filepath.Base(old) + " is already there and is as good or better"}, nil
 		}
+		if err := InsideRoot(root, old); err != nil {
+			return Result{}, fmt.Errorf("cannot replace %s: %w", old, err)
+		}
 		replace = append(replace, old)
 	}
 	if keeps != "" && len(replace) == 0 {
 		return Result{Skipped: true, Reason: keeps}, nil
+	}
+
+	// The season folder may not exist yet. Check through the deepest
+	// existing parent before creating anything or moving an original.
+	for path := dest; path != filepath.Clean(root); path = filepath.Dir(path) {
+		err := InsideRoot(root, path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return Result{}, err
+		}
+		break
 	}
 
 	cand := Candidate{Title: t, Season: p.Season, Episodes: slices.Clone(p.Episodes), Source: src, Dest: dest, Release: req.Release, Hash: req.Hash, Replacing: replace, Subtitles: req.Subtitles}
@@ -319,6 +369,15 @@ func (im *Importer) Import(ctx context.Context, req Request) (Result, error) {
 			return Result{}, fmt.Errorf("moving %s aside: %w", old, err)
 		}
 		aside = append(aside, moved{old, bak})
+	}
+	// Transfer accepts a hardlink to src, but an occupied name that
+	// wasn't moved aside can belong to a different episode.
+	if _, err := os.Lstat(dest); !errors.Is(err, os.ErrNotExist) {
+		restore()
+		if err != nil {
+			return Result{}, err
+		}
+		return Result{}, fmt.Errorf("%w: %s", ErrExists, dest)
 	}
 	method, err := Transfer(src, dest, im.cfg.Mode)
 	if err != nil {
@@ -493,7 +552,7 @@ func (im *Importer) rankOf(p string) int {
 // placement ("S01E03"), or "" when it holds nothing more. A recorded file
 // holds the episodes its record lists: a file taken over from Sonarr can
 // hold two episodes under a name that says one, or none.
-func (im *Importer) extraEpisodes(old string, season int, eps []int) string {
+func (im *Importer) extraEpisodes(old string, eps []int) string {
 	i := release.Parse(filepath.Base(old))
 	if r, ok := im.store.Record(old); ok && len(r.Episodes) > 0 {
 		i.Seasons, i.Episodes = []int{r.Season}, r.Episodes

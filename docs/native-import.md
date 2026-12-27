@@ -41,6 +41,7 @@ The code is in three places:
 |---|---|
 | Episode | `TV_ROOT/Show (Year)/Season 01/Show - S01E02.ext` |
 | Multi-episode file | `.../Season 01/Show - S01E02-E03.ext` |
+| Nonconsecutive episodes | `TV_ROOT/Show (Year)/Season 01/Show - S01E02E04.ext` |
 | Special | `.../Season 00/Show - S00E01.ext` |
 | Movie | `MOVIES_ROOT/Movie (Year)/Movie (Year).ext` |
 | Subtitle | `<video name>.<lang>[.forced][.sdh].<ext>` |
@@ -335,7 +336,10 @@ Limits:
 
 Before roarr places a file, it looks for existing files with the same
 episodes. It looks in two places: `library.json` and the season folder.
-Files that a person, Sonarr or Radarr put there also count.
+Files that a person, Sonarr or Radarr put there also count. A recorded
+file keeps its episode assignments even if the name says otherwise. A
+path that was mapped during takeover must still be inside the library
+when it is replaced, since the configured roots can change.
 
 | Situation | Result |
 |---|---|
