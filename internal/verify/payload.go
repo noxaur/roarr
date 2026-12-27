@@ -43,7 +43,8 @@ func IsExtra(name string) bool {
 	}
 	base := parts[len(parts)-1]
 	base = strings.TrimSuffix(base, path.Ext(base))
-	return sampleWord.MatchString(base) || trailerEnd.MatchString(base)
+	// After an episode number a trailing marker can be the episode's title.
+	return sampleWord.MatchString(base) || trailerEnd.MatchString(base) && len(release.Parse(base).Episodes) == 0
 }
 
 // CheckPayload judges the file list of a download and returns the video

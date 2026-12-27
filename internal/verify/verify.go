@@ -4,10 +4,12 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"image/png"
 	"math/rand/v2"
 	"os"
+	"os/exec"
 	"path"
 	"strconv"
 	"strings"
@@ -107,10 +109,11 @@ func (v *Verifier) Verify(ctx context.Context, t Target) (vd Verdict) {
 
 	pctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	p, err := RunProbe(pctx, v.Run, v.Tools.FFprobe, primary.Path)
+	skip := toolSkipReason(pctx, err)
 	cancel()
 	if err != nil {
-		if ctx.Err() != nil {
-			vd.add(Check{Name: "streams", Level: Skip, Reason: "cancelled"})
+		if skip != "" {
+			vd.add(Check{Name: "streams", Level: Skip, Reason: "ffprobe " + skip})
 		} else {
 			vd.add(Check{Name: "streams", Level: Fail, Reason: "ffprobe cannot read the file: " + firstLine(err.Error())})
 		}
@@ -158,6 +161,9 @@ func (v *Verifier) Verify(ctx context.Context, t Target) (vd Verdict) {
 		sc = Sidecars{Matched: t.Sidecars}
 	}
 	for _, f := range sc.Matched {
+		if f.isIndex() {
+			continue
+		}
 		desc := "und"
 		if f.Lang != "" {
 			desc = f.Lang
@@ -262,6 +268,25 @@ func fmtMin(sec float64) string {
 	return fmt.Sprintf("%.0f min", sec/60)
 }
 
+// A tool that never started or was interrupted says nothing about the
+// file. CommandContext can report just "signal: killed" on timeout.
+func toolSkipReason(ctx context.Context, err error) string {
+	if err == nil {
+		return ""
+	}
+	var pathErr *os.PathError
+	var execErr *exec.Error
+	switch {
+	case ctx.Err() == context.DeadlineExceeded || errors.Is(err, context.DeadlineExceeded):
+		return "timed out"
+	case ctx.Err() != nil || errors.Is(err, context.Canceled):
+		return "cancelled"
+	case errors.As(err, &pathErr) || errors.As(err, &execErr):
+		return "could not start: " + firstLine(err.Error())
+	}
+	return ""
+}
+
 // picture samples frames and judges them.
 func (v *Verifier) picture(ctx context.Context, file string, stream int, dur float64) Check {
 	var frames []FrameStats
@@ -270,7 +295,13 @@ func (v *Verifier) picture(ctx context.Context, file string, stream int, dur flo
 		if ctx.Err() != nil {
 			return Check{Name: "picture", Level: Skip, Reason: "cancelled"}
 		}
-		st, err := v.frame(ctx, file, stream, at)
+		fctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		st, err := v.frame(fctx, file, stream, at)
+		skip := toolSkipReason(fctx, err)
+		cancel()
+		if skip != "" {
+			return Check{Name: "picture", Level: Skip, Reason: "ffmpeg " + skip}
+		}
 		if err != nil {
 			failed++
 			continue
@@ -282,9 +313,7 @@ func (v *Verifier) picture(ctx context.Context, file string, stream int, dur flo
 
 // frame extracts one small grey frame at a timestamp.
 func (v *Verifier) frame(ctx context.Context, file string, stream int, at float64) (FrameStats, error) {
-	fctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	out, err := v.Run.Output(fctx, v.Tools.FFmpeg, "-nostdin", "-v", "error",
+	out, err := v.Run.Output(ctx, v.Tools.FFmpeg, "-nostdin", "-v", "error",
 		"-ss", strconv.FormatFloat(at, 'f', 2, 64), "-i", file,
 		"-map", "0:"+strconv.Itoa(stream), "-frames:v", "1",
 		"-vf", "scale=160:90:flags=area,format=gray",

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"image"
 	"image/color"
 	"image/png"
@@ -12,9 +13,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/noxaur/roarr/internal/media"
 )
@@ -147,20 +151,26 @@ func TestCheckPayload(t *testing.T) {
 		{"pack with sample", []File{{Name: "Pack/Show.S01E01.mkv", Size: 1 << 30}, {Name: "Pack/Show.S01E02.mkv", Size: 1 << 30}, {Name: "Pack/Sample/show.sample.mkv", Size: 1 << 24}, {Name: "Pack/info.nfo"}}, Pass, 2},
 		{"codec exe", []File{{Name: "Movie/Movie.2024.1080p.mkv", Size: 1 << 30}, {Name: "Movie/Codec.Setup.exe", Size: 1 << 20}}, Fail, 1},
 		{"rarbg marker", []File{{Name: "M/m.mkv", Size: 1 << 30}, {Name: "M/RARBG_DO_NOT_MIRROR.exe", Size: 99}}, Pass, 1},
-		{"shortcut", []File{{Name: "Movie/Movie.2024.1080p.mp4.lnk", Size: 1 << 10}}, Fail, 0},
+		{"shortcut", []File{{Name: "Movie/Movie.mp4", Size: 1 << 30}, {Name: "Movie/Movie.2024.1080p.mp4.lnk", Size: 1 << 10}}, Fail, 1},
 		{"password rar", []File{{Name: "Movie/movie.rar", Size: 1 << 30}, {Name: "Movie/movie.r00", Size: 1 << 30}, {Name: "Movie/password.txt"}}, Fail, 0},
 		{"rar with video", []File{{Name: "Movie/movie.mkv", Size: 1 << 30}, {Name: "Movie/subs.zip", Size: 1 << 20}}, Pass, 1},
 		{"sample only", []File{{Name: "Movie.2024.1080p-sample.mkv", Size: 1 << 25}}, Fail, 0},
 		{"trailer only", []File{{Name: "Movie (2024)/Movie-trailer.mp4", Size: 1 << 25}}, Fail, 0},
 		{"title with trailer", []File{{Name: "Trailer.Park.Boys.S01E01.720p.mkv", Size: 1 << 29}}, Pass, 1},
+		{"episode titled trailer", []File{{Name: "Show.S01E02.The.Trailer.mkv"}}, Pass, 1},
+		{"numbered trailer in extras", []File{{Name: "Extras/Show.S01E02.Trailer.mkv"}}, Fail, 0},
+		{"episode sample", []File{{Name: "Show.S01E02.Sample.mkv"}}, Fail, 0},
 		{"tiny unnamed sample", []File{{Name: "M/movie.mkv", Size: 4 << 30}, {Name: "M/abc.mkv", Size: 50 << 20}}, Pass, 1},
 		{"nothing", []File{{Name: "readme.txt"}}, Fail, 0},
 		{"disc image", []File{{Name: "Movie/Movie.iso", Size: 40 << 30}}, Warn, 0},
 	}
 	for _, c := range cases {
 		got, kept := CheckPayload(c.files)
-		if got.Level != c.want || len(kept) != c.kept {
-			t.Errorf("%s: %s (%s), %d kept; want %s, %d kept", c.name, got.Level, got.Reason, len(kept), c.want, c.kept)
+		if c.name == "password rar" && !strings.Contains(got.Reason, "only archives") {
+			t.Errorf("archive reason %q", got.Reason)
+		}
+		if got.Level != c.want || !slices.Equal(kept, c.files[:c.kept]) {
+			t.Errorf("%s: %s (%s), kept %v, want %s and %v", c.name, got.Level, got.Reason, kept, c.want, c.files[:c.kept])
 		}
 	}
 }
@@ -178,7 +188,7 @@ func TestPickPrimary(t *testing.T) {
 	if p, _ := PickPrimary(files, "movie"); p.Size != 9 {
 		t.Fatalf("movie primary = %s", p.Name)
 	}
-	anime := []File{{Name: "[G] Show - 02 (1080p).mkv"}, {Name: "[G] Show - 01 (1080p).mkv"}}
+	anime := []File{{Name: "[G] Show - 02 (1080p).mkv"}, {Name: "[Z] Show - 01 (1080p).mkv"}}
 	if p, _ := PickPrimary(anime, "tv"); !strings.Contains(p.Name, "- 01") {
 		t.Fatalf("anime primary = %s", p.Name)
 	}
@@ -193,10 +203,11 @@ func TestCheckDuration(t *testing.T) {
 		want    Level
 	}{
 		{44 * 60, 45, 1, "tv", Pass},
-		{60, 45, 1, "tv", Fail},       // sample
-		{10 * 60, 45, 1, "tv", Fail},  // cut / preview
-		{25 * 60, 45, 1, "tv", Warn},  // short
-		{88 * 60, 45, 2, "tv", Pass},  // double episode
+		{60, 45, 1, "tv", Fail},      // sample
+		{10 * 60, 45, 1, "tv", Fail}, // cut / preview
+		{25 * 60, 45, 1, "tv", Warn}, // short
+		{88 * 60, 45, 2, "tv", Pass},
+		{45 * 60, 45, 2, "tv", Warn},  // short double episode
 		{88 * 60, 45, 1, "tv", Pass},  // long, within 3.5x
 		{200 * 60, 45, 1, "tv", Warn}, // way off
 		{118 * 60, 120, 1, "movie", Pass},
@@ -232,9 +243,15 @@ type fakeRunner struct {
 	frame  func(at float64) image.Image
 	srt    string
 	frames int
+	fail   func(context.Context, string) error
 }
 
-func (f *fakeRunner) Output(_ context.Context, name string, args ...string) ([]byte, error) {
+func (f *fakeRunner) Output(ctx context.Context, name string, args ...string) ([]byte, error) {
+	if f.fail != nil {
+		if err := f.fail(ctx, name); err != nil {
+			return nil, err
+		}
+	}
 	if name == "ffprobe" {
 		return f.probe, nil
 	}
@@ -251,6 +268,41 @@ func (f *fakeRunner) Output(_ context.Context, name string, args ...string) ([]b
 	var buf bytes.Buffer
 	_ = png.Encode(&buf, f.frame(at))
 	return buf.Bytes(), nil
+}
+
+func TestVerifyToolFailures(t *testing.T) {
+	for tool, check := range map[string]string{"ffprobe": "streams", "ffmpeg": "picture"} {
+		for failure, want := range map[string]Level{"launch": Skip, "timeout": Skip, "decode": Fail} {
+			t.Run(tool+"/"+failure, func(t *testing.T) {
+				v, fr, file := newFake(t, "multi.json", nil)
+				fr.fail = func(ctx context.Context, name string) error {
+					if name != tool {
+						return nil
+					}
+					switch failure {
+					case "launch":
+						// The configured path exists but isn't executable.
+						_, err := (ExecRunner{}).Output(ctx, file)
+						return err
+					case "timeout":
+						<-ctx.Done()
+						return errors.New("signal: killed")
+					default:
+						return errors.New("decode error")
+					}
+				}
+				synctest.Test(t, func(t *testing.T) {
+					ctx, cancel := context.WithTimeout(t.Context(), 20*time.Minute)
+					defer cancel()
+					vd := v.Verify(ctx, Target{Kind: media.Movie, RuntimeMin: 44, Files: []File{{Name: "m.mkv", Path: file}}})
+					c, _ := checkByName(vd.Checks, check)
+					if ctx.Err() != nil || c.Level != want || vd.Level != want {
+						t.Fatalf("parent error %v, %s = %+v, verdict %s, want %s", ctx.Err(), check, c, vd.Level, want)
+					}
+				})
+			})
+		}
+	}
 }
 
 func newFake(t *testing.T, probe string, frame func(float64) image.Image) (*Verifier, *fakeRunner, string) {
@@ -309,11 +361,12 @@ func TestVerifyCountsUntaggedTextSubs(t *testing.T) {
 	// Drop the frame-count tag so the verifier has to read cues.
 	p, _ := ParseProbe(fr.probe)
 	p.Streams[2].Tags = map[string]string{"language": "eng"}
+	p.Format.Duration = "2200"
 	fr.probe = mustJSON(t, p)
-	fr.srt = "1\n00:00:01,000 --> 00:00:02,000\nHi\n"
+	fr.srt = "1\n00:00:01,000 --> 00:00:02,000\n<i></i>\n"
 	vd := v.Verify(context.Background(), Target{Release: "Big.Movie.2023.720p.WEB-DL.ENG.SUBS-GRP", Kind: media.Movie, Files: []File{{Name: "m.mkv", Path: file, Size: 1}}})
 	c, _ := checkByName(vd.Checks, "subtitles")
-	if c.Level != Pass {
+	if c.Level != Fail || !strings.Contains(c.Reason, "empty") {
 		t.Fatalf("subtitles: %s %s", c.Level, c.Reason)
 	}
 }
