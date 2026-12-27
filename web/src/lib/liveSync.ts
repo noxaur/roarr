@@ -130,7 +130,7 @@ export interface LiveSyncOptions {
   /** A server answer that confirms or replaces the held copy. */
   onSync?: (state: SyncState) => void;
   onActivity?: (items: ActivityItem[], errors: Record<string, string>) => void;
-  onVerify?: (items: VerifyRecord[]) => void;
+  onVerify?: (items: VerifyRecord[], enabled: boolean) => void;
   onAppStatus?: (status: AppStatus) => void;
   /** Pending Seerr requests; null when Seerr is not set up or not answering. */
   onRequests?: (pending: number | null) => void;
@@ -230,7 +230,7 @@ export class LiveSync {
     }
     if (!msg || typeof msg.type !== "string") return;
     if (msg.type === "activity") return void this.opts.onActivity?.(msg.items, msg.errors ?? {});
-    if (msg.type === "verify") return void this.opts.onVerify?.(msg.items);
+    if (msg.type === "verify") return void this.opts.onVerify?.(msg.items, msg.enabled);
     if (msg.type === "status") {
       const { type: _, ...status } = msg;
       return void this.opts.onAppStatus?.(status);

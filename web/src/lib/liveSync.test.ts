@@ -507,13 +507,15 @@ describe("LiveSync", () => {
 
     sockets[0].message({ type: "activity", items: [downloading], errors: { sonarr: "down" } });
     sockets[0].message({ type: "verify", enabled: true, items: [checked] });
+    sockets[0].message({ type: "verify", enabled: false, items: [checked] });
     const status = { version: "1", importMode: "native", standalone: true, library: { tv: "roarr", movie: "roarr" }, seerrAutoFetch: true, languages: ["English"] };
     sockets[0].message({ type: "status", ...status });
     sockets[0].message({ type: "requests", pending: 3 });
     sockets[0].message({ type: "requests", pending: null });
 
     expect(activity).toHaveBeenCalledWith([downloading], { sonarr: "down" });
-    expect(verify).toHaveBeenCalledWith([checked]);
+    expect(verify).toHaveBeenNthCalledWith(1, [checked], true);
+    expect(verify).toHaveBeenNthCalledWith(2, [checked], false);
     expect(appStatus).toHaveBeenCalledWith(status);
     expect(requests.mock.calls).toEqual([[3], [null]]);
     expect(sync.state).toBe(before);

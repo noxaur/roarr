@@ -23,8 +23,9 @@ interface Store {
   /** Upstreams whose queue could not be read. */
   activityErrors: Record<string, string>;
   reloadActivity: () => void;
-  /** Download check records, newest first. Empty when checks are off. */
+  /** Download check records, newest first. */
   verify: VerifyRecord[];
+  verifyEnabled?: boolean;
   reloadVerify: () => void;
   /** Pending Seerr requests; null when Seerr is not set up. */
   pendingRequests: number | null;
@@ -141,6 +142,7 @@ export function StoreProvider({ children, user }: { children: ReactNode; user?: 
   const [disconnected, setDisconnected] = useState(false);
   const [activity, setActivity] = useState<ActivityItem[]>([]);
   const [activityErrors, setActivityErrors] = useState<Record<string, string>>({});
+  const [verifyEnabled, setVerifyEnabled] = useState<boolean>();
   const [verify, setVerify] = useState<VerifyRecord[]>([]);
   const [pendingRequests, setPending] = useState<number | null>(null);
   const [appStatus, setAppStatus] = useState<AppStatus | null>(null);
@@ -211,11 +213,15 @@ export function StoreProvider({ children, user }: { children: ReactNode; user?: 
         setActivity(items);
         setActivityErrors(errors);
       },
-      onVerify: (items) => setVerify(items),
+      onVerify: (items, enabled) => {
+        setVerify(items);
+        setVerifyEnabled(enabled);
+      },
       onAppStatus: setAppStatus,
       onRequests: setPending,
       onStatus: (status) => {
         if (status === "backoff") {
+          setVerifyEnabled(undefined);
           setLoaded(true);
           setDisconnected(true);
         } else if (status === "live") setDisconnected(false);
@@ -233,7 +239,7 @@ export function StoreProvider({ children, user }: { children: ReactNode; user?: 
   const failure = disconnected ? "The live library connection is down. Retrying…" : libraryFailure;
   const errors = failure ? { ...libraryErrors, library: failure } : libraryErrors;
   return (
-    <Ctx.Provider value={{ user, library, pinned, setPinned, libraryErrors: errors, libraryLoaded, reloadLibrary, patchLibrary, activity, activityErrors, reloadActivity, verify, reloadVerify, pendingRequests, appStatus }}>
+    <Ctx.Provider value={{ user, library, pinned, setPinned, libraryErrors: errors, libraryLoaded, reloadLibrary, patchLibrary, activity, activityErrors, reloadActivity, verify, verifyEnabled, reloadVerify, pendingRequests, appStatus }}>
       {children}
     </Ctx.Provider>
   );
