@@ -978,15 +978,24 @@ func TestSparseEpisodeName(t *testing.T) {
 func TestMoveRecordsCopyWhenSourceCannotBeRemoved(t *testing.T) {
 	im, dir, hooks := newImporter(t)
 	im.cfg.Mode = ModeMove
-	root, err := os.MkdirTemp("/dev/shm", "roarr-move-")
-	if err != nil {
-		t.Skip("requires a second writable filesystem")
-	}
-	t.Cleanup(func() { os.RemoveAll(root) })
-	im.cfg.MovieRoot = root
 	dl := filepath.Join(dir, "download")
 	src := filepath.Join(dl, "Film.mkv")
 	write(t, src, "film")
+	im.cfg.MovieRoot = ""
+	for _, base := range []string{"/dev/shm", "/tmp"} {
+		root, err := os.MkdirTemp(base, "roarr-move-")
+		if err != nil {
+			continue
+		}
+		t.Cleanup(func() { os.RemoveAll(root) })
+		if errors.Is(os.Link(src, filepath.Join(root, "probe")), syscall.EXDEV) {
+			im.cfg.MovieRoot = root
+			break
+		}
+	}
+	if im.cfg.MovieRoot == "" {
+		t.Skip("requires a second writable filesystem")
+	}
 	if err := os.Chmod(dl, 0o555); err != nil {
 		t.Fatal(err)
 	}
