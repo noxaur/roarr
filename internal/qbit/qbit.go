@@ -39,10 +39,11 @@ type Client struct {
 	Username string
 	Password string
 
-	mu       sync.Mutex
-	http     *http.Client
-	loggedIn bool
-	session  uint64
+	mu         sync.Mutex
+	http       *http.Client
+	loggedIn   bool
+	session    uint64
+	apiVersion string
 	// A refused login is not retried for a while: qBittorrent bans an IP after
 	// a few failed logins, and roarr polls often enough to cause that itself.
 	failErr error
@@ -322,12 +323,17 @@ func (c *Client) torrents(ctx context.Context, form url.Values, hs []string) ([]
 	if out == nil {
 		return nil, errors.New("qbittorrent: torrents/info expected a list")
 	}
+	// 4.1.0 ignores the hashes parameter and sends every torrent.
+	matched := out[:0]
 	for _, t := range out {
-		if t.Hash == "" || (len(hs) > 0 && !slices.Contains(hs, strings.ToLower(t.Hash))) {
+		if t.Hash == "" {
 			return nil, errors.New("qbittorrent: torrents/info returned an unexpected hash")
 		}
+		if len(hs) == 0 || slices.Contains(hs, strings.ToLower(t.Hash)) {
+			matched = append(matched, t)
+		}
 	}
-	return out, nil
+	return matched, nil
 }
 
 // File is one file inside a torrent.
@@ -386,6 +392,31 @@ func (c *Client) SetFilePriority(ctx context.Context, hash string, ids []int, pr
 			return errors.New("qbittorrent: invalid file index")
 		}
 		parts[i] = strconv.Itoa(id)
+	}
+	if len(parts) > 1 {
+		// Before Web API 2.2, "1|2" silently targets file zero.
+		c.mu.Lock()
+		v := c.apiVersion
+		c.mu.Unlock()
+		if v == "" {
+			if err := c.do(ctx, http.MethodGet, "/api/v2/app/webapiVersion", nil, nil, "", &v); err != nil {
+				return err
+			}
+			if !versionPattern.MatchString(v) && !versionPattern.MatchString(v+".0") {
+				return errors.New("qbittorrent: invalid Web API version")
+			}
+			c.mu.Lock()
+			c.apiVersion = v
+			c.mu.Unlock()
+		}
+		if strings.HasPrefix(v+".", "2.0.") || strings.HasPrefix(v+".", "2.1.") {
+			for _, id := range ids {
+				if err := c.SetFilePriority(ctx, hash, []int{id}, prio); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
 	}
 	return c.do(ctx, http.MethodPost, "/api/v2/torrents/filePrio", url.Values{"hash": {strings.ToLower(hash)}, "id": {strings.Join(parts, "|")}, "priority": {strconv.Itoa(prio)}}, nil, "", nil)
 }

@@ -32,6 +32,7 @@ import (
 // WatchJob is one pack being downloaded watch-first.
 type WatchJob struct {
 	Hash        string      `json:"hash"`
+	AlternateID string      `json:"alternateId,omitempty"`
 	Title       string      `json:"title"`
 	Kind        media.Kind  `json:"kind"`
 	SeriesID    int         `json:"seriesId"`
@@ -262,7 +263,11 @@ func (w *WatchFirst) step(ctx context.Context, c *Clients, j *WatchJob, queue *w
 		}
 	}
 
-	ts, err := c.QBit.Torrents(ctx, hash)
+	ids := []string{hash}
+	if j.AlternateID != "" {
+		ids = append(ids, j.AlternateID)
+	}
+	ts, err := c.QBit.Torrents(ctx, ids...)
 	if err != nil {
 		return w.pollError(j, err)
 	}
@@ -270,6 +275,19 @@ func (w *WatchFirst) step(ctx context.Context, c *Clients, j *WatchJob, queue *w
 		return w.timeout(j, time.Now(), startTimeout, "torrent never appeared in qBittorrent")
 	}
 	t := ts[0]
+	if j.AlternateID != "" {
+		w.mu.Lock()
+		if w.jobs[hash] != j {
+			w.mu.Unlock()
+			return false
+		}
+		delete(w.jobs, hash)
+		hash = strings.ToLower(t.Hash)
+		j.Hash, j.AlternateID = hash, ""
+		w.jobs[hash] = j
+		w.mu.Unlock()
+		return true
+	}
 	if err := t.StorageError(); err != nil {
 		return w.pollError(j, err)
 	}

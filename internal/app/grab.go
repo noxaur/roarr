@@ -302,7 +302,7 @@ func (a *App) grabEpisodes(ctx context.Context, g GrabRequest) (res GrabResult, 
 		isPack = true
 	}
 
-	var warning string
+	var warning, alternate string
 	if g.Force {
 		hash, err := a.directAdd(ctx, c.Sonarr.Client, "tvCategory", g.Release, watch && isPack)
 		if err != nil && hash == "" {
@@ -312,6 +312,7 @@ func (a *App) grabEpisodes(ctx context.Context, g GrabRequest) (res GrabResult, 
 		res.Message = "Sent straight to qBittorrent; Sonarr will import it."
 		if err != nil {
 			warning = err.Error()
+			alternate = alternateID(err)
 			res.Message = warning + "."
 		}
 	} else {
@@ -332,7 +333,7 @@ func (a *App) grabEpisodes(ctx context.Context, g GrabRequest) (res GrabResult, 
 		}
 	}
 	if watch && isPack && c.QBit != nil {
-		a.Watch.Track(WatchJob{Hash: res.Hash, Message: warning, Title: g.Release.Title, Kind: media.TV, SeriesID: d.ID, TvdbID: d.TvdbID, SeriesTitle: d.Title, Wanted: wanted, Covers: covers, AddedPaused: g.Force})
+		a.Watch.Track(WatchJob{Hash: res.Hash, AlternateID: alternate, Message: warning, Title: g.Release.Title, Kind: media.TV, SeriesID: d.ID, TvdbID: d.TvdbID, SeriesTitle: d.Title, Wanted: wanted, Covers: covers, AddedPaused: g.Force})
 		res.WatchFirst = true
 		res.Message += " Episodes will be imported one by one as they finish."
 	}
@@ -765,6 +766,21 @@ func (a *App) directAdd(ctx context.Context, src *arr.Client, catField string, r
 	return a.addToQBit(ctx, qbit.Add{Category: category, Paused: paused}, r)
 }
 
+// Older clients can accept a hybrid without telling us which ID they use.
+type pendingHybrid struct {
+	error
+	alternate string
+}
+
+func (e pendingHybrid) Unwrap() error { return e.error }
+func alternateID(err error) string {
+	var pending pendingHybrid
+	if errors.As(err, &pending) {
+		return pending.alternate
+	}
+	return ""
+}
+
 // addToQBit fetches the release (or uses its magnet) and adds it to
 // qBittorrent with add's category, save path and paused state. It returns
 // a hash alongside an error only when the add succeeded but listing it
@@ -840,7 +856,12 @@ func (a *App) addToQBit(ctx context.Context, add qbit.Add, r Release) (string, e
 	if id != "" {
 		ids = []string{id}
 	}
-	hash := ids[0]
+	pending := func(err error) (string, error) {
+		if len(ids) > 1 {
+			err = pendingHybrid{err, ids[1]}
+		}
+		return ids[0], err
+	}
 	deadline := time.Now().Add(qbitListWait)
 	for {
 		ts, err := c.QBit.Torrents(ctx, ids...)
@@ -849,13 +870,13 @@ func (a *App) addToQBit(ctx context.Context, add qbit.Add, r Release) (string, e
 		}
 		if time.Now().After(deadline) {
 			if err != nil {
-				return hash, fmt.Errorf("qBittorrent accepted the torrent but could not list it: %w", err)
+				return pending(fmt.Errorf("qBittorrent accepted the torrent but could not list it: %w", err))
 			}
-			return hash, errors.New("qBittorrent accepted the torrent but it has not appeared in its list yet")
+			return pending(errors.New("qBittorrent accepted the torrent but it has not appeared in its list yet"))
 		}
 		select {
 		case <-ctx.Done():
-			return hash, ctx.Err()
+			return pending(ctx.Err())
 		case <-time.After(qbitListPoll):
 		}
 	}

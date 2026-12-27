@@ -121,7 +121,8 @@ Safety rules:
 - Folders that are empty after the delete are removed, up to the library
   folder. The library folder itself stays.
 - `removeTorrent` removes a torrent only when no other library file came
-  from it and it is not downloading.
+  from it and it is not downloading. If qBittorrent refuses cleanup after
+  library deletion, a failed job retains the hash for an explicit retry.
 - A file that holds more than one episode (`S01E01-E02`) is deleted when
   you delete one of its episodes.
 - There is no recycle bin. A deleted file is gone.
@@ -218,13 +219,16 @@ in the log.
 The [4.x WebUI](https://github.com/qbittorrent/qBittorrent/wiki/WebUI-API-(qBittorrent-4.1))
 and [5.x WebUI](https://github.com/qbittorrent/qBittorrent/wiki/WebUI-API-(qBittorrent-5.0))
 use different replies for login and add. roarr reads the reply directly so
-a grab needs no version probe. Only a missing `start` endpoint warrants the
+a grab needs no version probe. The first batch of priority changes checks
+the Web API version because versions before 2.2 interpret a list of IDs as
+file zero. Only a missing `start` endpoint warrants the
 4.x `resume` call. Retrying after a server error could hide the failure.
 
 A [hybrid torrent](https://www.bittorrent.org/beps/bep_0052.html) can have
 two IDs depending on the libtorrent build. roarr uses the ID returned by
 qBittorrent 5.2 or looks for both the v1 hash and the first 20 bytes of the
-v2 hash on older servers. A magnet without a usable ID is refused before
+v2 hash on older servers. An accepted hybrid keeps both IDs across restarts
+until the first successful lookup. A magnet without a usable ID is refused before
 submission because roarr could lose track of a stopped download.
 
 Both import modes retry watch-first setup before starting a stopped pack.
@@ -485,9 +489,10 @@ only across filesystems or when hardlinks are unsupported or forbidden.
 A full disk or exhausted quota during video import leaves the job pending
 for another attempt once a minute, even after a restart. A copy would need
 more space and could turn a temporary problem into a permanent duplicate.
-roarr writes a copy to
-a hidden temporary file and then renames it. Thus, Jellyfin never sees
-part of a file.
+roarr writes a copy to a hidden temporary file and then renames it so
+Jellyfin never sees part of a file. The importer saves ownership and
+removes the replaced records in one write before discarding the original
+videos. If that write fails it undoes placement and restores the originals.
 
 ## Hook points
 

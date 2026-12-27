@@ -37,6 +37,8 @@ func (f *fakeQBit) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer f.mu.Unlock()
 	_ = r.ParseForm()
 	switch r.URL.Path {
+	case "/api/v2/app/webapiVersion":
+		w.Write([]byte("2.11.0"))
 	case "/api/v2/auth/login":
 		_, _ = w.Write([]byte("Ok."))
 	case "/api/v2/torrents/info":

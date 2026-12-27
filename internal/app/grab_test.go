@@ -721,3 +721,47 @@ func TestDirectPackTracksAcceptedAddWhenListingFails(t *testing.T) {
 		t.Fatalf("res=%+v jobs=%+v err=%v", res, jobs, err)
 	}
 }
+
+func TestPendingHybridSurvivesRestart(t *testing.T) {
+	defer func(old time.Duration) { qbitListWait = old }(qbitListWait)
+	qbitListWait = 0
+	a, _, show := replaceApp(t)
+	var online atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v2/torrents/add":
+			w.Write([]byte("Ok."))
+		case "/api/v2/torrents/info":
+			if !online.Load() {
+				http.Error(w, "offline", 503)
+				return
+			}
+			if !strings.Contains(r.FormValue("hashes"), goodHash) {
+				w.Write([]byte("[]"))
+				return
+			}
+			w.Write([]byte(`[{"hash":"` + goodHash + `","state":"metaDL"}]`))
+		case "/api/v2/torrents/files":
+			if r.FormValue("hash") != goodHash {
+				t.Error("wrong torrent ID")
+			}
+			w.Write([]byte("[]"))
+		default:
+			t.Errorf("unexpected %s", r.URL)
+		}
+	}))
+	defer srv.Close()
+	a.clients.QBit = qbit.New(srv.URL, "", "")
+	link := "magnet:?xt=urn:btih:" + deadHash + "&xt=urn:btmh:1220" + goodHash + strings.Repeat("a", 24)
+	res, err := a.Grab(t.Context(), GrabRequest{Kind: media.TV, SeriesID: NativeID(show), EpisodeIDs: []int{10001}, Release: Release{Title: "Show.S01E01", MagnetURL: link}})
+	if err != nil || !res.OK {
+		t.Fatalf("%+v %v", res, err)
+	}
+	online.Store(true)
+	n := newNative(a, a.DataDir)
+	n.tick(t.Context())
+	got := newNative(a, a.DataDir).Jobs()
+	if len(got) != 1 || got[0].Hash != goodHash || got[0].AlternateID != "" || !got[0].Seen {
+		t.Fatalf("restored %+v", got)
+	}
+}

@@ -296,3 +296,35 @@ func TestLoginRedirectStopsBeforeForwardingCredentials(t *testing.T) {
 		t.Fatalf("login error=%v", err)
 	}
 }
+
+func TestLegacyHashFilterAndPriorities(t *testing.T) {
+	for _, tc := range []struct{ version, want string }{{"2.0", "1,2"}, {"2.1.1", "1,2"}, {"2.2.0", "1|2"}, {"2.11.4", "1|2"}} {
+		t.Run(tc.version, func(t *testing.T) {
+			var calls []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v2/torrents/info":
+					io.WriteString(w, `[{"hash":"other"},{"hash":"abc"}]`)
+				case "/api/v2/app/webapiVersion":
+					io.WriteString(w, tc.version)
+				case "/api/v2/torrents/filePrio":
+					calls = append(calls, r.FormValue("id"))
+				default:
+					t.Errorf("unexpected %s", r.URL)
+				}
+			}))
+			defer srv.Close()
+			c := New(srv.URL, "", "")
+			ts, err := c.Torrents(t.Context(), "ABC")
+			if err != nil || len(ts) != 1 || ts[0].Hash != "abc" {
+				t.Fatalf("filtered list %+v %v", ts, err)
+			}
+			if err := c.SetFilePriority(t.Context(), "ABC", []int{1, 2}, PrioSkip); err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Join(calls, ","); got != tc.want {
+				t.Fatalf("filePrio %s want %s", got, tc.want)
+			}
+		})
+	}
+}

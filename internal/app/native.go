@@ -66,6 +66,8 @@ type Native struct {
 // NativeJob is one torrent roarr downloads and imports itself.
 type NativeJob struct {
 	Hash        string     `json:"hash"`
+	AlternateID string     `json:"alternateId,omitempty"`
+	Cleanup     bool       `json:"cleanup,omitempty"`
 	Release     string     `json:"release"`
 	Kind        media.Kind `json:"kind"`
 	TitleKey    string     `json:"titleKey"`
@@ -284,7 +286,7 @@ func (n *Native) grab(ctx context.Context, g GrabRequest) (GrabResult, error) {
 		warning = err.Error()
 		msg = warning + ". roarr is tracking it."
 	}
-	n.Track(NativeJob{Hash: hash, Message: warning, Release: g.Release.Title, Kind: tg.Title.Kind, TitleKey: tg.Title.Key(), TitleName: tg.Title.Title,
+	n.Track(NativeJob{Hash: hash, AlternateID: alternateID(err), Message: warning, Release: g.Release.Title, Kind: tg.Title.Kind, TitleKey: tg.Title.Key(), TitleName: tg.Title.Title,
 		Href: tg.Href, Poster: tg.Poster, ArrID: tg.ArrID, Wanted: tg.Wanted, Watch: watch, AddedPaused: watch, Indexer: g.Release.Indexer})
 	n.forgetShows()
 	res := GrabResult{OK: true, Via: "roarr", Hash: hash, WatchFirst: watch, Message: msg}
@@ -443,7 +445,7 @@ func (n *Native) tick(ctx context.Context) {
 			if len(j.UnpackDirs) > 0 {
 				scratch, j.UnpackDirs, changed = append(scratch, j.UnpackDirs...), nil, true
 			}
-			unresolved := j.Bad && j.Replacement == "" // its torrent is still there
+			unresolved := j.Cleanup || j.Bad && j.Replacement == "" // its torrent is still there
 			if time.Since(j.Created) > 7*24*time.Hour && !unresolved {
 				delete(n.jobs, j.Hash)
 				changed = true
@@ -509,7 +511,11 @@ func (n *Native) step(ctx context.Context, c *Clients, j *NativeJob) bool {
 func (n *Native) advance(ctx context.Context, c *Clients, j *NativeJob) {
 	qctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	ts, err := c.QBit.Torrents(qctx, j.Hash)
+	ids := []string{j.Hash}
+	if j.AlternateID != "" {
+		ids = append(ids, j.AlternateID)
+	}
+	ts, err := c.QBit.Torrents(qctx, ids...)
 	if err != nil {
 		n.clientError(j, err)
 		return
@@ -524,6 +530,11 @@ func (n *Native) advance(ctx context.Context, c *Clients, j *NativeJob) {
 	}
 	t := ts[0]
 	n.set(j, func() {
+		if j.AlternateID != "" {
+			delete(n.jobs, j.Hash)
+			j.Hash, j.AlternateID = strings.ToLower(t.Hash), ""
+			n.jobs[j.Hash] = j
+		}
 		if t.Progress > j.Progress || j.ProgressAt.IsZero() || (j.QState == "error" && t.State != "error") {
 			j.ProgressAt = time.Now()
 		}

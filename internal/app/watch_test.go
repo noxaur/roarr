@@ -48,6 +48,10 @@ func TestWatchPlanMatchesLikeTheImporter(t *testing.T) {
 	var mu sync.Mutex
 	prio := map[int]int{} // file index -> priority roarr set
 	qb := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v2/app/webapiVersion" {
+			fmt.Fprint(w, "2.11.0")
+			return
+		}
 		if r.URL.Path != "/api/v2/torrents/filePrio" {
 			http.Error(w, "unexpected "+r.URL.Path, 404)
 			return

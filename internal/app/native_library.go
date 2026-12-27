@@ -560,6 +560,11 @@ func (a *App) nativeEpisodes(ctx context.Context, id int, act EpisodeAction) (Ac
 			}
 		}
 		if len(paths) == 0 {
+			if act.RemoveTorrent {
+				if result, err := n.retryCleanup(ctx, t, want); result.OK || err != nil {
+					return result, err
+				}
+			}
 			if notOurs > 0 {
 				return ActionResult{}, fmt.Errorf("roarr did not import %s, so it does not delete them", plural(notOurs, "file"))
 			}
@@ -683,6 +688,11 @@ func (a *App) nativeDeleteMovieFile(ctx context.Context, id int, removeTorrent, 
 		}
 	}
 	if len(paths) == 0 {
+		if removeTorrent {
+			if result, err := n.retryCleanup(ctx, t, nil); result.OK || err != nil {
+				return result, err
+			}
+		}
 		if notOurs > 0 {
 			return ActionResult{}, errors.New("roarr did not import the file on disk, so it does not delete it")
 		}
@@ -812,6 +822,58 @@ func (n *Native) deleteFiles(ctx context.Context, t importer.Title, paths []stri
 	return ActionResult{OK: true, Count: len(res.Deleted), Message: msg}, nil
 }
 
+func (n *Native) recordCleanup(hash string, deleted []importer.FileRecord, failure error) {
+	j := NativeJob{Hash: hash, Cleanup: true, State: "failed", Created: time.Now(), Message: "Torrent cleanup failed. " + failure.Error()}
+	for _, r := range deleted {
+		if !strings.EqualFold(r.Hash, hash) || r.TitleKey == "" {
+			continue
+		}
+		title, ok := n.store.Title(r.TitleKey)
+		if !ok {
+			continue
+		}
+		j.Kind, j.TitleKey, j.TitleName, j.Release = title.Kind, r.TitleKey, title.Title, r.Release
+		for _, e := range r.Episodes {
+			j.Wanted = append(j.Wanted, [2]int{r.Season, e})
+		}
+	}
+	if j.TitleKey == "" {
+		return
+	}
+	n.mu.Lock()
+	if old := n.jobs[hash]; old == nil || old.final() {
+		n.jobs[hash] = &j
+	}
+	n.mu.Unlock()
+	n.save()
+}
+
+// A failed cleanup stays in Downloads even if the original job aged out.
+// A repeated delete can then finish without touching a new library file.
+func (n *Native) retryCleanup(ctx context.Context, t importer.Title, want map[int]bool) (ActionResult, error) {
+	var pending []importer.FileRecord
+	for _, j := range n.Jobs() {
+		if !j.Cleanup || j.TitleKey != t.Key() {
+			continue
+		}
+		if t.Kind == media.TV && !slices.ContainsFunc(j.Wanted, func(ep [2]int) bool { return want[importer.EpisodeID(ep[0], ep[1])] }) {
+			continue
+		}
+		pending = append(pending, importer.FileRecord{Hash: j.Hash})
+	}
+	if len(pending) == 0 {
+		return ActionResult{}, nil
+	}
+	removed, kept, err := n.removeTorrents(ctx, pending, "")
+	if err != nil {
+		return ActionResult{}, err
+	}
+	if kept > 0 {
+		return ActionResult{OK: true, Message: "Torrent still in use."}, nil
+	}
+	return ActionResult{OK: true, Message: plural(removed, "torrent") + " removed"}, nil
+}
+
 // removeTorrents removes the torrents the given files came from, with
 // their data, unless the torrent is still downloading or other library
 // files came from it.
@@ -828,8 +890,14 @@ func (n *Native) removeTorrents(ctx context.Context, deleted []importer.FileReco
 	}
 	inUse := map[string]bool{}
 	for _, r := range n.store.Files("") {
-		if retiringTitle == "" || r.TitleKey != retiringTitle {
-			inUse[strings.ToLower(r.Hash)] = true
+		h := strings.ToLower(r.Hash)
+		if !hashes[h] || (retiringTitle != "" && r.TitleKey == retiringTitle) {
+			continue
+		}
+		// Only definite absence releases a reference. An inaccessible
+		// library must not turn a permission failure into data loss.
+		if _, statErr := os.Stat(r.Path); !errors.Is(statErr, os.ErrNotExist) {
+			inUse[h] = true
 		}
 	}
 	for _, j := range n.Jobs() {
@@ -842,12 +910,18 @@ func (n *Native) removeTorrents(ctx context.Context, deleted []importer.FileReco
 			kept++
 			continue
 		}
+		var failure error
 		if c.QBit == nil {
-			return removed, kept, fmt.Errorf("qbittorrent %w", ErrNotConfigured)
+			failure = fmt.Errorf("qbittorrent %w", ErrNotConfigured)
+		} else {
+			failure = c.QBit.Delete(ctx, h, true)
 		}
-		if failure := c.QBit.Delete(ctx, h, true); failure != nil {
+		if failure != nil {
 			slog.Warn("native library: could not remove torrent", "hash", h, "err", failure)
 			err = errors.Join(err, fmt.Errorf("removing torrent %s: %w", h, failure))
+			if retiringTitle == "" {
+				n.recordCleanup(h, deleted, failure)
+			}
 			continue
 		}
 		if retiringTitle == "" {
