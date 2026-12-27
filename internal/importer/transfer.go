@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 )
 
 // Mode is how a file gets from the download folder into the library.
@@ -68,6 +69,8 @@ func Transfer(src, dst string, mode Mode) (string, error) {
 	case ModeMove:
 		if err := os.Rename(src, dst); err == nil {
 			return "move", nil
+		} else if !errors.Is(err, syscall.EXDEV) {
+			return "", err
 		}
 		if err := copyFile(src, dst, si); err != nil {
 			return "", err
@@ -82,9 +85,10 @@ func Transfer(src, dst string, mode Mode) (string, error) {
 	default:
 		if err := linkFile(src, dst); err == nil {
 			return "hardlink", nil
+		} else if !errors.Is(err, syscall.EXDEV) && !errors.Is(err, syscall.EPERM) && !errors.Is(err, syscall.ENOTSUP) && !errors.Is(err, syscall.ENOSYS) {
+			// A full disk or I/O failure needs a retry, not a second payload.
+			return "", err
 		}
-		// EXDEV (another filesystem/volume), EPERM/ENOTSUP (no links on
-		// this filesystem): a copy always works.
 		return "copy", copyFile(src, dst, si)
 	}
 }

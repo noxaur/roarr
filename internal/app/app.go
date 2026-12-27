@@ -117,6 +117,7 @@ func New(ctx context.Context, store *config.Store, dataDir string) *App {
 	a.importHooks()
 	go a.Library.loop(ctx)
 	go a.Watch.loop(ctx)
+	go a.recoveryLoop(ctx)
 	go a.Verify.loop(ctx)
 	go a.Native.loop(ctx)
 	go a.Native.missingLoop(ctx)

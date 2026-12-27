@@ -128,11 +128,15 @@ func (a *App) TakeoverPlan(ctx context.Context) TakeoverPlan {
 		p.Checks = append(p.Checks, ck)
 	}
 	qok := false
+	qhint := "roarr downloads through qBittorrent: set its URL and password under Connections."
 	if c.QBit != nil {
 		_, err := c.QBit.Version(ctx)
 		qok = err == nil
+		if err != nil {
+			qhint = err.Error()
+		}
 	}
-	add("qbit", qok, true, "qBittorrent is connected", "roarr downloads through qBittorrent: set its URL and password under Connections.")
+	add("qbit", qok, true, "qBittorrent is connected", qhint)
 	add("seerr", c.Seerr != nil, true, "Seerr is connected", "Without Sonarr and Radarr, show and movie details come from TMDB through Seerr.")
 	wantTV := p.Sonarr != nil && p.Sonarr.Titles > 0
 	wantMovies := p.Radarr != nil && p.Radarr.Titles > 0

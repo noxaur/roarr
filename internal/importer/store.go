@@ -336,21 +336,36 @@ func (s *Store) HasEpisode(titleKey string, season, episode int) bool {
 
 // Put records an imported file.
 func (s *Store) Put(rs ...FileRecord) error {
-	return s.putReplacing(nil, rs...)
-}
-
-// Once a transfer finishes, memory must reflect the new files even if
-// the save fails. The next save retries the entire library.
-func (s *Store) putReplacing(old []string, rs ...FileRecord) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, p := range old {
-		delete(s.d.Files, p)
-	}
 	for _, r := range rs {
 		s.d.Files[r.Path] = &r
 	}
 	return s.saveLocked()
+}
+
+// replaceVideo commits ownership before the importer discards the old
+// videos. A failed write must leave the previous records available.
+func (s *Store) replaceVideo(rec FileRecord, old []string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	previous := map[string]*FileRecord{rec.Path: s.d.Files[rec.Path]}
+	for _, p := range old {
+		previous[p] = s.d.Files[p]
+		delete(s.d.Files, p)
+	}
+	s.d.Files[rec.Path] = &rec
+	if err := s.saveLocked(); err != nil {
+		for p, r := range previous {
+			if r == nil {
+				delete(s.d.Files, p)
+			} else {
+				s.d.Files[p] = r
+			}
+		}
+		return err
+	}
+	return nil
 }
 
 // Forget drops ownership before deletion. A failed save leaves all records intact.

@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -20,7 +21,7 @@ func TestVerifyTickWaitsForCompletionAfterEarlySkip(t *testing.T) {
 		torrent: qbit.Torrent{Hash: hash, Progress: 0.5, SavePath: t.TempDir()},
 		files: []qbit.File{
 			{Name: "Show.S01E01.mkv", Priority: qbit.PrioNormal, Progress: 1},
-			{Name: "Show.S01E02.mkv", Priority: qbit.PrioNormal},
+			{Index: 1, Name: "Show.S01E02.mkv", Priority: qbit.PrioNormal},
 		},
 	}
 	var info, files atomic.Int32
@@ -122,5 +123,23 @@ func TestVerifyLearnAndBlock(t *testing.T) {
 	var nilV *Verification
 	if nilV.annotate(rel).Rejected || nilV.Enabled() || nilV.Records(0, 0) != nil {
 		t.Fatal("nil verification must be inert")
+	}
+}
+
+func TestRecheckReportsFileListFailure(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v2/torrents/info" {
+			w.Write([]byte(`[{"hash":"` + deadHash + `"}]`))
+			return
+		}
+		http.Error(w, "file list unavailable", 503)
+	}))
+	defer srv.Close()
+	a := testApp(t, &Clients{QBit: qbit.New(srv.URL, "", "")})
+	v := newVerification(a, t.TempDir())
+	v.tools.FFprobe = "ffprobe"
+	v.learn("sonarr", []arr.QueueRecord{{DownloadID: deadHash}})
+	if _, err := v.Recheck(t.Context(), deadHash); err == nil || !strings.Contains(err.Error(), "file list unavailable") {
+		t.Fatalf("err=%v", err)
 	}
 }

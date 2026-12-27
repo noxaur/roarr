@@ -73,6 +73,11 @@ wrong language is never what was asked for, and waiting for a person only
 delays the right file. A recheck someone starts by hand does not re-grab;
 they decide what to do with its verdict.
 
+A qBittorrent lookup failure defers verification. Falling back to the
+download folder on an API error could judge a partial download and trigger
+a replacement. A successful lookup that finds no torrent still allows the
+folder check for other clients.
+
 ## A check that could not run is not a pass
 
 Each check, and the verdict, is `pass`, `warn`, `fail` or `skip`. `skip`

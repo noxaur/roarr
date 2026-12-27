@@ -32,6 +32,7 @@ import (
 // WatchJob is one pack being downloaded watch-first.
 type WatchJob struct {
 	Hash        string      `json:"hash"`
+	AlternateID string      `json:"alternateId,omitempty"`
 	Title       string      `json:"title"`
 	Kind        media.Kind  `json:"kind"`
 	SeriesID    int         `json:"seriesId"`
@@ -160,10 +161,12 @@ func (w *WatchFirst) save() {
 	}
 	b, err := json.MarshalIndent(jobs, "", " ")
 	w.mu.Unlock()
-	if err != nil {
-		return
+	if err == nil {
+		err = writeState(w.path, b)
 	}
-	_ = writeState(w.path, b)
+	if err != nil {
+		slog.Error("could not save watch state", "err", err)
+	}
 }
 
 func (w *WatchFirst) loop(ctx context.Context) {
@@ -260,24 +263,49 @@ func (w *WatchFirst) step(ctx context.Context, c *Clients, j *WatchJob, queue *w
 		}
 	}
 
-	ts, err := c.QBit.Torrents(ctx, hash)
+	ids := []string{hash}
+	if j.AlternateID != "" {
+		ids = append(ids, j.AlternateID)
+	}
+	ts, err := c.QBit.Torrents(ctx, ids...)
 	if err != nil {
-		w.setMsg(j, err.Error())
-		return false
+		return w.pollError(j, err)
 	}
 	if len(ts) == 0 {
 		return w.timeout(j, time.Now(), startTimeout, "torrent never appeared in qBittorrent")
 	}
 	t := ts[0]
+	if j.AlternateID != "" {
+		w.mu.Lock()
+		if w.jobs[hash] != j {
+			w.mu.Unlock()
+			return false
+		}
+		delete(w.jobs, hash)
+		hash = strings.ToLower(t.Hash)
+		j.Hash, j.AlternateID = hash, ""
+		w.jobs[hash] = j
+		w.mu.Unlock()
+		return true
+	}
+	if err := t.StorageError(); err != nil {
+		return w.pollError(j, err)
+	}
 	files, err := c.QBit.Files(ctx, hash)
-	if err != nil || len(files) == 0 {
+	if err != nil {
+		return w.pollError(j, err)
+	}
+	if len(files) == 0 {
 		// A magnet has no file list until peers send the metadata, and a
 		// stopped torrent never asks for it: start it now, prioritise later.
-		if st := strings.ToLower(t.State); j.AddedPaused && !j.Resumed && (strings.Contains(st, "stopped") || strings.Contains(st, "paused")) {
-			_ = c.QBit.Start(ctx, hash)
+		if j.AddedPaused && !j.Resumed && t.Stopped() {
+			if err := c.QBit.Start(ctx, hash); err != nil {
+				return w.pollError(j, err)
+			}
+			return w.setMsg(j, "starting torrent to fetch metadata")
 		}
-		w.setMsg(j, "waiting for torrent metadata from peers")
-		return w.timeout(j, time.Now(), 30*time.Minute, "no peer ever sent the torrent's metadata")
+		changed := w.setMsg(j, "waiting for torrent metadata from peers")
+		return w.timeout(j, time.Now(), 30*time.Minute, "no peer ever sent the torrent's metadata") || changed
 	}
 
 	w.mu.Lock()
@@ -289,15 +317,16 @@ func (w *WatchFirst) step(ctx context.Context, c *Clients, j *WatchJob, queue *w
 		if err := w.plan(ctx, c, j, files); err != nil {
 			// Without the episode list nothing maps to an episode, and an
 			// empty plan would read as "done": plan again next tick.
-			w.setMsg(j, "cannot read the series from Sonarr yet: "+err.Error())
-			return false
+			return w.pollError(j, err)
 		}
 	}
 	w.syncProgress(j, files)
-	w.prioritise(ctx, c, j)
+	if err := w.prioritise(ctx, c, j); err != nil {
+		return w.pollError(j, err)
+	}
 	if first {
 		if err := c.QBit.SetSequential(ctx, hash, watchSequential); err != nil {
-			slog.Warn("watch-first: sequential toggle failed", "err", err)
+			return w.pollError(j, err)
 		}
 		w.mu.Lock()
 		j.Started, j.State, j.Message = true, "downloading", ""
@@ -307,17 +336,18 @@ func (w *WatchFirst) step(ctx context.Context, c *Clients, j *WatchJob, queue *w
 	// byte. Keep resuming until qBittorrent reports it running (it may still
 	// be checking files on the first attempt).
 	if j.AddedPaused && !j.Resumed {
-		st := strings.ToLower(t.State)
-		if strings.Contains(st, "paused") || strings.Contains(st, "stopped") {
+		if t.Stopped() {
 			if err := c.QBit.Start(ctx, hash); err != nil {
-				slog.Warn("watch-first: could not start torrent", "err", err)
+				w.pollError(j, err)
+				return true
 			}
-		} else if !strings.Contains(st, "checking") {
+		} else if !strings.HasPrefix(t.State, "checking") {
 			w.mu.Lock()
 			j.Resumed = true
 			w.mu.Unlock()
 		}
 	}
+	w.setMsg(j, "")
 	w.importReady(ctx, c, j, t)
 	if t.Progress >= 1 {
 		// The *arr's own completed-download handling may have imported the
@@ -400,17 +430,27 @@ func (w *WatchFirst) timeout(j *WatchJob, checkedAt time.Time, d time.Duration, 
 	return true
 }
 
-func (w *WatchFirst) setMsg(j *WatchJob, msg string) {
+func (w *WatchFirst) pollError(j *WatchJob, err error) bool {
+	changed := w.setMsg(j, err.Error())
+	if changed && !errors.Is(err, context.Canceled) {
+		slog.Warn("watch-first: poll failed", "hash", j.Hash, "err", err)
+	}
+	return changed
+}
+
+func (w *WatchFirst) setMsg(j *WatchJob, msg string) bool {
 	w.mu.Lock()
+	defer w.mu.Unlock()
+	changed := j.Message != msg
 	j.Message = msg
-	w.mu.Unlock()
+	return changed
 }
 
 // plan maps torrent files to episodes and decides which to skip.
 func (w *WatchFirst) plan(ctx context.Context, c *Clients, j *WatchJob, files []qbit.File) error {
 	d, err := w.app.Series(ctx, j.SeriesID, true)
 	if err != nil {
-		return err
+		return fmt.Errorf("cannot read the series from Sonarr yet: %w", err)
 	}
 	show := showForMatching(d)
 	have := map[int]bool{}
@@ -467,7 +507,7 @@ func (w *WatchFirst) plan(ctx context.Context, c *Clients, j *WatchJob, files []
 		return wf[a].Episode < wf[b].Episode
 	})
 	if err := c.QBit.SetFilePriority(ctx, j.Hash, skip, qbit.PrioSkip); err != nil {
-		slog.Warn("watch-first: could not skip files", "err", err)
+		return err
 	}
 	if wf == nil {
 		wf = []WatchFile{}
@@ -493,39 +533,45 @@ func (w *WatchFirst) syncProgress(j *WatchJob, files []qbit.File) {
 	}
 }
 
-// prioritise applies the rolling window: the next unfinished episode gets
-// maximum priority, the one after it high, the rest normal.
-func (w *WatchFirst) prioritise(ctx context.Context, c *Clients, j *WatchJob) {
+func (w *WatchFirst) prioritise(ctx context.Context, c *Clients, j *WatchJob) error {
 	w.mu.Lock()
-	want := map[int]int{}
-	slot := 0
+	var window priorityWindow
 	for _, f := range j.Files {
-		if f.Skipped || f.Progress >= 1 {
-			continue
-		}
-		p := qbit.PrioNormal
-		switch {
-		case slot == 0:
-			p = qbit.PrioMax
-		case slot < watchWindow:
-			p = qbit.PrioHigh
-		}
-		slot++
-		if f.Priority != p {
-			want[f.Index] = p
+		if !f.Skipped && f.Progress < 1 {
+			window.add(f.Index, f.Priority)
 		}
 	}
-	hash := j.Hash
 	w.mu.Unlock()
-	byPrio := map[int][]int{}
-	for idx, p := range want {
-		byPrio[p] = append(byPrio[p], idx)
+	return window.apply(ctx, c.QBit, j.Hash)
+}
+
+// Both import modes prioritise unfinished episodes in playback order.
+type priorityWindow struct {
+	slot    int
+	changes [qbit.PrioMax + 1][]int
+}
+
+func (w *priorityWindow) add(index, current int) {
+	p := qbit.PrioNormal
+	switch {
+	case w.slot == 0:
+		p = qbit.PrioMax
+	case w.slot < watchWindow:
+		p = qbit.PrioHigh
 	}
-	for p, ids := range byPrio {
-		if err := c.QBit.SetFilePriority(ctx, hash, ids, p); err != nil {
-			slog.Warn("watch-first: priority update failed", "err", err)
+	w.slot++
+	if current != p {
+		w.changes[p] = append(w.changes[p], index)
+	}
+}
+
+func (w *priorityWindow) apply(ctx context.Context, c *qbit.Client, hash string) error {
+	for _, p := range []int{qbit.PrioMax, qbit.PrioHigh, qbit.PrioNormal} {
+		if err := c.SetFilePriority(ctx, hash, w.changes[p], p); err != nil {
+			return err
 		}
 	}
+	return nil
 }
 
 // importReady imports every completed, not yet imported episode file.
@@ -542,7 +588,6 @@ func (w *WatchFirst) importReady(ctx context.Context, c *Clients, j *WatchJob, t
 	if len(ready) == 0 {
 		return
 	}
-	w.setMsg(j, "")
 	// Sonarr knows downloads it grabbed (or has seen in its category) by
 	// id; for anything else scan the torrent's folder directly. That works
 	// when Sonarr and qBittorrent see the same paths (the usual /data layout)

@@ -384,6 +384,31 @@ func (im *Importer) Import(ctx context.Context, req Request) (Result, error) {
 		restore()
 		return Result{}, err
 	}
+	var follow []string
+	for _, old := range replace {
+		// Use the original episode assignments before replacing the records.
+		if t.Kind == media.Movie || im.sameEpisodes(old, p.Season, p.Episodes) {
+			follow = append(follow, old)
+		}
+	}
+	rec := FileRecord{TitleKey: t.Key(), Season: p.Season, Episodes: p.Episodes, Path: dest, Size: si.Size(),
+		Release: req.Release, Hash: req.Hash, Source: src, Rank: newRank, Method: method, ImportedAt: time.Now().UTC()}
+	if t.Kind == media.Movie {
+		rec.Season, rec.Episodes = 0, nil
+	}
+	if err := im.store.replaceVideo(rec, replace); err != nil {
+		var undo error
+		if method == "move" {
+			_, undo = Transfer(dest, src, ModeMove)
+		} else {
+			undo = os.Remove(dest)
+		}
+		if undo != nil {
+			return Result{}, errors.Join(err, fmt.Errorf("undoing import of %s: %w", dest, undo))
+		}
+		restore()
+		return Result{}, fmt.Errorf("saving library.json: %w", err)
+	}
 	for _, m := range aside {
 		if err := os.Remove(m.to); err != nil {
 			slog.Warn("import: could not delete replaced file", "path", m.to, "err", err)
@@ -392,22 +417,15 @@ func (im *Importer) Import(ctx context.Context, req Request) (Result, error) {
 	res := Result{Path: dest, Method: method, Replaced: replace}
 
 	destBase := strings.TrimSuffix(dest, filepath.Ext(dest))
-	for _, old := range replace {
-		// Sidecars follow only a video that holds the same episodes: E01's
-		// subtitle must not become the subtitle of a new E01-E02 file.
-		if t.Kind == media.Movie || im.sameEpisodes(old, p.Season, p.Episodes) {
-			keepSidecars(old, destBase)
-		}
+	for _, old := range follow {
+		keepSidecars(old, destBase)
 	}
 	res.Subtitles, res.SubtitleErrors = im.placeSubtitles(destBase, p.Subtitles, map[string]bool{})
-
-	rec := FileRecord{TitleKey: t.Key(), Season: p.Season, Episodes: p.Episodes, Path: dest, Subtitles: res.Subtitles, Size: si.Size(),
-		Release: req.Release, Hash: req.Hash, Source: src, Rank: newRank, Method: method, ImportedAt: time.Now().UTC()}
-	if t.Kind == media.Movie {
-		rec.Season, rec.Episodes = 0, nil
-	}
-	if err := im.store.putReplacing(replace, rec); err != nil {
-		slog.Warn("import: could not save library.json", "err", err)
+	if len(res.Subtitles) > 0 {
+		rec.Subtitles = res.Subtitles
+		if err := im.store.Put(rec); err != nil {
+			slog.Warn("import: could not save subtitle records", "err", err)
+		}
 	}
 	im.hooks.runAfter(ctx, Event{Candidate: cand, Path: dest, Subtitles: res.Subtitles, Method: method, Replaced: replace, At: rec.ImportedAt})
 	return res, nil
