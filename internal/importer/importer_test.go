@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -98,6 +99,9 @@ func TestParseSubtitle(t *testing.T) {
 		{"Show.S01E02.English.SDH.srt", "", SubtitleInfo{Lang: "en", SDH: true}},
 		{"Subs/Show.S01E02/3_Spanish.srt", "", SubtitleInfo{Lang: "es"}},
 		{"Subs/2_English.srt", "", SubtitleInfo{Lang: "en"}},
+		{"Subs/en.srt", "", SubtitleInfo{Lang: "en"}},
+		{"It.srt", "It", SubtitleInfo{}},
+		{"no.srt", "No", SubtitleInfo{}},
 		{"It.2017.srt", "", SubtitleInfo{}}, // "It" is the title, not Italian
 		{"It.2017.it.srt", "", SubtitleInfo{Lang: "it"}},
 		{"Show.S01E02.hi.srt", "Show.S01E02", SubtitleInfo{SDH: true}},
@@ -137,9 +141,13 @@ func placements(ps []Placement) []string {
 }
 
 func TestPlanTVSingleEpisode(t *testing.T) {
-	ps, skips := PlanTV(rels("The.Show.S01E02.1080p.WEB-DL.mkv"), "The.Show.S01E02.1080p.WEB-DL", showTitle(8))
+	files := rels("Season 1/The.Show.S01E02.1080p.WEB-DL.mkv", "Season 1/Subs/1_English.srt", "Season 1/The.Show.S01E03.en.srt")
+	ps, skips := PlanTV(files, "The.Show.S01E02.1080p.WEB-DL", showTitle(8))
 	if got := placements(ps); !reflect.DeepEqual(got, []string{"S01E02"}) || len(skips) != 0 {
 		t.Fatalf("got %v skips %v", got, skips)
+	}
+	if subs := ps[0].Subtitles; len(subs) != 1 || subs[0].File != files[1] {
+		t.Fatalf("expected only the standalone English track, got %+v", subs)
 	}
 }
 
@@ -167,6 +175,35 @@ func TestPlanTVSeasonPack(t *testing.T) {
 	}
 	if n := len(ps[1].Subtitles); n != 2 || ps[1].Subtitles[0].Info.Lang != "en" || ps[1].Subtitles[1].Info.Lang != "fr" {
 		t.Fatalf("E02 subtitles %+v", ps[1].Subtitles)
+	}
+}
+
+func TestPlanTVSubtitleMatchesSiblingAcrossSeasons(t *testing.T) {
+	files := rels("Season 1/01.mkv", "Season 2/01.mkv", "Season 2/02.mkv",
+		"Season 2/01.en.srt", "Season 1/01.fr.srt", "Subs/01.es.srt", `Season 2\Subs\01\2_German.srt`)
+	ps, _ := PlanTV(files, "The Show Complete", showTitle(1, 2))
+	if len(ps) != 3 || len(ps[0].Subtitles) != 1 || ps[0].Subtitles[0].File != files[4] ||
+		len(ps[1].Subtitles) != 2 || ps[1].Subtitles[0].File != files[3] ||
+		ps[1].Subtitles[1].Info.Lang != "de" || len(ps[2].Subtitles) != 0 {
+		t.Fatalf("subtitles assigned to the wrong season: %+v", ps)
+	}
+}
+
+func TestPlanTVSubtitleSeasonOutweighsDistantName(t *testing.T) {
+	files := rels("Season 1/01.mkv", "Season 2/01.720p.mkv", "Season 2/01.en.srt", "Subs/Season 2/01.fr.srt")
+	ps, _ := PlanTV(files, "The Show Complete", showTitle(1, 1))
+	if len(ps) != 2 || len(ps[0].Subtitles) != 0 || len(ps[1].Subtitles) != 2 {
+		t.Fatalf("subtitles assigned to the wrong season: %+v", ps)
+	}
+}
+
+func TestPlanTVSubtitleMatchesExplicitEpisodeWithoutMetadata(t *testing.T) {
+	title := showTitle()
+	title.Partial = true
+	files := rels("Show.S01E01.720p.mkv", "Show.S01E02.720p.mkv", "Show.S01E02.en.srt", "Show - 01.fr.srt")
+	ps, _ := PlanTV(files, "The Show Complete", title)
+	if len(ps) != 2 || len(ps[0].Subtitles) != 0 || len(ps[1].Subtitles) != 1 || ps[1].Subtitles[0].File != files[2] {
+		t.Fatalf("expected only the explicitly numbered subtitle: %+v", ps)
 	}
 }
 
@@ -595,6 +632,95 @@ func TestImportUpgradeAndDowngrade(t *testing.T) {
 	}
 }
 
+func TestUpgradeKeepsImportedSubtitlesThroughDelete(t *testing.T) {
+	im, dir, _ := newImporter(t)
+	place := func(name string, subs ...SubtitleRef) Result {
+		t.Helper()
+		src := filepath.Join(dir, "dl", name)
+		write(t, src, name)
+		pl := Placement{Video: SourceFile{Rel: name, Path: src}, Season: 1, Episodes: []int{1}, Subtitles: subs}
+		res, err := im.Import(t.Context(), Request{Title: showTitle(1), Placement: pl})
+		if err != nil || res.Skipped {
+			t.Fatalf("import %s: %+v %v", name, res, err)
+		}
+		return res
+	}
+	sub := filepath.Join(dir, "dl", "old.en.srt")
+	write(t, sub, "English")
+	first := place("Show.S01E01.720p.mkv", SubtitleRef{File: SourceFile{Rel: "old.en.srt", Path: sub}, Info: SubtitleInfo{Lang: "en"}})
+	base := strings.TrimSuffix(first.Path, ".mkv")
+	write(t, base+".fr.srt", "by hand")
+	upgraded := place("Show.S01E01.1080p.mp4")
+	st, err := OpenStore(im.Store().path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, ok := st.Record(upgraded.Path)
+	if !ok || !slices.Equal(rec.Subtitles, []string{base + ".en.srt"}) {
+		t.Fatalf("upgraded record after restart: %+v", rec)
+	}
+	deleted, err := New(im.cfg, st, nil).Delete([]string{upgraded.Path})
+	if err != nil || len(deleted.Deleted) != 1 || !slices.Equal(deleted.Subtitles, rec.Subtitles) {
+		t.Fatalf("delete after restart: %+v, %v", deleted, err)
+	}
+	if exists(upgraded.Path) || exists(base+".en.srt") || !exists(base+".fr.srt") {
+		t.Fatal("delete should remove the upgraded video and only the imported subtitle")
+	}
+}
+
+func TestKeepSidecarsDoesNotAdoptManualSubtitle(t *testing.T) {
+	dir := t.TempDir()
+	old, dest := filepath.Join(dir, "Old.S01E01"), filepath.Join(dir, "Show - S01E01")
+	write(t, old+".en.srt", "by hand")
+	kept := keepSidecars([]FileRecord{
+		{Path: old + ".mkv"},
+		{Path: dest + ".mp4", Subtitles: []string{dest + ".en.srt"}},
+	}, dest)
+	if got, err := os.ReadFile(dest + ".en.srt"); err != nil || string(got) != "by hand" || len(kept) != 0 {
+		t.Fatalf("manual subtitle after move: %q, %v, recorded %v", got, err, kept)
+	}
+}
+
+func TestUpgradeRecordsOnlySubtitlesThatFollowTheVideo(t *testing.T) {
+	im, dir, _ := newImporter(t)
+	title := showTitle(1)
+	season := filepath.Join(im.TitleFolder(title), "Season 01")
+	old, dest := filepath.Join(season, "Old.S01E01"), filepath.Join(season, "The Show - S01E01")
+	other := filepath.Join(season, "unrelated.srt")
+	for _, p := range []string{old + ".mkv", old + ".en.srt", old + ".de.srt", old + ".es.srt", old + ".nfo", other} {
+		write(t, p, "old")
+	}
+	write(t, dest+".de.srt", "by hand")
+	rec := FileRecord{TitleKey: title.Key(), Season: 1, Episodes: []int{1}, Path: old + ".mkv",
+		Subtitles: []string{old + ".en.srt", old + ".de.srt", old + ".es.srt", old + ".missing.srt", old + ".nfo", other}}
+	if err := im.Store().Put(rec); err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(dir, "dl", "new.mkv")
+	write(t, src, "video")
+	write(t, src+".es.srt", "new")
+	pl := Placement{Video: SourceFile{Rel: "new.mkv", Path: src}, Season: 1, Episodes: []int{1},
+		Subtitles: []SubtitleRef{{File: SourceFile{Rel: "new.es.srt", Path: src + ".es.srt"}, Info: SubtitleInfo{Lang: "es"}}}}
+	res, err := im.Import(t.Context(), Request{Title: title, Placement: pl, Replace: true})
+	if err != nil || res.Skipped {
+		t.Fatalf("upgrade: %+v %v", res, err)
+	}
+	got, _ := im.Store().Record(res.Path)
+	subs := slices.Clone(got.Subtitles)
+	slices.Sort(subs)
+	if !slices.Equal(subs, []string{dest + ".en.srt", dest + ".es.srt"}) {
+		t.Fatalf("recorded subtitles: %v", subs)
+	}
+	for p, want := range map[string]string{
+		dest + ".en.srt": "old", dest + ".es.srt": "new", dest + ".de.srt": "by hand",
+		old + ".de.srt": "old", other: "old",
+	} {
+		if b, err := os.ReadFile(p); err != nil || string(b) != want {
+			t.Errorf("%s = %q, %v, want %q", p, b, err, want)
+		}
+	}
+}
+
 func TestImportMovesSidecarsOfDifferentlyNamedFile(t *testing.T) {
 	im, dir, _ := newImporter(t)
 	ti := showTitle(8)
@@ -674,6 +800,22 @@ func TestAddSubtitlesRefusesReplacedVideo(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(preserved); string(got) != "B's subtitle" {
 		t.Fatalf("preserved subtitle overwritten: %q", got)
+	}
+}
+
+func TestAddSubtitlesRefusesMismatchedPath(t *testing.T) {
+	im, dir, _ := newImporter(t)
+	video, other := filepath.Join(dir, "first.mkv"), filepath.Join(dir, "second.mkv")
+	src := filepath.Join(dir, "en.srt")
+	write(t, video, "first")
+	write(t, src, "late")
+	im.store.d.Files[video] = &FileRecord{Path: other, Hash: "h1", Release: "R1"}
+	im.store.d.Files[other] = &FileRecord{Path: other, Hash: "h2", Release: "R2"}
+	sub := SubtitleRef{File: SourceFile{Rel: "en.srt", Path: src}, Info: SubtitleInfo{Lang: "en"}}
+	placed, _, err := im.AddSubtitles(video, "h1", "R1", []SubtitleRef{sub})
+	rec, _ := im.store.Record(other)
+	if !errors.Is(err, ErrVideoReplaced) || len(placed) != 0 || rec.Hash != "h2" || exists(filepath.Join(dir, "first.en.srt")) {
+		t.Fatalf("placed %v, err %v, second record %+v", placed, err, rec)
 	}
 }
 

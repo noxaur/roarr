@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -384,11 +383,19 @@ func (im *Importer) Import(ctx context.Context, req Request) (Result, error) {
 		restore()
 		return Result{}, err
 	}
-	var follow []string
+	var follow []FileRecord
 	for _, old := range replace {
 		// Use the original episode assignments before replacing the records.
-		if t.Kind == media.Movie || im.sameEpisodes(old, p.Season, p.Episodes) {
-			follow = append(follow, old)
+		prev, known := im.store.Record(old)
+		if !known || prev.Path != old {
+			prev = FileRecord{Path: old}
+			info := release.Parse(filepath.Base(old))
+			if len(info.Seasons) > 0 {
+				prev.Season, prev.Episodes = info.Seasons[0], info.Episodes
+			}
+		}
+		if t.Kind == media.Movie || sameEpisodes(prev, p) {
+			follow = append(follow, prev)
 		}
 	}
 	rec := FileRecord{TitleKey: t.Key(), Season: p.Season, Episodes: p.Episodes, Path: dest, Size: si.Size(),
@@ -417,12 +424,14 @@ func (im *Importer) Import(ctx context.Context, req Request) (Result, error) {
 	res := Result{Path: dest, Method: method, Replaced: replace}
 
 	destBase := strings.TrimSuffix(dest, filepath.Ext(dest))
-	for _, old := range follow {
-		keepSidecars(old, destBase)
-	}
+	rec.Subtitles = keepSidecars(follow, destBase)
 	res.Subtitles, res.SubtitleErrors = im.placeSubtitles(destBase, p.Subtitles, map[string]bool{})
-	if len(res.Subtitles) > 0 {
-		rec.Subtitles = res.Subtitles
+	for _, sub := range res.Subtitles {
+		if !slices.Contains(rec.Subtitles, sub) {
+			rec.Subtitles = append(rec.Subtitles, sub)
+		}
+	}
+	if len(rec.Subtitles) > 0 {
 		if err := im.store.Put(rec); err != nil {
 			slog.Warn("import: could not save subtitle records", "err", err)
 		}
@@ -447,14 +456,8 @@ func (im *Importer) AddSubtitles(video, hash, release string, subs []SubtitleRef
 	if _, err := os.Stat(video); err != nil {
 		return nil, nil, err
 	}
-	im.store.mu.RLock()
-	r, ok := im.store.d.Files[video]
-	var rec FileRecord
-	if ok {
-		rec = *r
-	}
-	im.store.mu.RUnlock()
-	if !ok || !strings.EqualFold(rec.Hash, hash) || rec.Release != release {
+	rec, ok := im.store.Record(video)
+	if !ok || rec.Path != video || !strings.EqualFold(rec.Hash, hash) || rec.Release != release {
 		return nil, nil, ErrVideoReplaced
 	}
 	ours := map[string]bool{}
@@ -462,7 +465,7 @@ func (im *Importer) AddSubtitles(video, hash, release string, subs []SubtitleRef
 		ours[p] = true
 	}
 	placed, errs := im.placeSubtitles(strings.TrimSuffix(video, filepath.Ext(video)), subs, ours)
-	if len(placed) > 0 && rec.Path != "" {
+	if len(placed) > 0 {
 		rec.Subtitles = append(rec.Subtitles, placed...)
 		if err := im.store.Put(rec); err != nil {
 			slog.Warn("import: could not save library.json", "err", err)
@@ -507,59 +510,65 @@ func (im *Importer) placeSubtitles(destBase string, subs []SubtitleRef, ours map
 	return placed, errs
 }
 
-// sameEpisodes reports whether the library video old holds exactly the
-// given episodes, by roarr's record or else by its name.
-func (im *Importer) sameEpisodes(old string, season int, eps []int) bool {
-	im.store.mu.RLock()
-	r, ok := im.store.d.Files[old]
-	var oldSeason int
-	var oldEps []int
-	if ok {
-		oldSeason, oldEps = r.Season, append([]int(nil), r.Episodes...)
-	}
-	im.store.mu.RUnlock()
-	if !ok {
-		i := release.Parse(filepath.Base(old))
-		if len(i.Seasons) == 0 {
-			return false
-		}
-		oldSeason, oldEps = i.Seasons[0], i.Episodes
-	}
-	if oldSeason != season {
+func sameEpisodes(old FileRecord, p Placement) bool {
+	if old.Season != p.Season {
 		return false
 	}
-	a, b := append([]int(nil), oldEps...), append([]int(nil), eps...)
-	sort.Ints(a)
-	sort.Ints(b)
+	a, b := slices.Clone(old.Episodes), slices.Clone(p.Episodes)
+	slices.Sort(a)
+	slices.Sort(b)
 	return slices.Equal(a, b)
 }
 
-// keepSidecars moves the sidecars of a replaced video (subtitles added by
-// hand, for example) to the new video's name, so they stay with it. A
-// sidecar whose new name is taken stays where it is.
-func keepSidecars(oldVideo, newBase string) {
-	oldStem := strings.TrimSuffix(filepath.Base(oldVideo), filepath.Ext(oldVideo))
-	for _, sc := range sidecars(oldVideo) {
-		to := newBase + strings.TrimPrefix(filepath.Base(sc), oldStem)
-		if to == sc {
+// Collect every sidecar before moving any. A manual subtitle moved to
+// the second video's name can otherwise match its stale subtitle record.
+func keepSidecars(videos []FileRecord, newBase string) []string {
+	type sidecar struct {
+		from, to string
+		recorded bool
+	}
+	var files []sidecar
+	for _, old := range videos {
+		dir := filepath.Dir(old.Path)
+		stem := strings.TrimSuffix(filepath.Base(old.Path), filepath.Ext(old.Path))
+		entries, err := os.ReadDir(dir)
+		if err != nil {
 			continue
 		}
-		if _, err := os.Stat(to); err == nil {
-			continue
-		}
-		if err := os.Rename(sc, to); err != nil {
-			slog.Warn("import: could not move sidecar to the new video", "path", sc, "err", err)
+		for _, e := range entries {
+			name := e.Name()
+			if !e.Type().IsRegular() || !strings.HasPrefix(name, stem+".") || IsVideo(name) {
+				continue
+			}
+			from := filepath.Join(dir, name)
+			files = append(files, sidecar{
+				from: from, to: newBase + name[len(stem):],
+				recorded: IsSubtitle(name) && slices.Contains(old.Subtitles, from),
+			})
 		}
 	}
+	var kept []string
+	for _, f := range files {
+		if f.to != f.from {
+			if _, err := os.Lstat(f.to); !errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err := os.Rename(f.from, f.to); err != nil {
+				slog.Warn("import: could not move sidecar to the new video", "path", f.from, "err", err)
+				continue
+			}
+		}
+		if f.recorded && !slices.Contains(kept, f.to) {
+			kept = append(kept, f.to)
+		}
+	}
+	return kept
 }
 
 // rankOf is the quality rank of a library file: what roarr recorded when
 // it imported it, else what its name says.
 func (im *Importer) rankOf(p string) int {
-	im.store.mu.RLock()
-	r, ok := im.store.d.Files[p]
-	im.store.mu.RUnlock()
-	if ok {
+	if r, ok := im.store.Record(p); ok {
 		return r.Rank
 	}
 	return QualityRank(filepath.Base(p))
@@ -591,23 +600,4 @@ func (im *Importer) extraEpisodes(old string, eps []int) string {
 		return ""
 	}
 	return EpisodeToken(i.Seasons[0], more)
-}
-
-// sidecars lists subtitle (and other) files next to a video that share its
-// name: "Show - S01E02.en.srt" for "Show - S01E02.mkv".
-func sidecars(video string) []string {
-	dir := filepath.Dir(video)
-	stem := strings.TrimSuffix(filepath.Base(video), filepath.Ext(video))
-	ents, err := os.ReadDir(dir)
-	if err != nil {
-		return nil
-	}
-	var out []string
-	for _, e := range ents {
-		n := e.Name()
-		if e.Type().IsRegular() && n != filepath.Base(video) && strings.HasPrefix(n, stem+".") && !IsVideo(n) {
-			out = append(out, filepath.Join(dir, n))
-		}
-	}
-	return out
 }
