@@ -15,15 +15,15 @@ import (
 func TestActivityReusesTitlesWithCurrentQueueDetails(t *testing.T) {
 	var records atomic.Value
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintf(w, `{"records":[%s]}`, records.Load())
+		fmt.Fprint(w, records.Load())
 	}))
 	defer srv.Close()
 	a := testApp(t, &Clients{Sonarr: arr.NewSonarr(srv.URL, "k")})
 	a.Watch = newWatchFirst(a, t.TempDir())
 	a.Native = newNative(a, t.TempDir())
-	poll := func(rows string) []ActivityItem {
+	poll := func(total int, rows string) []ActivityItem {
 		t.Helper()
-		records.Store(rows)
+		records.Store(fmt.Sprintf(`{"totalRecords":%d,"records":[%s]}`, total, rows))
 		items, errs := a.Activity(t.Context())
 		if len(errs) != 0 {
 			t.Fatal(errs)
@@ -31,7 +31,7 @@ func TestActivityReusesTitlesWithCurrentQueueDetails(t *testing.T) {
 		return items
 	}
 
-	first := poll(`
+	first := poll(2, `
 		{"id":1,"downloadId":"a","title":"Show.S02.1080p","series":{},"episode":{"seasonNumber":2,"episodeNumber":3}},
 		{"id":2,"downloadId":"b","title":"Show.S02.1080p","series":{}}`)
 	if len(first) != 2 || first[0].Subtitle != "S02E03" || first[1].Subtitle != "Season 2" {
@@ -41,7 +41,7 @@ func TestActivityReusesTitlesWithCurrentQueueDetails(t *testing.T) {
 		t.Fatal("expected one activity title and an untouched search cache")
 	}
 
-	next := poll(`
+	next := poll(4, `
 		{"id":3,"downloadId":"a","title":"Show.S02.1080p","series":{},"episode":{"id":24,"seasonNumber":2,"episodeNumber":4},"status":"downloading","size":100,"sizeleft":25},
 		{"id":4,"downloadId":"a","title":"Show.S02.1080p","series":{},"episode":{"id":25,"seasonNumber":2,"episodeNumber":5}},
 		{"id":5,"downloadId":"b","title":"Show.S01-S04.1080p","series":{},"episode":{"seasonNumber":1,"episodeNumber":1}},
@@ -53,7 +53,7 @@ func TestActivityReusesTitlesWithCurrentQueueDetails(t *testing.T) {
 		t.Fatalf("partially mapped packs: %+v", next[1:])
 	}
 
-	warning := poll(`{"id":7,"downloadId":"d","title":"Show.S02","series":{},"trackedDownloadStatus":"warning","statusMessages":[{"title":"Import blocked"}]}`)
+	warning := poll(1, `{"id":7,"downloadId":"d","title":"Show.S02","series":{},"trackedDownloadStatus":"warning","statusMessages":[{"title":"Import blocked"}]}`)
 	if len(warning) != 1 || warning[0].Status != "warning" || !slices.Equal(warning[0].Messages, []string{"Import blocked"}) {
 		t.Fatalf("warning without details: %+v", warning)
 	}

@@ -50,7 +50,7 @@ func TestSeriesByTvdbReusesResolvedPreview(t *testing.T) {
 				case "/api/v3/episode", "/api/v3/episodefile":
 					fmt.Fprint(w, `[]`)
 				case "/api/v3/queue":
-					fmt.Fprint(w, `{"records":[]}`)
+					fmt.Fprint(w, `{"totalRecords":0,"records":[]}`)
 				default:
 					t.Errorf("unexpected request %s", r.URL)
 				}

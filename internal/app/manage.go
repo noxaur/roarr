@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 
@@ -89,27 +91,22 @@ func (a *App) SeriesEpisodes(ctx context.Context, seriesID int, act EpisodeActio
 		if len(files) == 0 {
 			return ActionResult{OK: true, Message: "Nothing to delete; none of those are on disk."}, nil
 		}
-		if err := c.Sonarr.DeleteEpisodeFiles(ctx, keys(files)); err != nil {
+		if err := c.Sonarr.DeleteEpisodeFiles(ctx, slices.Sorted(maps.Keys(files))); err != nil {
 			return ActionResult{}, err
 		}
 		return ActionResult{OK: true, Count: len(files), Message: plural(len(files), "file") + " deleted"}, nil
 	case "monitor", "unmonitor":
 		on := act.Action == "monitor"
-		if err := c.Sonarr.MonitorEpisodes(ctx, ids, on); err != nil {
-			return ActionResult{}, err
-		}
 		if on {
 			eps, err := c.Sonarr.Episodes(ctx, seriesID)
-			if err == nil {
-				want := set(ids)
-				seasons := map[int]bool{}
-				for _, e := range eps {
-					if want[e.ID] {
-						seasons[e.SeasonNumber] = true
-					}
-				}
-				_ = c.Sonarr.EnsureSeasonsMonitored(ctx, seriesID, keys(seasons))
+			if err != nil {
+				return ActionResult{}, err
 			}
+			if err := c.Sonarr.MonitorSelection(ctx, seriesID, ids, eps); err != nil {
+				return ActionResult{}, err
+			}
+		} else if err := c.Sonarr.MonitorEpisodes(ctx, ids, false); err != nil {
+			return ActionResult{}, err
 		}
 		return monitoringResult(on, len(ids)), nil
 	case "search":
@@ -319,15 +316,6 @@ func set(ids []int) map[int]bool {
 		m[id] = true
 	}
 	return m
-}
-
-func keys(m map[int]bool) []int {
-	out := make([]int, 0, len(m))
-	for k := range m {
-		out = append(out, k)
-	}
-	sort.Ints(out)
-	return out
 }
 
 func plural(n int, word string) string {

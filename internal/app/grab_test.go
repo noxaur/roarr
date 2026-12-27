@@ -332,7 +332,7 @@ func TestEnsureSeriesUsesOneSonarrLookup(t *testing.T) {
 				case "GET /api/v3/episodefile":
 					w.Write([]byte(`[]`))
 				case "GET /api/v3/queue":
-					w.Write([]byte(`{"records":[]}`))
+					w.Write([]byte(`{"totalRecords":0,"records":[]}`))
 				default:
 					t.Errorf("unexpected %s %s", r.Method, r.URL)
 					http.NotFound(w, r)
@@ -812,7 +812,7 @@ func TestWatchFirstTracksCachedCopy(t *testing.T) {
 				case "GET /api/v3/release":
 					json.NewEncoder(w).Encode([]arr.CachedRelease{{GUID: "cached", IndexerID: 4, Title: title, Size: 123456789, InfoHash: tc.hash, Protocol: tc.cached}})
 				case "GET /api/v3/queue":
-					w.Write([]byte(`{"records":[{"seriesId":7,"title":"` + title + `","downloadId":"` + goodHash + `"}]}`))
+					w.Write([]byte(`{"totalRecords":1,"records":[{"seriesId":7,"title":"` + title + `","downloadId":"` + goodHash + `"}]}`))
 				case "GET /api/v2/torrents/info":
 					polled.Store(r.URL.Query().Get("hashes"))
 					w.Write([]byte("[]"))
@@ -932,5 +932,71 @@ func TestDirectGrabReportsCategoryFailure(t *testing.T) {
 	res, err := a.Grab(t.Context(), GrabRequest{Kind: media.Movie, MovieID: 5, Force: true, Release: Release{Title: "Movie.2024.1080p.WEB-DL-GRP", MagnetURL: "magnet:?xt=urn:btih:" + goodHash}})
 	if failed.Load() != 1 || err == nil || res.OK || res.Retryable {
 		t.Fatalf("category recovery failures=%d result=%+v err=%v", failed.Load(), res, err)
+	}
+}
+
+func TestGrabKeepsMonitoringWarningsAfterAcceptance(t *testing.T) {
+	for _, method := range []string{"sonarr", "direct"} {
+		t.Run(method, func(t *testing.T) {
+			f := &fakeRadarr{profile: 99}
+			var submissions, restores atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.Method + " " + r.URL.Path {
+				case "GET /api/v3/series/7":
+					w.Write([]byte(`{"id":7,"title":"Show","seasons":[{"seasonNumber":1,"monitored":false}]}`))
+				case "GET /api/v3/episode":
+					w.Write([]byte(`[{"id":70,"seasonNumber":1,"episodeNumber":1},
+						{"id":71,"seasonNumber":1,"episodeNumber":2,"hasFile":true},
+						{"id":72,"seasonNumber":1,"episodeNumber":3,"monitored":true}]`))
+				case "PUT /api/v3/series/7":
+					w.WriteHeader(http.StatusNoContent)
+				case "PUT /api/v3/episode/monitor":
+					var body struct {
+						EpisodeIDs []int
+						Monitored  bool
+					}
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+						t.Error(err)
+					}
+					if body.Monitored {
+						if !reflect.DeepEqual(body.EpisodeIDs, []int{70}) {
+							t.Errorf("monitoring %v", body.EpisodeIDs)
+						}
+						return
+					}
+					if !reflect.DeepEqual(body.EpisodeIDs, []int{71}) {
+						t.Errorf("restoring %v", body.EpisodeIDs)
+					}
+					restores.Add(1)
+					http.Error(w, "cannot restore", 503)
+				case "GET /api/v3/downloadclient":
+					w.Write([]byte("[]"))
+				case "POST /api/v2/torrents/add":
+					submissions.Add(1)
+					w.Write([]byte("Ok."))
+				case "GET /api/v2/torrents/info":
+					json.NewEncoder(w).Encode([]qbit.Torrent{{Hash: goodHash, State: "downloading"}})
+				case "POST /api/v3/release/push":
+					submissions.Add(1)
+					fallthrough
+				default:
+					f.ServeHTTP(w, r)
+				}
+			}))
+			defer srv.Close()
+			a := testApp(t, &Clients{Sonarr: arr.NewSonarr(srv.URL, "k"), QBit: qbit.New(srv.URL, "", "")})
+			a.Library = newLibrary(a)
+			g := GrabRequest{Kind: media.TV, SeriesID: 7, EpisodeIDs: []int{70}, Force: method == "direct",
+				Release: Release{Title: "Show.S01E01.1080p", MagnetURL: "magnet:?xt=urn:btih:" + goodHash}}
+			res, err := a.Grab(t.Context(), g)
+			if err != nil || !res.OK || res.Retryable || submissions.Load() != 1 || restores.Load() != 1 {
+				t.Fatalf("result %+v, err %v, submissions %d, restores %d", res, err, submissions.Load(), restores.Load())
+			}
+			for _, msg := range []string{res.Message, summarize(AutoResult{Grabs: []AutoGrab{{Result: res}}})} {
+				if !strings.Contains(msg, "cannot restore") || (g.Force && !strings.Contains(msg, "manual import")) {
+					t.Errorf("lost warning in %q", msg)
+				}
+			}
+		})
 	}
 }

@@ -313,7 +313,7 @@ func TestWatchQueueMissBeforeDeadlineCannotTimeOutJob(t *testing.T) {
 		sonarr := arr.NewSonarr("http://sonarr", "k")
 		sonarr.HTTP.Transport = handlerTransport(func(rw http.ResponseWriter, r *http.Request) {
 			reads++
-			fmt.Fprint(rw, `{"records":[]}`)
+			fmt.Fprint(rw, `{"totalRecords":0,"records":[]}`)
 		})
 		c := &Clients{Sonarr: sonarr}
 		w := newWatchFirst(testApp(t, c), t.TempDir())
