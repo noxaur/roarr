@@ -4,7 +4,9 @@ import { api, type FileInfo, type MovieDetail, type SeriesDetail } from "@/lib/a
 import { errText, run } from "@/lib/actions";
 import { bytes } from "@/lib/format";
 import { useRouter } from "@/lib/router";
-import { useKeeper, useStore } from "@/lib/store";
+import { keyIsBusy } from "@/lib/shell";
+import { appName, titleKeepers } from "@/lib/keeper";
+import { useStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import {
@@ -21,7 +23,7 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { TORRENT_OPTION, useConfirm } from "./Confirm";
+import { useConfirm, type ConfirmRequest } from "./Confirm";
 
 /** A labelled list of a file's properties, for a title's "on disk" card. */
 export function FileFacts({ file }: { file: FileInfo }) {
@@ -51,6 +53,31 @@ export function FileFacts({ file }: { file: FileInfo }) {
   );
 }
 
+export function removeTitlePrompt(app: string, title: string | number, native: boolean, path?: string): ConfirmRequest {
+  const many = typeof title === "number";
+  const what = many ? "them" : "it";
+  const options = [{ id: "files", label: "Delete library files too", hint: path }];
+  if (native) {
+    options.push({
+      id: "torrent",
+      label: "Remove finished torrents too",
+      hint: "Deletes the torrents and their data from qBittorrent unless another title still uses them.",
+    });
+  }
+  return {
+    title: `Remove ${many ? `${title} titles` : title}?`,
+    body: (
+      <>
+        <p>{app} forget{app.includes(" and ") ? "" : "s"} about {what}. Getting something later adds {what} back.</p>
+        {native && <p>For titles managed by roarr, removal also deletes unfinished downloads and their data.</p>}
+      </>
+    ),
+    options,
+    confirm: many ? `Remove ${title}` : `Remove from ${app}`,
+    danger: true,
+  };
+}
+
 /**
  * Title-level controls: monitoring, quality profile, asking the *arr to
  * rescan or search, and removing the title. `children` adds page-specific
@@ -68,11 +95,13 @@ export function ManageMenu({
   const { kind, title, monitored, qualityProfileId: profileId, path } = item;
   const confirm = useConfirm();
   const { navigate } = useRouter();
-  const { reloadLibrary } = useStore();
+  const { reloadLibrary, appStatus } = useStore();
   const [open, setOpen] = useState(false);
   const [profiles, setProfiles] = useState<{ id: number; name: string }[] | null>(null);
   const [profilesError, setProfilesError] = useState<string | null>(null);
-  const { app, roarr } = useKeeper(kind);
+  const keepers = titleKeepers([item], appStatus?.library);
+  const app = appName(keepers, kind);
+  const roarr = keepers[kind] === "roarr";
 
   useEffect(() => {
     if (open && !profiles && !roarr)
@@ -87,17 +116,11 @@ export function ManageMenu({
   };
 
   const remove = async () => {
-    const a = await confirm({
-      title: `Remove ${title}?`,
-      body: <p>{app} forgets about it. Getting something later adds it back.</p>,
-      options: [{ id: "files", label: "Delete the files from disk too", hint: path }, ...(roarr ? [TORRENT_OPTION] : [])],
-      confirm: `Remove from ${app}`,
-      danger: true,
-    });
+    const a = await confirm(removeTitlePrompt(app, title, roarr, path));
     if (!a) return;
     const ok = await run(
       `Removing ${title}…`,
-      () => api.removeTitle(item, a.checked.files, a.checked.files && a.checked.torrent),
+      () => api.removeTitle(item, a.checked.files, a.checked.torrent),
       a.checked.files ? `${title} and its files are gone` : `${title} removed from ${app}`,
     );
     if (ok) {
@@ -219,7 +242,7 @@ export function SelectionBar({ count, summary, onClear, children }: { count: num
   useEffect(() => {
     if (!count) return;
     const on = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !document.querySelector("[role=dialog],[role=menu]")) onClear();
+      if (e.key === "Escape" && !e.defaultPrevented && !keyIsBusy(e)) onClear();
     };
     addEventListener("keydown", on);
     return () => removeEventListener("keydown", on);
@@ -229,7 +252,7 @@ export function SelectionBar({ count, summary, onClear, children }: { count: num
   // count or summary never moves a button. Actions that do not apply to the
   // selection are disabled, not removed, for the same reason.
   return (
-    <div className="pointer-events-none fixed inset-x-0 bottom-[calc(env(safe-area-inset-bottom)+5rem)] z-40 flex justify-center px-4 md:bottom-6 md:pl-[256px]">
+    <div className="pointer-events-none fixed inset-x-0 bottom-[calc(env(safe-area-inset-bottom)+5rem)] z-40 flex justify-center px-4 md:bottom-6 md:left-24">
       <div data-selection-bar className="pointer-events-auto flex w-[768px] max-w-full animate-in items-center gap-1 overflow-x-auto rounded-[2px] border bg-popover p-2 pl-4 text-popover-foreground fade-in-0 slide-in-from-bottom-3">
         <span className="flex-1 shrink-0 pr-2 text-sm whitespace-nowrap">
           <b className="font-mono font-medium tabular">{count}</b> selected

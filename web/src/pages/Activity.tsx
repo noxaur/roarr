@@ -4,7 +4,7 @@ import { api, type ActivityItem, type VerifyRecord, type WatchJob } from "@/lib/
 import { autoGet, errText } from "@/lib/actions";
 import { bytes, epCode, pct, speed } from "@/lib/format";
 import { Link, useRouter } from "@/lib/router";
-import { downloadGroups, downloadMessages, statusText } from "@/lib/activity";
+import { downloadGroups, downloadMessages, retryRequest, statusText } from "@/lib/activity";
 import { useStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
 import { headline, hrefOf, isBlocking, isFlagged } from "@/lib/verify";
@@ -47,13 +47,9 @@ export function ActivityPage() {
     }
   };
 
-  // Blocklist the stuck release, then let roarr pick again for the same title.
   const retry = async (item: ActivityItem) => {
-    const m = item.href?.match(/^\/(tv|movie)\/(\d+)/);
-    if (!m) return;
-    const it = library.find((x) => x.kind === m[1] && x.id === +m[2]);
-    const replaceNative = item.source === "roarr" ? item.downloadId : undefined;
-    if (!replaceNative && (m[1] === "tv" ? !item.episodeIds?.length : !it?.tmdbId)) {
+    const request = retryRequest(item, library);
+    if (!request) {
       toast.error("Couldn’t identify the download. Pick a release manually from the menu.");
       return;
     }
@@ -64,7 +60,7 @@ export function ActivityPage() {
       danger: true,
     });
     if (!a) return;
-    if (!replaceNative) {
+    if (!request.replaceNative) {
       try {
         await api.removeActivity(item.id, true);
       } catch (e) {
@@ -72,12 +68,7 @@ export function ActivityPage() {
         return;
       }
     }
-    const res = await autoGet(
-      m[1] === "tv"
-        ? { kind: "tv", seriesId: +m[2], episodeIds: item.episodeIds, replaceNative }
-        : { kind: "movie", movies: it?.tmdbId ? [it.tmdbId] : undefined, replaceNative },
-      item.title,
-    );
+    const res = await autoGet(request, item.title);
     reloadActivity();
     if (res) setTimeout(() => reloadLibrary(), 1500);
   };
