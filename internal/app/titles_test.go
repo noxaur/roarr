@@ -1,10 +1,10 @@
 package app
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -15,6 +15,8 @@ import (
 	"github.com/noxaur/roarr/internal/arr"
 	"github.com/noxaur/roarr/internal/importer"
 	"github.com/noxaur/roarr/internal/media"
+	"github.com/noxaur/roarr/internal/qbit"
+	"github.com/noxaur/roarr/internal/search"
 	"github.com/noxaur/roarr/internal/seerr"
 )
 
@@ -51,21 +53,23 @@ func (f *countingRadarr) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (f *countingRadarr) got() map[string]int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	out := map[string]int{}
-	for k, v := range f.calls {
-		out[k] = v
-	}
-	return out
+	return maps.Clone(f.calls)
 }
 
-func TestMovieTargetSkipsQueueAndCollection(t *testing.T) {
+func movieCacheApp(t *testing.T) (*App, *countingRadarr) {
+	t.Helper()
 	f := &countingRadarr{calls: map[string]int{}}
 	srv := httptest.NewServer(f)
-	defer srv.Close()
+	t.Cleanup(srv.Close)
 	a := testApp(t, &Clients{Radarr: arr.NewRadarr(srv.URL, "k")})
 	a.Library = newLibrary(a)
 	a.Library.apply([]LibraryItem{{Key: "movie:5", Kind: media.Movie, ID: 5, TmdbID: 603}}, nil)
-	ctx := context.Background()
+	return a, f
+}
+
+func TestMovieTargetSkipsQueueAndCollection(t *testing.T) {
+	a, f := movieCacheApp(t)
+	ctx := t.Context()
 
 	// A collection page searches each movie, twice here.
 	for range 2 {
@@ -149,13 +153,8 @@ func TestMovieTargetSkipsSeerrCollection(t *testing.T) {
 }
 
 func TestMovieDetailIsCachedUntilAGrab(t *testing.T) {
-	f := &countingRadarr{calls: map[string]int{}}
-	srv := httptest.NewServer(f)
-	defer srv.Close()
-	a := testApp(t, &Clients{Radarr: arr.NewRadarr(srv.URL, "k")})
-	a.Library = newLibrary(a)
-	a.Library.apply([]LibraryItem{{Key: "movie:5", Kind: media.Movie, ID: 5, TmdbID: 603}}, nil)
-	ctx := context.Background()
+	a, f := movieCacheApp(t)
+	ctx := t.Context()
 
 	for range 2 {
 		d, err := a.Movie(ctx, 5)
@@ -279,5 +278,65 @@ func TestTitleQueueKeepsKnownRowsAtPageLimit(t *testing.T) {
 	s, err := a.Series(t.Context(), 7, true)
 	if err != nil || s.queueErr == nil || !s.Seasons[0].Episodes[0].Queued {
 		t.Errorf("series lost the known queue entry or the incomplete queue error: %+v, %v", s, err)
+	}
+}
+
+func TestSonarrQueueIncludesLinkedNativeShow(t *testing.T) {
+	a, _, _ := nativeLibraryApp(t)
+	upstream := fakeArr(t, map[string]string{
+		"/api/v3/series/7":    `{"id":7,"tmdbId":33,"tvdbId":800,"title":"Show"}`,
+		"/api/v3/episode":     `[{"id":1,"seasonNumber":1,"episodeNumber":2},{"id":2,"seasonNumber":2,"episodeNumber":2},{"id":3,"seasonNumber":2,"episodeNumber":3}]`,
+		"/api/v3/episodefile": "[]",
+		"/api/v3/queue":       `{"totalRecords":1,"records":[{"seriesId":7,"episodeId":3}]}`,
+	})
+	a.clients.Sonarr = arr.NewSonarr(upstream, "k")
+	show := importer.Title{Kind: media.TV, TvdbID: 800, LinkedTmdbID: 33}
+	if err := a.Native.Store().PutTitle(show); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Native.Track(NativeJob{Hash: goodHash, Kind: media.TV, TitleKey: show.Key(), ArrID: 7, Wanted: [][2]int{{1, 2}}}); err != nil {
+		t.Fatal(err)
+	}
+	tv, err := a.Series(t.Context(), 7, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !episode(tv, 1, 2).Queued || episode(tv, 2, 2).ID != 2 || episode(tv, 2, 2).Queued || !episode(tv, 2, 3).Queued {
+		t.Errorf("episodes %+v", tv.Seasons)
+	}
+}
+
+func TestReplaceCachedMixedMovie(t *testing.T) {
+	q := &swarmQBit{torrents: map[string]qbit.Torrent{}, state: "downloading"}
+	a := nativeTestApp(t, t.TempDir(), q)
+	const movie = `{"id":5,"tmdbId":603,"title":"The Matrix","year":1999}`
+	up := fakeArr(t, map[string]string{"/api/v3/movie/5": movie, "/api/v3/queue": `{"totalRecords":0,"records":[]}`})
+	a.clients.Radarr = arr.NewRadarr(up, "k")
+	pr := httptest.NewServer(releasesProwlarr{results: []arr.SearchResult{
+		{Title: "The.Matrix.1999.1080p.WEB-DL-GOOD", IndexerID: 1, Indexer: "one", Protocol: "torrent", Seeders: ptr(40), Size: 2 << 30, MagnetURL: "magnet:?xt=urn:btih:" + goodHash},
+	}})
+	t.Cleanup(pr.Close)
+	p := arr.NewProwlarr(pr.URL, "k")
+	a.clients.Prowlarr, a.clients.Search = p, search.NewEngine(p)
+	t.Cleanup(a.clients.Search.Close)
+	a.Library.apply([]LibraryItem{{Key: "movie:5", Kind: media.Movie, ID: 5, TmdbID: 603}}, nil)
+	ctx := t.Context()
+	res, err := a.Grab(ctx, GrabRequest{Kind: media.Movie, TmdbID: 603,
+		Release: Release{Title: "The.Matrix.1999.720p.WEB-DL-DEAD", Protocol: "torrent", MagnetURL: "magnet:?xt=urn:btih:" + deadHash},
+	})
+	if err != nil || !res.OK || res.MovieID != 5 || !q.has(deadHash) {
+		t.Fatalf("first grab: %+v, %v", res, err)
+	}
+	m, err := a.Movie(ctx, 5)
+	if err != nil || !m.Queued {
+		t.Errorf("queued before replacement: %+v %v", m, err)
+	}
+	targets, err := a.autoMovieTargets(ctx, AutoRequest{Kind: media.Movie, MovieTmdb: []int{603}})
+	if err != nil || len(targets) != 0 {
+		t.Errorf("duplicate target: %+v %v", targets, err)
+	}
+	r, err := a.Native.Replace(ctx, deadHash, "rejected", false)
+	if err != nil || q.has(deadHash) || !q.has(goodHash) {
+		t.Fatalf("replacement: %+v %v", r, err)
 	}
 }

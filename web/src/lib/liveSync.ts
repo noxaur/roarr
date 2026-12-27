@@ -1,4 +1,5 @@
 import type { ActivityItem, AppStatus, LibraryItem, VerifyRecord } from "./api";
+import { forgetTitles } from "./cache";
 
 /** The library as this browser holds it, and the server's version it matches. */
 export interface SyncState {
@@ -263,6 +264,8 @@ export class LiveSync {
       return;
     }
     if (result.changed) {
+      // A different library can reuse the same numeric title IDs.
+      if (msg.type === "snapshot" || (msg.type === "patch" && msg.remove.length)) forgetTitles();
       this.preview = [];
       this.state = result.state;
       this.opts.onState(this.state);

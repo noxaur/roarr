@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ActivityItem, LibraryItem, VerifyRecord } from "./api";
+import { cached, peek, put } from "./cache";
 import { LiveSync, applyMessage, sortLibrary, type SocketLike, type SyncState } from "./liveSync";
 
 const item = (key: string, title: string, extra: Partial<LibraryItem> = {}): LibraryItem => ({
@@ -222,6 +223,20 @@ function setup(initial = state({ items: [item("tv:1", "Severance")] })) {
 }
 
 describe("LiveSync", () => {
+  it("discards cached and in-flight titles when a library disappears", async () => {
+    const { sync, sockets } = setup();
+    sync.start();
+    put("tv:1", "old");
+    put("settings", "saved");
+    const loading = cached("tvdb:42:0", async () => "old");
+    sockets[0].message({ type: "patch", from: "1", etag: "2", upsert: [], remove: ["tv:1"], errors: {} });
+    await loading;
+    expect(peek("tv:1")).toBeUndefined();
+    expect(peek("tvdb:42:0")).toBeUndefined();
+    expect(peek("settings")).toBe("saved");
+    sync.destroy();
+  });
+
   afterEach(() => {
     vi.useRealTimers();
   });

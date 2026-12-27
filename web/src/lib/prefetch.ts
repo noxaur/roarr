@@ -1,5 +1,5 @@
 import { api, type SeriesDetail } from "./api";
-import { cached, put } from "./cache";
+import { cached } from "./cache";
 import { match } from "./router";
 
 // Everything a page change waits on, fetched ahead: the page's code and its
@@ -50,16 +50,11 @@ export const keys = {
   movieTmdb: (tmdb: number) => `tmdb:${tmdb}`,
 };
 
-// A forced read skips both caches (here and in roarr) and stores the answer.
-function read<T>(key: string, load: () => Promise<T>, fresh: boolean): Promise<T> {
-  return fresh ? load().then((v) => (put(key, v), v)) : cached(key, load, FRESH);
-}
-
-export const loadSeries = (id: number, fresh = false) => read(keys.series(id), () => api.series(id, fresh).then(normSeries), fresh);
+export const loadSeries = (id: number, fresh = false) => cached(keys.series(id), () => api.series(id, fresh).then(normSeries), FRESH, fresh);
 export const loadSeriesByTvdb = (tvdb: number, tmdb?: number, fresh = false) =>
-  read(keys.seriesTvdb(tvdb, tmdb), () => api.seriesByTvdb(tvdb, tmdb).then(normSeries), fresh);
-export const loadMovie = (id: number, fresh = false) => read(keys.movie(id), () => api.movie(id), fresh);
-export const loadMovieByTmdb = (tmdb: number, fresh = false) => read(keys.movieTmdb(tmdb), () => api.movieByTmdb(tmdb), fresh);
+  cached(keys.seriesTvdb(tvdb, tmdb), () => api.seriesByTvdb(tvdb, tmdb).then(normSeries), FRESH, fresh);
+export const loadMovie = (id: number, fresh = false) => cached(keys.movie(id), () => api.movie(id), FRESH, fresh);
+export const loadMovieByTmdb = (tmdb: number, fresh = false) => cached(keys.movieTmdb(tmdb), () => api.movieByTmdb(tmdb), FRESH, fresh);
 
 /** Settings change rarely; a minute-old copy is fine for reading preferences. */
 export const loadSettings = () => cached("settings", api.settings, 60_000);

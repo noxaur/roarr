@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { age, cached, forget, peek, put } from "./cache";
+import { cached, forget, peek, put } from "./cache";
 
 describe("cached", () => {
   it("shares one request between callers and keeps the answer", async () => {
@@ -20,7 +20,6 @@ describe("cached", () => {
     resolve("new");
     expect(await p).toBe("new");
     expect(peek("b")).toBe("new");
-    expect(age("b")).toBeLessThan(100);
   });
 
   it("keeps the last good value when a reload fails, and forgets a failed first load", async () => {
@@ -29,7 +28,26 @@ describe("cached", () => {
     expect(peek("c")).toBe("good");
     await expect(cached("d", () => Promise.reject(new Error("x")))).rejects.toThrow("x");
     expect(peek("d")).toBeUndefined();
-    expect(age("d")).toBe(Infinity);
+    expect(await cached("d", async () => "retry")).toBe("retry");
+  });
+
+  it("does not let a late read replace a save or undo invalidation", async () => {
+    const old = cached("settings", async () => "old");
+    const search = cached("discover:old", async () => "old");
+    put("settings", "saved");
+    forget("discover:");
+    expect(await Promise.all([old, search])).toEqual(["old", "old"]);
+    expect(peek("settings")).toBe("saved");
+    expect(peek("discover:old")).toBeUndefined();
+  });
+
+  it("keeps the forced refresh when an earlier hover finishes last", async () => {
+    let resolve!: (value: string) => void;
+    const hover = cached("movie:2", () => new Promise<string>((r) => (resolve = r)));
+    const refresh = cached("movie:2", async () => "new", 15_000, true);
+    resolve("old");
+    expect(await Promise.all([hover, refresh])).toEqual(["old", "new"]);
+    expect(peek("movie:2")).toBe("new");
   });
 
   it("forgets by prefix", () => {
@@ -37,7 +55,7 @@ describe("cached", () => {
     put("discover:b", 2);
     put("tv:1", 3);
     forget("discover:");
-    expect(peek("discover:a")).toBeUndefined();
+    expect([peek("discover:a"), peek("discover:b")]).toEqual([undefined, undefined]);
     expect(peek("tv:1")).toBe(3);
   });
 });

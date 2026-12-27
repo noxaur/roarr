@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 
 // ActivityItem is one download in the unified activity feed.
 type ActivityItem struct {
+	titleID    int
 	ID         string     `json:"id"` // "sonarr:<downloadId>" | "radarr:<downloadId>" | "roarr:<hash>"
 	Source     string     `json:"source"`
 	EpisodeIDs []int      `json:"episodeIds,omitempty"`
@@ -49,7 +51,6 @@ func (a *App) Activity(ctx context.Context) ([]ActivityItem, map[string]string) 
 		errs = map[string]string{}
 		mu   sync.Mutex
 	)
-	// Each app's queue, with what its rows are about.
 	queues := []struct {
 		cl      *arr.Client
 		include string
@@ -63,9 +64,7 @@ func (a *App) Activity(ctx context.Context) ([]ActivityItem, map[string]string) 
 		if q.cl == nil {
 			continue
 		}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			rows, err := q.cl.Queue(ctx, q.include)
 			mu.Lock()
 			defer mu.Unlock()
@@ -74,7 +73,7 @@ func (a *App) Activity(ctx context.Context) ([]ActivityItem, map[string]string) 
 				return
 			}
 			q.rows = rows
-		}()
+		})
 	}
 	wg.Wait()
 
@@ -90,9 +89,12 @@ func (a *App) Activity(ctx context.Context) ([]ActivityItem, map[string]string) 
 		g, ok := groups[key]
 		if !ok {
 			g = &ActivityItem{ID: key, Source: source, Release: r.Title, DownloadID: strings.ToLower(r.DownloadID), Client: r.DownloadClient, Status: queueStatus(r)}
+			g.titleID = cmp.Or(r.SeriesID, r.MovieID)
 			if r.Series != nil {
+				g.titleID = cmp.Or(r.Series.ID, r.SeriesID)
 				g.Kind, g.Title, g.Poster, g.Href = media.TV, r.Series.Title, arr.Poster(r.Series.Images), fmt.Sprintf("/tv/%d", r.Series.ID)
 			} else if r.Movie != nil {
+				g.titleID = cmp.Or(r.Movie.ID, r.MovieID)
 				g.Kind, g.Title, g.Poster, g.Href = media.Movie, r.Movie.Title, arr.Poster(r.Movie.Images), fmt.Sprintf("/movie/%d", r.Movie.ID)
 				if r.Movie.Year > 0 {
 					g.Subtitle = fmt.Sprint(r.Movie.Year)
@@ -168,8 +170,7 @@ func (a *App) Activity(ctx context.Context) ([]ActivityItem, map[string]string) 
 			}
 		}
 		if j, ok := watch[g.DownloadID]; ok && g.Source == "sonarr" {
-			jj := j
-			g.Watch = &jj
+			g.Watch = &j
 			if j.State == "failed" {
 				g.Status = "failed"
 			}
@@ -191,30 +192,22 @@ func (a *App) Activity(ctx context.Context) ([]ActivityItem, map[string]string) 
 		if j.State == "done" {
 			continue
 		}
-		seen := false
-		for _, g := range out {
-			if j.Hash != "" && g.Watch != nil && g.DownloadID == j.Hash {
-				seen = true
-			}
+		if j.Hash != "" && groups["sonarr:"+j.Hash] != nil {
+			continue
 		}
-		if !seen {
-			jj := j
-			it := ActivityItem{ID: "watch:" + jobKey(&j), Source: "sonarr", Kind: media.TV, Title: j.SeriesTitle, Release: j.Title, Status: "downloading", Progress: j.Progress, Speed: j.Speed, Href: fmt.Sprintf("/tv/%d", j.SeriesID), DownloadID: j.Hash, Watch: &jj}
-			it.Subtitle = describeDownload(a.activityTitles.parse(j.Title), nil)
-			if j.State == "failed" {
-				it.Status = "failed"
-			}
-			for _, f := range j.Files {
-				it.Size += f.Size
-				it.SizeLeft += int64(float64(f.Size) * (1 - f.Progress))
-			}
-			if it.Poster == "" {
-				if li, ok := a.Library.Find(fmt.Sprintf("tv:%d", j.SeriesID)); ok {
-					it.Poster = li.Poster
-				}
-			}
-			out = append(out, it)
+		it := ActivityItem{titleID: j.SeriesID, ID: "watch:" + jobKey(&j), Source: "sonarr", Kind: media.TV, Title: j.SeriesTitle, Release: j.Title, Status: "downloading", Progress: j.Progress, Speed: j.Speed, Href: fmt.Sprintf("/tv/%d", j.SeriesID), DownloadID: j.Hash, Watch: &j}
+		it.Subtitle = describeDownload(a.activityTitles.parse(j.Title), nil)
+		if j.State == "failed" {
+			it.Status = "failed"
 		}
+		for _, f := range j.Files {
+			it.Size += f.Size
+			it.SizeLeft += int64(float64(f.Size) * (1 - f.Progress))
+		}
+		if li, ok := a.Library.Find(fmt.Sprintf("tv:%d", j.SeriesID)); ok {
+			it.Poster = li.Poster
+		}
+		out = append(out, it)
 	}
 	out = append(out, a.Native.activity()...)
 	sort.SliceStable(out, func(i, j int) bool { return rank(out[i].Status) < rank(out[j].Status) })
@@ -242,19 +235,12 @@ func queueStatus(r arr.QueueRecord) string {
 	switch {
 	case tds == "error" || st == "failed" || state == "failed" || state == "failedpending":
 		return "failed"
-	case state == "importpending" || state == "importing" || state == "importblocked":
-		if tds == "warning" {
-			return "warning"
-		}
-		return "importing"
 	case tds == "warning":
 		return "warning"
-	case st == "paused":
-		return "paused"
-	case st == "queued" || st == "delay":
+	case state == "importpending" || state == "importing" || state == "importblocked":
+		return "importing"
+	case st == "delay":
 		return "queued"
-	case st == "downloading":
-		return "downloading"
 	case st == "completed":
 		return "importing"
 	}
@@ -262,12 +248,6 @@ func queueStatus(r arr.QueueRecord) string {
 }
 
 func describeEpisodes(eps [][2]int) string {
-	sort.Slice(eps, func(i, j int) bool {
-		if eps[i][0] != eps[j][0] {
-			return eps[i][0] < eps[j][0]
-		}
-		return eps[i][1] < eps[j][1]
-	})
 	if len(eps) == 1 {
 		return fmt.Sprintf("S%02dE%02d", eps[0][0], eps[0][1])
 	}
@@ -341,15 +321,21 @@ func (a *App) RemoveActivity(ctx context.Context, id string, blocklist bool) err
 		}
 		if it.Watch != nil {
 			a.Watch.Remove(jobKey(it.Watch))
-		}
-		if it.DownloadID != "" {
+		} else if it.DownloadID != "" {
 			a.Watch.Remove(it.DownloadID)
 		}
+		if blocklist && len(it.QueueIDs) == 0 {
+			a.Blocklist().Add(Blocked{Release: it.Release, Hash: it.DownloadID, Kind: it.Kind, Title: it.Title, Reason: "removed from the downloads by a person"})
+		}
 		if it.Source == "roarr" {
-			if blocklist {
-				a.Native.blocklist.Add(Blocked{Release: it.Release, Hash: it.DownloadID, Kind: it.Kind, Title: it.Title, Reason: "removed from the downloads by a person"})
-			}
 			a.Native.Remove(it.DownloadID)
+		}
+		if it.titleID != 0 {
+			if it.Source == "radarr" {
+				a.forget(GrabRequest{MovieID: it.titleID})
+			} else {
+				a.forget(GrabRequest{SeriesID: it.titleID})
+			}
 		}
 		return nil
 	}
