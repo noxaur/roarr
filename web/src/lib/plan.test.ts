@@ -16,7 +16,8 @@ describe("planEpisodes", () => {
   it("prefers clearly better singles", () => {
     const opts: Option[] = [{ key: "pack720", score: 50, rejected: false, covers: seq(1, 10) }];
     for (let e = 1; e <= 10; e++) opts.push({ key: `s${e}`, score: 75, rejected: false, covers: [e] });
-    expect(planEpisodes(seq(1, 10), opts).picks).toHaveLength(10);
+    const keys = planEpisodes(seq(1, 10), opts).picks.map((p) => p.key);
+    expect(keys.sort()).toEqual(seq(1, 10).map((n) => `s${n}`).sort());
   });
 
   it("fills gaps and reports missing", () => {
