@@ -167,3 +167,26 @@ func TestNativeFinishedCleanup(t *testing.T) {
 		t.Fatalf("deletes %v, jobs %+v", deletes, n.Jobs())
 	}
 }
+
+func TestNativeCleanupKeepsPreexistingTorrent(t *testing.T) {
+	dir := t.TempDir()
+	fq := &swarmQBit{
+		torrents: map[string]qbit.Torrent{"old": {Hash: "old", AddedOn: 123, Category: "roarr", SavePath: "/downloads", State: "stoppedUP", Progress: 1}},
+		files:    map[string][]qbit.File{"old": {{Name: "Film.2026.mkv", Size: 3, Progress: 1, Priority: 1}}},
+	}
+	a := nativeTestApp(t, dir, fq)
+	title := importer.Title{Kind: media.Movie, Title: "Film", Year: 2026, TmdbID: 1}
+	if err := a.Native.Store().PutTitle(title); err != nil {
+		t.Fatal(err)
+	}
+	writeLib(t, filepath.Join(dir, "downloads", "Film.2026.mkv"))
+	a.Native.Track(NativeJob{Hash: "old", Kind: media.Movie, TitleKey: title.Key(), Release: "Film.2026"})
+	a.Native.tick(t.Context())
+	if j := a.Native.Jobs()[0]; j.State != "done" || !j.Files[0].Imported {
+		t.Fatalf("job %+v", j)
+	}
+	a.Native.cleanFinished(t.Context())
+	if !fq.has("old") {
+		t.Fatal("deleted a torrent that predates the grab")
+	}
+}

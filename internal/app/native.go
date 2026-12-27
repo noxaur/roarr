@@ -280,6 +280,7 @@ func (n *Native) grab(ctx context.Context, g GrabRequest) (GrabResult, error) {
 	watch = watch && g.Kind == media.TV && info.IsPack()
 	var hash, warning string
 	msg := "Sent to qBittorrent; roarr imports it into the library when it finishes."
+	submitted := time.Now()
 	if hash, err = a.addToQBit(ctx, qbit.Add{Category: st.Import.Category, SavePath: st.Import.SavePath, Paused: watch}, g.Release); err != nil {
 		if hash == "" {
 			return GrabResult{}, err
@@ -298,7 +299,7 @@ func (n *Native) grab(ctx context.Context, g GrabRequest) (GrabResult, error) {
 	n.store.PutGrabbedTitle(tg.Title, func(t *importer.Title) {
 		monitorEpisodes(t, ids, true)
 	})
-	saveErr := n.Track(NativeJob{Hash: hash, AlternateID: alternateID(err), Message: warning, Release: g.Release.Title, Kind: tg.Title.Kind, TitleKey: tg.Title.Key(), TitleName: tg.Title.Title,
+	saveErr := n.Track(NativeJob{Hash: hash, Created: submitted, AlternateID: alternateID(err), Message: warning, Release: g.Release.Title, Kind: tg.Title.Kind, TitleKey: tg.Title.Key(), TitleName: tg.Title.Title,
 		Href: tg.Href, Poster: tg.Title.Poster, ArrID: tg.ArrID, Wanted: tg.Wanted, Watch: watch, AddedPaused: watch, Indexer: g.Release.Indexer})
 	n.forgetShows()
 	res := GrabResult{OK: true, Via: "roarr", Hash: hash, WatchFirst: watch, Message: msg}
@@ -323,7 +324,10 @@ func (n *Native) grab(ctx context.Context, g GrabRequest) (GrabResult, error) {
 // Track starts following a torrent.
 func (n *Native) Track(j NativeJob) error {
 	j.Hash = strings.ToLower(j.Hash)
-	j.Created, j.State = time.Now(), "waiting"
+	if j.Created.IsZero() {
+		j.Created = time.Now()
+	}
+	j.State = "waiting"
 	if j.Files == nil {
 		j.Files = []NativeFile{}
 	}
@@ -657,7 +661,8 @@ func (n *Native) advance(ctx context.Context, c *Clients, j *NativeJob) {
 		j.State = "importing"
 	case pending == 0:
 		j.State, j.Message = "done", ""
-		if imported > 0 && t.AddedOn > 0 && t.Category != "" && t.Category == n.app.Settings.Get().Import.Category {
+		// A duplicate grab can recategorize an existing torrent. Its files belong to the original owner.
+		if imported > 0 && t.AddedOn >= j.Created.Unix() && t.Category != "" && t.Category == n.app.Settings.Get().Import.Category {
 			j.SeedAddedOn = t.AddedOn
 		}
 	case spaceErr != "":
