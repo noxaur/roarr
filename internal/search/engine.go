@@ -34,7 +34,6 @@ const (
 	PFeed                     // RSS sync: never ahead of anything a person waits for
 )
 
-// Request describes what to look for.
 type Request struct {
 	Kind    media.Kind
 	Title   string   // canonical title
@@ -77,7 +76,6 @@ type IndexerPlan struct {
 	Disabled string `json:"disabled,omitempty"`
 }
 
-// Engine runs searches.
 type Engine struct {
 	Prowlarr *arr.Prowlarr
 	Timeout  time.Duration // hard per-query budget
@@ -89,7 +87,6 @@ type Engine struct {
 	mu        sync.Mutex
 	cache     map[string]*entry
 	queues    map[int]*queue
-	seq       uint64
 	ixAt      time.Time
 	ix        []arr.Indexer
 	disabled  map[int]time.Time
@@ -110,11 +107,16 @@ type entry struct {
 	results []arr.SearchResult
 	err     error
 	ms      int
-	// queue state (guarded by Engine.mu)
-	queued  bool
-	prio    Priority
-	seq     uint64
-	waiters int
+	waiters [PFeed + 1]int // active callers by priority, guarded by Engine.mu
+}
+
+func (en *entry) priority() Priority {
+	for p, n := range en.waiters {
+		if n > 0 {
+			return Priority(p)
+		}
+	}
+	return PFeed + 1
 }
 
 type queue struct {
@@ -143,6 +145,10 @@ func (e *Engine) Close() { e.cancel() }
 // background, so only the first search ever waits for Prowlarr here.
 func (e *Engine) Indexers(ctx context.Context) ([]arr.Indexer, map[int]time.Time, error) {
 	e.mu.Lock()
+	if err := e.ctx.Err(); err != nil {
+		e.mu.Unlock()
+		return nil, nil, err
+	}
 	ix, dis, r := e.ix, e.disabled, e.ixRefresh
 	if r == nil && (ix == nil || time.Since(e.ixAt) >= ixTTL) {
 		r = &ixRefresh{done: make(chan struct{})}
@@ -156,6 +162,8 @@ func (e *Engine) Indexers(ctx context.Context) ([]arr.Indexer, map[int]time.Time
 	select {
 	case <-r.done:
 		return r.ix, r.disabled, r.err
+	case <-e.ctx.Done():
+		return nil, nil, e.ctx.Err()
 	case <-ctx.Done():
 		return nil, nil, ctx.Err()
 	}
@@ -334,16 +342,17 @@ func (e *Engine) Run(ctx context.Context, req Request, onPlan func([]IndexerPlan
 		return fmt.Errorf("no Prowlarr indexer carries %s releases (Newznab categories %v)", req.Kind, req.Kind.Categories())
 	}
 	jobs := e.plan(req, indexers)
+	now := time.Now()
 	counts := map[int]int{}
 	for _, j := range jobs {
-		if _, off := disabled[j.ix.ID]; !off {
+		if !disabled[j.ix.ID].After(now) {
 			counts[j.ix.ID]++
 		}
 	}
 	var plans []IndexerPlan
 	for _, ix := range indexers {
 		p := IndexerPlan{ID: ix.ID, Name: ix.Name, Queries: counts[ix.ID]}
-		if until, ok := disabled[ix.ID]; ok {
+		if until := disabled[ix.ID]; until.After(now) {
 			p.Disabled = "disabled by Prowlarr until " + until.Local().Format("15:04")
 		}
 		if p.Queries > 0 || p.Disabled != "" {
@@ -354,76 +363,75 @@ func (e *Engine) Run(ctx context.Context, req Request, onPlan func([]IndexerPlan
 		onPlan(plans)
 	}
 
-	var emitMu sync.Mutex
-	var wg sync.WaitGroup
-	for _, j := range jobs {
-		if _, off := disabled[j.ix.ID]; off {
+	if err := e.ctx.Err(); err != nil {
+		return err
+	}
+	if ctx.Err() != nil {
+		return nil
+	}
+
+	// Register the whole plan before a worker can choose its first job.
+	results := make(chan Batch, len(jobs))
+	pending := 0
+	e.mu.Lock()
+	for i := range jobs {
+		j := &jobs[i]
+		if disabled[j.ix.ID].After(now) {
 			continue
 		}
-		wg.Add(1)
-		go func(j job) {
-			defer wg.Done()
-			b := e.fetch(ctx, j, req.RetryErrors)
-			if ctx.Err() != nil {
-				return
+		pending++
+		en, cached := e.lookup(j, req.RetryErrors)
+		if cached {
+			results <- en.batch(j, true)
+			continue
+		}
+		en.waiters[j.prio]++
+		go func() {
+			var b Batch
+			select {
+			case <-en.done:
+				b = en.batch(j, false)
+			case <-ctx.Done():
+			case <-e.ctx.Done():
 			}
-			emitMu.Lock()
-			if ctx.Err() == nil {
-				emit(b)
-			}
-			emitMu.Unlock()
-		}(j)
+			e.mu.Lock()
+			en.waiters[j.prio]--
+			e.mu.Unlock()
+			results <- b
+		}()
 	}
-	wg.Wait()
-	return nil
+	e.mu.Unlock()
+	for range pending {
+		b := <-results
+		if ctx.Err() == nil && e.ctx.Err() == nil {
+			emit(b)
+		}
+	}
+	return e.ctx.Err()
 }
 
-// fetch returns a cached answer, joins an identical in-flight or queued
-// query (raising its priority if needed), or queues a new one.
-func (e *Engine) fetch(ctx context.Context, j job, retryErrors bool) Batch {
+// lookup joins a pending query or returns a finished result. The caller holds e.mu.
+func (e *Engine) lookup(j *job, retryErrors bool) (*entry, bool) {
 	key := j.q.Key()
-	b := Batch{IndexerID: j.ix.ID, Indexer: j.ix.Name, Label: j.label}
-
-	e.mu.Lock()
-	en, ok := e.cache[key]
-	if ok {
-		select {
-		case <-en.done:
-			// Failures are remembered briefly so one dead indexer does not
-			// add its full timeout to every search.
-			if time.Since(en.at) > e.TTL || (en.err != nil && (retryErrors || time.Since(en.at) > errTTL)) {
-				ok = false
-			}
-		default:
+	if en := e.cache[key]; en != nil {
+		if !isClosed(en.done) {
+			return en, false
+		}
+		age := time.Since(en.at)
+		if age <= e.TTL && (en.err == nil || !retryErrors && age <= errTTL) {
+			return en, true
 		}
 	}
-	if ok {
-		b.Cached = !en.queued && isClosed(en.done)
-		if en.queued && j.prio < en.prio {
-			en.prio = j.prio
-		}
-	} else {
-		e.seq++
-		en = &entry{j: j, done: make(chan struct{}), queued: true, prio: j.prio, seq: e.seq}
-		e.cache[key] = en
-		e.enqueue(en)
-	}
-	en.waiters++
-	e.mu.Unlock()
+	en := &entry{j: *j, done: make(chan struct{})}
+	e.cache[key] = en
+	e.enqueue(en)
+	return en, false
+}
 
-	defer func() {
-		e.mu.Lock()
-		en.waiters--
-		e.mu.Unlock()
-	}()
-	select {
-	case <-en.done:
-	case <-ctx.Done():
-		return b
-	}
-	b.Results, b.MS = en.results, en.ms
-	if b.Cached {
-		b.MS = 0
+func (en *entry) batch(j *job, cached bool) Batch {
+	b := Batch{IndexerID: j.ix.ID, Indexer: j.ix.Name, Label: j.label, Cached: cached, Results: en.results}
+	if !cached {
+		b.MS = en.ms
 	}
 	if en.err != nil {
 		b.Error = en.err.Error()
@@ -459,35 +467,32 @@ func (e *Engine) enqueue(en *entry) {
 // next pops the most urgent entry; e.mu must be held.
 func (q *queue) next() *entry {
 	best := -1
+	var priority Priority
 	for i, en := range q.pending {
-		if best < 0 || en.prio < q.pending[best].prio || en.prio == q.pending[best].prio && en.seq < q.pending[best].seq {
-			best = i
+		if p := en.priority(); best < 0 || p < priority {
+			best, priority = i, p
 		}
 	}
 	if best < 0 {
 		return nil
 	}
 	en := q.pending[best]
-	q.pending = append(q.pending[:best], q.pending[best+1:]...)
+	q.pending = slices.Delete(q.pending, best, best+1)
 	return en
 }
 
 // worker runs one indexer's queries one at a time, most urgent first.
 func (e *Engine) worker(q *queue) {
-	for {
+	for e.ctx.Err() == nil {
 		e.mu.Lock()
 		en := q.next()
-		if en != nil {
-			en.queued = false
-			// Nobody is waiting for it any more (the user moved on): drop it
-			// instead of making the next click wait behind it.
-			if en.waiters == 0 {
-				if e.cache[en.j.q.Key()] == en {
-					delete(e.cache, en.j.q.Key())
-				}
-				e.mu.Unlock()
-				continue
+		if en != nil && en.priority() > PFeed {
+			// Forget may have replaced the abandoned entry under the same key.
+			if key := en.j.q.Key(); e.cache[key] == en {
+				delete(e.cache, key)
 			}
+			e.mu.Unlock()
+			continue
 		}
 		e.mu.Unlock()
 		if en == nil {
@@ -528,14 +533,15 @@ func (e *Engine) Feed(ctx context.Context, kind media.Kind) ([]Batch, error) {
 	}
 	cats := kind.Categories()
 	var ens []*entry
+	now := time.Now()
 	e.mu.Lock()
 	for _, ix := range indexers {
-		if _, off := disabled[ix.ID]; off || !ix.Carries(cats) {
+		if disabled[ix.ID].After(now) || !ix.Carries(cats) {
 			continue
 		}
-		e.seq++
-		en := &entry{j: job{ix: ix, q: arr.Query{IndexerID: ix.ID, Type: "search", Categories: cats, Limit: limit(ix)}, label: "feed", prio: PFeed},
-			done: make(chan struct{}), queued: true, prio: PFeed, seq: e.seq, waiters: 1}
+		en := &entry{j: job{ix: ix, q: arr.Query{IndexerID: ix.ID, Type: "search", Categories: cats, Limit: limit(ix)}, label: "feed"},
+			done: make(chan struct{})}
+		en.waiters[PFeed]++
 		e.enqueue(en)
 		ens = append(ens, en)
 	}
@@ -543,30 +549,27 @@ func (e *Engine) Feed(ctx context.Context, kind media.Kind) ([]Batch, error) {
 	defer func() {
 		e.mu.Lock()
 		for _, en := range ens {
-			en.waiters--
+			en.waiters[PFeed]--
 		}
 		e.mu.Unlock()
 	}()
 	// When ctx ends, the feeds that came in are returned with its error: a
 	// stuck indexer does not hide the others.
 	var out []Batch
-	err = nil
 	for _, en := range ens {
 		if err == nil {
 			select {
 			case <-en.done:
 			case <-ctx.Done():
 				err = ctx.Err()
+			case <-e.ctx.Done():
+				err = e.ctx.Err()
 			}
 		}
 		if !isClosed(en.done) {
 			continue
 		}
-		b := Batch{IndexerID: en.j.ix.ID, Indexer: en.j.ix.Name, Label: "feed", MS: en.ms, Results: en.results}
-		if en.err != nil {
-			b.Error = en.err.Error()
-		}
-		out = append(out, b)
+		out = append(out, en.batch(&en.j, false))
 	}
 	return out, err
 }

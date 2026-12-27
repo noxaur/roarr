@@ -59,7 +59,6 @@ func (p Prefs) AtCutoff(i Info) bool {
 	return i.Resolution >= p.Resolutions[0] && SourceRank(i.Source) >= SourceRank(SourceWEBDL)
 }
 
-// DefaultPrefs returns sensible defaults.
 func DefaultPrefs() Prefs {
 	return Prefs{
 		Resolutions:  []int{1080, 2160, 720},
