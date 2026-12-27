@@ -1,13 +1,16 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowLeft } from "lucide-react";
 import { toast } from "sonner";
-import { api, type Kind, type TitleLanguages } from "@/lib/api";
+import { api, type Kind, type MovieDetail, type SeriesDetail, type TitleLanguages } from "@/lib/api";
+import { peek } from "@/lib/cache";
 import { errText } from "@/lib/actions";
 import { bytes } from "@/lib/format";
 import { searchAdvice } from "@/lib/recovery";
 import type { useSearch } from "@/lib/useSearch";
 import type { LivePlan } from "@/lib/releases";
-import { Link } from "@/lib/router";
+import { libraryHref } from "@/lib/rank";
+import { Link, useRouter } from "@/lib/router";
+import { useStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
@@ -15,6 +18,48 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "./kit";
 import { LanguagePicker } from "./LanguagePicker";
 import { PosterImg } from "./Poster";
+
+export function useTitleDetail<T>(key: string, load: (fresh: boolean) => Promise<T>) {
+  const [detail, setDetail] = useState(() => peek<T>(key));
+  const [error, setError] = useState("");
+  const request = useRef(0);
+  const read = (fresh: boolean) => {
+    const id = ++request.current;
+    load(fresh).then(
+      (next) => {
+        if (id === request.current) setDetail(next);
+      },
+      (e) => {
+        if (id === request.current && !detail) setError(errText(e));
+      },
+    );
+  };
+  // The router mounts a separate page for each title.
+  useEffect(() => { read(false); }, []);
+  return { detail, error, reload: () => read(true) };
+}
+
+export function useAfterGrab(d: MovieDetail | SeriesDetail, reload: () => void) {
+  const { reloadActivity, reloadLibrary } = useStore();
+  const { navigate } = useRouter();
+  const timer = useRef(0);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  return (id?: number, tmdb?: number) => {
+    reloadActivity();
+    clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => {
+      const added = !d.inLibrary && id && (d.kind === "tv" || tmdb === d.tmdbId);
+      if (d.kind === "movie" || added) reloadLibrary();
+      if (!mounted.current) return;
+      if (added) navigate(libraryHref({ kind: d.kind, id }), { replace: true });
+      else reload();
+    }, 1200);
+  };
+}
 
 /** Head | sticky "get" panel; body below the head. On phones the panel follows the head. */
 export function TitleLayout({ head, aside, body }: { head: ReactNode; aside: ReactNode; body: ReactNode }) {

@@ -4,9 +4,7 @@ import { api, type MovieDetail, type Release } from "@/lib/api";
 import { autoGet, run } from "@/lib/actions";
 import { bytes } from "@/lib/format";
 import { useGrabber, useLivePlan, type Grabber } from "@/lib/releases";
-import { useRouter } from "@/lib/router";
 import { useKeeper, useStore } from "@/lib/store";
-import { peek } from "@/lib/cache";
 import { keys, loadMovie, loadMovieByTmdb } from "@/lib/prefetch";
 import { baseName, jobTag, useConverting } from "@/lib/transcode";
 import { forMovie, isBlocking, isFlagged, tag } from "@/lib/verify";
@@ -17,47 +15,29 @@ import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { Dot, Notice, SectionHead, Spec, State } from "@/components/kit";
 import { TORRENT_OPTION, useConfirm } from "@/components/Confirm";
 import { FileFacts, ManageMenu } from "@/components/Manage";
-import { ReleaseSheet } from "@/components/ReleaseSheet";
+import { ReleaseSheet, useReleaseSheet } from "@/components/ReleaseSheet";
 import { VerdictActions, VerdictChecks } from "@/components/Verdict";
-import { Crumbs, GetCard, TitleHead, TitleLayout, TitleSkeleton, useTitleLanguages, type GetOption } from "@/components/Title";
+import { Crumbs, GetCard, TitleHead, TitleLayout, TitleSkeleton, useAfterGrab, useTitleDetail, useTitleLanguages, type GetOption } from "@/components/Title";
 
 export function MoviePage({ id, tmdb }: { id?: number; tmdb?: number }) {
   const { library } = useStore();
   const key = id ? keys.movie(id) : keys.movieTmdb(tmdb ?? 0);
-  // A hover on the link usually filled the cache already.
-  const [d, setD] = useState<MovieDetail | null>(() => peek<MovieDetail>(key) ?? null);
-  const [error, setError] = useState<string | null>(null);
-  const shown = useRef(!!d);
-  const load = useCallback(
-    (fresh = false) =>
-      (id ? loadMovie(id, fresh) : loadMovieByTmdb(tmdb ?? 0, fresh))
-        .then((x) => {
-          shown.current = true;
-          setD(x);
-        })
-        // A failed refresh keeps the page that is on screen.
-        .catch((e) => !shown.current && setError(String(e.message ?? e))),
-    [id, tmdb],
-  );
-  useEffect(() => {
-    load();
-  }, [load]);
+  const { detail: d, error, reload } = useTitleDetail(key, (fresh) => id ? loadMovie(id, fresh) : loadMovieByTmdb(tmdb ?? 0, fresh));
   if (error) return <Notice tone="bad">{error}</Notice>;
   if (!d) return <TitleSkeleton section="Movies" known={library.find((i) => i.kind === "movie" && (id ? i.id === id : i.tmdbId === tmdb))} />;
-  return <MovieView d={d} reload={() => load(true)} />;
+  return <MovieView d={d} reload={reload} />;
 }
 
 type Scope = "this" | "missing" | "all" | "custom";
 
 function MovieView({ d, reload }: { d: MovieDetail; reload: () => void }) {
-  const { reloadActivity, reloadLibrary, verify } = useStore();
+  const { reloadLibrary, verify } = useStore();
   const check = useMemo(() => {
     const r = d.inLibrary ? forMovie(verify, d.id) : undefined;
     return r && isFlagged(r) ? r : undefined;
   }, [verify, d.id, d.inLibrary]);
   const converting = useConverting("movie", d.inLibrary ? d.id : 0);
   const job = d.file ? converting.get(baseName(d.file.path)) : undefined;
-  const { navigate, search: params } = useRouter();
   const parts = d.collection?.movies ?? [];
   const inCollection = parts.length > 1;
   const movies = useMemo(() => {
@@ -70,7 +50,7 @@ function MovieView({ d, reload }: { d: MovieDetail; reload: () => void }) {
 
   const [scope, setScope] = useState<Scope>("this");
   const [ticked, setTicked] = useState<Set<number>>(new Set());
-  const [sheet, setSheet] = useState(params.get("pick") === "1");
+  const [sheet, setSheet] = useReleaseSheet();
   const [busy, setBusy] = useState(false);
   // The button confirms the grab for 2 s: "Got Dune: Part Two · 8.1 GB".
   const [got, setGot] = useState<{ key: string; label: string } | null>(null);
@@ -99,16 +79,7 @@ function MovieView({ d, reload }: { d: MovieDetail; reload: () => void }) {
 
   const libraryIdFor = (tmdb: number) => (tmdb === d.tmdbId && d.inLibrary ? d.id : (parts.find((p) => p.tmdbId === tmdb)?.libraryId ?? 0));
 
-  const later = useRef(0);
-  const after = (movieId?: number, tmdb?: number) => {
-    reloadActivity();
-    clearTimeout(later.current);
-    later.current = window.setTimeout(() => {
-      reloadLibrary();
-      if (!d.inLibrary && movieId && tmdb === d.tmdbId) navigate(`/movie/${movieId}`, { replace: true });
-      else reload();
-    }, 1200);
-  };
+  const after = useAfterGrab(d, reload);
 
   const recovery = { review: () => setSheet(true), retry: search.retry };
   const grabber = useGrabber(

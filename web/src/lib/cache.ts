@@ -11,9 +11,12 @@ interface Entry<T> {
 const entries = new Map<string, Entry<unknown>>();
 const MAX = 200;
 
-/** The cached value for a key, however old. */
-export function peek<T>(key: string): T | undefined {
-  return entries.get(key)?.value as T | undefined;
+export function peek<T>(key: string, maxAge = Infinity): T | undefined {
+  return valueWithin(entries.get(key) as Entry<T> | undefined, maxAge);
+}
+
+function valueWithin<T>(entry: Entry<T> | undefined, maxAge: number) {
+  if (entry && Date.now() - entry.at < maxAge) return entry.value;
 }
 
 /**
@@ -22,8 +25,11 @@ export function peek<T>(key: string): T | undefined {
  */
 export function cached<T>(key: string, load: () => Promise<T>, maxAge = 0, fresh = false): Promise<T> {
   const e = entries.get(key) as Entry<T> | undefined;
-  if (!fresh && e?.promise) return e.promise;
-  if (!fresh && e && e.value !== undefined && Date.now() - e.at < maxAge) return Promise.resolve(e.value);
+  if (!fresh) {
+    if (e?.promise) return e.promise;
+    const value = valueWithin(e, maxAge);
+    if (value !== undefined) return Promise.resolve(value);
+  }
   const promise = load().then(
     (value) => {
       if (entries.get(key)?.promise === promise) put(key, value);
