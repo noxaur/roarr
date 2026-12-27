@@ -351,19 +351,17 @@ func (s *Server) discover(w http.ResponseWriter, r *http.Request) {
 func (s *Server) series(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.Atoi(r.PathValue("id"))
 	d, err := s.app.Series(r.Context(), id, r.URL.Query().Get("fresh") == "1")
-	if err != nil {
-		writeErr(w, statusFor(err), err)
-		return
-	}
-	cp := *d
-	cp.Languages = s.app.Languages(media.TV, d.TvdbID)
-	writeJSON(w, 200, cp)
+	s.writeSeries(w, d, err)
 }
 
 func (s *Server) seriesByTvdb(w http.ResponseWriter, r *http.Request) {
 	tvdb, _ := strconv.Atoi(r.PathValue("tvdb"))
 	tmdb, _ := strconv.Atoi(r.URL.Query().Get("tmdb"))
 	d, err := s.app.SeriesByTvdb(r.Context(), tvdb, tmdb)
+	s.writeSeries(w, d, err)
+}
+
+func (s *Server) writeSeries(w http.ResponseWriter, d *app.SeriesDetail, err error) {
 	if err != nil {
 		writeErr(w, statusFor(err), err)
 		return
@@ -376,18 +374,16 @@ func (s *Server) seriesByTvdb(w http.ResponseWriter, r *http.Request) {
 func (s *Server) movie(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.Atoi(r.PathValue("id"))
 	d, err := s.app.Movie(r.Context(), id)
-	if err != nil {
-		writeErr(w, statusFor(err), err)
-		return
-	}
-	cp := *d
-	cp.Languages = s.app.Languages(media.Movie, d.TmdbID)
-	writeJSON(w, 200, cp)
+	s.writeMovie(w, d, err)
 }
 
 func (s *Server) movieByTmdb(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.Atoi(r.PathValue("tmdb"))
 	d, err := s.app.MovieByTmdb(r.Context(), id)
+	s.writeMovie(w, d, err)
+}
+
+func (s *Server) writeMovie(w http.ResponseWriter, d *app.MovieDetail, err error) {
 	if err != nil {
 		writeErr(w, statusFor(err), err)
 		return
@@ -960,7 +956,6 @@ func (s *Server) static() http.Handler {
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Header().Set("Cache-Control", "no-cache")
 		_, _ = w.Write(b)
 	})
 }

@@ -33,19 +33,20 @@ func TestClientIP(t *testing.T) {
 
 func TestThrottleIgnoresForgedForwardedFor(t *testing.T) {
 	a := &auth{failures: map[string][]time.Time{}}
-	var err error
-	for i := 0; i < 9; i++ {
+	for attempt := 1; attempt <= 9; attempt++ {
 		r := httptest.NewRequest("POST", "/api/login", nil)
 		r.RemoteAddr = "203.0.113.9:5000"
-		r.Header.Set("X-Forwarded-For", fmt.Sprintf("1.2.3.%d", i))
+		r.Header.Set("X-Forwarded-For", fmt.Sprintf("1.2.3.%d", attempt))
 		client := clientIP(r, "")
-		if err = a.throttle(client); err != nil {
-			break
+		err := a.throttle(client)
+		if attempt <= 8 {
+			if err != nil {
+				t.Fatalf("attempt %d: %v", attempt, err)
+			}
+			a.fail(client)
+		} else if err != errThrottled {
+			t.Fatalf("ninth attempt: got %v, want throttling", err)
 		}
-		a.fail(client)
-	}
-	if err != errThrottled {
-		t.Fatalf("a new X-Forwarded-For per attempt must not reset the throttle, got %v", err)
 	}
 }
 

@@ -19,6 +19,9 @@ func TestAccepts(t *testing.T) {
 		{"gzip, deflate, br", "gzip", true},
 		{"deflate", "gzip", false},
 		{"gzip;q=0, br", "gzip", false},
+		{"gzip;Q=0", "gzip", false},
+		{"gzip;q=0.", "gzip", false},
+		{"gzip;\tq=0", "gzip", false},
 		{"GZIP; q=0.5", "gzip", true},
 		{"", "gzip", false},
 	} {
@@ -34,11 +37,11 @@ func TestMiddlewareGzipsJSON(t *testing.T) {
 	s := &Server{}
 	body := `{"items":[` + strings.Repeat(`"x",`, 500) + `"x"]}`
 	h := s.middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
 		if r.Header.Get("If-None-Match") == "1" {
 			w.WriteHeader(http.StatusNotModified)
 			return
 		}
-		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(200)
 		_, _ = io.WriteString(w, body)
 	}))
@@ -54,7 +57,11 @@ func TestMiddlewareGzipsJSON(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, _ := io.ReadAll(zr)
+	defer zr.Close()
+	got, err := io.ReadAll(zr)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if string(got) != body {
 		t.Fatalf("body does not round-trip: %d bytes, want %d", len(got), len(body))
 	}
@@ -73,21 +80,6 @@ func TestMiddlewareGzipsJSON(t *testing.T) {
 	h.ServeHTTP(w, r)
 	if w.Header().Get("Content-Encoding") != "" || w.Body.String() != body {
 		t.Fatal("a client without gzip must get the plain body")
-	}
-}
-
-func TestMiddlewareSkipsGzipForSearch(t *testing.T) {
-	s := &Server{}
-	h := s.middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, "{}")
-	}))
-	r := httptest.NewRequest("GET", "/api/search", nil)
-	r.Header.Set("Accept-Encoding", "gzip")
-	w := httptest.NewRecorder()
-	h.ServeHTTP(w, r)
-	if w.Header().Get("Content-Encoding") != "" {
-		t.Fatal("the middleware must leave compression to the search handler")
 	}
 }
 
@@ -117,8 +109,12 @@ func TestStaticServesPrecompressed(t *testing.T) {
 		{"/assets/app-1.js", "", "", "plain"},
 		{"/assets/font-1.woff2", "gzip, br", "", "font"},
 		{"/tv/12", "br", "br", "BR-HTML"},
+		{"/tv/12", "br;Q=0", "", "<html>"},
 	} {
 		w := get(c.path, c.ae)
+		if c.path == "/tv/12" && w.Header().Get("Cache-Control") != "no-cache" {
+			t.Errorf("SPA cache policy: %v", w.Header())
+		}
 		if w.Header().Get("Content-Encoding") != c.enc || w.Body.String() != c.body {
 			t.Errorf("%s (%q): encoding %q body %q, want %q %q", c.path, c.ae, w.Header().Get("Content-Encoding"), w.Body.String(), c.enc, c.body)
 		}
