@@ -31,9 +31,10 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -58,7 +59,6 @@ type target struct {
 
 type indexer struct {
 	ID       int
-	Name     string
 	IDSearch bool
 }
 
@@ -73,7 +73,7 @@ type result struct {
 	Failed   int
 }
 
-func get(u string, key string, out any) error {
+func get(u, key string, out any) error {
 	req, _ := http.NewRequest("GET", u, nil)
 	req.Header.Set("X-Api-Key", key)
 	res, err := client.Do(req)
@@ -116,7 +116,6 @@ func (a *arrival) summarize(r *result) {
 		total += m.n
 	}
 	r.Count = total
-	sort.Slice(a.marks, func(i, j int) bool { return a.marks[i].at < a.marks[j].at })
 	seen := 0
 	for _, m := range a.marks {
 		if m.n > 0 && r.First == 0 {
@@ -129,29 +128,26 @@ func (a *arrival) summarize(r *result) {
 	}
 }
 
-func resetStats() { _ = get(mockURL+"/stats/reset", "", nil) }
-
-func countStats() int {
-	var s []json.RawMessage
-	_ = get(mockURL+"/stats", "", &s)
-	return len(s)
-}
-
-func run(name string, t target, fn func(*arrival) int) result {
-	resetStats()
+func run(name string, t target, fn func(*arrival) int) (result, error) {
+	if err := get(mockURL+"/stats/reset", "", nil); err != nil {
+		return result{}, fmt.Errorf("reset mock stats: %w", err)
+	}
 	a := &arrival{start: time.Now()}
 	failed := fn(a)
 	r := result{Strategy: name, Target: fmt.Sprintf("%s S%02dE%02d", t.Title, t.Season, t.Episode), All: time.Since(a.start), Failed: failed}
 	a.summarize(&r)
-	time.Sleep(300 * time.Millisecond) // let late requests land in stats
-	r.Requests = countStats()
-	return r
+	var stats []json.RawMessage
+	if err := get(mockURL+"/stats", "", &stats); err != nil {
+		return result{}, fmt.Errorf("read mock stats: %w", err)
+	}
+	r.Requests = len(stats)
+	return r, nil
 }
 
-func sonarrEpisode(t target) func(*arrival) int {
+func jsonSearch(u, key string) func(*arrival) int {
 	return func(a *arrival) int {
 		var rel []json.RawMessage
-		if err := get(fmt.Sprintf("%s/api/v3/release?episodeId=%d", sonarrURL, t.EpisodeID), sonarrKey, &rel); err != nil {
+		if err := get(u, key, &rel); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			return 1
 		}
@@ -160,138 +156,81 @@ func sonarrEpisode(t target) func(*arrival) int {
 	}
 }
 
-func sonarrSeason(t target) func(*arrival) int {
-	return func(a *arrival) int {
-		var rel []json.RawMessage
-		if err := get(fmt.Sprintf("%s/api/v3/release?seriesId=%d&seasonNumber=%d", sonarrURL, t.SeriesID, t.Season), sonarrKey, &rel); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 1
-		}
-		a.add(len(rel))
-		return 0
-	}
-}
-
-// query builds the per-indexer Prowlarr search query for an episode.
-func query(t target, ix indexer) url.Values {
+func prowlarrQuery(t target, byID bool, ixs ...indexer) string {
 	v := url.Values{}
 	v.Set("type", "tvsearch")
 	v.Set("limit", "100")
 	v.Add("categories", "5000")
-	if ix.IDSearch {
+	if byID {
 		v.Set("query", fmt.Sprintf("{TvdbId:%d}{Season:%02d}{Episode:%02d}", t.TVDB, t.Season, t.Episode))
 	} else {
 		v.Set("query", fmt.Sprintf("%s {Season:%02d}{Episode:%02d}", t.Title, t.Season, t.Episode))
 	}
-	v.Add("indexerIds", fmt.Sprint(ix.ID))
-	return v
-}
-
-func prowlarrAll(t target, ixs []indexer) func(*arrival) int {
-	return func(a *arrival) int {
-		// What a naive client does: one text query across all indexers.
-		v := url.Values{}
-		v.Set("type", "tvsearch")
-		v.Set("limit", "100")
-		v.Add("categories", "5000")
-		v.Set("query", fmt.Sprintf("%s {Season:%02d}{Episode:%02d}", t.Title, t.Season, t.Episode))
-		for _, ix := range ixs {
-			v.Add("indexerIds", fmt.Sprint(ix.ID))
-		}
-		var rel []json.RawMessage
-		if err := get(prowlarrURL+"/api/v1/search?"+v.Encode(), prowlarrKey, &rel); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 1
-		}
-		a.add(len(rel))
-		return 0
+	for _, ix := range ixs {
+		v.Add("indexerIds", fmt.Sprint(ix.ID))
 	}
+	return prowlarrURL + "/api/v1/search?" + v.Encode()
 }
 
-func fanoutJSON(t target, ixs []indexer, perIndexer time.Duration) func(*arrival) int {
+func fanout(ixs []indexer, timeout time.Duration, fetch func(*http.Client, indexer, *arrival) bool) func(*arrival) int {
 	return func(a *arrival) int {
 		var wg sync.WaitGroup
-		var mu sync.Mutex
-		failed := 0
+		var failed atomic.Int32
+		c := &http.Client{Timeout: timeout}
 		for _, ix := range ixs {
-			wg.Add(1)
-			go func(ix indexer) {
-				defer wg.Done()
-				c := &http.Client{Timeout: perIndexer}
-				req, _ := http.NewRequest("GET", prowlarrURL+"/api/v1/search?"+query(t, ix).Encode(), nil)
-				req.Header.Set("X-Api-Key", prowlarrKey)
-				res, err := c.Do(req)
-				if err != nil {
-					mu.Lock()
-					failed++
-					mu.Unlock()
-					return
+			wg.Go(func() {
+				if !fetch(c, ix, a) {
+					failed.Add(1)
 				}
-				defer res.Body.Close()
-				var rel []json.RawMessage
-				if res.StatusCode >= 300 || json.NewDecoder(res.Body).Decode(&rel) != nil {
-					mu.Lock()
-					failed++
-					mu.Unlock()
-					return
-				}
-				a.add(len(rel))
-			}(ix)
+			})
 		}
 		wg.Wait()
-		return failed
+		return int(failed.Load())
 	}
 }
 
-type torznabFeed struct {
-	Items []struct {
-		Title string `xml:"title"`
-	} `xml:"channel>item"`
+func (t target) fanoutJSON(c *http.Client, ix indexer, a *arrival) bool {
+	req, _ := http.NewRequest("GET", prowlarrQuery(t, ix.IDSearch, ix), nil)
+	req.Header.Set("X-Api-Key", prowlarrKey)
+	res, err := c.Do(req)
+	if err != nil {
+		return false
+	}
+	defer res.Body.Close()
+	var rel []json.RawMessage
+	if res.StatusCode >= 300 || json.NewDecoder(res.Body).Decode(&rel) != nil {
+		return false
+	}
+	a.add(len(rel))
+	return true
 }
 
-func fanoutTorznab(t target, ixs []indexer, perIndexer time.Duration) func(*arrival) int {
-	return func(a *arrival) int {
-		var wg sync.WaitGroup
-		var mu sync.Mutex
-		failed := 0
-		for _, ix := range ixs {
-			wg.Add(1)
-			go func(ix indexer) {
-				defer wg.Done()
-				v := url.Values{}
-				v.Set("t", "tvsearch")
-				v.Set("cat", "5000")
-				v.Set("limit", "100")
-				v.Set("apikey", prowlarrKey)
-				v.Set("season", fmt.Sprint(t.Season))
-				v.Set("ep", fmt.Sprint(t.Episode))
-				if ix.IDSearch {
-					v.Set("tvdbid", fmt.Sprint(t.TVDB))
-				} else {
-					v.Set("q", t.Title)
-				}
-				c := &http.Client{Timeout: perIndexer}
-				res, err := c.Get(fmt.Sprintf("%s/%d/api?%s", prowlarrURL, ix.ID, v.Encode()))
-				if err != nil {
-					mu.Lock()
-					failed++
-					mu.Unlock()
-					return
-				}
-				defer res.Body.Close()
-				var feed torznabFeed
-				if res.StatusCode >= 300 || xml.NewDecoder(res.Body).Decode(&feed) != nil {
-					mu.Lock()
-					failed++
-					mu.Unlock()
-					return
-				}
-				a.add(len(feed.Items))
-			}(ix)
-		}
-		wg.Wait()
-		return failed
+func (t target) fanoutTorznab(c *http.Client, ix indexer, a *arrival) bool {
+	v := url.Values{}
+	v.Set("t", "tvsearch")
+	v.Set("cat", "5000")
+	v.Set("limit", "100")
+	v.Set("apikey", prowlarrKey)
+	v.Set("season", fmt.Sprint(t.Season))
+	v.Set("ep", fmt.Sprint(t.Episode))
+	if ix.IDSearch {
+		v.Set("tvdbid", fmt.Sprint(t.TVDB))
+	} else {
+		v.Set("q", t.Title)
 	}
+	res, err := c.Get(fmt.Sprintf("%s/%d/api?%s", prowlarrURL, ix.ID, v.Encode()))
+	if err != nil {
+		return false
+	}
+	defer res.Body.Close()
+	var feed struct {
+		Items []struct{} `xml:"channel>item"`
+	}
+	if res.StatusCode >= 300 || xml.NewDecoder(res.Body).Decode(&feed) != nil {
+		return false
+	}
+	a.add(len(feed.Items))
+	return true
 }
 
 // streamSearch reads a roarr /api/search event stream until its done event
@@ -377,108 +316,156 @@ func main() {
 	perIndexer := flag.Duration("timeout", 12*time.Second, "per-indexer budget for fan-out strategies")
 	jsonOut := flag.String("json", "", "write raw results here")
 	flag.Parse()
+	const indexerCooldown = 2 * time.Second
+	if err := benchmark(os.Stdout, *strategies, *runs, *perIndexer, indexerCooldown, *jsonOut); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
 
+func benchmark(out io.Writer, strategies string, runs int, perIndexer, cooldown time.Duration, jsonOut string) error {
 	var ixRaw []struct {
-		ID           int    `json:"id"`
-		Name         string `json:"name"`
-		Enable       bool   `json:"enable"`
+		ID           int  `json:"id"`
+		Enable       bool `json:"enable"`
 		Capabilities struct {
 			TVSearchParams []string `json:"tvSearchParams"`
 		} `json:"capabilities"`
 	}
 	if err := get(prowlarrURL+"/api/v1/indexer", prowlarrKey, &ixRaw); err != nil {
-		panic(err)
+		return err
 	}
 	var ixs []indexer
 	for _, i := range ixRaw {
 		if !i.Enable {
 			continue
 		}
-		ix := indexer{ID: i.ID, Name: i.Name}
-		for _, p := range i.Capabilities.TVSearchParams {
-			if p == "tvdbId" {
-				ix.IDSearch = true
-			}
-		}
-		ixs = append(ixs, ix)
+		ixs = append(ixs, indexer{ID: i.ID, IDSearch: slices.Contains(i.Capabilities.TVSearchParams, "tvdbId")})
 	}
 
+	const tvdb = 280619
+	var series []struct {
+		ID   int `json:"id"`
+		TVDB int `json:"tvdbId"`
+	}
+	if err := get(sonarrURL+"/api/v3/series", sonarrKey, &series); err != nil {
+		return err
+	}
+	var seriesID int
+	for _, show := range series {
+		if show.TVDB == tvdb {
+			seriesID = show.ID
+			break
+		}
+	}
+	if seriesID == 0 {
+		return fmt.Errorf("The Expanse (TVDB %d) is missing from Sonarr", tvdb)
+	}
 	var eps []struct {
 		ID            int `json:"id"`
 		SeasonNumber  int `json:"seasonNumber"`
 		EpisodeNumber int `json:"episodeNumber"`
 	}
-	if err := get(sonarrURL+"/api/v3/episode?seriesId=2", sonarrKey, &eps); err != nil {
-		panic(err)
+	if err := get(fmt.Sprintf("%s/api/v3/episode?seriesId=%d", sonarrURL, seriesID), sonarrKey, &eps); err != nil {
+		return err
 	}
 	var targets []target
 	for _, e := range eps {
-		if e.SeasonNumber > 0 && e.EpisodeNumber == 1 && len(targets) < *runs {
-			targets = append(targets, target{SeriesID: 2, Title: "The Expanse", TVDB: 280619, Season: e.SeasonNumber, Episode: e.EpisodeNumber, EpisodeID: e.ID})
+		if e.SeasonNumber > 0 && e.EpisodeNumber == 1 && len(targets) < runs {
+			targets = append(targets, target{SeriesID: seriesID, Title: "The Expanse", TVDB: tvdb, Season: e.SeasonNumber, Episode: e.EpisodeNumber, EpisodeID: e.ID})
 		}
 	}
 
+	if len(targets) == 0 {
+		return fmt.Errorf("no first episodes of The Expanse to benchmark (n=%d)", runs)
+	}
+
 	var all []result
-	var names []string
-	for _, s := range strings.Split(*strategies, ",") {
-		if s == "roarr" {
-			names = append(names, "roarr-cold", "roarr-warm")
-		} else {
-			names = append(names, s)
+	var labels []string
+	for _, strategy := range strings.Split(strategies, ",") {
+		names := []string{strategy}
+		if strategy == "roarr" {
+			names = []string{"roarr-cold", "roarr-warm"}
 		}
+		labels = append(labels, names...)
 		for _, t := range targets {
-			fns := map[string]func(*arrival) int{}
-			switch s {
-			case "sonarr-episode":
-				fns[s] = sonarrEpisode(t)
-			case "sonarr-season":
-				fns[s] = sonarrSeason(t)
-			case "prowlarr-all":
-				fns[s] = prowlarrAll(t, ixs)
-			case "fanout-json":
-				fns[s] = fanoutJSON(t, ixs, *perIndexer)
-			case "fanout-torznab":
-				fns[s] = fanoutTorznab(t, ixs, *perIndexer)
-			case "roarr":
-				fns["roarr-cold"] = roarrSearch(t, true)
-				fns["roarr-warm"] = roarrSearch(t, false)
-			default:
-				panic("unknown strategy " + s)
+			// Prowlarr rate-limits each host. Keep the previous trial's wait
+			// outside the timer and the warm repeat immediately after cold.
+			if len(all) > 0 {
+				time.Sleep(cooldown)
 			}
-			for _, name := range names[len(names)-len(fns):] {
-				r := run(name, t, fns[name])
-				fmt.Printf("%-15s %-22s first=%6.2fs p90=%6.2fs all=%6.2fs results=%4d reqs=%3d failed=%d\n", r.Strategy, r.Target, r.First.Seconds(), r.P90.Seconds(), r.All.Seconds(), r.Count, r.Requests, r.Failed)
+			for _, name := range names {
+				var search func(*arrival) int
+				switch strategy {
+				case "sonarr-episode":
+					search = jsonSearch(fmt.Sprintf("%s/api/v3/release?episodeId=%d", sonarrURL, t.EpisodeID), sonarrKey)
+				case "sonarr-season":
+					search = jsonSearch(fmt.Sprintf("%s/api/v3/release?seriesId=%d&seasonNumber=%d", sonarrURL, t.SeriesID, t.Season), sonarrKey)
+				case "prowlarr-all":
+					search = jsonSearch(prowlarrQuery(t, false, ixs...), prowlarrKey)
+				case "fanout-json":
+					search = fanout(ixs, perIndexer, t.fanoutJSON)
+				case "fanout-torznab":
+					search = fanout(ixs, perIndexer, t.fanoutTorznab)
+				case "roarr":
+					search = roarrSearch(t, name == "roarr-cold")
+				default:
+					return fmt.Errorf("unknown strategy %q", name)
+				}
+				r, err := run(name, t, search)
+				if err != nil {
+					return err
+				}
+				first, p90 := latencies(r.Count, r.First.Seconds(), r.P90.Seconds())
+				fmt.Fprintf(out, "%-15s %-22s first=%7s p90=%7s all=%6.2fs results=%4d reqs=%3d failed=%d\n", r.Strategy, r.Target, first, p90, r.All.Seconds(), r.Count, r.Requests, r.Failed)
 				all = append(all, r)
 			}
 		}
 	}
 
-	fmt.Println("\nmedians")
-	fmt.Printf("%-15s %8s %8s %8s %8s %6s\n", "strategy", "first", "p90", "all", "results", "reqs")
-	for _, s := range names {
+	printMedians(out, labels, all)
+	if jsonOut != "" {
+		b, err := json.MarshalIndent(all, "", "  ")
+		if err != nil {
+			return fmt.Errorf("encode %s: %w", jsonOut, err)
+		}
+		return os.WriteFile(jsonOut, b, 0o644)
+	}
+	return nil
+}
+
+func printMedians(out io.Writer, labels []string, all []result) {
+	fmt.Fprintln(out, "\nmedians")
+	fmt.Fprintf(out, "%-15s %8s %8s %8s %8s %6s %8s\n", "strategy", "first", "p90", "all", "results", "reqs", "nonempty")
+	for _, name := range labels {
 		var f, p, a, c, q []float64
 		for _, r := range all {
-			if r.Strategy == s {
+			if r.Strategy != name {
+				continue
+			}
+			if r.Count > 0 {
 				f = append(f, r.First.Seconds())
 				p = append(p, r.P90.Seconds())
-				a = append(a, r.All.Seconds())
-				c = append(c, float64(r.Count))
-				q = append(q, float64(r.Requests))
 			}
+			a = append(a, r.All.Seconds())
+			c = append(c, float64(r.Count))
+			q = append(q, float64(r.Requests))
 		}
-		fmt.Printf("%-15s %7.2fs %7.2fs %7.2fs %8.0f %6.0f\n", s, median(f), median(p), median(a), median(c), median(q))
+		first, p90 := latencies(len(f), median(f), median(p))
+		fmt.Fprintf(out, "%-15s %8s %8s %7.2fs %8g %6g %5d/%d\n", name, first, p90, median(a), median(c), median(q), len(f), len(a))
 	}
-	if *jsonOut != "" {
-		b, _ := json.MarshalIndent(all, "", "  ")
-		_ = os.WriteFile(*jsonOut, b, 0o644)
+}
+
+func latencies(count int, first, p90 float64) (string, string) {
+	if count == 0 {
+		return "-", "-"
 	}
+	return fmt.Sprintf("%.2fs", first), fmt.Sprintf("%.2fs", p90)
 }
 
 func median(xs []float64) float64 {
 	if len(xs) == 0 {
 		return 0
 	}
-	s := append([]float64(nil), xs...)
-	sort.Float64s(s)
-	return s[len(s)/2]
+	slices.Sort(xs)
+	return (xs[(len(xs)-1)/2] + xs[len(xs)/2]) / 2
 }
