@@ -130,21 +130,7 @@ func TestNativeImportsSeasonPackEpisodeByEpisode(t *testing.T) {
 			{Index: 3, Name: pack + "/Sample/sample.mkv", Size: 1, Progress: 0, Priority: 1},
 			{Index: 4, Name: pack + "/The.Show.S01E02.1080p.WEB-DL-GRP.en.srt", Size: 4, Progress: 0, Priority: 1},
 		}}
-	srv := httptest.NewServer(fq)
-	defer srv.Close()
-
-	store, err := config.Open(filepath.Join(dir, "config"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.Update(func(s *config.Settings) {
-		s.Import = config.Import{Mode: "native", TVRoot: filepath.Join(dir, "tv"), PathMap: "/downloads=" + dl}
-	}); err != nil {
-		t.Fatal(err)
-	}
-	a := &App{Settings: store, DataDir: filepath.Join(dir, "config"), details: map[string]cachedDetail{}, Hooks: &importer.Hooks{}}
-	a.clients = &Clients{QBit: qbit.New(srv.URL, "admin", "x")}
-	a.Native = newNative(a, filepath.Join(dir, "config"))
+	a := nativeTestApp(t, dir, fq)
 	if a.Backend().Name() != "native" {
 		t.Fatal("IMPORT_MODE=native did not select the native backend")
 	}
@@ -296,11 +282,7 @@ func TestNativePackChecksAgainAtImport(t *testing.T) {
 
 func TestNativeConcurrentSavesKeepEveryJob(t *testing.T) {
 	dir := t.TempDir()
-	store, err := config.Open(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	a := &App{Settings: store, DataDir: dir, details: map[string]cachedDetail{}, Hooks: &importer.Hooks{}}
+	a := &App{}
 	n := newNative(a, dir)
 	trackConcurrently(t, func(hash string) { n.Track(NativeJob{Hash: hash, Kind: media.Movie}) })
 	if got := len(newNative(a, dir).Jobs()); got != 2 {
@@ -347,28 +329,18 @@ func nativeMovieApp(t *testing.T, probe string) (*App, string) {
 	if err := os.WriteFile(filepath.Join(dl, rel, rel+".mkv"), []byte("movie"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(&fakeQBit{prio: map[string]string{},
+	a := nativeTestApp(t, dir, &fakeQBit{prio: map[string]string{},
 		torrent: qbit.Torrent{Hash: "abc", Name: rel, State: "uploading", Progress: 1, SavePath: "/downloads"},
 		files:   []qbit.File{{Index: 0, Name: rel + "/" + rel + ".mkv", Size: 5, Progress: 1, Priority: 1}}})
-	t.Cleanup(srv.Close)
-	cfg := filepath.Join(dir, "config")
-	store, err := config.Open(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.Update(func(s *config.Settings) {
-		s.Import = config.Import{Mode: "native", MovieRoot: filepath.Join(dir, "movies"), PathMap: "/downloads=" + dl}
+	if _, err := a.Settings.Update(func(s *config.Settings) {
 		s.Transcode.Enabled = true
 	}); err != nil {
 		t.Fatal(err)
 	}
-	a := &App{Settings: store, DataDir: cfg, details: map[string]cachedDetail{}, Hooks: &importer.Hooks{}}
-	a.clients = &Clients{QBit: qbit.New(srv.URL, "admin", "x")}
-	a.Native = newNative(a, cfg)
-	a.Verify = newVerification(a, cfg)
+	a.Verify = newVerification(a, a.DataDir)
 	a.Verify.tools, a.Verify.runner = verify.Tools{FFprobe: "ffprobe"}, probeRunner(probe)
-	a.Transcode = transcode.New(nil, a.Verify.tools, cfg)
-	a.Transcode.SetOptions(transcodeOptions(store.Get()))
+	a.Transcode = transcode.New(nil, a.Verify.tools, a.DataDir)
+	a.Transcode.SetOptions(transcodeOptions(a.Settings.Get()))
 	a.importHooks()
 
 	title := importer.Title{Kind: media.Movie, Title: "The Movie", Year: 2021, TmdbID: 9}
@@ -381,10 +353,7 @@ func nativeMovieApp(t *testing.T, probe string) (*App, string) {
 
 func TestNativeImportHoldsBackAFake(t *testing.T) {
 	a, dest := nativeMovieApp(t, `{"streams":[{"index":0,"codec_type":"audio","codec_name":"aac"}],"format":{"format_name":"matroska,webm","duration":"6000"}}`)
-	// A failed import is retried for about a minute before it is final.
-	for i := 0; i < 31; i++ {
-		a.Native.tick(context.Background())
-	}
+	a.Native.tick(t.Context())
 	if _, err := os.Stat(dest); err == nil {
 		t.Fatal("a file that failed verification was imported")
 	}

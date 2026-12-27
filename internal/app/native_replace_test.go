@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/noxaur/roarr/internal/arr"
-	"github.com/noxaur/roarr/internal/config"
 	"github.com/noxaur/roarr/internal/importer"
 	"github.com/noxaur/roarr/internal/media"
 	"github.com/noxaur/roarr/internal/qbit"
@@ -106,27 +105,14 @@ func replaceApp(t *testing.T) (*App, *swarmQBit, importer.Title) {
 	t.Helper()
 	dir := t.TempDir()
 	fq := &swarmQBit{torrents: map[string]qbit.Torrent{}, files: map[string][]qbit.File{}, state: "downloading"}
-	qs := httptest.NewServer(fq)
-	t.Cleanup(qs.Close)
+	a := nativeTestApp(t, dir, fq)
 	pr := httptest.NewServer(releasesProwlarr{results: []arr.SearchResult{
 		{Title: "Show.S01E01.1080p.WEB-DL-DEAD", IndexerID: 1, Indexer: "one", Protocol: "torrent", Seeders: ptr(50), Size: 2 << 30, MagnetURL: "magnet:?xt=urn:btih:" + deadHash},
 		{Title: "Show.S01E01.720p.WEB-DL-GOOD", IndexerID: 1, Indexer: "one", Protocol: "torrent", Seeders: ptr(10), Size: 1 << 30, MagnetURL: "magnet:?xt=urn:btih:" + goodHash},
 	}})
 	t.Cleanup(pr.Close)
-	store, err := config.Open(filepath.Join(dir, "config"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.Update(func(s *config.Settings) {
-		s.Import = config.Import{Mode: "native", TVRoot: filepath.Join(dir, "tv")}
-	}); err != nil {
-		t.Fatal(err)
-	}
-	a := &App{Settings: store, DataDir: filepath.Join(dir, "config"), details: map[string]cachedDetail{}, Hooks: &importer.Hooks{}}
 	prowlarr := arr.NewProwlarr(pr.URL, "k")
-	a.clients = &Clients{QBit: qbit.New(qs.URL, "admin", "x"), Prowlarr: prowlarr, Search: search.NewEngine(prowlarr)}
-	a.Native = newNative(a, filepath.Join(dir, "config"))
-	a.Library = newLibrary(a)
+	a.clients.Prowlarr, a.clients.Search = prowlarr, search.NewEngine(prowlarr)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { a.Native.replaceLoop(ctx); close(done) }()
@@ -209,23 +195,30 @@ func TestBadReleaseFailsTheWholeDownload(t *testing.T) {
 	if _, err := a.Auto(ctx, AutoRequest{Kind: media.TV, SeriesID: NativeID(show), EpisodeIDs: []int{10001}}); err != nil {
 		t.Fatal(err)
 	}
-	dir := t.TempDir()
-	writeLib(t, filepath.Join(dir, "Show.S01E01.1080p.WEB-DL-DEAD.mkv"))
-	_, _ = a.Settings.Update(func(s *config.Settings) { s.Import.PathMap = "/downloads=" + dir })
+	writeLib(t, filepath.Join(filepath.Dir(a.DataDir), "downloads", "Show.S01E01.1080p.WEB-DL-DEAD.mkv"))
 	fq.mu.Lock()
-	fq.torrents[deadHash] = qbit.Torrent{Hash: deadHash, State: "uploading", Progress: 1, SavePath: "/downloads/"}
-	fq.files[deadHash] = []qbit.File{{Index: 0, Name: "Show.S01E01.1080p.WEB-DL-DEAD.mkv", Size: 4, Progress: 1}}
+	fq.torrents[deadHash] = qbit.Torrent{Hash: deadHash, State: "downloading", Progress: 0.6, SavePath: "/downloads/"}
+	fq.files[deadHash] = []qbit.File{
+		{Index: 0, Name: "Show.S01E01.1080p.WEB-DL-DEAD.mkv", Size: 5, Progress: 1},
+		{Index: 1, Name: "Show.S01E02.1080p.WEB-DL-DEAD.mkv", Size: 5, Progress: 0.2},
+	}
 	fq.mu.Unlock()
 	n.tick(ctx)
 	for i := 0; i < 200 && !fq.has(goodHash); i++ {
 		time.Sleep(20 * time.Millisecond)
 	}
-	if !fq.has(goodHash) {
+	if !fq.has(goodHash) || fq.has(deadHash) {
 		t.Fatal("not replaced after a failed verification")
 	}
 	e, ok := n.blocklist.Match("Show.S01E01.1080p.WEB-DL-DEAD", "")
 	if !ok || !strings.Contains(e.Reason, "slideshow") {
 		t.Fatalf("blocklist entry %+v", e)
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	old := n.jobs[deadHash]
+	if old == nil || len(old.Files) != 2 || old.Files[1].Skipped || old.Files[1].Progress != 0.2 {
+		t.Fatalf("expected a partially downloaded second episode: %+v", old)
 	}
 }
 

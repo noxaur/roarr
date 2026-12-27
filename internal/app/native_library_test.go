@@ -59,6 +59,11 @@ func nativeLibraryApp(t *testing.T) (*App, *deleteQBit, string) {
 	t.Helper()
 	dir := t.TempDir()
 	fq := &deleteQBit{}
+	return nativeTestApp(t, dir, fq), fq, dir
+}
+
+func nativeTestApp(t *testing.T, dir string, fq http.Handler) *App {
+	t.Helper()
 	srv := httptest.NewServer(fq)
 	t.Cleanup(srv.Close)
 	store, err := config.Open(filepath.Join(dir, "config"))
@@ -66,15 +71,18 @@ func nativeLibraryApp(t *testing.T) (*App, *deleteQBit, string) {
 		t.Fatal(err)
 	}
 	if _, err := store.Update(func(s *config.Settings) {
-		s.Import = config.Import{Mode: "native", TVRoot: filepath.Join(dir, "tv"), MovieRoot: filepath.Join(dir, "movies")}
+		s.Import = config.Import{
+			Mode: "native", TVRoot: filepath.Join(dir, "tv"), MovieRoot: filepath.Join(dir, "movies"),
+			PathMap: "/downloads=" + filepath.Join(dir, "downloads"),
+		}
 	}); err != nil {
 		t.Fatal(err)
 	}
 	a := &App{Settings: store, DataDir: filepath.Join(dir, "config"), details: map[string]cachedDetail{}, Hooks: &importer.Hooks{}}
 	a.clients = &Clients{QBit: qbit.New(srv.URL, "admin", "x")}
-	a.Native = newNative(a, filepath.Join(dir, "config"))
+	a.Native = newNative(a, a.DataDir)
 	a.Library = newLibrary(a)
-	return a, fq, dir
+	return a
 }
 
 func writeLib(t *testing.T, p string) {
@@ -254,7 +262,7 @@ func TestNativeLibraryShowFlow(t *testing.T) {
 	if e := episode(d, 1, 1); e.ID != 10001 || !e.HasFile || !e.Monitored || e.File == nil || e.File.Quality != "WEB-DL-1080p" {
 		t.Fatalf("S01E01 %+v %+v", e, e.File)
 	}
-	if e := episode(d, 1, 3); e.Aired || e.Monitored && e.Aired {
+	if e := episode(d, 1, 3); e.ID != 10003 || !e.Monitored || e.Aired {
 		t.Fatalf("S01E03 %+v", e)
 	}
 	if e := episode(d, 2, 1); !e.Monitored || !e.Aired || e.HasFile {
@@ -283,8 +291,8 @@ func TestNativeLibraryShowFlow(t *testing.T) {
 		t.Fatalf("torrents removed %v", got)
 	}
 	d, _ = a.Series(ctx, 7, false)
-	if e := episode(d, 1, 1); e.HasFile {
-		t.Fatal("deleted episode still on disk")
+	if e := episode(d, 1, 1); e.ID != 10001 || e.HasFile {
+		t.Fatalf("S01E01 after deletion: %+v", e)
 	}
 
 	// Monitoring: S02E01 off, then the whole show off.
@@ -825,15 +833,7 @@ func TestNativeUnpacksZipRelease(t *testing.T) {
 	fq := &fakeQBit{prio: map[string]string{},
 		torrent: qbit.Torrent{Hash: "zzz", Name: "Film", State: "uploading", Progress: 1, SavePath: "/downloads/"},
 		files:   []qbit.File{{Index: 0, Name: rel, Size: 100, Progress: 1, Priority: 1}, {Index: 1, Name: "Film.2001.1080p.WEB-DL-GRP/Film.nfo", Size: 1, Progress: 1, Priority: 1}}}
-	srv := httptest.NewServer(fq)
-	defer srv.Close()
-	store, _ := config.Open(filepath.Join(dir, "config"))
-	_, _ = store.Update(func(s *config.Settings) {
-		s.Import = config.Import{Mode: "native", MovieRoot: filepath.Join(dir, "movies"), PathMap: "/downloads=" + dl}
-	})
-	a := &App{Settings: store, DataDir: filepath.Join(dir, "config"), details: map[string]cachedDetail{}, Hooks: &importer.Hooks{}}
-	a.clients = &Clients{QBit: qbit.New(srv.URL, "admin", "x")}
-	a.Native = newNative(a, filepath.Join(dir, "config"))
+	a := nativeTestApp(t, dir, fq)
 	title := importer.Title{Kind: media.Movie, Title: "Film", Year: 2001, TmdbID: 9}
 	_ = a.Native.Store().PutTitle(title)
 	a.Native.Track(NativeJob{Hash: "zzz", Release: "Film.2001.1080p.WEB-DL-GRP", Kind: media.Movie, TitleKey: title.Key(), TitleName: "Film"})
@@ -886,15 +886,7 @@ func TestNativeRarReleasePlanned(t *testing.T) {
 		name := fmt.Sprintf("Film/film.%c%02d.!qB", 'r'+i/100, i%100)
 		fq.files = append(fq.files, qbit.File{Index: i + 2, Name: name, Size: 100})
 	}
-	srv := httptest.NewServer(fq)
-	defer srv.Close()
-	store, _ := config.Open(filepath.Join(dir, "config"))
-	_, _ = store.Update(func(s *config.Settings) {
-		s.Import = config.Import{Mode: "native", MovieRoot: filepath.Join(dir, "movies")}
-	})
-	a := &App{Settings: store, DataDir: filepath.Join(dir, "config"), details: map[string]cachedDetail{}, Hooks: &importer.Hooks{}}
-	a.clients = &Clients{QBit: qbit.New(srv.URL, "admin", "x")}
-	a.Native = newNative(a, filepath.Join(dir, "config"))
+	a := nativeTestApp(t, dir, fq)
 	title := importer.Title{Kind: media.Movie, Title: "Film", Year: 2001, TmdbID: 9}
 	_ = a.Native.Store().PutTitle(title)
 	a.Native.Track(NativeJob{Hash: "rrr", Release: "Film.2001.1080p", Kind: media.Movie, TitleKey: title.Key()})
@@ -1002,6 +994,37 @@ func TestMissingRequestRequiresTrackedShowID(t *testing.T) {
 	}
 	if _, _, err := a.missingRequest(t.Context(), show, false); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("show without a library ID: %v", err)
+	}
+}
+
+func TestRefreshNativeMovie(t *testing.T) {
+	a, _, _ := nativeLibraryApp(t)
+	movie := importer.Title{Kind: media.Movie, Title: "Film", Year: 2001, TmdbID: 9, Poster: "/old.jpg"}
+	if err := a.Native.Store().PutTitle(movie); err != nil {
+		t.Fatal(err)
+	}
+	refresh := func() {
+		t.Helper()
+		a.details["movie:9"] = cachedDetail{}
+		res, err := a.TitleCommand(t.Context(), media.Movie, 9, "refresh")
+		if err != nil || !res.OK || res.Message != "Refresh started." {
+			t.Errorf("refresh without Jellyfin: %+v, %v", res, err)
+		}
+		if _, ok := a.details["movie:9"]; ok {
+			t.Fatal("refresh kept stale details")
+		}
+		select {
+		case <-a.Library.kick:
+		default:
+			t.Fatal("refresh did not schedule a local reload")
+		}
+	}
+	refresh()
+	a.clients.Seerr = seerr.New(fakeArr(t, map[string]string{"/api/v1/movie/9": `{"id":9,"title":"Renamed","releaseDate":"2002-01-01","posterPath":"/poster.jpg"}`}), "k")
+	refresh()
+	got, ok := newNative(a, a.DataDir).Store().Title(movie.Key())
+	if !ok || !strings.HasSuffix(got.Poster, "/poster.jpg") || got.Title != movie.Title || got.Year != movie.Year {
+		t.Fatalf("expected a fresh poster in the original movie folder: %+v", got)
 	}
 }
 

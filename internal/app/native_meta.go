@@ -24,12 +24,10 @@ import (
 // Once a title is imported its name and year are kept in library.json so
 // the library folder never changes under Jellyfin.
 
-// nativeTarget is a resolved grab target.
 type nativeTarget struct {
 	Title  importer.Title
 	Wanted [][2]int // season, episode the user asked for
 	Href   string
-	Poster string
 	ArrID  int // Sonarr/Radarr id, for a rescan after imports
 }
 
@@ -52,7 +50,7 @@ func (a *App) nativeShow(ctx context.Context, g GrabRequest) (*nativeTarget, err
 	if err != nil {
 		return nil, fmt.Errorf("looking up the show: %w", err)
 	}
-	t := importer.Title{Kind: media.TV, Title: d.Title, Year: d.Year, TmdbID: d.TmdbID, TvdbID: d.TvdbID, ImdbID: d.ImdbID, Aliases: d.Aliases, Anime: d.Anime}
+	t := importer.Title{Kind: media.TV, Title: d.Title, Poster: d.Poster, Year: d.Year, TmdbID: d.TmdbID, TvdbID: d.TvdbID, ImdbID: d.ImdbID, Aliases: d.Aliases, Anime: d.Anime}
 	if t.TmdbID == 0 {
 		t.TmdbID = g.TmdbID
 	}
@@ -88,7 +86,7 @@ func (a *App) nativeShow(ctx context.Context, g GrabRequest) (*nativeTarget, err
 	}
 	a.Native.keepName(&t)
 
-	tg := &nativeTarget{Title: t, Poster: d.Poster}
+	tg := &nativeTarget{Title: t}
 	switch {
 	case a.nativeLib(media.TV) && NativeID(t) != 0:
 		tg.Href = fmt.Sprintf("/tv/%d", NativeID(t))
@@ -177,12 +175,12 @@ func (a *App) nativeMovie(ctx context.Context, g GrabRequest) (*nativeTarget, er
 	if err != nil {
 		return nil, fmt.Errorf("looking up the movie: %w", err)
 	}
-	t := importer.Title{Kind: media.Movie, Title: d.Title, Year: d.Year, TmdbID: d.TmdbID, ImdbID: d.ImdbID, Aliases: d.Aliases}
+	t := importer.Title{Kind: media.Movie, Title: d.Title, Poster: d.Poster, Year: d.Year, TmdbID: d.TmdbID, ImdbID: d.ImdbID, Aliases: d.Aliases}
 	if t.TmdbID == 0 {
 		t.TmdbID = g.TmdbID
 	}
 	a.Native.keepName(&t)
-	tg := &nativeTarget{Title: t, Poster: d.Poster}
+	tg := &nativeTarget{Title: t}
 	switch {
 	case a.nativeLib(media.Movie) && NativeID(t) != 0:
 		tg.Href = fmt.Sprintf("/movie/%d", NativeID(t))
