@@ -107,8 +107,6 @@ func (v *Verdict) finish() {
 		v.Level, v.Summary = Skip, "could not be checked: "+v.Checks[skipped].Reason
 	case skipped >= 0:
 		v.Level, v.Summary = Skip, v.Checks[skipped].Name+" could not be checked: "+v.Checks[skipped].Reason
-	case v.Level == Skip:
-		v.Summary = "nothing was checked"
 	default:
 		v.Summary = "looks like real media and matches its release name"
 	}

@@ -81,12 +81,12 @@ func ParseClaims(title string) Claims {
 		return i >= 0 && i < len(low) && (low[i] == "sub" || low[i] == "subs" || low[i] == "subtitle" || low[i] == "subtitles" || low[i] == "subbed" || low[i] == "subtitled")
 	}
 	addSub := func(l string) {
-		if l != "" && !containsStr(c.Subs, l) {
+		if l != "" && !slices.Contains(c.Subs, l) {
 			c.Subs = append(c.Subs, l)
 		}
 	}
 	addAudio := func(l string) {
-		if l != "" && !containsStr(c.Audio, l) {
+		if l != "" && !slices.Contains(c.Audio, l) {
 			c.Audio = append(c.Audio, l)
 		}
 	}
@@ -170,8 +170,6 @@ func ParseClaims(title string) Claims {
 	if len(c.Subs) > 0 {
 		c.AnySubs = true
 	}
-	// "MULTi" without named languages promises two or more audio tracks; with
-	// named ones those must be there.
 	if len(c.Audio) >= 2 {
 		c.Multi = true
 	}
@@ -196,15 +194,6 @@ func tagStart(low []string) int {
 	return len(low)
 }
 
-func containsStr(xs []string, s string) bool {
-	for _, x := range xs {
-		if x == s {
-			return true
-		}
-	}
-	return false
-}
-
 // resolutionTier maps a picture size to the nominal resolution. Width
 // decides for letterboxed films (1920x800 is 1080p); height for narrow
 // formats (1440x1080 is 1080p).
@@ -218,22 +207,11 @@ func resolutionTier(w, h int) int {
 		return 720
 	case h >= 540 || w >= 1000:
 		return 576
-	case w > 0 || h > 0:
-		return 480
 	}
-	return 0
+	return 480
 }
 
 var tiers = []int{480, 576, 720, 1080, 2160}
-
-func tierIndex(r int) int {
-	for i, t := range tiers {
-		if t == r {
-			return i
-		}
-	}
-	return -1
-}
 
 var codecNames = map[string][]string{
 	"x265": {"hevc", "h265"},
@@ -250,7 +228,7 @@ func CompareClaims(cl Claims, p *Probe, sc Sidecars) []Check {
 	if hasVideo && cl.Resolution > 0 && v.Width > 0 {
 		got := resolutionTier(v.Width, v.Height)
 		c := Check{Name: "resolution", Level: Pass, Reason: fmt.Sprintf("%dp claimed, %dx%d found", cl.Resolution, v.Width, v.Height)}
-		if gap := tierIndex(cl.Resolution) - tierIndex(got); gap > 0 {
+		if gap := slices.Index(tiers, cl.Resolution) - slices.Index(tiers, got); gap > 0 {
 			c.Level = Warn
 			if gap >= 2 {
 				c.Level = Fail
@@ -261,7 +239,7 @@ func CompareClaims(cl Claims, p *Probe, sc Sidecars) []Check {
 	}
 	if hasVideo && cl.Codec != "" {
 		c := Check{Name: "codec", Level: Pass, Reason: fmt.Sprintf("%s claimed, %s found", cl.Codec, v.CodecName)}
-		if want, ok := codecNames[cl.Codec]; ok && !containsStr(want, v.CodecName) {
+		if want, ok := codecNames[cl.Codec]; ok && !slices.Contains(want, v.CodecName) {
 			c.Level, c.Reason = Warn, fmt.Sprintf("claims %s but the video is %s", cl.Codec, v.CodecName)
 		}
 		out = append(out, c)
@@ -311,17 +289,14 @@ func compareAudio(cl Claims, p *Probe) Check {
 		return c
 	}
 	langs := map[string]bool{}
+	var found []string
 	untagged := 0
 	for _, a := range tracks {
-		if l := a.Lang(); l != "" {
-			langs[l] = true
-		} else {
+		l := a.Lang()
+		if l == "" {
 			untagged++
-		}
-	}
-	found := make([]string, 0, len(langs))
-	for _, a := range tracks {
-		if l := a.Lang(); l != "" && !containsStr(found, LangName(l)) {
+		} else if !langs[l] {
+			langs[l] = true
 			found = append(found, LangName(l))
 		}
 	}
@@ -355,11 +330,7 @@ func compareAudio(cl Claims, p *Probe) Check {
 	return c
 }
 
-// CheckLanguage checks that the file has audio in one of the languages the
-// user understands (names or codes). Like a subtitle claim, it fails only
-// when that is certain: every audio track is tagged with another language.
-// It reports nothing when it cannot tell.
-func CheckLanguage(p *Probe, want []string) (Check, bool) {
+func wantedLanguages(want []string) (map[string]bool, []string) {
 	ok := map[string]bool{}
 	var names []string
 	for _, w := range want {
@@ -368,6 +339,15 @@ func CheckLanguage(p *Probe, want []string) (Check, bool) {
 			names = append(names, LangName(l))
 		}
 	}
+	return ok, names
+}
+
+// CheckLanguage checks that the file has audio in one of the languages the
+// user understands (names or codes). Like a subtitle claim, it fails only
+// when that is certain: every audio track is tagged with another language.
+// It reports nothing when it cannot tell.
+func CheckLanguage(p *Probe, want []string) (Check, bool) {
+	ok, names := wantedLanguages(want)
 	var found []string
 	untagged := 0
 	for _, a := range p.Kind("audio") {
@@ -380,7 +360,7 @@ func CheckLanguage(p *Probe, want []string) (Check, bool) {
 			untagged++
 		case ok[l]:
 			return Check{Name: "language", Level: Pass, Reason: LangName(l) + " audio"}, true
-		case !containsStr(found, LangName(l)):
+		case !slices.Contains(found, LangName(l)):
 			found = append(found, LangName(l))
 		}
 	}
@@ -399,14 +379,7 @@ func CheckLanguage(p *Probe, want []string) (Check, bool) {
 // subtitle file in the download is unexplained. Hardsubs may be in a wanted
 // language, so a hardsubbed file without tracks is not judged.
 func CheckSubtitleLanguage(p *Probe, sc Sidecars, hardsubbed bool, want []string) (Check, bool) {
-	ok := map[string]bool{}
-	var names []string
-	for _, w := range want {
-		if l := NormLang(w); l != "" && !ok[l] {
-			ok[l] = true
-			names = append(names, LangName(l))
-		}
-	}
+	ok, names := wantedLanguages(want)
 	if len(ok) == 0 {
 		return Check{}, false
 	}
@@ -585,12 +558,9 @@ func subLangList(srcs []subSource) string {
 	var out []string
 	for _, s := range srcs {
 		n := LangName(s.lang)
-		if !containsStr(out, n) {
+		if !slices.Contains(out, n) {
 			out = append(out, n)
 		}
-	}
-	if len(out) == 0 {
-		return "none"
 	}
 	return strings.Join(out, ", ")
 }
