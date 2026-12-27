@@ -28,11 +28,11 @@ import (
 
 type liveMessage struct {
 	Type       string            `json:"type"`
-	Items      json.RawMessage   `json:"items"`
+	Items      []json.RawMessage `json:"items"`
 	Errors     map[string]string `json:"errors"`
-	Enabled    bool              `json:"enabled"`
+	Enabled    *bool             `json:"enabled"`
 	ImportMode string            `json:"importMode"`
-	Pending    *int              `json:"pending"`
+	Pending    json.RawMessage   `json:"pending"`
 }
 
 func newLiveTestServer(t *testing.T) (*app.App, *httptest.Server) {
@@ -166,27 +166,29 @@ func TestLiveSnapshotThenPatch(t *testing.T) {
 		read(conn, &m)
 		switch m.Type {
 		case "activity":
-			if string(m.Items) == "null" || m.Errors == nil {
-				t.Fatalf("activity message has null items or errors: items %s errors %v", m.Items, m.Errors)
+			if m.Items == nil || m.Errors == nil {
+				t.Fatal("activity requires an items array and errors object")
 			}
-			seen[m.Type] = true
 		case "verify":
-			if string(m.Items) == "null" {
-				t.Fatalf("verify message has null items: %s", m.Items)
+			if m.Items == nil {
+				t.Fatal("verify requires an items array")
 			}
-			seen[m.Type] = true
+			if m.Enabled == nil || *m.Enabled != a.Verify.Enabled() {
+				t.Fatalf("verify enabled flag missing or incorrect, want %t", a.Verify.Enabled())
+			}
 		case "status":
 			if m.ImportMode != "native" {
 				t.Fatalf("status importMode = %q, want native", m.ImportMode)
 			}
-			seen[m.Type] = true
 		case "requests":
 			// Seerr is not configured, so Requests stays hidden.
-			if m.Pending != nil {
-				t.Fatalf("requests pending = %d without Seerr, want null", *m.Pending)
+			if string(m.Pending) != "null" {
+				t.Fatalf("requests pending = %q without Seerr, want null", string(m.Pending))
 			}
-			seen[m.Type] = true
+		default:
+			continue
 		}
+		seen[m.Type] = true
 	}
 
 	show := importer.Title{Kind: media.TV, Title: "The Show", Year: 2021, TmdbID: 7, TvdbID: 70, MetaAt: time.Now().UTC().Format(time.RFC3339)}

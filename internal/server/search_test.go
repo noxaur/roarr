@@ -110,6 +110,7 @@ func TestSearchEncoding(t *testing.T) {
 	for _, tc := range []struct{ accept, want string }{
 		{"", ""},
 		{"identity", ""},
+		{"gzip", ""},
 		{"gzip, deflate, br", ""},
 		{"*", ""},
 		{"gzip, zstd;q=0", ""},
@@ -122,6 +123,10 @@ func TestSearchEncoding(t *testing.T) {
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, r)
 		header := w.Result().Header
+		if w.Code != http.StatusOK || header.Get("Content-Type") != "text/event-stream" {
+			t.Errorf("Accept-Encoding %q got %d %q, want an open event stream", tc.accept, w.Code, header.Get("Content-Type"))
+			continue
+		}
 		if header.Get("Content-Encoding") != tc.want || header.Get("Vary") != "Accept-Encoding" {
 			t.Errorf("Accept-Encoding %q got headers %v, want %q", tc.accept, header, tc.want)
 			continue

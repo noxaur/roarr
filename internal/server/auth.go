@@ -40,9 +40,7 @@ func newAuth(dataDir string) (*auth, error) {
 	b, err := os.ReadFile(p)
 	if err != nil || len(b) < 32 {
 		b = make([]byte, 32)
-		if _, err := rand.Read(b); err != nil {
-			return nil, err
-		}
+		rand.Read(b)
 		if err := os.WriteFile(p, b, 0o600); err != nil {
 			return nil, err
 		}

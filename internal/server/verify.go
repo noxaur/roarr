@@ -4,13 +4,13 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
 	"github.com/noxaur/roarr/internal/app"
 )
 
-// verifyRoutes registers the media verification API.
 func (s *Server) verifyRoutes(guarded func(string, http.HandlerFunc)) {
 	guarded("GET /api/verify", s.verifyList)
 	guarded("POST /api/verify/refresh", s.verifyRefresh)
@@ -28,19 +28,14 @@ func (s *Server) verifyList(w http.ResponseWriter, r *http.Request) {
 	if q.Get("summary") != "1" {
 		seriesID, _ := strconv.Atoi(q.Get("seriesId"))
 		movieID, _ := strconv.Atoi(q.Get("movieId"))
-		level := q.Get("level")
-		for _, rec := range v.Records(seriesID, movieID) {
-			if level != "" && (rec.Verdict == nil || string(rec.Verdict.Level) != level) {
-				continue
-			}
-			items = append(items, rec)
+		items = v.Records(seriesID, movieID)
+		if level := q.Get("level"); level != "" {
+			items = slices.DeleteFunc(items, func(rec app.VerifyRecord) bool {
+				return rec.Verdict == nil || string(rec.Verdict.Level) != level
+			})
 		}
 	}
-	out := map[string]any{"enabled": v.Enabled(), "items": items}
-	if v != nil {
-		out["tools"] = v.Tools()
-	}
-	writeJSON(w, 200, out)
+	writeJSON(w, 200, map[string]any{"enabled": v.Enabled(), "items": items, "tools": v.Tools()})
 }
 
 func (s *Server) verifyGet(w http.ResponseWriter, r *http.Request) {
@@ -53,10 +48,6 @@ func (s *Server) verifyGet(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) verifyRecheck(w http.ResponseWriter, r *http.Request) {
-	if s.app.Verify == nil {
-		writeErr(w, 404, errors.New("download not verified"))
-		return
-	}
 	// ffmpeg on a large file takes a while; do not die with the browser.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Minute)
 	defer cancel()
@@ -69,10 +60,6 @@ func (s *Server) verifyRecheck(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) verifyRegrab(w http.ResponseWriter, r *http.Request) {
-	if s.app.Verify == nil {
-		writeErr(w, 404, errors.New("download not verified"))
-		return
-	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 4*time.Minute)
 	defer cancel()
 	rec, err := s.app.Verify.Regrab(ctx, r.PathValue("hash"), false)
@@ -84,10 +71,6 @@ func (s *Server) verifyRegrab(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) verifyDismiss(w http.ResponseWriter, r *http.Request) {
-	if s.app.Verify == nil {
-		writeErr(w, 404, errors.New("download not verified"))
-		return
-	}
 	rec, err := s.app.Verify.Dismiss(r.PathValue("hash"))
 	if err != nil {
 		writeErr(w, verifyStatus(s, r, err), err)

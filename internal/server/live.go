@@ -91,6 +91,8 @@ func (s *Server) live(w http.ResponseWriter, r *http.Request) {
 	ping := time.NewTicker(livePing)
 	defer ping.Stop()
 	for {
+		var raw json.RawMessage
+		var ok bool
 		select {
 		case <-ctx.Done():
 			return
@@ -101,22 +103,11 @@ func (s *Server) live(w http.ResponseWriter, r *http.Request) {
 			if !writeWS(ctx, conn, libraryPatch{Type: "patch", Patch: p}) {
 				return
 			}
-		case v, ok := <-activityCh:
-			if !ok || !writeWSRaw(ctx, conn, v) {
-				return
-			}
-		case v, ok := <-verifyCh:
-			if !ok || !writeWSRaw(ctx, conn, v) {
-				return
-			}
-		case v, ok := <-statusCh:
-			if !ok || !writeWSRaw(ctx, conn, v) {
-				return
-			}
-		case v, ok := <-requestsCh:
-			if !ok || !writeWSRaw(ctx, conn, v) {
-				return
-			}
+			continue
+		case raw, ok = <-activityCh:
+		case raw, ok = <-verifyCh:
+		case raw, ok = <-statusCh:
+		case raw, ok = <-requestsCh:
 		case <-ping.C:
 			pctx, cancel := context.WithTimeout(ctx, liveWriteTime)
 			err := conn.Ping(pctx)
@@ -124,6 +115,10 @@ func (s *Server) live(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				return
 			}
+			continue
+		}
+		if !ok || !writeWSRaw(ctx, conn, raw) {
+			return
 		}
 	}
 }

@@ -115,6 +115,7 @@ func TestVerifySummary(t *testing.T) {
 		{"?summary=0", []string{"a", "b"}},
 		{"?seriesId=7", []string{"a"}},
 		{"?movieId=8", []string{"b"}},
+		{"?level=warn", []string{}},
 		{"?level=fail", []string{"a"}},
 		{"?summary=1", []string{}},
 	} {

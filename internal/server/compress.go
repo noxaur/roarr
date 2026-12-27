@@ -85,10 +85,7 @@ func serveEncoded(w http.ResponseWriter, r *http.Request, ui fs.FS, p string) bo
 	return false
 }
 
-// gzipWriter compresses JSON answers. The library alone is hundreds of
-// kilobytes on a big setup; gzip cuts it to about a tenth. It decides on the
-// first WriteHeader, so 304s, errors without a body and streams pass as they
-// are.
+// Decide on the first WriteHeader, once the status and content type are known.
 type gzipWriter struct {
 	http.ResponseWriter
 	gz      *gzip.Writer
@@ -124,17 +121,6 @@ func (g *gzipWriter) Write(b []byte) (int, error) {
 	}
 	return g.ResponseWriter.Write(b)
 }
-
-func (g *gzipWriter) Flush() {
-	if g.gz != nil {
-		_ = g.gz.Flush()
-	}
-	if f, ok := g.ResponseWriter.(http.Flusher); ok {
-		f.Flush()
-	}
-}
-
-func (g *gzipWriter) Unwrap() http.ResponseWriter { return g.ResponseWriter }
 
 func (g *gzipWriter) close() {
 	if g.gz == nil {
