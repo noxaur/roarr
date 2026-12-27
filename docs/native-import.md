@@ -305,8 +305,16 @@ A release with no video but with archives is unpacked:
 4. When the job ends (done, failed, replaced or removed), roarr removes
    the unpack folder. The library keeps its own hardlink or copy.
 
+The job takes over the unpack folders only after every archive succeeds.
+An interrupted pass cleans up and retries after restart. A local read or
+write error fails the job without blocklisting the release, since replacing
+it would delete a potentially good download. Newly extracted videos and
+subtitles get mode `0644` before import so a media server running as another
+user can read a hardlink or moved file just as it can a copy.
+
 roarr unpacks ZIP; RAR (new-style `.part01.rar`/`.part02.rar` and old-style
-`.rar`/`.r00`); 7-Zip (including split `.7z.001`); tar; tar.gz/`.tgz`;
+`.rar`/`.r00`, continuing from `.r99` to `.s00`); 7-Zip (including split
+`.7z.001`); tar; tar.gz/`.tgz`;
 tar.bz2/`.tbz2`; tar.xz/`.txz`; tar.zst; and single-file .gz, .bz2, .xz and
 .zst, which becomes one file named without the compression extension.
 

@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/bodgit/sevenzip"
 	"github.com/mholt/archives"
@@ -38,21 +39,15 @@ func UnpackLimit(archiveSize int64) int64 { return 2*archiveSize + 64<<20 }
 
 var (
 	rarPart  = regexp.MustCompile(`(?i)\.part(\d+)\.rar$`)
-	rarOld   = regexp.MustCompile(`(?i)\.r\d{2}$`)
+	rarOld   = regexp.MustCompile(`(?i)\.[r-z]\d{2}$`)
 	sevenVol = regexp.MustCompile(`(?i)\.7z\.(\d{3})$`)
 )
 
 // IsArchive is true for the first volume only, so a set is unpacked once.
 func IsArchive(name string) bool {
 	name = strings.ToLower(trimPending(name))
-	if n, ok := rarPartNumber(name); ok {
+	if _, _, n, ok := numberedVolume(name); ok {
 		return n == 1
-	}
-	if n, ok := sevenVolNumber(name); ok {
-		return n == 1
-	}
-	if rarOld.MatchString(name) {
-		return false
 	}
 	switch path.Ext(name) {
 	case ".zip", ".rar", ".7z", ".tar", ".gz", ".bz2", ".xz", ".zst", ".tgz", ".tbz2", ".txz":
@@ -63,10 +58,7 @@ func IsArchive(name string) bool {
 
 func IsVolume(name string) bool {
 	name = strings.ToLower(trimPending(name))
-	if n, ok := rarPartNumber(name); ok {
-		return n > 1
-	}
-	if n, ok := sevenVolNumber(name); ok {
+	if _, _, n, ok := numberedVolume(name); ok {
 		return n > 1
 	}
 	return rarOld.MatchString(name)
@@ -74,75 +66,73 @@ func IsVolume(name string) bool {
 
 func trimPending(name string) string { return strings.TrimSuffix(name, ".!qB") }
 
-func rarPartNumber(name string) (int, bool) {
-	m := rarPart.FindStringSubmatch(name)
+// Keep the digit offsets so WalkVolumes preserves padding and case.
+func numberedVolume(name string) (start, end, n int, ok bool) {
+	m := rarPart.FindStringSubmatchIndex(name)
 	if m == nil {
-		return 0, false
+		m = sevenVol.FindStringSubmatchIndex(name)
 	}
-	n, err := strconv.Atoi(m[1])
-	return n, err == nil
-}
-
-func sevenVolNumber(name string) (int, bool) {
-	m := sevenVol.FindStringSubmatch(name)
 	if m == nil {
-		return 0, false
+		return 0, 0, 0, false
 	}
-	n, err := strconv.Atoi(m[1])
-	return n, err == nil
+	n, err := strconv.Atoi(name[m[2]:m[3]])
+	return m[2], m[3], n, err == nil
 }
 
 // SetSize sums the archive and every volume after it.
 func SetSize(archive string) (int64, error) {
 	var total int64
-	for p := archive; ; {
+	var statErr error
+	WalkVolumes(archive, func(p string) bool {
 		st, err := os.Stat(p)
 		if err != nil {
-			if p != archive && errors.Is(err, fs.ErrNotExist) {
-				break
+			if p == archive || !errors.Is(err, fs.ErrNotExist) {
+				statErr = err
 			}
-			return 0, err
+			return false
 		}
 		total += st.Size()
-		next, ok := nextVolume(p)
-		if !ok {
-			break
-		}
-		p = next
-	}
-	return total, nil
+		return true
+	})
+	return total, statErr
 }
 
-func nextVolume(p string) (string, bool) {
-	name := strings.ToLower(p)
-	if m := rarPart.FindStringSubmatchIndex(p); m != nil {
-		digits := p[m[2]:m[3]]
-		n, err := strconv.Atoi(digits)
-		if err != nil {
-			return "", false
+// WalkVolumes follows a set in decoder order. The caller reports which
+// names exist in the torrent or on disk.
+func WalkVolumes(first string, present func(string) bool) {
+	if !present(first) {
+		return
+	}
+	if start, end, n, ok := numberedVolume(first); ok {
+		for i := n + 1; ; i++ {
+			next := first[:start] + fmt.Sprintf("%0*d", end-start, i) + first[end:]
+			if !present(next) {
+				// rardecode also tries .part01.r00 if .part02.rar is absent.
+				if i != n+1 || n != 1 {
+					return
+				}
+				break
+			}
 		}
-		return p[:m[2]] + fmt.Sprintf("%0*d", len(digits), n+1) + p[m[3]:], true
 	}
-	if m := sevenVol.FindStringSubmatchIndex(p); m != nil {
-		digits := p[m[2]:m[3]]
-		n, err := strconv.Atoi(digits)
-		if err != nil {
-			return "", false
+	if strings.EqualFold(filepath.Ext(first), ".rar") {
+		first = first[:len(first)-2] + "00"
+		if !present(first) {
+			return
 		}
-		return p[:m[2]] + fmt.Sprintf("%03d", n+1) + p[m[3]:], true
+	} else if !rarOld.MatchString(first) {
+		return
 	}
-	if rarOld.MatchString(name) {
-		return nextOldRar(p)
+	for next, ok := nextOldRar(first); ok; next, ok = nextOldRar(next) {
+		if !present(next) {
+			return
+		}
 	}
-	if strings.HasSuffix(name, ".rar") {
-		return p[:len(p)-4] + ".r00", true
-	}
-	return "", false
 }
 
 // .r99 is followed by .s00.
 func nextOldRar(p string) (string, bool) {
-	ext := []byte(strings.ToLower(p[len(p)-3:]))
+	ext := []byte(p[len(p)-3:])
 	for i := 2; i >= 1; i-- {
 		if ext[i] < '9' {
 			ext[i]++
@@ -150,7 +140,7 @@ func nextOldRar(p string) (string, bool) {
 		}
 		ext[i] = '0'
 	}
-	if ext[0] >= 'z' {
+	if ext[0] == 'z' || ext[0] == 'Z' {
 		return "", false
 	}
 	ext[0]++
@@ -161,7 +151,9 @@ func nextOldRar(p string) (string, bool) {
 // error it removes what it wrote. Files left by an earlier pass are kept.
 func Unpack(ctx context.Context, archive, dir string, maxBytes int64) ([]string, error) {
 	if st, err := os.Lstat(dir); err == nil && !st.IsDir() {
-		return nil, fmt.Errorf("%s is not a folder", dir)
+		return nil, &os.PathError{Op: "unpack", Path: dir, Err: syscall.ENOTDIR}
+	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
 	}
 	u := &unpacker{dir: dir, left: maxBytes}
 	err := u.extract(ctx, archive)
@@ -188,31 +180,18 @@ func (u *unpacker) extract(ctx context.Context, archive string) error {
 	case strings.HasSuffix(name, ".rar"):
 		// Name lets the RAR reader follow the other volumes.
 		return archives.Rar{Name: archive}.Extract(ctx, nil, u.handle)
-	case strings.HasSuffix(name, ".zip"):
-		f, err := os.Open(archive)
-		if err != nil {
-			return err
-		}
-		defer f.Close()
-		return archives.Zip{}.Extract(ctx, f, u.handle)
-	case strings.HasSuffix(name, ".7z"):
-		f, err := os.Open(archive)
-		if err != nil {
-			return err
-		}
-		defer f.Close()
-		return archives.SevenZip{}.Extract(ctx, f, u.handle)
-	default:
-		return u.identified(ctx, archive)
 	}
-}
-
-func (u *unpacker) identified(ctx context.Context, archive string) error {
 	f, err := os.Open(archive)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
+	switch {
+	case strings.HasSuffix(name, ".zip"):
+		return archives.Zip{}.Extract(ctx, f, u.handle)
+	case strings.HasSuffix(name, ".7z"):
+		return archives.SevenZip{}.Extract(ctx, f, u.handle)
+	}
 	format, stream, err := archives.Identify(ctx, filepath.Base(archive), f)
 	if err != nil {
 		return err
@@ -235,14 +214,7 @@ func (u *unpacker) split7z(ctx context.Context, archive string) error {
 	}
 	defer r.Close()
 	for _, f := range r.File {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		file := f
-		info := file.FileInfo()
-		if err := u.entry(ctx, file.Name, info, func() (io.ReadCloser, error) {
-			return file.Open()
-		}); err != nil {
+		if err := u.entry(ctx, f.Name, f.FileInfo(), f.Open); err != nil {
 			return err
 		}
 	}
@@ -251,11 +223,7 @@ func (u *unpacker) split7z(ctx context.Context, archive string) error {
 
 func (u *unpacker) handle(ctx context.Context, f archives.FileInfo) error {
 	return u.entry(ctx, f.NameInArchive, f.FileInfo, func() (io.ReadCloser, error) {
-		file, err := f.Open()
-		if err != nil {
-			return nil, err
-		}
-		return file, nil
+		return f.Open()
 	})
 }
 
@@ -273,12 +241,7 @@ func (u *unpacker) entry(ctx context.Context, raw string, info fs.FileInfo, open
 	}
 	dst := filepath.Join(u.dir, filepath.FromSlash(name))
 	if st, err := os.Lstat(dst); err == nil && st.Mode().IsRegular() && st.Size() == info.Size() {
-		if st.Size() > u.left {
-			return ErrArchiveTooLarge
-		}
-		u.left -= st.Size()
-		u.out = append(u.out, name)
-		return nil
+		return u.cached(name, st.Size())
 	}
 	rc, err := open()
 	if err != nil {
@@ -294,10 +257,6 @@ func (u *unpacker) single(ctx context.Context, archive string, comp archives.Com
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	u.seen++
-	if u.seen > maxArchiveEntries {
-		return fmt.Errorf("the archive has more than %d files; roarr unpacks at most %d", maxArchiveEntries, maxArchiveEntries)
-	}
 	base := path.Base(strings.ReplaceAll(trimPending(archive), `\`, "/"))
 	name := strings.TrimSuffix(base, path.Ext(base))
 	if !filepath.IsLocal(filepath.FromSlash(name)) || strings.Contains(name, ":") {
@@ -308,12 +267,7 @@ func (u *unpacker) single(ctx context.Context, archive string, comp archives.Com
 	}
 	dst := filepath.Join(u.dir, filepath.FromSlash(name))
 	if st, err := os.Lstat(dst); err == nil && st.Mode().IsRegular() {
-		if st.Size() > u.left {
-			return ErrArchiveTooLarge
-		}
-		u.left -= st.Size()
-		u.out = append(u.out, name)
-		return nil
+		return u.cached(name, st.Size())
 	}
 	rc, err := comp.OpenReader(stream)
 	if err != nil {
@@ -321,6 +275,15 @@ func (u *unpacker) single(ctx context.Context, archive string, comp archives.Com
 	}
 	defer rc.Close()
 	return u.write(dst, name, rc)
+}
+
+func (u *unpacker) cached(name string, size int64) error {
+	if size > u.left {
+		return ErrArchiveTooLarge
+	}
+	u.left -= size
+	u.out = append(u.out, name)
+	return nil
 }
 
 func entryName(raw string, info fs.FileInfo) (string, bool) {
@@ -350,6 +313,10 @@ func (u *unpacker) write(dst, name string, rc io.Reader) error {
 	}
 	defer os.Remove(tmp.Name())
 	n, err := io.Copy(tmp, io.LimitReader(rc, u.left+1)) // the header size can lie
+	if err == nil && n <= u.left {
+		// A hardlink or move into the library keeps the unpacked file's mode.
+		err = tmp.Chmod(0o644)
+	}
 	if cerr := tmp.Close(); err == nil {
 		err = cerr
 	}

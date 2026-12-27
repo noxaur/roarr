@@ -717,20 +717,111 @@ func TestSearchAiredChecksMissingEpisodes(t *testing.T) {
 	}
 }
 
+func writeMovieZip(t *testing.T, arc string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(arc), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Create(arc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(f)
+	for name, body := range map[string]string{"Film.2001.1080p.WEB-DL-GRP.mkv": "film", "Film.2001.1080p.WEB-DL-GRP.en.srt": "sub", "../evil.mkv": "x"} {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = w.Write([]byte(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestNativeUnpackFailure(t *testing.T) {
+	for _, failure := range []string{"cancelled", "missing archive", "occupied path", "rename failure", "corrupt archive"} {
+		t.Run(failure, func(t *testing.T) {
+			a, _, dir := nativeLibraryApp(t)
+			n := a.Native
+			title := importer.Title{Kind: media.Movie, Title: "Film", Year: 2001, TmdbID: 9}
+			if err := n.Store().PutTitle(title); err != nil {
+				t.Fatal(err)
+			}
+			arc := filepath.Join(dir, "Film.zip")
+			writeMovieZip(t, arc)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			scratch := filepath.Join(dir, extract.UnpackDir(goodHash))
+			archives := []string{"Film.zip"}
+			wantState := "failed"
+			switch failure {
+			case "cancelled":
+				cancel()
+				wantState = "waiting"
+			case "missing archive":
+				archives = append(archives, "Missing.zip")
+			case "occupied path":
+				writeLib(t, scratch)
+			case "rename failure":
+				if err := os.MkdirAll(filepath.Join(scratch, "Film.2001.1080p.WEB-DL-GRP.mkv"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			case "corrupt archive":
+				writeLib(t, arc)
+			}
+			n.Track(NativeJob{Hash: goodHash, TitleKey: title.Key(), Kind: title.Kind, Planned: true, Archives: archives})
+			torrent := qbit.Torrent{Hash: goodHash, SavePath: dir, Progress: 1}
+			n.unpack(ctx, n.jobs[goodHash], torrent)
+			n.save()
+			loaded := newNative(a, a.DataDir)
+			job := loaded.Jobs()[0]
+			if job.Bad != (failure == "corrupt archive") || job.State != wantState {
+				t.Fatalf("unexpected verdict on reload: %+v", job)
+			}
+			if dirExists(scratch) {
+				t.Fatal("unpacked files remain after failure")
+			}
+			if failure == "cancelled" {
+				if !loaded.unpack(t.Context(), loaded.jobs[goodHash], torrent) || !loaded.Jobs()[0].Unpacked {
+					t.Fatalf("did not recover: %+v", loaded.Jobs())
+				}
+			}
+			if failure == "missing archive" && !strings.Contains(job.Message, "Missing.zip") {
+				t.Fatalf("did not reach the second archive: %s", job.Message)
+			}
+			loaded.Remove(goodHash)
+			if dirExists(scratch) || failure == "occupied path" && !fileExists(scratch) {
+				t.Fatalf("unexpected scratch contents at %q", scratch)
+			}
+		})
+	}
+}
+
+func TestNativeCleanupKeepsFileAtSavedUnpackPath(t *testing.T) {
+	a, _, dir := nativeLibraryApp(t)
+	scratch := filepath.Join(dir, "first", extract.UnpackDir(goodHash))
+	occupied := filepath.Join(dir, "second", extract.UnpackDir(goodHash))
+	writeLib(t, filepath.Join(scratch, "film.mkv"))
+	writeLib(t, occupied)
+	a.Native.Track(NativeJob{Hash: goodHash, Kind: media.Movie, UnpackDirs: []string{scratch, occupied}})
+	newNative(a, a.DataDir).Remove(goodHash)
+	if dirExists(scratch) || !fileExists(occupied) {
+		t.Fatal("cleanup should remove only the unpack folder")
+	}
+}
+
 func TestNativeUnpacksZipRelease(t *testing.T) {
 	dir := t.TempDir()
 	dl := filepath.Join(dir, "downloads")
 	rel := "Film.2001.1080p.WEB-DL-GRP/Film.2001.1080p.WEB-DL-GRP.zip"
 	arc := filepath.Join(dl, rel)
-	_ = os.MkdirAll(filepath.Dir(arc), 0o755)
-	f, _ := os.Create(arc)
-	zw := zip.NewWriter(f)
-	for name, body := range map[string]string{"Film.2001.1080p.WEB-DL-GRP.mkv": "film", "Film.2001.1080p.WEB-DL-GRP.en.srt": "sub", "../evil.mkv": "x"} {
-		w, _ := zw.Create(name)
-		_, _ = w.Write([]byte(body))
-	}
-	_ = zw.Close()
-	_ = f.Close()
+	writeMovieZip(t, arc)
 	fq := &fakeQBit{prio: map[string]string{},
 		torrent: qbit.Torrent{Hash: "zzz", Name: "Film", State: "uploading", Progress: 1, SavePath: "/downloads/"},
 		files:   []qbit.File{{Index: 0, Name: rel, Size: 100, Progress: 1, Priority: 1}, {Index: 1, Name: "Film.2001.1080p.WEB-DL-GRP/Film.nfo", Size: 1, Progress: 1, Priority: 1}}}
@@ -752,8 +843,14 @@ func TestNativeUnpacksZipRelease(t *testing.T) {
 	if b, err := os.ReadFile(filepath.Join(movie, "Film (2001).mkv")); err != nil || string(b) != "film" {
 		t.Fatalf("movie from the archive not imported: %v (jobs %+v)", err, a.Native.Jobs())
 	}
-	if _, err := os.Stat(filepath.Join(movie, "Film (2001).en.srt")); err != nil {
-		t.Fatalf("subtitle from the archive not imported: %v", err)
+	for _, name := range []string{"Film (2001).mkv", "Film (2001).en.srt"} {
+		st, err := os.Stat(filepath.Join(movie, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Mode().Perm()&0o444 != 0o444 {
+			t.Errorf("%s from the archive has mode %o, want all users to have read access", name, st.Mode().Perm())
+		}
 	}
 	if _, err := os.Stat(filepath.Join(dl, "Film.2001.1080p.WEB-DL-GRP", "evil.mkv")); err == nil {
 		t.Fatal("an archive entry left the unpack folder")
@@ -784,7 +881,11 @@ func TestNativeRarReleasePlanned(t *testing.T) {
 	dir := t.TempDir()
 	fq := &fakeQBit{prio: map[string]string{},
 		torrent: qbit.Torrent{Hash: "rrr", Name: "Film", State: "downloading", Progress: 0.1, SavePath: "/downloads/"},
-		files:   []qbit.File{{Index: 0, Name: "Film/film.rar", Size: 100}, {Index: 1, Name: "Film/film.r00", Size: 100}}}
+		files:   []qbit.File{{Index: 0, Name: "Film/film.rar", Size: 100}, {Index: 1, Name: "Film/extra.z01", Size: 100}}}
+	for i := 0; i <= 100; i++ {
+		name := fmt.Sprintf("Film/film.%c%02d.!qB", 'r'+i/100, i%100)
+		fq.files = append(fq.files, qbit.File{Index: i + 2, Name: name, Size: 100})
+	}
 	srv := httptest.NewServer(fq)
 	defer srv.Close()
 	store, _ := config.Open(filepath.Join(dir, "config"))
@@ -804,8 +905,8 @@ func TestNativeRarReleasePlanned(t *testing.T) {
 	}
 	fq.mu.Lock()
 	defer fq.mu.Unlock()
-	if len(fq.prio) != 0 {
-		t.Errorf("the RAR volumes were skipped: %v", fq.prio)
+	if len(fq.prio) != 1 || fq.prio["1"] != "0" {
+		t.Errorf("expected to skip only the unrelated split ZIP part: %v", fq.prio)
 	}
 }
 
