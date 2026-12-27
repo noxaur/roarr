@@ -39,9 +39,8 @@ export function useVerdictActions() {
       const id = toast.loading(`Checking ${r.title}…`);
       try {
         const next = await api.verifyRecheck(r.hash);
-        const o = outcome(next);
-        if (o === "ok") toast.success(`${r.title} passes`, { id });
-        else toast.warning(`${r.title}: ${headline(next)}`, { id });
+        if (next.state === "done" && next.verdict?.level === "pass") toast.success(`${r.title} passes`, { id });
+        else toast.warning(`${r.title}: ${headline(next) || "Check incomplete"}`, { id });
       } catch (e) {
         toast.error(errText(e), { id });
       }
@@ -64,7 +63,10 @@ export function useVerdictActions() {
       const id = toast.loading(`Finding another release for ${r.title}…`);
       try {
         const next = await api.verifyRegrab(r.hash);
-        toast.success([next.regrab?.message || `Found another release for ${r.title}`, next.regrab?.note].filter(Boolean).join(" "), { id });
+        const o = outcome(next);
+        const notify = o === "regrabbed" ? toast.success : o === "ok" || o === "checking" ? toast.info : toast.warning;
+        const message = o === "unconfirmed" ? `${tag(next)}. ${headline(next)}` : headline(next);
+        notify([message, next.regrab?.note].filter(Boolean).join(" "), { id });
         reloadActivity();
         setTimeout(() => reloadLibrary(), 1500);
       } catch (e) {
@@ -77,7 +79,7 @@ export function useVerdictActions() {
     go("keep", async () => {
       try {
         await api.verifyDismiss(r.hash);
-        toast.success(`Kept ${r.title}`);
+        toast.success(r.rejected ? "Replacement notice dismissed" : `Kept ${r.title}`);
       } catch (e) {
         toast.error(errText(e));
       }
@@ -88,10 +90,10 @@ export function useVerdictActions() {
 
 /** Per-check reasons, worst first. */
 export function VerdictChecks({ r, className }: { r: VerifyRecord; className?: string }) {
-  const list = problems(r);
-  if (outcome(r) === "regrabFailed") {
+  if (r.rejected) {
     return <p className={cn("text-[13px] text-bad", className)}>{headline(r)}</p>;
   }
+  const list = problems(r);
   if (list.length === 0) return <p className={cn("text-[13px]", className)}>{headline(r)}</p>;
   return (
     <dl className={cn("grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-3 gap-y-1", className)}>
@@ -107,19 +109,18 @@ export function VerdictChecks({ r, className }: { r: VerifyRecord; className?: s
 
 export function VerdictActions({ r, size = "sm", className }: { r: VerifyRecord; size?: "sm" | "xs"; className?: string }) {
   const { busy, recheck, regrab, keep } = useVerdictActions();
-  const o = outcome(r);
   return (
     <div className={cn("flex flex-wrap items-center gap-2", className)}>
       <Button size={size} variant="outline" disabled={!!busy} onClick={() => regrab(r)}>
         {busy === "regrab" ? <Spinner /> : <RotateCcw />} Try another release
       </Button>
-      {o !== "regrabFailed" && (
+      {!r.rejected && (
         <Button size={size} variant="outline" disabled={!!busy} onClick={() => recheck(r)}>
           {busy === "recheck" ? <Spinner /> : <RefreshCw />} Re-check
         </Button>
       )}
       <Button size={size} variant="ghost" disabled={!!busy} onClick={() => keep(r)}>
-        {busy === "keep" ? <Spinner /> : <Check />} Keep anyway
+        {busy === "keep" ? <Spinner /> : <Check />} {r.rejected ? "Dismiss" : "Keep anyway"}
       </Button>
     </div>
   );

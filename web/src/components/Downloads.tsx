@@ -8,7 +8,7 @@ import { Link, useRouter } from "@/lib/router";
 import { downloadGroups, downloadMessages, statusText } from "@/lib/activity";
 import { needsYou, useStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
-import { headline, hrefOf, isBlocking } from "@/lib/verify";
+import { headline, hrefOf, isBlocking, tag } from "@/lib/verify";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuLabel, ContextMenuSeparator, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Bar } from "./kit";
@@ -66,7 +66,7 @@ export function DownloadsDrawer({ open, onOpenChange }: { open: boolean; onOpenC
               r.title
             )}
           </span>
-          <span className="font-mono text-[11px] text-bad">{r.rejected ? "Replacement failed" : "failed check"}</span>
+          <span className="font-mono text-[11px] text-bad">{tag(r)}</span>
         </div>
         <div className="mt-2 text-[12px] leading-snug text-bad">{headline(r)}</div>
         <VerdictActions r={r} size="xs" className="mt-3" />
@@ -88,7 +88,7 @@ export function DownloadsDrawer({ open, onOpenChange }: { open: boolean; onOpenC
                 {a.subtitle && <span className="font-mono text-[12px] font-normal text-muted-foreground"> {a.subtitle}</span>}
               </span>
               <span className={cn("font-mono text-[11px]", bad ? "text-bad" : a.status === "downloading" ? "text-live" : "text-muted-foreground")}>
-                {rec ? (rec.rejected ? "Replacement failed" : "Failed check") : statusText(a.status) || "Downloading"}
+                {rec ? tag(rec) : statusText(a.status) || "Downloading"}
               </span>
             </div>
             {!bad && a.status !== "replacing" && (

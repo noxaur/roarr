@@ -352,16 +352,16 @@ export function ChecksTab({ s, locked, update }: Edit) {
 }
 
 function CheckCounts({ st }: { st: VerifyList }) {
-  const n = { fail: 0, warn: 0, checking: 0, ok: 0, regrabFailed: 0 };
+  const n = { fail: 0, warn: 0, checking: 0, ok: 0, regrabFailed: 0, unconfirmed: 0, regrabbed: 0 };
   for (const r of st.items ?? []) n[outcome(r)]++;
-  const regrabbed = (st.items ?? []).filter((r) => r.rejected && !r.regrab?.error).length;
   return (
     <div className="mt-6 flex flex-wrap gap-x-6 gap-y-1 border-t pt-4">
       <Figure value={(st.items ?? []).length} label="followed" />
       <Figure value={n.checking} label="waiting" tone={n.checking ? "live" : undefined} />
       <Figure value={n.fail + n.regrabFailed} label="failed" tone={n.fail + n.regrabFailed ? "bad" : undefined} />
       <Figure value={n.warn} label="warned" tone={n.warn ? "miss" : undefined} />
-      <Figure value={regrabbed} label="re-grabbed" />
+      {n.unconfirmed > 0 && <Figure value={n.unconfirmed} label="unconfirmed" tone="miss" />}
+      <Figure value={n.regrabbed} label="re-grabbed" />
     </div>
   );
 }

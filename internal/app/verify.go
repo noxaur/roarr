@@ -808,7 +808,7 @@ func (v *Verification) Regrab(ctx context.Context, hash string, auto bool) (Veri
 	c := v.app.C()
 	// Hide the release from roarr's picks even if it only warned: a person
 	// asked for something else.
-	v.update(hash, func(rec *VerifyRecord) { rec.Rejected, rec.Dismissed = true, false })
+	v.update(hash, func(rec *VerifyRecord) { rec.Rejected, rec.Dismissed, rec.Regrab = true, false, nil })
 	if r.Source == "roarr" {
 		res, err := v.app.Native.Replace(ctx, hash, "thrown away after verification", true)
 		return v.finishRegrab(hash, auto, "", &res, err)

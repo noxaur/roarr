@@ -1,8 +1,9 @@
 import { toast } from "sonner";
 import { discoverHref } from "./rank";
-import { api, type AutoResult, type GrabResult } from "./api";
+import { api, type GrabResult } from "./api";
 
 export type AutoBody = Parameters<typeof api.auto>[0] & { replaceNative?: { hash: string; href: string } };
+type AutoProgress = { complete: boolean; confirmed: GrabResult };
 
 const checkDownloads = { message: "Check the download queue before trying again", action: { label: "Downloads", onClick: () => location.assign("/downloads") } };
 
@@ -11,24 +12,24 @@ export function grabFailure(result: GrabResult, review: () => void) {
   return checkDownloads;
 }
 
-/**
- * Lets roarr pick and grab the best releases, with one toast that follows
- * the request from "searching" to the outcome. Resolves to the result, or
- * null when no grab could be confirmed.
- */
-export async function autoGet(body: AutoBody, what: string, recovery?: { review: () => void; retry: () => void }): Promise<AutoResult | null> {
+/** Returns the first confirmed grab for navigation, or null if none was confirmed. */
+export async function autoGet(body: AutoBody, what: string, recovery?: { review: () => void; retry: () => void }): Promise<AutoProgress | null> {
   const id = toast.loading(`Finding the best release for ${what}…`);
   try {
     const res = body.replaceNative ? await api.replaceNative(body.replaceNative.hash) : await api.auto(body);
     const grabs = res.grabs ?? [];
-    const unconfirmed = grabs.find((g) => g.result.unconfirmed);
-    if (unconfirmed) {
-      const { message, action } = checkDownloads;
-      toast.warning(message, { id, action, description: unconfirmed.result.message, duration: 12000 });
-      return null;
-    }
-    const ok = grabs.filter((g) => g.result.ok);
+    const ok = grabs.filter((g) => g.result.ok && !g.result.unconfirmed);
+    const unconfirmed = grabs.filter((g) => g.result.unconfirmed);
     const missing = res.missing?.length ?? 0;
+    const sent = ok.reduce((n, g) => n + g.fills, 0);
+    const progress = ok.length ? { complete: !missing && !unconfirmed.length, confirmed: ok[0].result } : null;
+    if (unconfirmed.length) {
+      const { message, action } = checkDownloads;
+      const pending = unconfirmed.reduce((n, g) => n + g.fills, 0);
+      const title = sent ? `Sent ${sent} of ${sent + pending + missing} for ${what}. ${message}` : message;
+      toast.warning(title, { id, action, description: unconfirmed[0].result.message, duration: 12000 });
+      return progress;
+    }
     if (ok.length && !missing) {
       toast.success(res.message, { id });
     } else if (!grabs.length && !missing) {
@@ -46,7 +47,6 @@ export async function autoGet(body: AutoBody, what: string, recovery?: { review:
             : undefined;
       const failure = grabs.find((g) => !g.result.ok && !g.result.retryable) ?? (!ok.length ? grabs.find((g) => !g.result.ok) : undefined);
       const next = failure && grabFailure(failure.result, review);
-      const sent = ok.reduce((n, g) => n + g.fills, 0);
       const notify = ok.length ? toast.warning : toast.error;
       notify(sent ? `Sent ${sent} of ${sent + missing} for ${what}` : next?.message ?? res.message, {
         id,
@@ -71,7 +71,7 @@ export async function autoGet(body: AutoBody, what: string, recovery?: { review:
         ),
       });
     }
-    return ok.length ? res : null;
+    return progress;
   } catch (e) {
     toast.error(`Couldn’t get ${what}`, { id, description: errText(e), action: checkDownloads.action });
     return null;
