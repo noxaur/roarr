@@ -576,6 +576,29 @@ func TestTakeoverKeepsDiscoveredClient(t *testing.T) {
 	}
 }
 
+func TestTakeoverPersistsAfterRemovingEnvironmentOverrides(t *testing.T) {
+	a := readyTakeover(t)
+	t.Setenv("IMPORT_MODE", "native")
+	t.Setenv("IMPORT_STANDALONE", "true")
+	store, err := config.Open(a.DataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Settings = store
+	if err := a.runTakeover(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("IMPORT_MODE", "")
+	t.Setenv("IMPORT_STANDALONE", "")
+	reopened, err := config.Open(a.DataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reopened.Get().Import.OwnsLibrary() {
+		t.Fatal("restart lost the explicit takeover")
+	}
+}
+
 func TestTakeoverRefusesUnreadySources(t *testing.T) {
 	for _, test := range []string{"sonarr", "radarr", "seerr", "library"} {
 		t.Run(test, func(t *testing.T) {

@@ -36,9 +36,10 @@ type Server struct {
 	auth *auth
 	ui   fs.FS
 
-	statusMu sync.Mutex
-	statusAt time.Time
-	status   map[string]serviceStatus
+	statusMu      sync.Mutex
+	statusAt      time.Time
+	statusClients *app.Clients
+	status        map[string]*serviceStatus
 	// statusLive pushes appStatus over the live socket. It probes no
 	// upstream: service health is only asked for by the Settings page.
 	statusLive *app.Feed
@@ -249,9 +250,10 @@ type serviceStatus struct {
 }
 
 func (s *Server) statusHandler(w http.ResponseWriter, r *http.Request) {
+	c := s.app.C()
 	fresh := r.URL.Query().Get("fresh") == "1"
 	s.statusMu.Lock()
-	if !fresh && time.Since(s.statusAt) < 15*time.Second && s.status != nil {
+	if !fresh && s.statusClients == c && time.Since(s.statusAt) < 15*time.Second {
 		st := s.status
 		s.statusMu.Unlock()
 		writeJSON(w, 200, s.statusBody(st))
@@ -259,60 +261,61 @@ func (s *Server) statusHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	s.statusMu.Unlock()
 
-	c := s.app.C()
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	type probe struct {
-		name string
-		url  string
-		fn   func() (string, error)
-	}
-	var probes []probe
-	add := func(name, url string, configured bool, fn func() (string, error)) {
+	out := map[string]*serviceStatus{}
+	var wg sync.WaitGroup
+	probe := func(name string, configured bool, check func() (url, version string, err error)) {
+		st := &serviceStatus{Configured: configured}
+		out[name] = st
 		if !configured {
-			probes = append(probes, probe{name: name})
 			return
 		}
-		probes = append(probes, probe{name, url, fn})
-	}
-	add("sonarr", baseOf(c.Sonarr != nil, func() string { return c.Sonarr.Base }), c.Sonarr != nil, func() (string, error) { v, err := c.Sonarr.Status(ctx); return v.Version, err })
-	add("radarr", baseOf(c.Radarr != nil, func() string { return c.Radarr.Base }), c.Radarr != nil, func() (string, error) { v, err := c.Radarr.Status(ctx); return v.Version, err })
-	add("prowlarr", baseOf(c.Prowlarr != nil, func() string { return c.Prowlarr.Base }), c.Prowlarr != nil, func() (string, error) { v, err := c.Prowlarr.Status(ctx); return v.Version, err })
-	add("seerr", baseOf(c.Seerr != nil, func() string { return c.Seerr.Base }), c.Seerr != nil, func() (string, error) { return c.Seerr.Status(ctx) })
-	add("jellyfin", baseOf(c.Jellyfin != nil, func() string { return c.Jellyfin.Base }), c.Jellyfin != nil, func() (string, error) { v, err := c.Jellyfin.Info(ctx); return v.Version, err })
-	add("qbittorrent", baseOf(c.QBit != nil, func() string { return c.QBit.Base }), c.QBit != nil, func() (string, error) { return c.QBit.Version(ctx) })
-
-	out := map[string]serviceStatus{}
-	var mu sync.Mutex
-	var wg sync.WaitGroup
-	for _, p := range probes {
-		if p.fn == nil {
-			out[p.name] = serviceStatus{}
-			continue
-		}
-		wg.Add(1)
-		go func(p probe) {
-			defer wg.Done()
+		wg.Go(func() {
 			start := time.Now()
-			v, err := p.fn()
-			st := serviceStatus{Configured: true, OK: err == nil, Version: v, URL: p.url, MS: int(time.Since(start).Milliseconds())}
+			url, version, err := check()
+			st.URL, st.Version, st.MS = url, version, int(time.Since(start).Milliseconds())
+			st.OK = err == nil
 			if err != nil {
 				st.Error = err.Error()
 			}
-			mu.Lock()
-			out[p.name] = st
-			mu.Unlock()
-		}(p)
+		})
 	}
+	probe("sonarr", c.Sonarr != nil, func() (string, string, error) {
+		v, err := c.Sonarr.Status(ctx)
+		return c.Sonarr.Base, v.Version, err
+	})
+	probe("radarr", c.Radarr != nil, func() (string, string, error) {
+		v, err := c.Radarr.Status(ctx)
+		return c.Radarr.Base, v.Version, err
+	})
+	probe("prowlarr", c.Prowlarr != nil, func() (string, string, error) {
+		v, err := c.Prowlarr.Status(ctx)
+		return c.Prowlarr.Base, v.Version, err
+	})
+	probe("seerr", c.Seerr != nil, func() (string, string, error) {
+		v, err := c.Seerr.Status(ctx)
+		return c.Seerr.Base, v, err
+	})
+	probe("jellyfin", c.Jellyfin != nil, func() (string, string, error) {
+		v, err := c.Jellyfin.Info(ctx)
+		return c.Jellyfin.Base, v.Version, err
+	})
+	probe("qbittorrent", c.QBit != nil, func() (string, string, error) {
+		v, err := c.QBit.Version(ctx)
+		return c.QBit.Base, v, err
+	})
 	wg.Wait()
 	s.statusMu.Lock()
-	s.status, s.statusAt = out, time.Now()
+	if s.app.C() == c {
+		s.statusClients, s.status, s.statusAt = c, out, time.Now()
+	}
 	s.statusMu.Unlock()
 	writeJSON(w, 200, s.statusBody(out))
 }
 
 // statusBody is the /api/status answer: appStatus and the health of each service.
-func (s *Server) statusBody(services map[string]serviceStatus) map[string]any {
+func (s *Server) statusBody(services map[string]*serviceStatus) map[string]any {
 	m := s.appStatus()
 	m["services"] = services
 	return m
@@ -329,13 +332,6 @@ func (s *Server) appStatus() map[string]any {
 	return map[string]any{"version": Version, "importMode": st.Mode, "standalone": st.OwnsLibrary(),
 		"library":        libraryApps,
 		"seerrAutoFetch": s.app.SeerrAutoFetch(), "languages": verify.LanguageNames()}
-}
-
-func baseOf(ok bool, f func() string) string {
-	if !ok {
-		return ""
-	}
-	return f()
 }
 
 func (s *Server) discover(w http.ResponseWriter, r *http.Request) {
@@ -893,16 +889,12 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err)
 		return
 	}
-	if in.AuthMode == "password" && in.AuthPassword == "" && s.app.Settings.Get().AuthPassword == "" {
-		writeErr(w, 400, errors.New("set a password before switching to password sign-in"))
-		return
-	}
 	keep := func(next *string, prev string) {
 		if *next == masked {
 			*next = prev
 		}
 	}
-	_, err = s.app.Settings.Update(func(cur *config.Settings) {
+	_, err = s.app.Settings.UpdateAdmin(func(cur *config.Settings) {
 		prev := cur.Services()
 		for i, next := range in.Services() {
 			keep(&next.APIKey, prev[i].APIKey)
@@ -918,14 +910,14 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		in.Import = imp.Import
 		*cur = in
 	})
-	if err != nil {
+	switch err {
+	case config.ErrPasswordRequired, config.ErrJellyfinRequired, config.ErrAuthMode:
+		writeErr(w, 400, err)
+	case nil:
+		s.getSettings(w, r)
+	default:
 		writeErr(w, 500, err)
-		return
 	}
-	s.statusMu.Lock()
-	s.status = nil
-	s.statusMu.Unlock()
-	s.getSettings(w, r)
 }
 
 // ---------------------------------------------------------------------------

@@ -52,7 +52,9 @@ the container. Release links handed to Sonarr/Radarr are rewritten to the
 Prowlarr address *they* use, so the apps do not need to resolve the same names
 as roarr. Settings, connections included, can also be changed under
 **Admin** (account menu) and are saved in `/config`. A setting given as an
-environment variable is locked there.
+environment variable is locked there. Saving other settings preserves the
+value underneath each override. Remove the variable and restart to use the
+saved value again.
 
 ### Configuration
 
@@ -64,7 +66,7 @@ environment variable is locked there.
 | `SEERR_URL`, `SEERR_API_KEY` | — | Fast TMDB search with posters, request inbox. Works with Seerr, Jellyseerr and Overseerr. |
 | `JELLYFIN_URL`, `JELLYFIN_API_KEY` | — | Sign in with Jellyfin accounts; refresh the library right after each import. |
 | `QBIT_URL`, `QBIT_USERNAME`, `QBIT_PASSWORD` | host/user from Sonarr | Watch-first packs and "download anyway". Sonarr hides the password, so set `QBIT_PASSWORD`. |
-| `AUTH_MODE` | `jellyfin` if `JELLYFIN_URL` set, else `none` | `jellyfin`, `password` (with `AUTH_PASSWORD`), or `none`. |
+| `AUTH_MODE` | `password` with a shared password, then `jellyfin` with a Jellyfin URL, otherwise `none` | `jellyfin` requires a Jellyfin URL. `password` requires a shared password (`AUTH_PASSWORD`). `none` disables sign-in. |
 | `JELLYFIN_ADMIN_ONLY` | `true` | Only Jellyfin admins may sign in. |
 | `TRUSTED_PROXIES` | — | Reverse proxies (IPs or CIDRs, comma separated) whose `X-Forwarded-For` roarr believes when it throttles failed sign-ins. Without it, every client behind the proxy shares one limit. |
 | `WATCH_FIRST` | `true` | Download packs in episode order and import as each finishes. |
@@ -96,7 +98,7 @@ if the ffmpeg has no SVT-AV1), in a low-priority background queue.
 | `TRANSCODE_CONCURRENCY` | `1` | Files converted at once (1-8). |
 | `TRANSCODE_NICE` | `10` | CPU niceness of ffmpeg (0-19). |
 | `TRANSCODE_CRF` | auto | Quality (lower is better, 0-63). Auto: 26 for SD, 28 for 720p, 30 for 1080p, 32 for 1440p, 34 for 4K. |
-| `TRANSCODE_PRESET` | `8` | Speed (SVT-AV1 0-13; higher is faster, with a little less quality per byte). 8 is about 1.5x faster than 6 for about 0.3 less VMAF at the same size; use 6 on a fast CPU, 10 only on a very slow one. |
+| `TRANSCODE_PRESET` | `8` | SVT-AV1 speed from 1 to 13. Zero uses the default. Higher is faster, with a little less quality per byte. 8 is about 1.5x faster than 6 for about 0.3 less VMAF at the same size; use 6 on a fast CPU, 10 only on a very slow one. |
 | `TRANSCODE_FILM_GRAIN` | `0` | Film-grain synthesis level (0 = off, 1-50). Try 8-12 for grainy film sources. |
 | `TRANSCODE_MIN_SAVINGS` | `15` | Keep the original unless the result is at least this many percent smaller. |
 | `TRANSCODE_PATH_MAP` | — | Only if roarr sees the media under other paths than Sonarr/Radarr: `/tv=/media/tv,/movies=/media/movies`. |
