@@ -242,7 +242,7 @@ func TestNativePackSkipsOnlyCompleteUnrequestedFiles(t *testing.T) {
 	j := &NativeJob{Kind: media.TV, Wanted: [][2]int{{1, 6}}}
 	src := []importer.SourceFile{
 		{Rel: "Show.S00E01.mkv", Size: 10},
-		{Rel: "Show.S01E01E02.mkv", Size: 20}, // name and record of the same video
+		{Rel: "Show.S01E01E02.mkv", Size: 20}, // E01 is only in the name, the record covers E02
 		{Rel: "Show.S01E03E04.mkv", Size: 30}, // only E03 exists
 		{Rel: "Show.S01E05E06.mkv", Size: 40}, // E06 requested
 		{Rel: "Show.S02E01.mkv", Size: 50},
@@ -255,7 +255,7 @@ func TestNativePackSkipsOnlyCompleteUnrequestedFiles(t *testing.T) {
 		index[f.Rel] = i
 	}
 	files, skips := n.placements(j, title, src, index)
-	want := []bool{true, true, false, false, false, true}
+	want := []bool{true, false, false, false, false, true}
 	if len(files) != len(want) || len(skips) != 1 || !strings.HasPrefix(skips[0], "Show.S02E01.mp4: ") {
 		t.Fatalf("files %+v, skips %v", files, skips)
 	}

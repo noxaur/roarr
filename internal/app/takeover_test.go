@@ -468,3 +468,33 @@ func TestOnlyOneTakeoverStarts(t *testing.T) {
 		t.Fatalf("%d takeovers started at once, want 1", n)
 	}
 }
+
+func TestArrFileStaysInsideLibrary(t *testing.T) {
+	dir := t.TempDir()
+	root := filepath.Join(dir, "movies")
+	folder := filepath.Join(root, "Film")
+	writeLib(t, filepath.Join(folder, "local.mkv"))
+	writeLib(t, filepath.Join(dir, "archive", "Film.mkv"))
+	maps := []importer.PathMap{{{Remote: "/other", Local: filepath.Join(dir, "archive")}}}
+	if err := os.Symlink(filepath.Join(dir, "archive", "Film.mkv"), filepath.Join(folder, "linked.mkv")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("local.mkv", filepath.Join(folder, "alias.mkv")); err != nil {
+		t.Fatal(err)
+	}
+	maps = append(maps, importer.PathMap{{Remote: "/remote", Local: folder}})
+	for _, name := range []string{"local.mkv", "alias.mkv"} {
+		if p, ok := arrFile(folder, "/movies/Film", arr.MediaFile{RelativePath: name}, root, maps); !ok || p != filepath.Join(folder, name) {
+			t.Fatalf("local movie %s missing: %q", name, p)
+		}
+	}
+	for _, file := range []arr.MediaFile{
+		{Path: "/other/Film.mkv"},
+		{Path: "/remote/linked.mkv"},
+		{RelativePath: "../../archive/Film.mkv"},
+	} {
+		if p, ok := arrFile(folder, "/movies/Film", file, root, maps); ok {
+			t.Errorf("takeover accepted %s", p)
+		}
+	}
+}

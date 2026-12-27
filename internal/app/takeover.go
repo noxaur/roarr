@@ -484,7 +484,7 @@ func (a *App) takeOverShow(ctx context.Context, son *arr.Sonarr, sr arr.Series, 
 		if len(cov) == 0 {
 			continue
 		}
-		p, ok := a.arrFile(folder, sr.Path, f, roots, root, maps)
+		p, ok := arrFile(folder, sr.Path, f, root, maps)
 		if !ok {
 			continue
 		}
@@ -532,7 +532,7 @@ func (a *App) takeOverRadarr(ctx context.Context, rad *arr.Radarr, root string, 
 		}
 		batch.titles = append(batch.titles, t)
 		if f := m.MovieFile; f != nil {
-			if p, ok := a.arrFile(folder, m.Path, *f, roots, root, maps); ok {
+			if p, ok := arrFile(folder, m.Path, *f, root, maps); ok {
 				batch.files = append(batch.files, adoptedRecord(t, *f, p, 0, nil))
 			}
 		}
@@ -584,7 +584,27 @@ func (a *App) tmdbForTvdb(ctx context.Context, name string, tvdbID int) int {
 
 // arrFile is where roarr sees a Sonarr/Radarr file: in the title folder
 // under its relative path, or its own path mapped.
-func (a *App) arrFile(folder, arrFolder string, f arr.MediaFile, roots []string, root string, maps []importer.PathMap) (string, bool) {
+func arrFile(folder, arrFolder string, f arr.MediaFile, root string, maps []importer.PathMap) (string, bool) {
+	usable := func(p string) bool {
+		st, err := os.Lstat(p)
+		if err != nil || importer.InsideRoot(root, p) != nil {
+			return false
+		}
+		if st.Mode()&os.ModeSymlink == 0 {
+			return st.Mode().IsRegular()
+		}
+		// InsideRoot allows deleting a link. Adoption follows its target.
+		real, err := filepath.EvalSymlinks(p)
+		if err != nil {
+			return false
+		}
+		realRoot, err := filepath.EvalSymlinks(root)
+		if err != nil {
+			return false
+		}
+		_, ok := inside(realRoot, real)
+		return ok && fileExists(real)
+	}
 	rel := f.RelativePath
 	if f.Path != "" {
 		if r, ok := inside(filepath.Clean(filepath.FromSlash(arrFolder)), filepath.Clean(filepath.FromSlash(f.Path))); ok {
@@ -592,13 +612,13 @@ func (a *App) arrFile(folder, arrFolder string, f arr.MediaFile, roots []string,
 		}
 	}
 	if rel != "" {
-		if p := filepath.Join(folder, filepath.FromSlash(rel)); fileExists(p) {
+		if p := filepath.Join(folder, filepath.FromSlash(rel)); usable(p) {
 			return p, true
 		}
 	}
 	if f.Path != "" {
 		for _, m := range maps {
-			if p, ok := m.Match(f.Path); ok && fileExists(p) {
+			if p, ok := m.Match(f.Path); ok && usable(p) {
 				return p, true
 			}
 		}

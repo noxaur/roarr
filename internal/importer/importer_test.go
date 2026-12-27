@@ -858,3 +858,115 @@ func TestImportKeepsARecordedMultiEpisodeFileWithAPlainName(t *testing.T) {
 		t.Fatal("the only copy of S01E02 was deleted")
 	}
 }
+
+func TestImportTrustsRecordedEpisodesOverTheFilename(t *testing.T) {
+	for _, tc := range []struct {
+		name                     string
+		collision, linked, alias bool
+	}{
+		{"The.Show.S01E01.720p.mkv", false, false, false},
+		{"The.Show.S01E01.720p.mkv", false, false, true},
+		{"The Show - S01E01.mkv", true, false, false},
+		{"The Show - S01E01.mkv", true, true, false},
+		{"The Show - S01E01.mkv", true, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			im, dir, _ := newImporter(t)
+			show := showTitle(2)
+			old := filepath.Join(im.TitleFolder(show), "Season 01", tc.name)
+			write(t, old, "episode two")
+			if tc.alias {
+				alias := filepath.Join(im.cfg.TVRoot, "mapped")
+				if err := os.Symlink(filepath.Dir(old), alias); err != nil {
+					t.Fatal(err)
+				}
+				old = filepath.Join(alias, tc.name)
+			}
+			if err := im.Store().Put(FileRecord{TitleKey: show.Key(), Path: old, Season: 1, Episodes: []int{2}}); err != nil {
+				t.Fatal(err)
+			}
+			if got := im.Existing(show, 1, []int{1}); len(got) != 0 {
+				t.Errorf("episode one already present at %v", got)
+			}
+			src := filepath.Join(dir, "The.Show.S01E01.mkv")
+			if tc.linked {
+				if err := os.Link(old, src); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				write(t, src, "episode one")
+			}
+			pl := Placement{Video: SourceFile{Rel: filepath.Base(src), Path: src}, Season: 1, Episodes: []int{1}}
+			res, err := im.Import(t.Context(), Request{Title: show, Placement: pl, Replace: true})
+			if tc.collision {
+				if !errors.Is(err, ErrExists) {
+					t.Errorf("destination collision: %+v, %v", res, err)
+				}
+			} else if err != nil || res.Skipped || !im.Store().HasEpisode(show.Key(), 1, 1) {
+				t.Errorf("separate destination: %+v, %v", res, err)
+			}
+			reopened, err := OpenStore(im.Store().path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, err := os.ReadFile(old); err != nil || string(got) != "episode two" || !reopened.HasEpisode(show.Key(), 1, 2) {
+				t.Fatalf("lost episode two: %q, %v", got, err)
+			}
+		})
+	}
+}
+
+func TestImportRefusesReplacementOutsideLibrary(t *testing.T) {
+	im, dir, _ := newImporter(t)
+	movie := Title{Kind: media.Movie, TmdbID: 77, Title: "Film"}
+	old := filepath.Join(dir, "archive", "Film.mkv")
+	write(t, old, "original")
+	if err := im.Store().Put(FileRecord{TitleKey: movie.Key(), Path: old}); err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(dir, "dl", "Film.1080p.mkv")
+	write(t, src, "upgrade")
+	pl := Placement{Video: SourceFile{Rel: filepath.Base(src), Path: src}}
+	_, err := im.Import(t.Context(), Request{Title: movie, Placement: pl, Replace: true})
+	if !errors.Is(err, ErrOutsideLibrary) {
+		t.Errorf("upgrade error = %v", err)
+	}
+	if _, ok := im.Store().Record(old); !ok || !exists(old) {
+		t.Error("lost the archived movie or its record")
+	}
+}
+
+func TestImportRefusesDestinationThroughOutsideFolder(t *testing.T) {
+	im, dir, _ := newImporter(t)
+	show := showTitle(1)
+	old := filepath.Join(im.cfg.TVRoot, "real", "episode.mkv")
+	write(t, old, "episode one")
+	if err := im.Store().Put(FileRecord{TitleKey: show.Key(), Path: old, Season: 1, Episodes: []int{1}}); err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(dir, "archive")
+	if err := os.Mkdir(archive, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(archive, im.TitleFolder(show)); err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(dir, "Show.S01E01.mkv")
+	write(t, src, "upgrade")
+	pl := Placement{Video: SourceFile{Rel: filepath.Base(src), Path: src}, Season: 1, Episodes: []int{1}}
+	_, err := im.Import(t.Context(), Request{Title: show, Placement: pl, Replace: true})
+	if !errors.Is(err, ErrOutsideLibrary) || !exists(old) || exists(filepath.Join(archive, "Season 01")) {
+		t.Fatalf("upgrade through linked folder: %v, original present: %t", err, exists(old))
+	}
+}
+
+func TestSparseEpisodeName(t *testing.T) {
+	eps := []int{3, 1}
+	token := EpisodeToken(1, eps)
+	if token != "S01E01E03" || !reflect.DeepEqual(eps, []int{3, 1}) {
+		t.Fatalf("token %q, input %v", token, eps)
+	}
+	if got := release.Parse("Show." + token + ".mkv").Episodes; !reflect.DeepEqual(got, []int{1, 3}) {
+		t.Fatalf("parsed %q as %v", token, got)
+	}
+}
