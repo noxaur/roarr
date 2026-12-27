@@ -619,12 +619,21 @@ async function handle(req, res) {
     return json(res, { ok: true });
   }
   if (route === "PUT /api/settings") {
-    // Like the Go server: the body replaces the whole object.
-    readBody(req).then((next) => {
-      settings.settings = next;
-      json(res, settings);
-      publishFeed(statusMessage());
-    });
+    const next = await readBody(req);
+    if (next.authPassword === "••••••••") next.authPassword = settings.settings.authPassword;
+    if (next.authMode === "password" && !next.authPassword)
+      return json(res, { error: "set a password before switching to password sign-in" }, 400);
+    if (next.authMode === "jellyfin" && !next.jellyfin?.url?.trim().replace(/\/+$/, ""))
+      return json(res, { error: "set a Jellyfin address before switching to Jellyfin sign-in" }, 400);
+    if (next.authMode && !["none", "password", "jellyfin"].includes(next.authMode))
+      return json(res, { error: "choose password, Jellyfin or no sign-in" }, 400);
+    next.prowlarr = settings.settings.prowlarr;
+    next.transcode = { ...next.transcode, nice: settings.settings.transcode.nice };
+    next.import = { ...settings.settings.import, ...next.import };
+    if (next.authPassword) next.authPassword = "••••••••";
+    settings.settings = next;
+    json(res, settings);
+    publishFeed(statusMessage());
     return;
   }
   if (route === "GET /api/settings") return json(res, settings);

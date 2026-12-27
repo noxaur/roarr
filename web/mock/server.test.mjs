@@ -47,6 +47,24 @@ test("removing a title invalidates pending updates and its discovery link", asyn
   expect((await detail.json()).inLibrary).toBe(false);
 });
 
+test("Admin respects locked and omitted settings and rejects unusable sign-in", async () => {
+  const { settings } = await api("/settings");
+  const { settings: saved } = await api("/settings", {
+    ...settings, prowlarr: { url: "http://other" }, transcode: { nice: 0 }, import: { rssMinutes: 0 },
+    authMode: "password", authPassword: "new password",
+  }, "PUT");
+  expect(saved.prowlarr).toEqual(settings.prowlarr);
+  expect(saved.transcode.nice).toBe(settings.transcode.nice);
+  expect(saved.import).toEqual({ ...settings.import, rssMinutes: 0 });
+  expect(saved.authPassword).toBe("••••••••");
+  await api("/settings", saved, "PUT");
+  for (const edit of [{ authPassword: "" }, { authMode: "jellyfin" }, { authMode: "invalid" }]) {
+    const res = await fetch(base + "/settings", { method: "PUT", body: JSON.stringify({ ...saved, ...edit }) });
+    expect(res.status).toBe(400);
+  }
+  expect((await api("/settings")).settings).toEqual(saved);
+});
+
 test("standalone auto-fetch and takeover status follow the import mode", async () => {
   const { settings } = await api("/settings");
   settings.import.standalone = true;

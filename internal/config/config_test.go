@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 )
 
 func TestNormalizeURL(t *testing.T) {
@@ -21,7 +22,15 @@ func TestNormalizeURL(t *testing.T) {
 	}
 }
 
+func clearEnv(t *testing.T) {
+	t.Helper()
+	for _, e := range envSpec {
+		t.Setenv(e.key, "")
+	}
+}
+
 func TestTranscodeDefaultsAndEnv(t *testing.T) {
+	clearEnv(t)
 	dir := t.TempDir()
 	st, err := Open(dir)
 	if err != nil {
@@ -34,15 +43,20 @@ func TestTranscodeDefaultsAndEnv(t *testing.T) {
 	t.Setenv("TRANSCODE", "true")
 	t.Setenv("TRANSCODE_CONCURRENCY", "99")
 	t.Setenv("TRANSCODE_NICE", "0")
+	t.Setenv("TRANSCODE_PRESET", "0")
 	t.Setenv("TRANSCODE_FILM_GRAIN", "8")
-	st, _ = Open(dir)
+	st, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
 	tc = st.Get().Transcode
-	if !tc.Enabled || tc.Concurrency != 8 || tc.Nice != 0 || tc.FilmGrain != 8 {
+	if !tc.Enabled || tc.Concurrency != 8 || tc.Preset != 8 || tc.Nice != 0 || tc.FilmGrain != 8 {
 		t.Errorf("env not applied or not clamped: %+v", tc)
 	}
 }
 
 func TestTranscodeScheduleCleaned(t *testing.T) {
+	clearEnv(t)
 	st, err := Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -53,6 +67,9 @@ func TestTranscodeScheduleCleaned(t *testing.T) {
 			{From: "00:00", To: "24:00"},
 			{From: "24:00", To: "06:00"},
 			{From: "7:5", To: "08:00"},
+			{From: "12:-0", To: "13:00"},
+			{From: "12:00", To: "12:+1"},
+			{From: "+1:00", To: "02:00"},
 			{From: "25:00", To: "08:00"},
 			{Days: []int{7, -1}, From: "01:00", To: "02:00"},
 		}
@@ -67,14 +84,18 @@ func TestTranscodeScheduleCleaned(t *testing.T) {
 }
 
 func TestVerifyEnv(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(`{"verify":{"enabled":false}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("VERIFY_MEDIA", "auto")
 	t.Setenv("VERIFY_PATH_MAP", "/downloads=/data")
-	s, err := Open(t.TempDir())
+	s, err := Open(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	v := s.Get().Verify
-	if v.Enabled != nil || v.PathMap != "/downloads=/data" {
+	if !s.Locked()["VERIFY_MEDIA"] || v.Enabled != nil || v.PathMap != "/downloads=/data" {
 		t.Fatalf("auto: %+v", v)
 	}
 	t.Setenv("VERIFY_MEDIA", "false")
@@ -111,6 +132,7 @@ func TestLegacyLanguage(t *testing.T) {
 }
 
 func TestImportSettings(t *testing.T) {
+	clearEnv(t)
 	s, err := Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -133,5 +155,59 @@ func TestImportSettings(t *testing.T) {
 	}
 	if !s.Locked()["IMPORT_MODE"] {
 		t.Fatal("IMPORT_MODE should be locked")
+	}
+}
+
+func TestUpdateDeliversSettingsInSaveOrder(t *testing.T) {
+	clearEnv(t)
+	store, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	started, release := make(chan struct{}), make(chan struct{})
+	seen := make(chan int, 2)
+	store.Subscribe(func(s Settings) {
+		if store.Get().Transcode.Concurrency != s.Transcode.Concurrency {
+			t.Error("published settings differ from the delivered snapshot")
+		}
+		if s.Transcode.Concurrency == 2 {
+			close(started)
+			<-release
+		}
+		seen <- s.Transcode.Concurrency
+	})
+	update := func(n int) chan error {
+		done := make(chan error, 1)
+		go func() {
+			_, err := store.Update(func(s *Settings) { s.Transcode.Concurrency = n })
+			done <- err
+		}()
+		return done
+	}
+	first := update(2)
+	select {
+	case <-started:
+	case err := <-first:
+		t.Fatalf("first update missed the subscriber: %v", err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("subscriber never started")
+	}
+	second := update(3)
+	select {
+	case err := <-second:
+		close(release)
+		<-first
+		t.Fatalf("second update overtook the first: %v", err)
+	case <-time.After(25 * time.Millisecond):
+		close(release)
+	}
+	for _, done := range []chan error{first, second} {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	close(seen)
+	if a, b := <-seen, <-seen; a != 2 || b != 3 || store.Get().Transcode.Concurrency != b {
+		t.Fatalf("subscriber got %d then %d", a, b)
 	}
 }

@@ -6,6 +6,7 @@ package config
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
@@ -49,7 +50,7 @@ type Transcode struct {
 	Nice int `json:"nice"`
 	// CRF overrides the per-resolution default (0 = automatic).
 	CRF int `json:"crf"`
-	// Preset is the encoder speed preset (SVT-AV1: 0 slowest - 13 fastest).
+	// Preset is the encoder speed preset (1-13, with 0 selecting the default).
 	Preset int `json:"preset"`
 	// FilmGrain is the SVT-AV1 film-grain synthesis level (0 = off, 1-50).
 	FilmGrain int `json:"filmGrain"`
@@ -77,15 +78,15 @@ type Window struct {
 // ParseClock reads "HH:MM" as minutes after midnight. "24:00" is allowed.
 func ParseClock(s string) (int, bool) {
 	h, m, ok := strings.Cut(strings.TrimSpace(s), ":")
-	if !ok || len(m) != 2 {
+	if !ok || len(m) != 2 || len(h) > 2 {
 		return 0, false
 	}
-	hh, err1 := strconv.Atoi(h)
-	mm, err2 := strconv.Atoi(m)
-	if err1 != nil || err2 != nil || hh < 0 || mm < 0 || mm > 59 || hh > 24 || (hh == 24 && mm != 0) {
+	hh, err1 := strconv.ParseUint(h, 10, 8)
+	mm, err2 := strconv.ParseUint(m, 10, 8)
+	if err1 != nil || err2 != nil || mm > 59 || hh > 24 || (hh == 24 && mm != 0) {
 		return 0, false
 	}
-	return hh*60 + mm, true
+	return int(hh*60 + mm), true
 }
 
 // Import decides who downloads and imports grabs.
@@ -171,7 +172,6 @@ type Verify struct {
 // Defaults returns the out-of-the-box settings.
 func Defaults() Settings {
 	return Settings{
-		AuthMode:          "",
 		JellyfinAdminOnly: true,
 		Prefs:             release.DefaultPrefs(),
 		Behaviour: Behaviour{
@@ -185,58 +185,71 @@ func Defaults() Settings {
 	}
 }
 
-// envSpec maps environment variables onto settings fields.
-var envSpec = []struct {
-	key string
-	set func(*Settings, string)
-}{
-	{"SONARR_URL", func(s *Settings, v string) { s.Sonarr.URL = v }},
-	{"SONARR_API_KEY", func(s *Settings, v string) { s.Sonarr.APIKey = v }},
-	{"RADARR_URL", func(s *Settings, v string) { s.Radarr.URL = v }},
-	{"RADARR_API_KEY", func(s *Settings, v string) { s.Radarr.APIKey = v }},
-	{"PROWLARR_URL", func(s *Settings, v string) { s.Prowlarr.URL = v }},
-	{"PROWLARR_API_KEY", func(s *Settings, v string) { s.Prowlarr.APIKey = v }},
-	{"SEERR_URL", func(s *Settings, v string) { s.Seerr.URL = v }},
-	{"SEERR_API_KEY", func(s *Settings, v string) { s.Seerr.APIKey = v }},
-	{"JELLYFIN_URL", func(s *Settings, v string) { s.Jellyfin.URL = v }},
-	{"JELLYFIN_API_KEY", func(s *Settings, v string) { s.Jellyfin.APIKey = v }},
-	{"QBIT_URL", func(s *Settings, v string) { s.QBit.URL = v }},
-	{"QBIT_USERNAME", func(s *Settings, v string) { s.QBit.Username = v }},
-	{"QBIT_PASSWORD", func(s *Settings, v string) { s.QBit.Password = v }},
-	{"AUTH_MODE", func(s *Settings, v string) { s.AuthMode = strings.ToLower(v) }},
-	{"AUTH_PASSWORD", func(s *Settings, v string) { s.AuthPassword = v }},
-	{"TRUSTED_PROXIES", func(s *Settings, v string) { s.TrustedProxies = v }},
-	{"JELLYFIN_ADMIN_ONLY", func(s *Settings, v string) { s.JellyfinAdminOnly = truthy(v) }},
-	{"WATCH_FIRST", func(s *Settings, v string) { s.Behaviour.WatchFirst = truthy(v) }},
-	{"PREFETCH", func(s *Settings, v string) { s.Behaviour.Prefetch = truthy(v) }},
-	{"INDEXER_TIMEOUT", func(s *Settings, v string) { s.Behaviour.IndexerTimeout = atoi(v, 30) }},
-	{"CACHE_MINUTES", func(s *Settings, v string) { s.Behaviour.CacheMinutes = atoi(v, 20) }},
-	{"SEERR_AUTO_FETCH", func(s *Settings, v string) { s.Behaviour.SeerrAutoFetch = truthy(v) }},
-	{"TRANSCODE", func(s *Settings, v string) { s.Transcode.Enabled = truthy(v) }},
-	{"TRANSCODE_CONCURRENCY", func(s *Settings, v string) { s.Transcode.Concurrency = atoi(v, 1) }},
-	{"TRANSCODE_NICE", func(s *Settings, v string) { s.Transcode.Nice = atoiNonNeg(v, 10) }},
-	{"TRANSCODE_CRF", func(s *Settings, v string) { s.Transcode.CRF = atoiNonNeg(v, 0) }},
-	{"TRANSCODE_PRESET", func(s *Settings, v string) { s.Transcode.Preset = atoiNonNeg(v, 8) }},
-	{"TRANSCODE_FILM_GRAIN", func(s *Settings, v string) { s.Transcode.FilmGrain = atoiNonNeg(v, 0) }},
-	{"TRANSCODE_MIN_SAVINGS", func(s *Settings, v string) { s.Transcode.MinSavings = atoiNonNeg(v, 15) }},
-	{"TRANSCODE_PATH_MAP", func(s *Settings, v string) { s.Transcode.PathMap = v }},
-	{"VERIFY_MEDIA", func(s *Settings, v string) {
-		if !strings.EqualFold(v, "auto") {
-			on := truthy(v)
-			s.Verify.Enabled = &on
+type envSetting struct {
+	key     string
+	set     func(*Settings, string)
+	restore func(dst, src *Settings)
+}
+
+func bind[T any](key string, field func(*Settings) *T, parse func(string) T) envSetting {
+	return envSetting{
+		key:     key,
+		set:     func(s *Settings, v string) { *field(s) = parse(v) },
+		restore: func(dst, src *Settings) { *field(dst) = *field(src) },
+	}
+}
+
+func text(v string) string { return v }
+
+var envSpec = []envSetting{
+	bind("SONARR_URL", func(s *Settings) *string { return &s.Sonarr.URL }, text),
+	bind("SONARR_API_KEY", func(s *Settings) *string { return &s.Sonarr.APIKey }, text),
+	bind("RADARR_URL", func(s *Settings) *string { return &s.Radarr.URL }, text),
+	bind("RADARR_API_KEY", func(s *Settings) *string { return &s.Radarr.APIKey }, text),
+	bind("PROWLARR_URL", func(s *Settings) *string { return &s.Prowlarr.URL }, text),
+	bind("PROWLARR_API_KEY", func(s *Settings) *string { return &s.Prowlarr.APIKey }, text),
+	bind("SEERR_URL", func(s *Settings) *string { return &s.Seerr.URL }, text),
+	bind("SEERR_API_KEY", func(s *Settings) *string { return &s.Seerr.APIKey }, text),
+	bind("JELLYFIN_URL", func(s *Settings) *string { return &s.Jellyfin.URL }, text),
+	bind("JELLYFIN_API_KEY", func(s *Settings) *string { return &s.Jellyfin.APIKey }, text),
+	bind("QBIT_URL", func(s *Settings) *string { return &s.QBit.URL }, text),
+	bind("QBIT_USERNAME", func(s *Settings) *string { return &s.QBit.Username }, text),
+	bind("QBIT_PASSWORD", func(s *Settings) *string { return &s.QBit.Password }, text),
+	bind("AUTH_MODE", func(s *Settings) *string { return &s.AuthMode }, strings.ToLower),
+	bind("AUTH_PASSWORD", func(s *Settings) *string { return &s.AuthPassword }, text),
+	bind("TRUSTED_PROXIES", func(s *Settings) *string { return &s.TrustedProxies }, text),
+	bind("JELLYFIN_ADMIN_ONLY", func(s *Settings) *bool { return &s.JellyfinAdminOnly }, truthy),
+	bind("WATCH_FIRST", func(s *Settings) *bool { return &s.Behaviour.WatchFirst }, truthy),
+	bind("PREFETCH", func(s *Settings) *bool { return &s.Behaviour.Prefetch }, truthy),
+	bind("INDEXER_TIMEOUT", func(s *Settings) *int { return &s.Behaviour.IndexerTimeout }, nonNegative(30)),
+	bind("CACHE_MINUTES", func(s *Settings) *int { return &s.Behaviour.CacheMinutes }, nonNegative(20)),
+	bind("SEERR_AUTO_FETCH", func(s *Settings) *bool { return &s.Behaviour.SeerrAutoFetch }, truthy),
+	bind("TRANSCODE", func(s *Settings) *bool { return &s.Transcode.Enabled }, truthy),
+	bind("TRANSCODE_CONCURRENCY", func(s *Settings) *int { return &s.Transcode.Concurrency }, nonNegative(1)),
+	bind("TRANSCODE_NICE", func(s *Settings) *int { return &s.Transcode.Nice }, nonNegative(10)),
+	bind("TRANSCODE_CRF", func(s *Settings) *int { return &s.Transcode.CRF }, nonNegative(0)),
+	bind("TRANSCODE_PRESET", func(s *Settings) *int { return &s.Transcode.Preset }, nonNegative(8)),
+	bind("TRANSCODE_FILM_GRAIN", func(s *Settings) *int { return &s.Transcode.FilmGrain }, nonNegative(0)),
+	bind("TRANSCODE_MIN_SAVINGS", func(s *Settings) *int { return &s.Transcode.MinSavings }, nonNegative(15)),
+	bind("TRANSCODE_PATH_MAP", func(s *Settings) *string { return &s.Transcode.PathMap }, text),
+	bind("VERIFY_MEDIA", func(s *Settings) **bool { return &s.Verify.Enabled }, func(v string) *bool {
+		if strings.EqualFold(v, "auto") {
+			return nil
 		}
-	}},
-	{"VERIFY_PATH_MAP", func(s *Settings, v string) { s.Verify.PathMap = v }},
-	{"IMPORT_MODE", func(s *Settings, v string) { s.Import.Mode = strings.ToLower(v) }},
-	{"TV_ROOT", func(s *Settings, v string) { s.Import.TVRoot = v }},
-	{"MOVIES_ROOT", func(s *Settings, v string) { s.Import.MovieRoot = v }},
-	{"IMPORT_TRANSFER", func(s *Settings, v string) { s.Import.Transfer = strings.ToLower(v) }},
-	{"QBIT_PATH_MAP", func(s *Settings, v string) { s.Import.PathMap = v }},
-	{"QBIT_CATEGORY", func(s *Settings, v string) { s.Import.Category = v }},
-	{"QBIT_SAVE_PATH", func(s *Settings, v string) { s.Import.SavePath = v }},
-	{"MISSING_SEARCH_HOURS", func(s *Settings, v string) { s.Import.MissingSearchHours = atoiNonNeg(v, 0) }},
-	{"RSS_SYNC_MINUTES", func(s *Settings, v string) { s.Import.RSSMinutes = atoiNonNeg(v, 0) }},
-	{"IMPORT_STANDALONE", func(s *Settings, v string) { s.Import.Standalone = truthy(v) }},
+		on := truthy(v)
+		return &on
+	}),
+	bind("VERIFY_PATH_MAP", func(s *Settings) *string { return &s.Verify.PathMap }, text),
+	bind("IMPORT_MODE", func(s *Settings) *string { return &s.Import.Mode }, strings.ToLower),
+	bind("TV_ROOT", func(s *Settings) *string { return &s.Import.TVRoot }, text),
+	bind("MOVIES_ROOT", func(s *Settings) *string { return &s.Import.MovieRoot }, text),
+	bind("IMPORT_TRANSFER", func(s *Settings) *string { return &s.Import.Transfer }, strings.ToLower),
+	bind("QBIT_PATH_MAP", func(s *Settings) *string { return &s.Import.PathMap }, text),
+	bind("QBIT_CATEGORY", func(s *Settings) *string { return &s.Import.Category }, text),
+	bind("QBIT_SAVE_PATH", func(s *Settings) *string { return &s.Import.SavePath }, text),
+	bind("MISSING_SEARCH_HOURS", func(s *Settings) *int { return &s.Import.MissingSearchHours }, nonNegative(0)),
+	bind("RSS_SYNC_MINUTES", func(s *Settings) *int { return &s.Import.RSSMinutes }, nonNegative(0)),
+	bind("IMPORT_STANDALONE", func(s *Settings) *bool { return &s.Import.Standalone }, truthy),
 }
 
 func truthy(v string) bool {
@@ -247,30 +260,25 @@ func truthy(v string) bool {
 	return false
 }
 
-func atoi(v string, def int) int {
-	n, err := strconv.Atoi(strings.TrimSpace(v))
-	if err != nil || n <= 0 {
-		return def
+func nonNegative(def int) func(string) int {
+	return func(v string) int {
+		n, err := strconv.Atoi(strings.TrimSpace(v))
+		if err != nil || n < 0 {
+			return def
+		}
+		return n
 	}
-	return n
-}
-
-func atoiNonNeg(v string, def int) int {
-	n, err := strconv.Atoi(strings.TrimSpace(v))
-	if err != nil || n < 0 {
-		return def
-	}
-	return n
 }
 
 // Store holds settings and persists UI edits.
 type Store struct {
-	path   string
-	mu     sync.RWMutex
-	file   Settings // what the UI saved
-	cur    Settings // file overlaid with env
-	locked map[string]bool
-	subs   []func(Settings)
+	path    string
+	writeMu sync.Mutex
+	mu      sync.RWMutex
+	file    Settings // what the UI saved
+	cur     Settings // file overlaid with env
+	locked  map[string]bool
+	subs    []func(Settings)
 }
 
 // Open loads settings from dir/settings.json and the environment.
@@ -288,16 +296,15 @@ func Open(dir string) (*Store, error) {
 	case !errors.Is(err, os.ErrNotExist):
 		return nil, err
 	}
-	s.recompute()
+	s.cur, s.locked = effective(s.file)
 	return s, nil
 }
 
-func (s *Store) recompute() {
-	cur := s.file
+func effective(cur Settings) (Settings, map[string]bool) {
 	locked := map[string]bool{}
 	for _, e := range envSpec {
-		if v, ok := os.LookupEnv(e.key); ok && strings.TrimSpace(v) != "" {
-			e.set(&cur, strings.TrimSpace(v))
+		if v := strings.TrimSpace(os.Getenv(e.key)); v != "" {
+			e.set(&cur, v)
 			locked[e.key] = true
 		}
 	}
@@ -352,7 +359,7 @@ func (s *Store) recompute() {
 	if len(cur.Prefs.Resolutions) == 0 {
 		cur.Prefs.Resolutions = release.DefaultPrefs().Resolutions
 	}
-	s.cur, s.locked = cur, locked
+	return cur, locked
 }
 
 // cleanSchedule drops windows with bad times and days out of range. A
@@ -408,35 +415,72 @@ func (s *Store) Get() Settings {
 func (s *Store) Locked() map[string]bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	out := make(map[string]bool, len(s.locked))
-	for k, v := range s.locked {
-		out[k] = v
-	}
-	return out
+	return maps.Clone(s.locked)
+}
+
+var (
+	ErrPasswordRequired = errors.New("set a password before switching to password sign-in")
+	ErrJellyfinRequired = errors.New("set a Jellyfin address before switching to Jellyfin sign-in")
+	ErrAuthMode         = errors.New("choose password, Jellyfin or no sign-in")
+)
+
+// Admin sends the live settings back, including environment overrides.
+// Keep the file values under those overrides. Takeover explicitly changes
+// the saved import mode through Update even when the environment sets it.
+func (s *Store) UpdateAdmin(edit func(*Settings)) (Settings, error) {
+	return s.Update(func(next *Settings) {
+		edit(next)
+		for _, e := range envSpec {
+			if s.locked[e.key] {
+				e.restore(next, &s.file)
+			}
+		}
+		// Keep inferring the mode only while the same credentials select it.
+		if s.file.AuthMode != "" || next.AuthMode != s.cur.AuthMode || next.AuthPassword != s.file.AuthPassword {
+			return
+		}
+		if next.AuthMode == "password" && s.locked["AUTH_PASSWORD"] || next.AuthMode == "jellyfin" && s.locked["JELLYFIN_URL"] {
+			next.AuthMode = ""
+		}
+	})
 }
 
 // Update applies a mutation to the persisted settings and notifies subscribers.
 func (s *Store) Update(fn func(*Settings)) (Settings, error) {
-	s.mu.Lock()
+	// Subscribers rebuild clients from each committed snapshot. Allow Get
+	// during delivery, but finish it before the next save can publish.
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	next := s.file
 	fn(&next)
+	cur, locked := effective(next)
+	switch cur.AuthMode {
+	case "password":
+		if cur.AuthPassword == "" {
+			return Settings{}, ErrPasswordRequired
+		}
+	case "jellyfin":
+		if cur.Jellyfin.URL == "" {
+			return Settings{}, ErrJellyfinRequired
+		}
+	case "none":
+	default:
+		return Settings{}, ErrAuthMode
+	}
 	b, err := json.MarshalIndent(next, "", "  ")
 	if err != nil {
-		s.mu.Unlock()
 		return Settings{}, err
 	}
 	tmp := s.path + ".tmp"
 	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		s.mu.Unlock()
 		return Settings{}, err
 	}
 	if err := os.Rename(tmp, s.path); err != nil {
-		s.mu.Unlock()
 		return Settings{}, err
 	}
+	s.mu.Lock()
 	s.file = next
-	s.recompute()
-	cur := s.cur
+	s.cur, s.locked = cur, locked
 	subs := append([]func(Settings){}, s.subs...)
 	s.mu.Unlock()
 	for _, f := range subs {
@@ -445,7 +489,7 @@ func (s *Store) Update(fn func(*Settings)) (Settings, error) {
 	return cur, nil
 }
 
-// Subscribe registers a callback for settings changes.
+// Subscribe registers a callback in save order. Callbacks may read the store but must not call Update.
 func (s *Store) Subscribe(fn func(Settings)) {
 	s.mu.Lock()
 	s.subs = append(s.subs, fn)
