@@ -103,3 +103,196 @@ func TestTransportErrorKeepsCause(t *testing.T) {
 		}
 	}
 }
+
+func TestModernSessionAndUpload(t *testing.T) {
+	const id = "abcdef0123456789abcdef0123456789abcdef01"
+	var logins atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "POST" || r.Referer() != "http://"+r.Host+"/qbt" {
+			t.Errorf("unexpected request %s %s", r.Method, r.Referer())
+		}
+		switch r.URL.Path {
+		case "/qbt/api/v2/auth/login":
+			value := "expired"
+			if logins.Add(1) == 2 {
+				value = "fresh"
+			}
+			http.SetCookie(w, &http.Cookie{Name: "QBT_SID_8080", Value: value, Path: "/qbt"})
+			w.WriteHeader(204)
+		case "/qbt/api/v2/torrents/add":
+			cookie, err := r.Cookie("QBT_SID_8080")
+			if err != nil {
+				t.Error(err)
+				w.WriteHeader(401)
+				return
+			}
+			if cookie.Value == "expired" {
+				w.WriteHeader(401)
+				return
+			}
+			f, _, err := r.FormFile("torrents")
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer f.Close()
+			b, err := io.ReadAll(f)
+			if err != nil || string(b) != "payload" || r.FormValue("paused") != "true" || r.FormValue("stopped") != "true" {
+				t.Errorf("bad upload %q %v", b, err)
+			}
+			io.WriteString(w, `{"success_count":1,"pending_count":0,"added_torrent_ids":["`+id+`"]}`)
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+	}))
+	defer srv.Close()
+	got, err := New(srv.URL+"/qbt/", "admin", "password").AddWithID(t.Context(), Add{Torrent: []byte("payload"), Paused: true})
+	if err != nil || got != id || logins.Load() != 2 {
+		t.Fatalf("id=%q err=%v logins=%d", got, err, logins.Load())
+	}
+}
+
+func TestAddResponses(t *testing.T) {
+	for _, tc := range []struct {
+		code         int
+		body         string
+		rejected, ok bool
+	}{
+		{202, `{"success_count":0,"pending_count":1,"added_torrent_ids":[]}`, false, true},
+		{409, "private magnet", true, false},
+		{415, "private magnet", true, false},
+		{502, "private magnet", false, false},
+		{200, "<html>private magnet</html>", false, false},
+		{200, `{"added_torrent_ids":["all"]}`, false, false},
+		{200, `{"failure_count":1,"pending_count":0}`, true, false},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(tc.code); io.WriteString(w, tc.body) }))
+		err := New(srv.URL, "", "").AddTorrent(t.Context(), Add{Torrent: []byte("torrent")})
+		srv.Close()
+		if (err == nil) != tc.ok || errors.Is(err, ErrRejected) != tc.rejected || (err != nil && strings.Contains(err.Error(), "private magnet")) {
+			t.Errorf("status %d body %s: %v", tc.code, tc.body, err)
+		}
+	}
+}
+
+func TestStartFallbackOnlyForMissingEndpoint(t *testing.T) {
+	for _, code := range []int{404, 403, 500} {
+		var resumes atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/resume") {
+				resumes.Add(1)
+				return
+			}
+			w.WriteHeader(code)
+		}))
+		err := New(srv.URL, "", "").Start(t.Context(), "ABC")
+		srv.Close()
+		if code == 404 {
+			if err != nil || resumes.Load() != 1 {
+				t.Errorf("fallback: %v", err)
+			}
+		} else if err == nil || resumes.Load() != 0 || !strings.Contains(err.Error(), "torrents/start") {
+			t.Errorf("status %d: %v, resumes=%d", code, err, resumes.Load())
+		}
+	}
+}
+
+func TestInvalidRepliesDoNotProveAbsenceOrSuccess(t *testing.T) {
+	for _, body := range []string{"null", "[] trailing", "[]{}", "<html>login</html>", "Fails."} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, body) }))
+		c := New(srv.URL, "", "")
+		if _, err := c.Torrents(t.Context(), "abc"); err == nil {
+			t.Errorf("info accepted %q", body)
+		}
+		if _, err := c.Files(t.Context(), "abc"); err == nil {
+			t.Errorf("files accepted %q", body)
+		}
+		if err := c.Delete(t.Context(), "abc", true); err == nil {
+			t.Errorf("delete accepted %q", body)
+		}
+		if _, err := c.Version(t.Context()); err == nil {
+			t.Errorf("version accepted %q", body)
+		}
+		srv.Close()
+	}
+}
+
+func TestSingleTorrentCommandsRejectBulkSelectors(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { t.Error("unexpected request") }))
+	defer srv.Close()
+	c := New(srv.URL, "", "")
+	for _, hash := range []string{"", "ALL", "a|b", " all "} {
+		if err := c.Delete(t.Context(), hash, true); err == nil {
+			t.Errorf("accepted %q", hash)
+		}
+	}
+}
+
+func TestFileIndexes(t *testing.T) {
+	for _, body := range []string{`[{"name":"a"},{"name":"b"}]`, `[{"name":"b","index":1},{"name":"a","index":0}]`} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, body) }))
+		files, err := New(srv.URL, "", "").Files(t.Context(), "abc")
+		srv.Close()
+		if err != nil || len(files) != 2 {
+			t.Fatalf("%v %v", files, err)
+		}
+		for _, f := range files {
+			if f.Name != []string{"a", "b"}[f.Index] {
+				t.Errorf("wrong index %+v", f)
+			}
+		}
+	}
+}
+
+func TestConcurrentExpirySharesOneRenewal(t *testing.T) {
+	var logins, requests atomic.Int32
+	both := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/login") {
+			logins.Add(1)
+			io.WriteString(w, "Ok.")
+			return
+		}
+		switch requests.Add(1) {
+		case 1:
+			select {
+			case <-both:
+			case <-r.Context().Done():
+				return
+			}
+		case 2:
+			close(both)
+		default:
+			io.WriteString(w, "v5.2.0")
+			return
+		}
+		w.WriteHeader(403)
+	}))
+	defer srv.Close()
+	c := New(srv.URL, "user", "password")
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	results := make(chan error, 2)
+	for range 2 {
+		go func() { _, err := c.Version(ctx); results <- err }()
+	}
+	for range 2 {
+		if err := <-results; err != nil {
+			t.Error(err)
+		}
+	}
+	if logins.Load() != 2 {
+		t.Fatalf("got %d logins, want one login and one renewal", logins.Load())
+	}
+}
+
+func TestLoginRedirectStopsBeforeForwardingCredentials(t *testing.T) {
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { t.Error("login redirect followed") }))
+	defer target.Close()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, target.URL, 307) }))
+	defer srv.Close()
+	_, err := New(srv.URL, "user", "private-password").Version(t.Context())
+	if err == nil || strings.Contains(err.Error(), "private-password") {
+		t.Fatalf("login error=%v", err)
+	}
+}

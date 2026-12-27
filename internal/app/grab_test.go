@@ -624,6 +624,9 @@ func TestNativeGrabQBitConflictAndMissingTorrent(t *testing.T) {
 				switch r.URL.Path {
 				case "/api/v2/torrents/add":
 					w.WriteHeader(tc.addStatus)
+					if tc.addStatus == 200 {
+						w.Write([]byte("Ok."))
+					}
 				case "/api/v2/torrents/info":
 					if tc.list == "" {
 						http.Error(w, "offline", 500)
@@ -654,5 +657,67 @@ func TestProfileRejectionAllowsAlternative(t *testing.T) {
 	res, err := a.Grab(t.Context(), GrabRequest{Kind: media.Movie, MovieID: 5, Release: Release{Title: "Movie.2024.1080p.x265.OTHER"}})
 	if err != nil || !res.Retryable || res.OK {
 		t.Fatalf("profile rejection: %+v %v", res, err)
+	}
+}
+
+func magnetHash(m string) string {
+	ids := magnetIDs(m)
+	if len(ids) == 0 {
+		return ""
+	}
+	return ids[0]
+}
+
+func TestHybridMagnetUsesListedID(t *testing.T) {
+	link := "magnet:?xt=urn%3Abtih%3A" + deadHash + "&xt=urn:btmh:1220" + goodHash + strings.Repeat("a", 24)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v2/torrents/add":
+			w.Write([]byte("Ok."))
+		case "/api/v2/torrents/info":
+			if h := r.FormValue("hashes"); h != deadHash+"|"+goodHash {
+				t.Errorf("hashes=%s", h)
+			}
+			w.Write([]byte(`[{"hash":"` + goodHash + `"}]`))
+		default:
+			t.Errorf("unexpected %s", r.URL)
+		}
+	}))
+	defer srv.Close()
+	a := testApp(t, &Clients{QBit: qbit.New(srv.URL, "", "")})
+	if id, err := a.addToQBit(t.Context(), qbit.Add{}, Release{MagnetURL: link}); id != goodHash || err != nil {
+		t.Fatalf("id=%s err=%v", id, err)
+	}
+}
+
+func TestDirectPackTracksAcceptedAddWhenListingFails(t *testing.T) {
+	defer func(old time.Duration) { qbitListWait = old }(qbitListWait)
+	qbitListWait = 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v3/series/7":
+			w.Write([]byte(`{"id":7,"title":"Show","monitored":true}`))
+		case "/api/v3/episode":
+			w.Write([]byte(`[{"id":1,"seasonNumber":1,"episodeNumber":1}]`))
+		case "/api/v3/downloadclient":
+			w.Write([]byte(`[{"implementation":"QBittorrent","enable":true,"fields":[{"name":"tvCategory","value":"tv"}]}]`))
+		case "/api/v2/torrents/add":
+			if r.FormValue("stopped") != "true" {
+				t.Error("pack must be added stopped")
+			}
+			w.Write([]byte("Ok."))
+		case "/api/v2/torrents/info":
+			http.Error(w, "offline", 503)
+		default:
+			w.Write([]byte(`{}`))
+		}
+	}))
+	defer srv.Close()
+	a := testApp(t, &Clients{Sonarr: arr.NewSonarr(srv.URL, "k"), QBit: qbit.New(srv.URL, "", "")})
+	a.Watch = newWatchFirst(a, t.TempDir())
+	res, err := a.grabEpisodes(t.Context(), GrabRequest{SeriesID: 7, Release: Release{Title: "Show.S01-S03.1080p", MagnetURL: "magnet:?xt=urn:btih:" + deadHash}})
+	jobs := a.Watch.Jobs()
+	if err != nil || !res.OK || len(jobs) != 1 || jobs[0].Hash != deadHash || !strings.Contains(jobs[0].Message, "offline") {
+		t.Fatalf("res=%+v jobs=%+v err=%v", res, jobs, err)
 	}
 }

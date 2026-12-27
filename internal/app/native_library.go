@@ -702,23 +702,26 @@ func (a *App) nativeRemoveTitle(ctx context.Context, kind media.Kind, id int, de
 		return err
 	}
 	key := t.Key()
-	c := a.C()
+	var torrents []importer.FileRecord
+	if removeTorrent {
+		// The library still names torrents whose jobs aged out.
+		torrents = n.store.Files(key)
+	}
+	var forget []string
 	for _, j := range n.Jobs() {
 		if j.TitleKey != key {
 			continue
 		}
-		active := !j.final()
-		if (active || removeTorrent) && c.QBit != nil {
-			if err := c.QBit.Delete(ctx, j.Hash, true); err != nil {
-				return fmt.Errorf("removing the torrent %s: %w", j.Release, err)
-			}
+		forget = append(forget, j.Hash)
+		if !j.final() || removeTorrent {
+			torrents = append(torrents, importer.FileRecord{Hash: j.Hash})
 		}
-		n.Remove(j.Hash)
 	}
-	if removeTorrent {
-		// Jobs are forgotten a week after they finish; the files still
-		// name the torrent they came from.
-		n.removeTorrents(ctx, n.store.Files(key))
+	if _, _, err := n.removeTorrents(ctx, torrents, key); err != nil {
+		return err
+	}
+	for _, h := range forget {
+		n.Remove(h)
 	}
 	if err := n.store.RemoveTitle(key); err != nil {
 		return err
@@ -789,12 +792,15 @@ func (n *Native) deleteFiles(ctx context.Context, t importer.Title, paths []stri
 		}
 	}
 	if removeTorrent {
-		removed, kept := n.removeTorrents(ctx, res.Deleted)
+		removed, kept, err := n.removeTorrents(ctx, res.Deleted, "")
+		if err != nil {
+			msg += ". Torrent cleanup failed. " + err.Error()
+		}
 		if removed > 0 {
 			msg += "; " + plural(removed, "torrent") + " removed"
 		}
 		if kept > 0 {
-			msg += "; " + plural(kept, "torrent") + " kept: other library files come from it"
+			msg += "; " + plural(kept, "torrent") + " kept because still in use"
 		}
 	}
 	n.forgetShows()
@@ -809,29 +815,25 @@ func (n *Native) deleteFiles(ctx context.Context, t importer.Title, paths []stri
 // removeTorrents removes the torrents the given files came from, with
 // their data, unless the torrent is still downloading or other library
 // files came from it.
-func (n *Native) removeTorrents(ctx context.Context, deleted []importer.FileRecord) (removed, kept int) {
-	c := n.app.C()
-	if c.QBit == nil {
-		return 0, 0
+func (n *Native) removeTorrents(ctx context.Context, deleted []importer.FileRecord, retiringTitle string) (removed, kept int, err error) {
+	if len(deleted) == 0 {
+		return 0, 0, nil
 	}
+	c := n.app.C()
 	hashes := map[string]bool{}
 	for _, r := range deleted {
 		if r.Hash != "" {
 			hashes[strings.ToLower(r.Hash)] = true
 		}
 	}
-	gone := map[string]bool{}
-	for _, r := range deleted {
-		gone[r.Path] = true
-	}
 	inUse := map[string]bool{}
 	for _, r := range n.store.Files("") {
-		if !gone[r.Path] {
+		if retiringTitle == "" || r.TitleKey != retiringTitle {
 			inUse[strings.ToLower(r.Hash)] = true
 		}
 	}
 	for _, j := range n.Jobs() {
-		if !j.final() {
+		if !j.final() && (retiringTitle == "" || j.TitleKey != retiringTitle) {
 			inUse[j.Hash] = true
 		}
 	}
@@ -840,15 +842,20 @@ func (n *Native) removeTorrents(ctx context.Context, deleted []importer.FileReco
 			kept++
 			continue
 		}
-		if err := c.QBit.Delete(ctx, h, true); err != nil {
-			slog.Warn("native library: could not remove torrent", "hash", h, "err", err)
-			kept++
+		if c.QBit == nil {
+			return removed, kept, fmt.Errorf("qbittorrent %w", ErrNotConfigured)
+		}
+		if failure := c.QBit.Delete(ctx, h, true); failure != nil {
+			slog.Warn("native library: could not remove torrent", "hash", h, "err", failure)
+			err = errors.Join(err, fmt.Errorf("removing torrent %s: %w", h, failure))
 			continue
 		}
-		n.Remove(h)
+		if retiringTitle == "" {
+			n.Remove(h)
+		}
 		removed++
 	}
-	return removed, kept
+	return removed, kept, err
 }
 
 // touchedNative forgets the cached page of a native title and reloads the

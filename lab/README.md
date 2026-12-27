@@ -65,3 +65,13 @@ and import tests.
   `swarm/maketorrent.py`, which needs `uv`. The Makefile has the commands.
 
 Results: [../docs/experiments.md](../docs/experiments.md).
+
+## qBittorrent storage
+
+Run `sh lab/scripts/qbit-storage.sh` with Docker running. This standalone
+test creates two qBittorrent containers on an internal network, publishes
+no ports and uses 48 MiB tmpfs mounts. It fills the downloader, restores
+space, waits for roarr's one-minute recovery loop, and checks hardlink
+identity, allocated bytes, reimport and removal. The containers and their
+volumes are removed on exit. Set `QBIT_IMAGE` to test a different LinuxServer
+qBittorrent tag.

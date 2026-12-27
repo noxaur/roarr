@@ -566,7 +566,7 @@ func TestNativeSkipsRetiredKinds(t *testing.T) {
 func TestNativeTickSavesOnlyChanges(t *testing.T) {
 	fq := &fakeQBit{
 		torrent: qbit.Torrent{Hash: "abc", State: "stalledDL", Progress: 0.2},
-		files:   []qbit.File{{Index: 0, Progress: 0.2, Priority: qbit.PrioNormal}},
+		files:   []qbit.File{{Name: "Film.mkv", Index: 0, Progress: 0.2, Priority: qbit.PrioNormal}},
 	}
 	qb := httptest.NewServer(fq)
 	defer qb.Close()
@@ -718,5 +718,67 @@ func TestNativeRetryKeepsImportPlan(t *testing.T) {
 		if p.Episodes[0] != 1 || p.Subtitles[0].Info.Lang != "en" {
 			t.Fatalf("retry changed the import plan: %+v", p)
 		}
+	}
+}
+
+func TestNativeRetriesPriorityBeforeStart(t *testing.T) {
+	a, _, _ := nativeLibraryApp(t)
+	var calls []string
+	var mu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch r.URL.Path {
+		case "/api/v2/torrents/info":
+			w.Write([]byte(`[{"hash":"abc","state":"pausedDL"}]`))
+		case "/api/v2/torrents/files":
+			w.Write([]byte(`[{"name":"Show.S01E01.mkv","index":0,"priority":1}]`))
+		case "/api/v2/torrents/filePrio":
+			calls = append(calls, "priority="+r.FormValue("priority"))
+			if len(calls) == 1 {
+				http.Error(w, "busy", 503)
+			}
+		case "/api/v2/torrents/start":
+			calls = append(calls, "start")
+		default:
+			t.Errorf("unexpected %s", r.URL)
+		}
+	}))
+	defer srv.Close()
+	a.clients.QBit = qbit.New(srv.URL, "", "")
+	n := a.Native
+	n.Track(NativeJob{Hash: "abc", Watch: true, Planned: true, AddedPaused: true, Files: []NativeFile{{Index: 0}}})
+	n.tick(t.Context())
+	if j := n.Jobs()[0]; j.Bad || j.Resumed || !strings.Contains(j.Message, "busy") {
+		t.Fatalf("priority failure %+v", j)
+	}
+	n.tick(t.Context())
+	mu.Lock()
+	defer mu.Unlock()
+	if !reflect.DeepEqual(calls, []string{"priority=7", "priority=7", "start"}) || n.Jobs()[0].Message != "" {
+		t.Fatalf("calls=%v job=%+v", calls, n.Jobs()[0])
+	}
+}
+
+func TestNativeDeleteFailureKeepsDownload(t *testing.T) {
+	a, _, _ := nativeLibraryApp(t)
+	a.Watch = newWatchFirst(a, t.TempDir())
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v2/torrents/delete" {
+			t.Errorf("unexpected %s", r.URL)
+		}
+		http.Error(w, "delete refused", 500)
+	}))
+	defer srv.Close()
+	a.clients.QBit = qbit.New(srv.URL, "", "")
+	a.Native.Track(NativeJob{Hash: deadHash, Kind: media.Movie, TitleKey: "movie:1"})
+	if err := a.RemoveActivity(t.Context(), "roarr:"+deadHash, true); err == nil || !strings.Contains(err.Error(), "delete refused") {
+		t.Fatalf("remove err=%v", err)
+	}
+	if _, err := a.Native.Replace(t.Context(), deadHash, "bad", true); err == nil || !strings.Contains(err.Error(), "delete refused") {
+		t.Fatalf("replace err=%v", err)
+	}
+	if len(a.Native.Jobs()) != 1 {
+		t.Fatal("lost tracked download")
 	}
 }

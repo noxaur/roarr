@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1058,5 +1059,31 @@ func TestKeepNumberingIgnoresSpecialsDatedAhead(t *testing.T) {
 	got := n.keepNumbering(show, tmdb)
 	if len(got) != 3 || got[2].Season != 2 {
 		t.Fatalf("a special dated ahead hid a new episode: %+v", got)
+	}
+}
+
+func TestTitleDeletionKeepsSharedTorrentAndDeletesLastReferenceOnce(t *testing.T) {
+	a, qb, dir := nativeLibraryApp(t)
+	for id := 1; id <= 2; id++ {
+		title := importer.Title{Kind: media.Movie, TmdbID: id, Title: fmt.Sprintf("Film %d", id)}
+		if err := a.Native.Store().PutTitle(title); err != nil {
+			t.Fatal(err)
+		}
+		p := filepath.Join(dir, "movies", title.Title, "Film.mkv")
+		writeLib(t, p)
+		if err := a.Native.Store().Put(importer.FileRecord{TitleKey: title.Key(), Path: p, Hash: "shared"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for id := 1; id <= 2; id++ {
+		title := importer.Title{Kind: media.Movie, TmdbID: id}
+		a.Native.Track(NativeJob{Kind: media.Movie, TitleKey: title.Key(), Hash: "shared"})
+		a.Native.jobs["shared"].State = "done"
+		if err := a.RemoveTitle(t.Context(), media.Movie, id, true, true); err != nil {
+			t.Fatal(err)
+		}
+		if got := qb.got(); len(got) != id-1 {
+			t.Fatalf("after title %d deleted torrents %v", id, got)
+		}
 	}
 }

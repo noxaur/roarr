@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"sort"
 	"strings"
@@ -139,7 +138,9 @@ func (a *App) Activity(ctx context.Context) ([]ActivityItem, map[string]string) 
 	}
 	live := map[string]qbit.Torrent{}
 	if c.QBit != nil && len(hashes) > 0 {
-		if ts, err := c.QBit.Torrents(ctx, hashes...); err == nil {
+		if ts, err := c.QBit.Torrents(ctx, hashes...); err != nil {
+			errs["qbittorrent"] = err.Error()
+		} else {
 			for _, t := range ts {
 				live[strings.ToLower(t.Hash)] = t
 			}
@@ -161,6 +162,10 @@ func (a *App) Activity(ctx context.Context) ([]ActivityItem, map[string]string) 
 		}
 		if t, ok := live[g.DownloadID]; ok {
 			g.Progress, g.Speed = t.Progress, t.DLSpeed
+			if err := t.StorageError(); err != nil {
+				g.Status = "failed"
+				g.Messages = append(g.Messages, err.Error())
+			}
 		}
 		if j, ok := watch[g.DownloadID]; ok {
 			jj := j
@@ -295,9 +300,7 @@ func describeDownload(i release.Info, eps [][2]int) string {
 	return ""
 }
 
-// RemoveActivity removes a download from the *arr queue and the client. It
-// always ends with the download gone from roarr's own list, even when the
-// *arr no longer knows it or the torrent is already deleted.
+// RemoveActivity forgets a tracked download after client removal succeeds.
 func (a *App) RemoveActivity(ctx context.Context, id string, blocklist bool) error {
 	c := a.C()
 	items, _ := a.Activity(ctx)
@@ -321,9 +324,13 @@ func (a *App) RemoveActivity(ctx context.Context, id string, blocklist bool) err
 		}
 		// Rows with no queue entry (watch-first jobs the *arr never queued)
 		// and torrents the *arr left behind: delete from the client directly.
-		if it.DownloadID != "" && c.QBit != nil {
+		tracked := it.Source == "roarr" || it.Watch != nil
+		if tracked && it.DownloadID != "" && c.QBit == nil {
+			return fmt.Errorf("qbittorrent %w", ErrNotConfigured)
+		}
+		if it.DownloadID != "" && (tracked || len(it.DownloadID) == 40) && c.QBit != nil {
 			if err := c.QBit.Delete(ctx, it.DownloadID, true); err != nil {
-				slog.Warn("could not delete torrent from qbittorrent", "hash", it.DownloadID, "err", err)
+				return fmt.Errorf("removing torrent %s: %w", it.DownloadID, err)
 			}
 		}
 		if it.Watch != nil {

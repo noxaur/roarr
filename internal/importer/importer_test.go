@@ -970,3 +970,20 @@ func TestSparseEpisodeName(t *testing.T) {
 		t.Fatalf("parsed %q as %v", token, got)
 	}
 }
+
+func TestHardlinkStorageFailureDoesNotCopy(t *testing.T) {
+	orig := linkFile
+	defer func() { linkFile = orig }()
+	dir := t.TempDir()
+	src, dst := filepath.Join(dir, "source"), filepath.Join(dir, "dest")
+	write(t, src, "data")
+	for _, cause := range []error{syscall.ENOSPC, syscall.EDQUOT, syscall.EIO} {
+		linkFile = func(string, string) error { return &os.LinkError{Op: "link", Err: cause} }
+		if _, err := Transfer(src, dst, ModeHardlink); !errors.Is(err, cause) {
+			t.Fatalf("expected %v, got %v", cause, err)
+		}
+		if ents, err := os.ReadDir(dir); err != nil || len(ents) != 1 || ents[0].Name() != "source" {
+			t.Fatalf("files=%v err=%v", ents, err)
+		}
+	}
+}
