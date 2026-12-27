@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useRef, useState, type ReactNod
 import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { useDialogFocus } from "@/components/ui/dialog";
 
 export interface ConfirmOption {
   id: string;
@@ -19,7 +20,7 @@ export const TORRENT_OPTION: ConfirmOption = {
 
 export interface ConfirmRequest {
   title: string;
-  body?: ReactNode;
+  body: ReactNode;
   /** Label of the main button. */
   confirm: string;
   /** A second, softer way out ("Only get the missing ones"). */
@@ -48,13 +49,15 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
   const [req, setReq] = useState<ConfirmRequest | null>(null);
   const [checked, setChecked] = useState<Record<string, boolean>>({});
   const resolve = useRef<(a: ConfirmAnswer | null) => void>(() => {});
+  const { rememberFocus, restoreFocus } = useDialogFocus();
 
   const ask = useCallback<Ask>((r) => {
     resolve.current(null);
+    rememberFocus();
     setChecked(Object.fromEntries((r.options ?? []).map((o) => [o.id, !!o.checked])));
     setReq(r);
     return new Promise((res) => (resolve.current = res));
-  }, []);
+  }, [rememberFocus]);
 
   const finish = (a: ConfirmAnswer | null) => {
     resolve.current(a);
@@ -67,14 +70,12 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
       {children}
       <AlertDialog open={!!req} onOpenChange={(o) => !o && finish(null)}>
         {req && (
-          <AlertDialogContent>
+          <AlertDialogContent onCloseAutoFocus={restoreFocus}>
             <AlertDialogHeader>
               <AlertDialogTitle className="text-[20px] leading-7 font-semibold">{req.title}</AlertDialogTitle>
-              {req.body && (
-                <AlertDialogDescription asChild>
-                  <div className="space-y-2 leading-relaxed">{req.body}</div>
-                </AlertDialogDescription>
-              )}
+              <AlertDialogDescription asChild>
+                <div className="space-y-2 leading-relaxed">{req.body}</div>
+              </AlertDialogDescription>
             </AlertDialogHeader>
             {req.options && req.options.length > 0 && (
               <div className="space-y-1">

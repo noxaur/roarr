@@ -345,6 +345,7 @@ export function Home({ kind }: { kind?: Kind }) {
       }
       // A key a focused control already used (arrows in a segmented control) is not a library shortcut.
       if (keyIsBusy(e) || e.altKey || e.defaultPrevented) return;
+      if (e.key === " " && e.target instanceof HTMLElement && e.target.closest("button, a:not([data-sel])")) return;
       const mod = e.metaKey || e.ctrlKey;
       const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
       let i = items.findIndex((x) => x.key === cursor);
@@ -874,16 +875,16 @@ function QuickLook({
   const { navigate } = useRouter();
   return (
     <Dialog open={!!item} onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="gap-0 overflow-hidden p-0 sm:max-w-[560px]">
+      <DialogContent className="max-h-[calc(100dvh-2rem)] gap-0 overflow-y-auto p-0 sm:max-w-[560px]">
         {item && (
-          <div className="flex flex-col sm:flex-row">
-            <div className="aspect-[2/3] w-full shrink-0 bg-muted sm:w-[180px]">
+          <div className="flex min-w-0 flex-col sm:flex-row">
+            <div className="aspect-[2/3] w-full shrink-0 bg-muted max-sm:max-w-[28dvh] max-sm:self-center sm:w-[180px]">
               <PosterImg src={item.poster} title={item.title} year={item.year} />
             </div>
             <div className="flex min-w-0 flex-1 flex-col gap-5 p-6">
               <div>
-                <DialogTitle className="text-[22px] leading-tight font-medium">{item.title}</DialogTitle>
-                <div className="meta mt-1 flex gap-x-2">
+                <DialogTitle className="text-[22px] leading-tight font-medium wrap-anywhere">{item.title}</DialogTitle>
+                <div className="meta mt-1 flex flex-wrap gap-x-2 wrap-anywhere">
                   <span>{item.kind === "tv" ? "Show" : "Movie"}</span>
                   {item.year ? <span>{item.year}</span> : null}
                   {item.network ? <span>{item.network}</span> : null}

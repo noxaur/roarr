@@ -3,6 +3,8 @@ import { api, setUnauthorizedHandler } from "./lib/api";
 import { Router, match, useRouter } from "./lib/router";
 import { StoreProvider, forgetLocalCopy, lastMe, rememberMe, type Me } from "./lib/store";
 import { keys, pages, warmPages, type Chunk } from "./lib/prefetch";
+import { Notice } from "./components/kit";
+import { Button } from "./components/ui/button";
 import { Toaster } from "./components/ui/sonner";
 import { TooltipProvider } from "./components/ui/tooltip";
 import { ConfirmProvider } from "./components/Confirm";
@@ -39,14 +41,16 @@ const firstMe = api.me();
 
 export function App() {
   const [me, setMe] = useState<Me | null>(lastMe);
+  const [retry, setRetry] = useState<"failed" | "retrying" | null>(null);
 
   const check = (req = api.me()) =>
     req
       .then((m) => {
+        setRetry(null);
         rememberMe(m);
         setMe(m);
       })
-      .catch(() => setMe((m) => m ?? { authMode: "none", authenticated: true }));
+      .catch(() => setRetry("failed"));
   useEffect(() => {
     check(firstMe);
     setUnauthorizedHandler(() => {
@@ -55,6 +59,22 @@ export function App() {
     });
   }, []);
 
+  if (retry && !me?.authenticated) {
+    const tryAgain = () => {
+      setRetry("retrying");
+      check();
+    };
+    return (
+      <div className="grid min-h-svh place-items-center p-6">
+        <Notice tone="bad">
+          <div className="flex flex-wrap items-center gap-3">
+            Couldn’t check your sign-in status.
+            <Button size="sm" disabled={retry === "retrying"} onClick={tryAgain}>Try again</Button>
+          </div>
+        </Notice>
+      </div>
+    );
+  }
   if (!me) return null;
   return (
     <TooltipProvider delayDuration={300}>

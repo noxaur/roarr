@@ -1,5 +1,6 @@
 import { ArrowDownToLine, Inbox, Keyboard, LogOut, Search, Tv, Wrench } from "lucide-react";
 import type { ReactNode } from "react";
+import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { speed } from "@/lib/format";
 import { Link, useRouter } from "@/lib/router";
@@ -26,11 +27,6 @@ export const isAdminPath = (p: string) => p === "/admin" || p === "/settings";
 export const isShowsPath = (p: string) => p === "/shows" || p.startsWith("/tv");
 export const isMoviesPath = (p: string) => p === "/movies" || p.startsWith("/movie/");
 
-/**
- * One section: icon at 12 px, label at 40 px from the item's left edge. The
- * selected item has a raised fill with a 4 × 16 px white marker on the
- * fill's left edge; a sub-item's fill starts under its label.
- */
 function Item({ to, active, icon, sub, count, children }: { to: string; active: boolean; icon?: ReactNode; sub?: boolean; count?: ReactNode; children: ReactNode }) {
   return (
     <Link
@@ -56,13 +52,12 @@ const Count = ({ n, tone }: { n: number; tone: "bad" | "miss" }) =>
 
 export function Nav({ authMode }: { authMode: string }) {
   const { path } = useRouter();
-  const { activity, verify, pendingRequests, user } = useStore();
-  const { openSearch, toggleDownloads, openShortcuts } = useShell();
+  const { activity, verify, pendingRequests } = useStore();
+  const { openSearch, toggleDownloads } = useShell();
   const active = activity.filter(isActive);
   const problems = problemCount(activity, verify);
   const rate = totalSpeed(activity);
   const progress = active.length ? active.reduce((n, a) => n + a.progress, 0) / active.length : 0;
-  const name = authMode !== "none" ? (user ?? "you") : "roarr";
 
   return (
     <>
@@ -112,37 +107,10 @@ export function Nav({ authMode }: { authMode: string }) {
             <Bar label="Downloads" value={progress} segments={8} className="h-3" tone={problems ? "bad" : "live"} />
             <span className="ml-auto font-mono text-[12px] text-muted-foreground tabular">{rate ? speed(rate) : active.length ? "queued" : "idle"}</span>
           </button>
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <button className="group flex h-6 cursor-pointer items-center gap-3 rounded-[2px] px-3 text-left text-[13px] text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60">
-                <span className="grid size-6 place-items-center rounded-[2px] bg-accent text-[12px] font-semibold text-foreground uppercase">{name.slice(0, 1)}</span>
-                <span className="min-w-0 flex-1 truncate">{name}</span>
-              </button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent side="top" align="start" className="w-52">
-              {authMode !== "none" && (
-                <>
-                  <DropdownMenuLabel className="font-normal">
-                    <div className="meta">Signed in as</div>
-                    <div className="mt-1 truncate font-medium">{user ?? "you"}</div>
-                  </DropdownMenuLabel>
-                  <DropdownMenuSeparator />
-                </>
-              )}
-              <DropdownMenuItem onSelect={openShortcuts}>
-                <Keyboard /> Shortcuts <DropdownMenuShortcut>?</DropdownMenuShortcut>
-              </DropdownMenuItem>
-              {authMode !== "none" && (
-                <DropdownMenuItem onSelect={() => api.logout().then(() => (forgetLocalCopy(), location.reload()))}>
-                  <LogOut /> Sign out
-                </DropdownMenuItem>
-              )}
-            </DropdownMenuContent>
-          </DropdownMenu>
+          <AccountMenu authMode={authMode} />
         </div>
       </aside>
 
-      {/* Phones: the mark and search on top, the sections in a thumb-reachable tab bar. */}
       <header className="sticky top-0 z-40 flex h-12 items-center gap-3 bg-sidebar px-4 md:hidden">
         <Link to="/" aria-label="roarr home">
           <Wordmark className="text-[20px]" markClassName="size-6" />
@@ -150,9 +118,63 @@ export function Nav({ authMode }: { authMode: string }) {
         <button onClick={openSearch} className="ml-auto grid size-8 cursor-pointer place-items-center text-muted-foreground" aria-label="Find a show or movie">
           <Search className="size-4" />
         </button>
+        {authMode !== "none" && <AccountMenu authMode={authMode} mobile />}
       </header>
       <MobileTabs path={path} problems={problems} pendingRequests={pendingRequests} />
     </>
+  );
+}
+
+function AccountMenu({ authMode, mobile }: { authMode: string; mobile?: boolean }) {
+  const { user } = useStore();
+  const { openShortcuts } = useShell();
+  const signedIn = authMode !== "none";
+  const name = signedIn ? (user ?? "you") : "roarr";
+
+  const signOut = async () => {
+    try {
+      await api.logout();
+      forgetLocalCopy();
+      location.reload();
+    } catch {
+      toast.error("Couldn’t confirm sign-out. Try again.");
+    }
+  };
+
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button
+          aria-label={`Account menu for ${name}`}
+          className={cn(
+            "flex cursor-pointer items-center gap-3 rounded-[2px] text-left text-[13px] text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60",
+            mobile ? "size-8 justify-center" : "h-6 px-3",
+          )}
+        >
+          <span className="grid size-6 place-items-center rounded-[2px] bg-accent text-[12px] font-semibold text-foreground uppercase">{name.slice(0, 1)}</span>
+          {!mobile && <span className="min-w-0 flex-1 truncate">{name}</span>}
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent side={mobile ? "bottom" : "top"} align={mobile ? "end" : "start"} className="w-52">
+        {signedIn && (
+          <>
+            <DropdownMenuLabel className="font-normal">
+              <div className="meta">Signed in as</div>
+              <div className="mt-1 truncate font-medium">{name}</div>
+            </DropdownMenuLabel>
+            <DropdownMenuSeparator />
+          </>
+        )}
+        <DropdownMenuItem onSelect={openShortcuts}>
+          <Keyboard /> Shortcuts <DropdownMenuShortcut>?</DropdownMenuShortcut>
+        </DropdownMenuItem>
+        {signedIn && (
+          <DropdownMenuItem onSelect={signOut}>
+            <LogOut /> Sign out
+          </DropdownMenuItem>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 

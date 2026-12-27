@@ -1,4 +1,4 @@
-import { always, eventually } from "@antithesishq/bombadil";
+import { always, eventually, next } from "@antithesishq/bombadil";
 import { actions, extract, weighted } from "@antithesishq/bombadil/browser";
 import { clicks, lastAction } from "@antithesishq/bombadil/browser/defaults/actions";
 import { defaultActions } from "@antithesishq/bombadil/browser/defaults";
@@ -16,7 +16,7 @@ const library = extract(({ document }) =>
 );
 const libraryKeys = actions(() => [
   { PressKey: { code: 65, ctrl: true } },
-  ...[70, 71, 73, 74, 80, 86, 88].map(code => ({ PressKey: { code } })),
+  ...[32, 70, 71, 73, 74, 80, 86, 88].map(code => ({ PressKey: { code } })),
 ]).when(library);
 const titleActions = clicks.filter(action => typeof action === "object" && "Click" in action &&
   /^(Get |Pick releases? manually|Season |Whole show|Selected episodes|Select |S\d+E\d+)/.test(
@@ -68,6 +68,12 @@ export const selectAllCoversShelf = always(() => {
   return code !== 65 || !ctrl || shelf.current.selected === shelf.current.visible;
 });
 
+const viewRadio = extract(({ document }) => document.activeElement?.matches('[aria-label="View"] [role=radio]') === true);
+export const spaceStaysOnViewRadio = always(() => !library.current || !viewRadio.current || next(() => {
+  const action = lastAction.current;
+  return !action || typeof action !== "object" || !("PressKey" in action) || action.PressKey.code !== 32 || viewRadio.current;
+}));
+
 const episodes = extract(({ document }) => {
   const cells = [...document.querySelectorAll<HTMLButtonElement>("main button[aria-pressed][aria-label][title]")];
   const rows = [...document.querySelectorAll('main div[data-sel] > [role=checkbox]')];
@@ -109,6 +115,26 @@ export const configuredProwlarrLocked = always(() => controls.current.locked);
 export const emptyGetDisabled = always(() => controls.current.empty);
 export const downloadProgressInRange = always(() => controls.current.progress);
 export const indexersCannotOvercount = always(() => controls.current.batches);
+
+const quickLookFits = extract(({ document, window }) => {
+  const dialog = document.querySelector('[data-slot=dialog-content][data-state=open]:has(dl)');
+  if (!dialog) return true;
+  const { top, bottom } = dialog.getBoundingClientRect();
+  return top >= 0 && bottom <= window.innerHeight && dialog.scrollWidth <= dialog.clientWidth &&
+    (dialog.scrollHeight <= dialog.clientHeight || window.getComputedStyle(dialog).overflowY === "auto");
+});
+export const quickLookActionsReachable = always(() => quickLookFits.current);
+
+const adminTabs = extract(({ document, window }) => {
+  if (document.querySelector("main h1")?.textContent !== "Admin") return true;
+  const tabs = document.querySelector("main [role=tablist]");
+  if (!tabs) return true;
+  const wide = window.matchMedia("(min-width: 48rem)").matches;
+  const style = window.getComputedStyle(tabs);
+  return wide ? tabs.ariaOrientation === "vertical" && style.flexDirection === "column"
+    : tabs.ariaOrientation === "horizontal" && style.flexDirection === "row" && style.flexWrap === "wrap";
+});
+export const adminTabsFollowLayout = always(eventually(() => adminTabs.current).within(1, "seconds"));
 
 const waiting = extract(({ document }) =>
   [...document.querySelectorAll('[role=dialog][data-state=open] span')].some(span =>
