@@ -6,7 +6,7 @@ import { fold } from "./format";
 const byItem = new WeakMap<LibraryItem, string[]>();
 const byLibrary = new WeakMap<LibraryItem[], string[][]>();
 
-function foldedTitles(item: LibraryItem): string[] {
+export function foldedTitles(item: LibraryItem): string[] {
   let titles = byItem.get(item);
   if (!titles) {
     titles = item.aliases?.length ? [item.title, ...item.aliases].map(fold) : [fold(item.title)];

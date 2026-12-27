@@ -7,6 +7,13 @@ const movie = (id: number, title: string, aliases?: string[]): LibraryItem => ({
 });
 
 describe("rankLibrary", () => {
+  it("matches non-Latin titles and aliases without dropping their letters", () => {
+    const tokyo = movie(1, "東京", ["Токио"]);
+    const items = [movie(2, "京都"), tokyo];
+    expect(rankLibrary(items, "東京")).toEqual([tokyo]);
+    expect(rankLibrary(items, "ТОКИО")).toEqual([tokyo]);
+  });
+
   it("uses the strongest match within a single title or alias", () => {
     const exact = movie(1, "Blue Moon Rising", ["Beyond Blue Moon", "Blúe—Moon"]);
     const prefix = movie(2, "A Midnight Story", ["Blue Moonlight", "A Blue Moon"]);

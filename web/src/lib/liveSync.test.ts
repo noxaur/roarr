@@ -479,6 +479,23 @@ describe("LiveSync", () => {
     expect(sync.state).toEqual(state({ etag: "2", items: [item("tv:1", "Severance")] }));
   });
 
+  it("replaces an optimistic shelf with the first patch after a cold restart", () => {
+    const { sync, sockets, states } = setup();
+    sync.start();
+    sync.patch(["tv:1"], { monitored: false });
+    put("tv:1", "old");
+    sockets[0].fail();
+    sync.wake();
+    expect(sockets[1].url).toBe("/live?since=");
+    const items = [item("tv:2", "Andor", { id: 2 })];
+    sockets[1].message({ type: "patch", from: "", etag: "2", upsert: items, remove: [], errors: {} });
+    expect(states.at(-1)).toEqual(state({ etag: "2", items }));
+    expect(peek("tv:1")).toBeUndefined();
+    sockets[1].message({ type: "current", etag: "2" });
+    expect(sync.state.items).toEqual(items);
+    sync.destroy();
+  });
+
   it("delivers the feeds without touching the library copy", () => {
     const { sync, sockets, states, synced, activity, verify, appStatus, requests } = setup();
     sync.start();

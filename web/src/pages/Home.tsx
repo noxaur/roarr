@@ -5,7 +5,7 @@ import { api, type LibraryItem } from "@/lib/api";
 import { autoGet, run } from "@/lib/actions";
 import { copyText } from "@/lib/copy";
 import { bytes, fold } from "@/lib/format";
-import { libraryHref } from "@/lib/rank";
+import { foldedTitles, libraryHref } from "@/lib/rank";
 import { Link, useRouter } from "@/lib/router";
 import { usePointerSelect } from "@/lib/select";
 import { ARR_KEEPERS, appNames, titleKeepers } from "@/lib/keeper";
@@ -91,27 +91,8 @@ function useStored<T extends string>(key: string, initial: T, allowed: readonly 
   return [v, set];
 }
 
-function usePinned(): [Set<string>, (next: Set<string>) => void] {
-  const [p, setP] = useState<Set<string>>(() => {
-    try {
-      return new Set(JSON.parse(localStorage.getItem("roarr.pinned") ?? "[]"));
-    } catch {
-      return new Set();
-    }
-  });
-  const set = useCallback((next: Set<string>) => {
-    try {
-      localStorage.setItem("roarr.pinned", JSON.stringify([...next]));
-    } catch {
-      /* private mode */
-    }
-    setP(next);
-  }, []);
-  return [p, set];
-}
-
 export function Home({ kind }: { kind?: Kind }) {
-  const { library, libraryLoaded: complete, libraryErrors, activity, reloadLibrary, patchLibrary, reloadActivity, appStatus } = useStore();
+  const { library, pinned, setPinned, libraryLoaded: complete, libraryErrors, activity, reloadLibrary, patchLibrary, reloadActivity, appStatus } = useStore();
   const keepers = appStatus?.library ?? ARR_KEEPERS;
   const appsOf = (xs: LibraryItem[]) => appNames(titleKeepers(xs, keepers), xs.map((i) => i.kind));
   const { navigate, search } = useRouter();
@@ -122,7 +103,6 @@ export function Home({ kind }: { kind?: Kind }) {
   const [sort, setSort] = useStored<Sort>("roarr.sort", "title", SORTS.map((s) => s[0]));
   const [view, setView] = useStored<View>("roarr.view", "grid", ["grid", "list"]);
   const [size, setSize] = useStored<Size>("roarr.size", "m", ["s", "m", "l"]);
-  const [pinned, setPinned] = usePinned();
   const [find, setFind] = useState("");
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [cursor, setCursor] = useState<string | null>(null);
@@ -168,7 +148,7 @@ export function Home({ kind }: { kind?: Kind }) {
     const q = fold(findLater);
     const keep = (it: LibraryItem) => {
       if (kind && it.kind !== kind) return false;
-      if (q && ![it.title, ...(it.aliases ?? []), String(it.year ?? "")].some((t) => fold(t).includes(q))) return false;
+      if (q && !foldedTitles(it).some((t) => t.includes(q)) && !String(it.year ?? "").includes(q)) return false;
       switch (filter) {
         case "missing":
           return missingOf(it) > 0;
@@ -236,31 +216,39 @@ export function Home({ kind }: { kind?: Kind }) {
 
   // The shelf changes at once; titles the server refuses flip back.
   const setMonitored = async (xs: LibraryItem[], on: boolean, quiet = false) => {
-    const was = new Map(xs.map((it) => [it.key, it.monitored]));
-    patchLibrary(was.keys(), { monitored: on });
-    if (!quiet) {
-      const what = xs.length === 1 ? xs[0].title : plural(xs.length, "title");
-      done(on ? `Monitoring ${what}` : `Stopped monitoring ${what}`, () => setMonitored(xs, !on, true));
-    }
+    patchLibrary(xs.map((it) => it.key), { monitored: on });
     const ok = await Promise.all(xs.map((it) => api.patchTitle(it, { monitored: on }).then(() => true, () => false)));
     const failed = xs.filter((_, i) => !ok[i]);
-    for (const it of failed) patchLibrary([it.key], { monitored: was.get(it.key) });
-    if (failed.length) toast.error(`${failed.length} of ${xs.length} could not be changed`);
+    if (failed.length) {
+      patchLibrary(failed.map((it) => it.key), { monitored: !on });
+      toast.error(`${failed.length} of ${xs.length} could not be changed`);
+    }
+    if (!quiet && failed.length < xs.length) {
+      const changed = xs.filter((_, i) => ok[i]);
+      const what = changed.length === 1 ? changed[0].title : plural(changed.length, "title");
+      done(on ? `Monitoring ${what}` : `Stopped monitoring ${what}`, () => setMonitored(changed, !on, true));
+    }
     reloadLibrary(true);
+    return failed.length === 0;
   };
   const toggleMonitor = (xs: LibraryItem[]) => {
     if (!xs.length) return;
-    setMonitored(xs, !xs.every((i) => i.monitored));
+    const on = !xs.every((i) => i.monitored);
+    setMonitored(xs.filter((i) => i.monitored !== on), on);
   };
 
   const togglePin = (xs: LibraryItem[]) => {
     if (!xs.length) return;
-    const before = new Set(pinned);
     const unpin = xs.every((i) => pinned.has(i.key));
-    const n = new Set(pinned);
-    xs.forEach((i) => (unpin ? n.delete(i.key) : n.add(i.key)));
-    setPinned(n);
-    done(`${unpin ? "Unpinned" : "Pinned"} ${xs.length === 1 ? xs[0].title : plural(xs.length, "title")}`, () => setPinned(before));
+    const changed = xs.filter((i) => pinned.has(i.key) === unpin);
+    const apply = (remove: boolean) => setPinned((current) => {
+      const next = new Set(current);
+      for (const { key } of changed) remove ? next.delete(key) : next.add(key);
+      return next;
+    });
+    apply(unpin);
+    const what = changed.length === 1 ? changed[0].title : plural(changed.length, "title");
+    done(`${unpin ? "Unpinned" : "Pinned"} ${what}`, () => apply(!unpin));
   };
 
   const command = (xs: LibraryItem[], name: "search" | "refresh") => {
@@ -486,7 +474,7 @@ export function Home({ kind }: { kind?: Kind }) {
       <ContextMenuItem onSelect={openSearch}>
         <Search /> Find a title <ContextMenuShortcut>⌘K</ContextMenuShortcut>
       </ContextMenuItem>
-      <ContextMenuItem onSelect={() => run(`Refreshing from ${appNames(keepers)}…`, () => reloadLibrary(true), "Library is up to date")}>
+      <ContextMenuItem onSelect={() => run(`Refreshing from ${appNames(keepers)}…`, () => reloadLibrary(true, { throwOnError: true }), "Refresh complete")}>
         <FolderSync /> Refresh library
       </ContextMenuItem>
       <ContextMenuSeparator />

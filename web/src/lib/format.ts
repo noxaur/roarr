@@ -38,11 +38,6 @@ export function pct(p: number): string {
   return `${Math.floor(Math.max(0, Math.min(1, p)) * 100)}%`;
 }
 
-export function cls(...xs: (string | false | null | undefined)[]): string {
-  return xs.filter(Boolean).join(" ");
-}
-
-/** Lowercase ASCII fold used for instant client-side library search. */
 export function fold(s: string): string {
   if (/^[a-z0-9]+(?: [a-z0-9]+)*$/i.test(s)) return s.toLowerCase();
   return s
@@ -51,7 +46,7 @@ export function fold(s: string): string {
     .toLowerCase()
     .replace(/&/g, " and ")
     .replace(/['’]/g, "")
-    .replace(/[^a-z0-9]+/g, " ")
+    .replace(/[^\p{L}\p{M}\p{N}]+/gu, " ")
     .trim();
 }
 

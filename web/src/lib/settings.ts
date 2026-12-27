@@ -37,7 +37,7 @@ export function setVerifyMode(v: VerifySettings, mode: VerifyMode): void {
  */
 export function badPathPairs(s: string | undefined): string[] {
   return (s ?? "")
-    .split(",")
+    .split(/[,;\n]/)
     .map((p) => p.trim())
     .filter(Boolean)
     .filter((p) => {

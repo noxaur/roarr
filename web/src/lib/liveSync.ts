@@ -107,7 +107,7 @@ export function applyMessage(state: SyncState, msg: LibraryMessage): { state: Sy
     case "patch": {
       if (msg.from !== state.etag) return { state, changed: false, resync: true };
       return {
-        state: { etag: msg.etag, items: patchItems(state.items, msg.upsert, msg.remove), errors: msg.errors ?? state.errors },
+        state: { etag: msg.etag, items: patchItems(msg.from ? state.items : [], msg.upsert, msg.remove), errors: msg.errors ?? state.errors },
         changed: true,
         resync: false,
       };
@@ -215,10 +215,7 @@ export class LiveSync {
       if (gen !== this.generation) return;
       this.receive(e.data);
     };
-    socket.onclose = () => {
-      if (gen === this.generation) this.drop();
-    };
-    socket.onerror = () => {
+    socket.onclose = socket.onerror = () => {
       if (gen === this.generation) this.drop();
     };
   }
@@ -265,7 +262,7 @@ export class LiveSync {
     }
     if (result.changed) {
       // A different library can reuse the same numeric title IDs.
-      if (msg.type === "snapshot" || (msg.type === "patch" && msg.remove.length)) forgetTitles();
+      if (msg.type === "snapshot" || (msg.type === "patch" && (!msg.from || msg.remove.length))) forgetTitles();
       this.preview = [];
       this.state = result.state;
       this.opts.onState(this.state);

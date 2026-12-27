@@ -122,6 +122,8 @@ whose `from` differs from the held etag triggers an immediate reconnect.
 Before its first load the server has no etag. It withholds the library because an
 empty snapshot would blank a cached shelf. If the first patch (`from: ""`)
 arrives in one message, a client holding an etag reconnects to resync.
+A client without an etag treats its upserts as the whole shelf. The server
+started empty, so it cannot name removals from an optimistic browser copy.
 
 An optimistic local edit clears the held etag, because the copy no longer
 matches any server state. The next patch or reconnect replaces it with a

@@ -7,18 +7,16 @@ import { forgetTitles } from "./cache";
 
 export { isActive, needsYou } from "./activity";
 
-// App-wide data that many pages share: the library (shipped once, then
-// filtered locally), activity for the nav badge, the request count and how
-// roarr runs. All of it arrives on the live socket.
-
 interface Store {
   user?: string;
   library: LibraryItem[];
+  pinned: Set<string>;
+  setPinned: React.Dispatch<React.SetStateAction<Set<string>>>;
   /** What could not be loaded, by upstream; `library` when the library request itself failed. */
   libraryErrors: Record<string, string>;
   /** False while the shelf only has a loading preview. */
   libraryLoaded: boolean;
-  reloadLibrary: (hard?: boolean) => Promise<void>;
+  reloadLibrary: (hard?: boolean, opts?: { throwOnError: boolean }) => Promise<void>;
   /** Changes titles in the browser at once, before the server confirms. */
   patchLibrary: (keys: Iterable<string>, patch: Partial<LibraryItem>) => void;
   activity: ActivityItem[];
@@ -128,10 +126,19 @@ export function forgetLocalCopy() {
 
 export function StoreProvider({ children, user }: { children: ReactNode; user?: string }) {
   const [snapshot] = useState(readSnapshot);
+  // Undo remains available after leaving the shelf.
+  const [pinned, setPinned] = useState<Set<string>>(() => {
+    try {
+      return new Set(JSON.parse(localStorage.getItem("roarr.pinned") ?? "[]"));
+    } catch {
+      return new Set();
+    }
+  });
   const [library, setLibrary] = useState<LibraryItem[]>(() => snapshot?.items ?? []);
   const [libraryErrors, setLibraryErrors] = useState<Record<string, string>>(() => snapshot?.errors ?? {});
   const [libraryLoaded, setLoaded] = useState(!!snapshot);
   const [libraryFailure, setLibraryFailure] = useState("");
+  const [disconnected, setDisconnected] = useState(false);
   const [activity, setActivity] = useState<ActivityItem[]>([]);
   const [activityErrors, setActivityErrors] = useState<Record<string, string>>({});
   const [verify, setVerify] = useState<VerifyRecord[]>([]);
@@ -140,13 +147,23 @@ export function StoreProvider({ children, user }: { children: ReactNode; user?: 
   const sync = useRef<LiveSync | null>(null);
   const previewLength = useRef(0);
 
-  const reloadLibrary = useCallback(async (hard = false) => {
+  useEffect(() => {
+    try {
+      localStorage.setItem("roarr.pinned", JSON.stringify([...pinned]));
+    } catch {
+      /* private mode */
+    }
+  }, [pinned]);
+
+  const reloadLibrary = useCallback(async (hard = false, opts?: { throwOnError: boolean }) => {
     try {
       await api.refreshLibrary(hard);
+      setLibraryFailure("");
     } catch (e) {
       // Not a skeleton forever: the shelf shows what it has, and why it is not fresh.
       setLibraryFailure(e instanceof Error ? e.message : String(e));
       if (!previewLength.current) setLoaded(true);
+      if (opts?.throwOnError) throw e;
     }
   }, []);
 
@@ -200,8 +217,8 @@ export function StoreProvider({ children, user }: { children: ReactNode; user?: 
       onStatus: (status) => {
         if (status === "backoff") {
           setLoaded(true);
-          setLibraryFailure("The live library connection is down; retrying.");
-        } else if (status === "live") setLibraryFailure("");
+          setDisconnected(true);
+        } else if (status === "live") setDisconnected(false);
       },
     });
     sync.current = machine;
@@ -213,9 +230,10 @@ export function StoreProvider({ children, user }: { children: ReactNode; user?: 
     };
   }, []);
 
-  const errors = libraryFailure ? { ...libraryErrors, library: libraryFailure } : libraryErrors;
+  const failure = disconnected ? "The live library connection is down. Retrying…" : libraryFailure;
+  const errors = failure ? { ...libraryErrors, library: failure } : libraryErrors;
   return (
-    <Ctx.Provider value={{ user, library, libraryErrors: errors, libraryLoaded, reloadLibrary, patchLibrary, activity, activityErrors, reloadActivity, verify, reloadVerify, pendingRequests, appStatus }}>
+    <Ctx.Provider value={{ user, library, pinned, setPinned, libraryErrors: errors, libraryLoaded, reloadLibrary, patchLibrary, activity, activityErrors, reloadActivity, verify, reloadVerify, pendingRequests, appStatus }}>
       {children}
     </Ctx.Provider>
   );
