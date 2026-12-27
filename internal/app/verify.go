@@ -968,7 +968,7 @@ func pathMap(setting, spec string) importer.PathMap {
 }
 
 func normClientPath(p string) string {
-	return strings.TrimRight(strings.ReplaceAll(p, `\`, "/"), "/")
+	return importer.TrimTrailingSeparators(strings.ReplaceAll(p, `\`, "/"))
 }
 
 func joinClientPath(dir, name string) string {

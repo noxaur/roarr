@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ChevronRight, Pause, Play, Plus, X } from "lucide-react";
 import { api, type Blocked, type ImportsSummary, type NativeJobSummary, type ScheduleWindow, type Settings, type TakeoverPlan, type TakeoverState, type TranscodeJob, type TranscodeStatus, type VerifyList } from "@/lib/api";
 import { run } from "@/lib/actions";
@@ -61,15 +61,13 @@ const TRANSFERS = [
   ["move", "Move"],
 ] as const;
 
-export function ImportTab({ s, locked, update, onTakeover }: Edit & { onTakeover: () => void }) {
-  const im = s.import ?? {};
+type TakeoverProps = { saved: Settings["import"]; onTakeover: (running: boolean) => void };
+
+export function ImportTab({ s, saved, locked, update, onTakeover }: Edit & TakeoverProps) {
+  const im = s.import;
   const native = im.mode === "native";
   const [st, setSt] = usePoll(api.imports, 4000);
-  const set = (f: (i: NonNullable<Settings["import"]>) => void) =>
-    update((x) => {
-      x.import ??= {};
-      f(x.import);
-    });
+  const set = (f: (i: Settings["import"]) => void) => update((x) => f(x.import));
 
   return (
     <>
@@ -105,7 +103,7 @@ export function ImportTab({ s, locked, update, onTakeover }: Edit & { onTakeover
           </Field>
         </>
       )}
-      {st && <Takeover st={st} onDone={onTakeover} refresh={() => api.imports().then(setSt)} />}
+      {st && <Takeover st={st} saved={saved} onTakeover={onTakeover} refresh={() => api.imports().then(setSt)} />}
       {st && st.mode === "native" && <ImportJobs st={st} />}
       {st && (st.mode === "native" || (st.blocklist ?? []).length > 0) && <Blocklist items={st.blocklist ?? []} onRemoved={(id) => setSt({ ...st, blocklist: st.blocklist.filter((b) => b.id !== id) })} />}
     </>
@@ -117,7 +115,7 @@ export function ImportTab({ s, locked, update, onTakeover }: Edit & { onTakeover
 const checkTone = (c: { ok: boolean; need: boolean }): Tone => (c.ok ? "have" : c.need ? "bad" : "miss");
 const nTitles = (n: number, w: string) => `${n.toLocaleString("en")} ${w}${n === 1 ? "" : "s"}`;
 
-function Takeover({ st, onDone, refresh }: { st: ImportsSummary; onDone: () => void; refresh: () => Promise<unknown> }) {
+function Takeover({ st, saved, onTakeover, refresh }: TakeoverProps & { st: ImportsSummary; refresh: () => Promise<unknown> }) {
   const confirm = useConfirm();
   const { reloadLibrary } = useStore();
   const [plan, setPlan] = useState<TakeoverPlan | null>(null);
@@ -126,20 +124,29 @@ function Takeover({ st, onDone, refresh }: { st: ImportsSummary; onDone: () => v
   const running = !!t?.running;
   const finished = !!t?.finished && !running;
 
-  const loadPlan = useCallback(() => api.takeoverPlan().then(setPlan).catch(() => {}), []);
-  // Loaded when the tab opens and after a run: the server probes Sonarr, Radarr and qBittorrent for it.
   useEffect(() => {
-    if (!standalone) loadPlan();
-  }, [standalone, running, loadPlan]);
-  const wasRunning = useRef(running);
+    if (standalone || running) return;
+    let current = true;
+    api.takeoverPlan().then((next) => {
+      if (current) setPlan(next);
+    }).catch(() => {
+      if (current) setPlan(null);
+    });
+    return () => { current = false; };
+  }, [standalone, running, saved, t?.finished]);
+
+  // A small library can finish before the first poll sees a running takeover.
+  const seen = useRef(standalone && !(saved.mode === "native" && saved.standalone) ? undefined : t?.finished);
   useEffect(() => {
-    if (wasRunning.current && !running) {
-      onDone();
-      reloadLibrary(true);
+    if (running) {
+      onTakeover(true);
+      return;
     }
-    wasRunning.current = running;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [running]);
+    if (!finished || seen.current === t.finished) return;
+    seen.current = t.finished;
+    onTakeover(false);
+    reloadLibrary(true);
+  }, [running, finished, t?.finished, onTakeover, reloadLibrary]);
 
   if (standalone && !running && !finished)
     return <p className="meta mt-8 border-t py-4">roarr runs the library. Sonarr and Radarr are not used.</p>;
@@ -159,7 +166,10 @@ function Takeover({ st, onDone, refresh }: { st: ImportsSummary; onDone: () => v
       confirm: "Take over",
     });
     if (!a) return;
-    if (await run("Starting the takeover…", () => api.startTakeover().then(setPlan))) refresh();
+    if (await run("Starting the takeover…", () => api.startTakeover().then(setPlan))) {
+      onTakeover(true);
+      refresh().catch(() => setPlan(null));
+    }
   };
 
   return (
@@ -303,18 +313,14 @@ const VMODES = [
 ] as const;
 
 export function ChecksTab({ s, locked, update }: Edit) {
-  const v = s.verify ?? {};
+  const v = s.verify;
   const { verify } = useStore();
   const [st, setSt] = useState<VerifyList | null>(null);
   useEffect(() => {
     api.verify({ summary: true }).then(setSt).catch(() => {});
   }, []);
   const tools = st?.tools;
-  const set = (f: (x: NonNullable<Settings["verify"]>) => void) =>
-    update((x) => {
-      x.verify ??= {};
-      f(x.verify);
-    });
+  const set = (f: (x: Settings["verify"]) => void) => update((x) => f(x.verify));
 
   return (
     <>

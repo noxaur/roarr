@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -19,6 +20,7 @@ import (
 	"github.com/noxaur/roarr/internal/config"
 	"github.com/noxaur/roarr/internal/importer"
 	"github.com/noxaur/roarr/internal/media"
+	"github.com/noxaur/roarr/internal/qbit"
 	"github.com/noxaur/roarr/internal/seerr"
 )
 
@@ -35,6 +37,18 @@ func fakeArr(t *testing.T, routes map[string]string) string {
 	}))
 	t.Cleanup(srv.Close)
 	return srv.URL
+}
+
+func TestTakeoverDownloadDirMappedToRoot(t *testing.T) {
+	a, _, _ := nativeLibraryApp(t)
+	if _, err := a.Settings.Update(func(s *config.Settings) {
+		s.Import.SavePath, s.Import.PathMap = "/downloads", "/downloads=/"
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := a.downloadDir(t.Context()); err != nil || got != "/" {
+		t.Fatalf("downloadDir = %q, %v, want /", got, err)
+	}
 }
 
 func TestTakeoverAdoptsSonarrAndRadarr(t *testing.T) {
@@ -388,7 +402,7 @@ func TestTakeoverRefusesWhenTheEnvironmentKeepsSonarr(t *testing.T) {
 
 func TestTakeoverRootsAreNeverNull(t *testing.T) {
 	son := fakeArr(t, map[string]string{})
-	b, _ := json.Marshal(rootsView(context.Background(), arr.NewSonarr(son, "k").Client, "/tv", nil))
+	b, _ := json.Marshal(rootsView(context.Background(), arr.NewSonarr(son, "k").Client, "/tv", nil, nil))
 	if string(b) != "[]" {
 		t.Fatalf("roots %s", b)
 	}
@@ -495,6 +509,213 @@ func TestArrFileStaysInsideLibrary(t *testing.T) {
 	} {
 		if p, ok := arrFile(folder, "/movies/Film", file, root, maps); ok {
 			t.Errorf("takeover accepted %s", p)
+		}
+	}
+}
+
+func readyTakeover(t *testing.T) *App {
+	t.Helper()
+	a, _, dir := nativeLibraryApp(t)
+	s, err := a.Settings.Update(func(s *config.Settings) {
+		s.Import.Mode, s.Import.SavePath = "arr", dir
+		s.Seerr = config.Service{URL: fakeArr(t, map[string]string{"/api/v1/request/count": `{"pending":0}`}), APIKey: "key"}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, root := range []string{s.Import.TVRoot, s.Import.MovieRoot} {
+		if err := os.MkdirAll(root, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a.clients.Seerr = seerr.New(s.Seerr.URL, s.Seerr.APIKey)
+	a.clients.QBit = qbit.New(fakeArr(t, map[string]string{"/api/v2/app/version": "v5.3.1"}), "", "")
+	return a
+}
+
+func TestTakeoverKeepsDiscoveredClient(t *testing.T) {
+	t.Setenv("QBIT_PASSWORD", "env-only")
+	a := readyTakeover(t)
+	qb := fakeArr(t, map[string]string{"/api/v2/auth/login": "Ok.", "/api/v2/app/version": "v5.3.1"})
+	u, err := url.Parse(qb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	son := fakeArr(t, map[string]string{
+		"/api/v3/downloadclient": fmt.Sprintf(`[{"implementation":"QBittorrent","enable":true,"fields":[{"name":"host","value":%q},{"name":"port","value":%q},{"name":"username","value":"discovered"}]}]`, u.Hostname(), u.Port()),
+		"/api/v3/series":         "[]", "/api/v3/rootfolder": "[]",
+	})
+	s, err := a.Settings.Update(func(s *config.Settings) { s.Sonarr.URL = son })
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.clients, _ = discoverOnce(&Clients{Sonarr: arr.NewSonarr(son, "k"), Seerr: a.clients.Seerr}, s)
+	if p := a.TakeoverPlan(t.Context()); !p.Ready {
+		t.Fatalf("preflight: %+v", p.Checks)
+	}
+	a.Settings.Subscribe(a.rebuild)
+	if err := a.runTakeover(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if c := a.C(); c.Sonarr != nil || c.QBit == nil || c.QBit.Base != qb || c.QBit.Username != "discovered" || c.QBit.Password != "env-only" {
+		t.Fatal("lost the discovered qBittorrent connection in standalone mode")
+	}
+	if b, err := os.ReadFile(filepath.Join(a.DataDir, "settings.json")); err != nil || strings.Contains(string(b), "env-only") {
+		t.Fatalf("expected settings without the environment password, read error %v", err)
+	}
+	store, err := config.Open(a.DataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := store.Get(); !s.Import.OwnsLibrary() || s.QBit.URL != qb || s.QBit.Username != "discovered" {
+		t.Fatal("lost the discovered qBittorrent connection on restart")
+	}
+}
+
+func TestTakeoverRefusesUnreadySources(t *testing.T) {
+	for _, test := range []string{"sonarr", "radarr", "seerr", "library"} {
+		t.Run(test, func(t *testing.T) {
+			a := readyTakeover(t)
+			dead := fakeArr(t, map[string]string{"/api/v3/rootfolder": "[]", "/api/v1/status": `{"version":"3"}`, "/api/v1/request/count": "{}"})
+			switch test {
+			case "sonarr":
+				a.clients.Sonarr = arr.NewSonarr(dead, "k")
+			case "radarr":
+				a.clients.Radarr = arr.NewRadarr(dead, "k")
+			case "seerr":
+				a.clients.Seerr = seerr.New(dead, "bad")
+			case "library":
+				writeLib(t, filepath.Join(a.DataDir, "library.json"))
+				a.Native = newNative(a, a.DataDir)
+			}
+			p, err := a.StartTakeover(t.Context())
+			if err == nil || p.Ready || a.TakeoverState().Running || a.Settings.Get().Import.OwnsLibrary() {
+				t.Fatalf("started despite unavailable %s: %v", test, err)
+			}
+			if test == "library" {
+				if b, err := os.ReadFile(filepath.Join(a.DataDir, "library.json")); err != nil || string(b) != "video" {
+					t.Fatalf("damaged library changed: %q %v", b, err)
+				}
+			}
+			for _, ck := range p.Checks {
+				if ck.ID == test && ck.Need && !ck.OK {
+					return
+				}
+			}
+			t.Fatalf("missing required %s check: %+v", test, p.Checks)
+		})
+	}
+}
+
+func TestTakeoverRequiresAList(t *testing.T) {
+	for _, body := range []string{"", "null", "[]"} {
+		a := readyTakeover(t)
+		srv := fakeArr(t, map[string]string{"/api/v3/series": body, "/api/v3/movie": body, "/api/v3/rootfolder": "[]"})
+		a.clients.Sonarr, a.clients.Radarr = arr.NewSonarr(srv, "k"), arr.NewRadarr(srv, "k")
+		p := a.TakeoverPlan(t.Context())
+		valid := body == "[]"
+		if p.Ready != valid || (p.Sonarr.Error == "") != valid || (p.Radarr.Error == "") != valid {
+			t.Errorf("listing %q: %+v", body, p.Checks)
+		}
+		if err := a.runTakeover(t.Context()); (err == nil) != valid || a.Settings.Get().Import.OwnsLibrary() != valid {
+			t.Errorf("worker with %q: err=%v standalone=%v", body, err, a.Settings.Get().Import.OwnsLibrary())
+		}
+	}
+}
+
+func TestTakeoverChecksEachRoot(t *testing.T) {
+	a := readyTakeover(t)
+	tv := a.Settings.Get().Import.TVRoot
+	writeLib(t, filepath.Join(tv, "Show", "pilot.mkv"))
+	writeLib(t, filepath.Join(tv, "tv", "Show", "pilot.mkv"))
+	if err := os.Symlink(t.TempDir(), filepath.Join(tv, "Link")); err != nil {
+		t.Fatal(err)
+	}
+	a.clients.Sonarr = arr.NewSonarr(fakeArr(t, map[string]string{
+		"/api/v3/series":     `[{"path":"/remote/tv/Show"},{"path":"/other/Link"}]`,
+		"/api/v3/rootfolder": `[{"path":"/remote/tv"},{"path":"/remote/anime"},{"path":"/other"},{"path":"/remote"}]`,
+	}), "k")
+	if _, err := a.Settings.Update(func(s *config.Settings) { s.Transcode.PathMap = "/remote/anime=" + filepath.Join(tv, "anime") }); err != nil {
+		t.Fatal(err)
+	}
+	p := a.TakeoverPlan(t.Context())
+	rs := p.Sonarr.Roots
+	if p.Ready || len(rs) != 4 || !rs[0].OK || rs[1].OK || rs[1].Local != filepath.Join(tv, "anime") || rs[2].OK || rs[3].OK {
+		t.Fatalf("ready = %v, roots %+v", p.Ready, rs)
+	}
+}
+
+func TestTakeoverReportsMissingFiles(t *testing.T) {
+	a := readyTakeover(t)
+	s := a.Settings.Get().Import
+	writeLib(t, filepath.Join(s.TVRoot, "Show", "Pilot.mkv"))
+	writeLib(t, filepath.Join(s.MovieRoot, "Film", "Poster.jpg"))
+	a.clients.Sonarr = arr.NewSonarr(fakeArr(t, map[string]string{
+		"/api/v3/series":      `[{"id":7,"title":"Show","path":"/tv/Show","tmdbId":11}]`,
+		"/api/v3/rootfolder":  `[{"path":"/tv"}]`,
+		"/api/v3/episode":     `[{"seasonNumber":1,"episodeNumber":1,"episodeFileId":5},{"seasonNumber":1,"episodeNumber":2,"episodeFileId":6},{"seasonNumber":1,"episodeNumber":3,"episodeFileId":7}]`,
+		"/api/v3/episodefile": `[{"id":5,"relativePath":"Pilot.mkv"},{"id":6,"relativePath":"Two.mkv"},{"id":8,"relativePath":"Orphan.mkv"}]`,
+	}), "k")
+	a.clients.Radarr = arr.NewRadarr(fakeArr(t, map[string]string{
+		"/api/v3/movie":      `[{"title":"Film","tmdbId":10,"path":"/movies/Film","movieFile":{"path":"/movies/Film/Film.mkv"}},{"title":"Other","tmdbId":20,"path":"/movies/Other","hasFile":true}]`,
+		"/api/v3/rootfolder": `[{"path":"/movies"}]`,
+	}), "k")
+	if err := a.runTakeover(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	st := a.TakeoverState()
+	if st.Shows != 1 || st.Movies != 2 || st.Files != 1 || len(st.Skipped) != 5 {
+		t.Fatalf("partial takeover %+v", st)
+	}
+	for _, want := range []string{"Two.mkv", "Orphan.mkv", "S01E03", "Film.mkv", "Other: Radarr"} {
+		if !strings.Contains(strings.Join(st.Skipped, "\n"), want) {
+			t.Errorf("missing %q in %v", want, st.Skipped)
+		}
+	}
+}
+
+func TestTakeoverUsesMappedTitleFolder(t *testing.T) {
+	a := readyTakeover(t)
+	tv := a.Settings.Get().Import.TVRoot
+	wrong := filepath.Join(tv, "Show", "Pilot.mkv")
+	writeLib(t, wrong)
+	if err := os.Mkdir(filepath.Join(tv, "anime"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	son := arr.NewSonarr(fakeArr(t, map[string]string{
+		"/api/v3/series":      `[{"id":1,"title":"Show","tmdbId":2,"path":"/remote/anime/Show"}]`,
+		"/api/v3/rootfolder":  `[{"path":"/remote/anime"}]`,
+		"/api/v3/episode":     `[{"seasonNumber":1,"episodeNumber":1,"episodeFileId":3}]`,
+		"/api/v3/episodefile": `[{"id":3,"relativePath":"Pilot.mkv"}]`,
+	}), "k")
+	maps := []importer.PathMap{{{Remote: "/remote/anime", Local: filepath.Join(tv, "anime")}}}
+	if err := a.takeOverSonarr(t.Context(), son, tv, maps); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := a.Native.Store().Record(wrong); ok || len(a.TakeoverState().Skipped) != 1 {
+		t.Fatalf("adopted another show's file: %+v", a.TakeoverState())
+	}
+}
+
+func TestTakeoverWindowsFolders(t *testing.T) {
+	a := readyTakeover(t)
+	tv := a.Settings.Get().Import.TVRoot
+	ep := filepath.Join(tv, "Show", "Season 1", "Pilot.mkv")
+	writeLib(t, ep)
+	a.clients.Sonarr = arr.NewSonarr(fakeArr(t, map[string]string{
+		"/api/v3/series":     `[{"path":"D:\\TV\\Show"}]`,
+		"/api/v3/rootfolder": `[{"path":"D:\\TV"}]`,
+	}), "k")
+	if p := a.TakeoverPlan(t.Context()); !p.Ready {
+		t.Errorf("roots %+v", p.Sonarr.Roots)
+	}
+	folder, ok := mapArrPath(`D:\TV\Show`, []string{`D:\TV`}, tv, nil)
+	if !ok || folder != filepath.Join(tv, "Show") {
+		t.Errorf("resolved %q, %v", folder, ok)
+	}
+	for _, f := range []arr.MediaFile{{Path: `D:\TV\Show\Season 1\Pilot.mkv`}, {RelativePath: `Season 1\Pilot.mkv`}} {
+		if got, ok := arrFile(filepath.Join(tv, "Show"), `D:\TV\Show`, f, tv, nil); !ok || got != ep {
+			t.Errorf("file %q, %v, want %q", got, ok, ep)
 		}
 	}
 }

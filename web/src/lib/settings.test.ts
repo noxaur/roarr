@@ -1,6 +1,17 @@
 import { describe, expect, it } from "vitest";
 import type { VerifySettings } from "./api";
-import { badPathPairs, countChanges, setVerifyMode, verifyMode } from "./settings";
+import { badPathPairs, countChanges, setVerifyMode, verifyMode, withTakeover } from "./settings";
+
+it("keeps the takeover and unsaved edits together on the next save", () => {
+  const saved = { import: { mode: "arr" }, qbittorrent: { url: "" } };
+  const current = { import: { mode: "native", standalone: true }, qbittorrent: { url: "http://qbit", username: "found" } };
+  const draft = { import: { ...saved.import, tvRoot: "/tv" }, qbittorrent: { url: "", username: "edited", password: "new" } };
+  expect(withTakeover(saved, saved, current)).toEqual(current);
+  expect(withTakeover(draft, saved, current)).toEqual({
+    import: { ...current.import, tvRoot: "/tv" },
+    qbittorrent: { url: "http://qbit", username: "edited", password: "new" },
+  });
+});
 
 describe("verify mode", () => {
   it("reads the tri-state", () => {

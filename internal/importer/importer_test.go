@@ -287,6 +287,35 @@ func TestPlanMovie(t *testing.T) {
 	}
 }
 
+func TestPathMapRoots(t *testing.T) {
+	m, err := ParsePathMap(`/=/mnt/dl,/downloads=/,/windows=D:\,E:\=/mnt/e`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for in, want := range map[string]string{
+		"/":                   "/mnt/dl",
+		"/windows/":           `D:\`,
+		"/downloads/":         "/",
+		"/downloads":          "/",
+		"/downloads/film.mkv": "/film.mkv",
+		"/downloads///":       "/",
+		`E:\`:                 "/mnt/e",
+		`e:\TV\Film`:          "/mnt/e/TV/Film",
+		"/windows":            `D:\`,
+		"/windows/film.mkv":   "D:/film.mkv",
+		"/tv/film.mkv":        "/mnt/dl/tv/film.mkv",
+	} {
+		if got, ok := m.Match(in); !ok || got != want {
+			t.Errorf("Match(%q) = %q, %v, want %q, true", in, got, ok, want)
+		}
+	}
+	for _, in := range []string{"", "relative/film.mkv", `D:\TV\film.mkv`, `\\server\share\film.mkv`} {
+		if got, ok := m.Match(in); ok || got != in {
+			t.Errorf("slash rule matched %q as %q", in, got)
+		}
+	}
+}
+
 func TestPathMapKeepsValidRulesNextToABrokenOne(t *testing.T) {
 	m, err := ParsePathMap(` /downloads = /data/downloads , broken, /downloads/tv=/tv, /gone=`)
 	if err == nil || !strings.Contains(err.Error(), "broken") {

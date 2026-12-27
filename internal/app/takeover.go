@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -95,6 +96,15 @@ func (a *App) arrSources() (*arr.Sonarr, *arr.Radarr) {
 	return son, rad
 }
 
+// Only an explicit [] means the library is empty. A missing or null
+// response must not let the takeover skip the checks for that library.
+func takeoverList[T any](items []T, err error) ([]T, error) {
+	if err == nil && items == nil {
+		return nil, errors.New("expected a list from the server")
+	}
+	return items, err
+}
+
 // TakeoverPlan checks what a takeover needs and counts what it would move.
 func (a *App) TakeoverPlan(ctx context.Context) TakeoverPlan {
 	s := a.Settings.Get()
@@ -104,21 +114,31 @@ func (a *App) TakeoverPlan(ctx context.Context) TakeoverPlan {
 	maps := a.arrPathMaps()
 	if son != nil {
 		p.Sonarr = &TakeoverSource{}
-		if series, err := son.AllSeries(ctx); err != nil {
+		series, err := takeoverList(son.AllSeries(ctx))
+		if err != nil {
 			p.Sonarr.Error = err.Error()
 		} else {
 			p.Sonarr.Titles = len(series)
 		}
-		p.Sonarr.Roots = rootsView(ctx, son.Client, s.Import.TVRoot, maps)
+		paths := make([]string, len(series))
+		for i, title := range series {
+			paths[i] = title.Path
+		}
+		p.Sonarr.Roots = rootsView(ctx, son.Client, s.Import.TVRoot, maps, paths)
 	}
 	if rad != nil {
 		p.Radarr = &TakeoverSource{}
-		if movies, err := rad.Movies(ctx); err != nil {
+		movies, err := takeoverList(rad.Movies(ctx))
+		if err != nil {
 			p.Radarr.Error = err.Error()
 		} else {
 			p.Radarr.Titles = len(movies)
 		}
-		p.Radarr.Roots = rootsView(ctx, rad.Client, s.Import.MovieRoot, maps)
+		paths := make([]string, len(movies))
+		for i, title := range movies {
+			paths[i] = title.Path
+		}
+		p.Radarr.Roots = rootsView(ctx, rad.Client, s.Import.MovieRoot, maps, paths)
 	}
 	add := func(id string, ok, need bool, label, hint string) {
 		ck := TakeoverCheck{ID: id, OK: ok, Need: need, Label: label}
@@ -127,6 +147,7 @@ func (a *App) TakeoverPlan(ctx context.Context) TakeoverPlan {
 		}
 		p.Checks = append(p.Checks, ck)
 	}
+	add("library", a.Native.store.Persistent(), true, "roarr can use library.json", "Repair library.json and restart roarr before taking over.")
 	qok := false
 	qhint := "roarr downloads through qBittorrent: set its URL and password under Connections."
 	if c.QBit != nil {
@@ -137,7 +158,12 @@ func (a *App) TakeoverPlan(ctx context.Context) TakeoverPlan {
 		}
 	}
 	add("qbit", qok, true, "qBittorrent is connected", qhint)
-	add("seerr", c.Seerr != nil, true, "Seerr is connected", "Without Sonarr and Radarr, show and movie details come from TMDB through Seerr.")
+	seerrOK := false
+	if c.Seerr != nil {
+		_, err := c.Seerr.PendingCount(ctx) // requires authentication, unlike /status
+		seerrOK = err == nil
+	}
+	add("seerr", seerrOK, true, "Seerr is connected", "Check the Seerr URL and API key. Without Sonarr and Radarr, show and movie details come from TMDB through Seerr.")
 	wantTV := p.Sonarr != nil && p.Sonarr.Titles > 0
 	wantMovies := p.Radarr != nil && p.Radarr.Titles > 0
 	tvOK := writableDir(s.Import.TVRoot)
@@ -145,10 +171,12 @@ func (a *App) TakeoverPlan(ctx context.Context) TakeoverPlan {
 	movieOK := writableDir(s.Import.MovieRoot)
 	add("movieRoot", movieOK, wantMovies || p.Radarr == nil, "The movie library folder is writable", "Set the movie library folder to where Radarr keeps movies, as roarr sees it.")
 	if p.Sonarr != nil {
+		add("sonarr", p.Sonarr.Error == "", true, "roarr can read the Sonarr library", p.Sonarr.Error)
 		add("sonarrRoots", allOK(p.Sonarr.Roots), wantTV, "roarr sees every Sonarr root folder inside the TV library folder",
 			"Sonarr's folders must be inside the TV library folder. If roarr mounts them elsewhere, add the mapping to the AV1 path map (Sonarr/Radarr path = roarr path).")
 	}
 	if p.Radarr != nil {
+		add("radarr", p.Radarr.Error == "", true, "roarr can read the Radarr library", p.Radarr.Error)
 		add("radarrRoots", allOK(p.Radarr.Roots), wantMovies, "roarr sees every Radarr root folder inside the movie library folder",
 			"Radarr's folders must be inside the movie library folder. If roarr mounts them elsewhere, add the mapping to the AV1 path map.")
 	}
@@ -190,17 +218,43 @@ func allOK(ds []TakeoverDir) bool {
 	return true
 }
 
-func rootsView(ctx context.Context, c *arr.Client, local string, maps []importer.PathMap) []TakeoverDir {
+func rootsView(ctx context.Context, c *arr.Client, local string, maps []importer.PathMap, titles []string) []TakeoverDir {
 	out := []TakeoverDir{} // never null: the UI lists them
-	roots, err := c.RootFolders(ctx)
+	roots, err := rootPaths(ctx, c, len(titles))
 	if err != nil {
 		return out
 	}
 	for _, r := range roots {
-		p, ok := mapArrPath(r.Path, []string{r.Path}, local, maps)
-		out = append(out, TakeoverDir{Path: r.Path, Local: p, OK: ok && local != ""})
+		p, ok := mapArrPath(r, nil, local, maps)
+		out = append(out, TakeoverDir{Path: r, Local: p, OK: ok})
+	}
+	// An unmapped root needs a visible title underneath it. The local
+	// library folder alone would appear to match every remote root.
+	for _, title := range titles {
+		i, rel := relativeTitle(roots, title)
+		if i < 0 || out[i].Local != "" || local == "" {
+			continue
+		}
+		if p, ok := mapArrPath(title, roots, local, maps); ok && p == filepath.Join(local, rel) {
+			out[i].Local, out[i].OK = local, true
+		}
 	}
 	return out
+}
+
+// A title under nested roots belongs to the most specific one.
+func relativeTitle(roots []string, title string) (int, string) {
+	best, rel := -1, ""
+	p := filepath.FromSlash(normClientPath(title))
+	for i, root := range roots {
+		if root == "" || best >= 0 && len(root) <= len(roots[best]) {
+			continue
+		}
+		if r, ok := inside(filepath.FromSlash(normClientPath(root)), p); ok && r != "." {
+			best, rel = i, r
+		}
+	}
+	return best, rel
 }
 
 // arrPathMaps are the maps from Sonarr/Radarr paths to roarr's.
@@ -217,15 +271,17 @@ func mapArrPath(p string, roots []string, local string, maps []importer.PathMap)
 	if local == "" {
 		return "", false
 	}
-	p = filepath.Clean(filepath.FromSlash(p))
-	cands := []string{p}
+	p = normClientPath(p)
+	cands := []string{filepath.Clean(filepath.FromSlash(p))}
 	for _, m := range maps {
 		if q, ok := m.Match(p); ok {
 			cands = append(cands, filepath.Clean(filepath.FromSlash(q)))
 		}
 	}
-	for _, r := range roots {
-		if rel, ok := inside(filepath.Clean(filepath.FromSlash(r)), p); ok {
+	// A missing mapped folder must not resolve to another title with
+	// the same name directly under the library root.
+	if len(cands) == 1 {
+		if i, rel := relativeTitle(roots, p); i >= 0 {
 			cands = append(cands, filepath.Join(local, rel))
 		}
 	}
@@ -235,6 +291,9 @@ func mapArrPath(p string, roots []string, local string, maps []importer.PathMap)
 			continue
 		}
 		if dirExists(c) {
+			if !resolvedInside(local, c) {
+				return "", false
+			}
 			return c, true
 		}
 		if fallback == "" {
@@ -242,6 +301,19 @@ func mapArrPath(p string, roots []string, local string, maps []importer.PathMap)
 		}
 	}
 	return fallback, false
+}
+
+func resolvedInside(root, p string) bool {
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return false
+	}
+	real, err := filepath.EvalSymlinks(p)
+	if err != nil {
+		return false
+	}
+	_, ok := inside(realRoot, real)
+	return ok
 }
 
 // inside reports whether p is root or below it, and p relative to root.
@@ -352,6 +424,7 @@ func (a *App) StartTakeover(ctx context.Context) (TakeoverPlan, error) {
 	if !n.claimTakeover() { // the plan took a while: another start may have claimed it since
 		return p, errors.New("a takeover is already running")
 	}
+	p.State = n.takeoverState()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
 		defer cancel()
@@ -365,7 +438,12 @@ func (a *App) StartTakeover(ctx context.Context) (TakeoverPlan, error) {
 		st := n.takeoverState()
 		slog.Info("takeover done", "shows", st.Shows, "movies", st.Movies, "files", st.Files, "skipped", len(st.Skipped), "err", err)
 	}()
-	return a.TakeoverPlan(ctx), nil
+	return p, nil
+}
+
+func (n *Native) skipTakeover(what string, err error) {
+	slog.Warn("takeover: skipped", "title", what, "err", err)
+	n.setTakeover(func(st *TakeoverState) { st.Skipped = append(st.Skipped, what+": "+err.Error()) })
 }
 
 func (a *App) runTakeover(ctx context.Context) error {
@@ -373,25 +451,29 @@ func (a *App) runTakeover(ctx context.Context) error {
 	s := a.Settings.Get().Import
 	son, rad := a.arrSources()
 	maps := a.arrPathMaps()
-	skip := func(what string, err error) {
-		slog.Warn("takeover: skipped", "title", what, "err", err)
-		n.setTakeover(func(st *TakeoverState) { st.Skipped = append(st.Skipped, what+": "+err.Error()) })
-	}
 	if son != nil {
-		if err := a.takeOverSonarr(ctx, son, s.TVRoot, maps, skip); err != nil {
+		if err := a.takeOverSonarr(ctx, son, s.TVRoot, maps); err != nil {
 			return fmt.Errorf("sonarr: %w", err)
 		}
 	}
 	if rad != nil {
-		if err := a.takeOverRadarr(ctx, rad, s.MovieRoot, maps, skip); err != nil {
+		if err := a.takeOverRadarr(ctx, rad, s.MovieRoot, maps); err != nil {
 			return fmt.Errorf("radarr: %w", err)
 		}
 	}
 	n.setTakeover(func(st *TakeoverState) { st.Step = "Looking for folders on disk" })
-	if err := a.takeOverFolders(ctx, skip); err != nil {
+	if err := a.takeOverFolders(ctx); err != nil {
 		return err
 	}
+	qb, q := a.C().QBit, a.Settings.Get().QBit
 	st, err := a.Settings.Update(func(cs *config.Settings) {
+		// Standalone mode drops the clients that discovered this address.
+		if q.URL == "" && qb != nil {
+			cs.QBit.URL = qb.Base
+			if q.Username == "" {
+				cs.QBit.Username = qb.Username
+			}
+		}
 		cs.Import.Mode, cs.Import.Standalone = "native", true
 	})
 	if err != nil {
@@ -404,9 +486,9 @@ func (a *App) runTakeover(ctx context.Context) error {
 	return nil
 }
 
-func (a *App) takeOverSonarr(ctx context.Context, son *arr.Sonarr, root string, maps []importer.PathMap, skip func(string, error)) error {
+func (a *App) takeOverSonarr(ctx context.Context, son *arr.Sonarr, root string, maps []importer.PathMap) error {
 	n := a.Native
-	series, err := son.AllSeries(ctx)
+	series, err := takeoverList(son.AllSeries(ctx))
 	if err != nil {
 		return err
 	}
@@ -425,11 +507,11 @@ func (a *App) takeOverSonarr(ctx context.Context, son *arr.Sonarr, root string, 
 		}
 		t, files, err := a.takeOverShow(ctx, son, sr, roots, root, maps)
 		if err != nil {
-			skip(sr.Title, err)
+			n.skipTakeover(sr.Title, err)
 			continue
 		}
 		if t.TMDB() == 0 {
-			skip(sr.Title, errors.New("taken over, but TMDB does not know its TVDB id, so roarr will not learn of new episodes"))
+			n.skipTakeover(sr.Title, errors.New("taken over, but TMDB does not know its TVDB id, so roarr will not learn of new episodes"))
 		}
 		if err := batch.add(ctx, t, files); err != nil {
 			return err
@@ -442,11 +524,11 @@ func (a *App) takeOverShow(ctx context.Context, son *arr.Sonarr, sr arr.Series, 
 	if sr.TmdbID == 0 && sr.TvdbID == 0 {
 		return importer.Title{}, nil, errors.New("no TMDB or TVDB id")
 	}
-	eps, err := son.Episodes(ctx, sr.ID)
+	eps, err := takeoverList(son.Episodes(ctx, sr.ID))
 	if err != nil {
 		return importer.Title{}, nil, err
 	}
-	files, err := son.EpisodeFiles(ctx, sr.ID)
+	files, err := takeoverList(son.EpisodeFiles(ctx, sr.ID))
 	if err != nil {
 		return importer.Title{}, nil, err
 	}
@@ -476,6 +558,8 @@ func (a *App) takeOverShow(ctx context.Context, son *arr.Sonarr, sr arr.Series, 
 		}
 		if e.EpisodeFileID > 0 {
 			byFile[e.EpisodeFileID] = append(byFile[e.EpisodeFileID], e)
+		} else if e.HasFile {
+			a.Native.skipTakeover(sr.Title, fmt.Errorf("Sonarr omitted the file ID for S%02dE%02d", e.SeasonNumber, e.EpisodeNumber))
 		}
 	}
 	sort.Slice(t.Episodes, func(i, k int) bool {
@@ -488,10 +572,13 @@ func (a *App) takeOverShow(ctx context.Context, son *arr.Sonarr, sr arr.Series, 
 	for _, f := range files {
 		cov := byFile[f.ID]
 		if len(cov) == 0 {
+			a.Native.skipTakeover(sr.Title, fmt.Errorf("Sonarr lists no episodes for %s", cmp.Or(f.Path, f.RelativePath)))
 			continue
 		}
+		delete(byFile, f.ID)
 		p, ok := arrFile(folder, sr.Path, f, root, maps)
 		if !ok {
+			a.Native.skipTakeover(sr.Title, fmt.Errorf("roarr cannot see file %s inside %s", cmp.Or(f.Path, f.RelativePath), root))
 			continue
 		}
 		var nums []int
@@ -501,12 +588,15 @@ func (a *App) takeOverShow(ctx context.Context, son *arr.Sonarr, sr arr.Series, 
 		sort.Ints(nums)
 		recs = append(recs, adoptedRecord(t, f, p, cov[0].SeasonNumber, nums))
 	}
+	for id, cov := range byFile {
+		a.Native.skipTakeover(sr.Title, fmt.Errorf("Sonarr omitted file %d for S%02dE%02d", id, cov[0].SeasonNumber, cov[0].EpisodeNumber))
+	}
 	return t, recs, nil
 }
 
-func (a *App) takeOverRadarr(ctx context.Context, rad *arr.Radarr, root string, maps []importer.PathMap, skip func(string, error)) error {
+func (a *App) takeOverRadarr(ctx context.Context, rad *arr.Radarr, root string, maps []importer.PathMap) error {
 	n := a.Native
-	movies, err := rad.Movies(ctx)
+	movies, err := takeoverList(rad.Movies(ctx))
 	if err != nil {
 		return err
 	}
@@ -523,12 +613,12 @@ func (a *App) takeOverRadarr(ctx context.Context, rad *arr.Radarr, root string, 
 		}
 		n.setTakeover(func(st *TakeoverState) { st.Step = fmt.Sprintf("Radarr: %s (%d of %d)", m.Title, i+1, len(movies)) })
 		if m.TmdbID == 0 {
-			skip(m.Title, errors.New("no TMDB id"))
+			n.skipTakeover(m.Title, errors.New("no TMDB id"))
 			continue
 		}
 		folder, seen := mapArrPath(m.Path, roots, root, maps)
 		if folder == "" || folder == root || !seen && m.MovieFile != nil {
-			skip(m.Title, fmt.Errorf("roarr cannot see its folder %s inside %s", m.Path, root))
+			n.skipTakeover(m.Title, fmt.Errorf("roarr cannot see its folder %s inside %s", m.Path, root))
 			continue
 		}
 		t := importer.Title{Kind: media.Movie, Title: m.Title, Year: m.Year, TmdbID: m.TmdbID, ImdbID: m.ImdbID, Poster: arr.Poster(m.Images), Unmonitored: !m.Monitored}
@@ -540,7 +630,11 @@ func (a *App) takeOverRadarr(ctx context.Context, rad *arr.Radarr, root string, 
 		if f := m.MovieFile; f != nil {
 			if p, ok := arrFile(folder, m.Path, *f, root, maps); ok {
 				batch.files = append(batch.files, adoptedRecord(t, *f, p, 0, nil))
+			} else {
+				n.skipTakeover(m.Title, fmt.Errorf("roarr cannot see file %s inside %s", cmp.Or(f.Path, f.RelativePath), root))
 			}
+		} else if m.HasFile {
+			n.skipTakeover(m.Title, errors.New("Radarr omitted the movie file details"))
 		}
 	}
 	return batch.save(ctx)
@@ -600,25 +694,16 @@ func arrFile(folder, arrFolder string, f arr.MediaFile, root string, maps []impo
 			return st.Mode().IsRegular()
 		}
 		// InsideRoot allows deleting a link. Adoption follows its target.
-		real, err := filepath.EvalSymlinks(p)
-		if err != nil {
-			return false
-		}
-		realRoot, err := filepath.EvalSymlinks(root)
-		if err != nil {
-			return false
-		}
-		_, ok := inside(realRoot, real)
-		return ok && fileExists(real)
+		return resolvedInside(root, p) && fileExists(p)
 	}
-	rel := f.RelativePath
+	rel := filepath.FromSlash(normClientPath(f.RelativePath))
 	if f.Path != "" {
-		if r, ok := inside(filepath.Clean(filepath.FromSlash(arrFolder)), filepath.Clean(filepath.FromSlash(f.Path))); ok {
+		if r, ok := inside(filepath.FromSlash(normClientPath(arrFolder)), filepath.FromSlash(normClientPath(f.Path))); ok {
 			rel = r
 		}
 	}
-	if rel != "" {
-		if p := filepath.Join(folder, filepath.FromSlash(rel)); usable(p) {
+	if filepath.IsLocal(rel) {
+		if p := filepath.Join(folder, rel); usable(p) {
 			return p, true
 		}
 	}
@@ -704,10 +789,9 @@ var idTag = regexp.MustCompile(`(?i)[\[{](tmdb|tvdb|imdb)(?:id)?[-=]((?:tt)?\d+)
 var folderYear = regexp.MustCompile(`^(.*?)\s*\((\d{4})\)\s*$`)
 
 // takeOverFolders adds title folders in the library roots that no tracked
-// title owns. Each is identified through Seerr: by an id in its name, or
-// by a search whose top hit has the same name and year. Folders roarr
-// cannot identify are listed as skipped.
-func (a *App) takeOverFolders(ctx context.Context, skip func(string, error)) error {
+// title owns. Folders Seerr cannot identify by ID, name and optional year
+// are listed as skipped.
+func (a *App) takeOverFolders(ctx context.Context) error {
 	n, c, s := a.Native, a.C(), a.Settings.Get().Import
 	im := n.Importer()
 	batch := takeoverBatch{n: n}
@@ -731,7 +815,7 @@ func (a *App) takeOverFolders(ctx context.Context, skip func(string, error)) err
 				return batch.save(ctx)
 			}
 			if c.Seerr == nil {
-				skip(e.Name(), errors.New("Seerr is needed to identify a folder"))
+				n.skipTakeover(e.Name(), errors.New("Seerr is needed to identify a folder"))
 				continue
 			}
 			t, err := a.identifyFolder(ctx, c.Seerr, kind, e.Name())
@@ -739,13 +823,13 @@ func (a *App) takeOverFolders(ctx context.Context, skip func(string, error)) err
 				return batch.save(ctx)
 			}
 			if err != nil {
-				skip(e.Name(), err)
+				n.skipTakeover(e.Name(), err)
 				continue
 			}
 			n.keepShowKey(&t)
 			t.Folder = folderName(root, dir, t)
 			if _, ok := n.store.Title(t.Key()); ok || claimed[t.Key()] {
-				skip(e.Name(), errors.New("another folder already holds "+importer.TitleWithYear(t.Title, t.Year)))
+				n.skipTakeover(e.Name(), errors.New("another folder already holds "+importer.TitleWithYear(t.Title, t.Year)))
 				continue
 			}
 			var recs []importer.FileRecord
