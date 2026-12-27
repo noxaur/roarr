@@ -178,10 +178,13 @@ func (s *Store) putTitleLocked(t Title, takeover bool, update func(*Title)) {
 	s.d.setTitle(key, t)
 }
 
+// Persistent reports whether the library is backed by a file.
+func (s *Store) Persistent() bool { return s.path != "" }
+
 // Adopt saves a takeover batch against the current library. Files already
 // recorded by the importer keep their release, subtitles and torrent.
 func (s *Store) Adopt(titles []Title, files []FileRecord) error {
-	if s.path == "" {
+	if !s.Persistent() {
 		return errors.New("cannot take over while library.json is unavailable")
 	}
 	if len(titles) == 0 {

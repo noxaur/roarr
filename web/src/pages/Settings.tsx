@@ -4,7 +4,7 @@ import { toast } from "sonner";
 import { api, type ServiceStatus, type Settings } from "@/lib/api";
 import { errText } from "@/lib/actions";
 import { cached, peek, put } from "@/lib/cache";
-import { countChanges } from "@/lib/settings";
+import { countChanges, withTakeover } from "@/lib/settings";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -47,6 +47,7 @@ export function SettingsPage() {
   const [s, setS] = useState<Settings | null>(first?.settings ?? null);
   const [locked, setLocked] = useState<Record<string, boolean>>(first?.locked ?? {});
   const edited = useRef(false);
+  const takeoverPending = useRef(false);
   const [status, setStatus] = useState<Record<string, ServiceStatus>>({});
   const [version, setVersion] = useState("");
   const [standalone, setStandalone] = useState(false);
@@ -86,20 +87,33 @@ export function SettingsPage() {
     edited.current = true;
     setS(next);
   };
-  // A takeover changes the import settings on the server; bring them in without losing other edits.
-  const reloadImport = async () => {
-    const r = await api.settings();
-    put("settings", r);
-    setLocked(r.locked);
-    const sync = (x: Settings | null) => x && { ...x, import: { ...x.import, mode: r.settings.import.mode, standalone: r.settings.import.standalone } };
-    setSaved(sync);
-    setS(sync);
-    loadStatus(true);
+  const reloadImport = async (running: boolean) => {
+    takeoverPending.current = true;
+    if (running) return;
+    try {
+      const r = await api.settings();
+      put("settings", r);
+      setLocked(r.locked);
+      setSaved((x) => x && withTakeover(x, saved, r.settings));
+      setS((x) => x && withTakeover(x, saved, r.settings));
+      takeoverPending.current = false;
+      loadStatus(true);
+    } catch (e) {
+      toast.error(errText(e));
+    }
   };
   const save = async () => {
     setSaving(true);
     try {
-      const r = await api.saveSettings(s);
+      // Switching tabs stops the import poll. A full save could otherwise
+      // undo the takeover or erase the client discovered through Sonarr.
+      let draft = s;
+      if (takeoverPending.current) {
+        const { settings } = await api.settings();
+        if (settings.import.standalone) draft = withTakeover(s, saved, settings);
+      }
+      const r = await api.saveSettings(draft);
+      if (r.settings.import.standalone) takeoverPending.current = false;
       put("settings", r);
       edited.current = false;
       setS(r.settings);
@@ -238,7 +252,7 @@ export function SettingsPage() {
         </TabsContent>
 
         <TabsContent value="import" className="space-y-1">
-          <ImportTab s={s} locked={locked} update={update} onTakeover={reloadImport} />
+          <ImportTab s={s} saved={saved.import} locked={locked} update={update} onTakeover={reloadImport} />
         </TabsContent>
 
         <TabsContent value="checks" className="space-y-1">

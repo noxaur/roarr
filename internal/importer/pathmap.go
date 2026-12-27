@@ -39,15 +39,6 @@ func ParsePathMap(s string) (PathMap, error) {
 	return m, err
 }
 
-// String renders the map in ParsePathMap's format.
-func (m PathMap) String() string {
-	parts := make([]string, len(m))
-	for i, r := range m {
-		parts[i] = r.Remote + "=" + r.Local
-	}
-	return strings.Join(parts, ",")
-}
-
 // Map rewrites p with the longest matching rule. Windows separators in the
 // remote path are accepted; the result uses forward slashes after the
 // prefix. Paths no rule matches are returned unchanged.
@@ -62,9 +53,14 @@ func (m PathMap) Match(p string) (string, bool) {
 	pp := strings.ReplaceAll(p, `\`, "/")
 	best, bestLen := -1, -1
 	for i, r := range m {
+		if r.Remote == "" || r.Local == "" {
+			continue
+		}
 		rp := strings.TrimRight(strings.ReplaceAll(r.Remote, `\`, "/"), "/")
-		match := pp == rp || strings.HasPrefix(pp, rp+"/") || rp == ""
-		if strings.Contains(rp, ":") { // Windows drive letters are case-insensitive
+		match := pp == rp || strings.HasPrefix(pp, rp+"/")
+		if rp == "" {
+			match = strings.HasPrefix(pp, "/") && !strings.HasPrefix(pp, "//")
+		} else if strings.Contains(rp, ":") { // Windows drive letters are case-insensitive
 			match = strings.EqualFold(pp, rp) || (len(pp) > len(rp) && strings.EqualFold(pp[:len(rp)], rp) && pp[len(rp)] == '/')
 		}
 		if match && len(rp) > bestLen {
@@ -74,5 +70,17 @@ func (m PathMap) Match(p string) (string, bool) {
 	if best < 0 {
 		return p, false
 	}
+	if strings.TrimRight(pp[bestLen:], "/") == "" {
+		return TrimTrailingSeparators(m[best].Local), true
+	}
 	return strings.TrimRight(m[best].Local, `/\`) + pp[bestLen:], true
+}
+
+// TrimTrailingSeparators keeps the separator of a filesystem or drive root.
+func TrimTrailingSeparators(p string) string {
+	dir := strings.TrimRight(p, `/\`)
+	if len(dir) < len(p) && (dir == "" || len(dir) == 2 && dir[1] == ':') {
+		return p[:len(dir)+1]
+	}
+	return dir
 }

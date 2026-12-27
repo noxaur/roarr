@@ -1,10 +1,23 @@
-import type { VerifySettings } from "./api";
+import type { Settings, VerifySettings } from "./api";
 
 // Pure helpers for the Admin page. PUT /api/settings replaces the whole
 // object, so the page edits a full copy of what GET returned and these
 // helpers change one field without dropping any other.
 
 export type VerifyMode = "auto" | "on" | "off";
+
+type TakeoverSettings = Pick<Settings, "import" | "qbittorrent">;
+
+// A takeover can fill in the client it discovered through Sonarr or Radarr.
+// Keep any connection fields the operator is still editing.
+export function withTakeover<T extends TakeoverSettings>(draft: T, saved: TakeoverSettings, current: TakeoverSettings) {
+  const { mode, standalone } = current.import;
+  const qbittorrent = { ...draft.qbittorrent };
+  for (const key of ["url", "username"] as const) {
+    if (qbittorrent[key] === saved.qbittorrent[key]) qbittorrent[key] = current.qbittorrent[key] ?? "";
+  }
+  return { ...draft, import: { ...draft.import, mode, standalone }, qbittorrent };
+}
 
 /** verify.enabled is a tri-state: unset means "on when ffprobe is found". */
 export function verifyMode(v: VerifySettings | undefined): VerifyMode {

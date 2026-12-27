@@ -425,6 +425,8 @@ a needed check fails:
 
 | Check | Needed |
 |---|---|
+| roarr has a file-backed library | yes |
+| Sonarr and Radarr can list their titles | for each connected source |
 | qBittorrent is connected | yes |
 | Seerr is connected (metadata once Sonarr and Radarr are gone) | yes |
 | The TV and movie folders are writable | when Sonarr has shows / Radarr has movies |
@@ -451,15 +453,22 @@ The pass:
    needs a name only one TMDB title has. Their videos get
    records. Shows found this way monitor only episodes that air from now
    on, so the takeover does not download a backlog nobody asked for.
-4. roarr sets `IMPORT_MODE=native` and `import.standalone`.
+4. roarr sets `IMPORT_MODE=native` and `import.standalone`. It saves a
+   discovered qBittorrent address and username with that change because
+   standalone mode loses the connection that supplied them.
 
-Paths: Sonarr and Radarr name paths as their containers see them. roarr
-tries the path as it is, then the AV1 and verify path maps (`*arr path =
-roarr path`), then the path relative to the *arr root folder under
-`TV_ROOT` / `MOVIES_ROOT`. When Sonarr or Radarr cannot list its root
-folders, the takeover stops and roarr keeps using them. A title whose
-folder roarr cannot see is skipped with the reason, and so is a folder
-Seerr cannot identify.
+Sonarr and Radarr name paths as their containers see them. roarr tries
+the path as it is, then the AV1 and verify path maps (`*arr path = roarr
+path`). Only unmapped paths can fall back to a location under `TV_ROOT`
+or `MOVIES_ROOT` relative to the most specific *arr root. Otherwise a
+missing mapped folder could lead roarr to adopt an unrelated file with
+the same name. A relative mount needs at least one visible title folder
+beneath that root. The local library folder alone would match every root.
+
+When Sonarr or Radarr cannot list its titles or root folders, the
+takeover stops and roarr keeps using them. The skipped list records
+inaccessible folders, titles Seerr cannot identify and gaps in the file
+records of adopted titles.
 
 Only one takeover runs at a time. Each save rewrites all of `library.json`,
 so roarr saves Radarr's single list of movies and files in one pass.

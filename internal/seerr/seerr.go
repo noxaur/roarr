@@ -271,10 +271,15 @@ func (c *Client) Requests(ctx context.Context, filter string, take int) ([]Reque
 // PendingCount is how many requests wait for approval.
 func (c *Client) PendingCount(ctx context.Context) (int, error) {
 	var res struct {
-		Pending int `json:"pending"`
+		Pending *int `json:"pending"`
 	}
-	err := c.Get(ctx, "/api/v1/request/count", nil, &res)
-	return res.Pending, err
+	if err := c.Get(ctx, "/api/v1/request/count", nil, &res); err != nil {
+		return 0, err
+	}
+	if res.Pending == nil {
+		return 0, fmt.Errorf("seerr: missing pending request count")
+	}
+	return *res.Pending, nil
 }
 
 // Approve approves a request (Seerr then adds it to Sonarr/Radarr).
