@@ -40,13 +40,47 @@ func TestFindSidecars(t *testing.T) {
 		{Name: "Show.S01/Show.S01E02.en.srt", Size: 9},
 	}
 	got = FindSidecars(files, ep, 2)
-	if len(got.Matched) != 1 || got.Matched[0].Lang != "eng" || got.Other != 2 {
+	if len(got.Matched) != 1 || got.Matched[0].Name != files[2].Name || got.Matched[0].Lang != "eng" || got.Other != 2 {
 		t.Fatalf("pack sidecars: %+v", got)
 	}
 	// Loose Subs/ in a pack cannot be tied to an episode.
 	got = FindSidecars([]File{ep, {Name: "Show.S01/Show.S01E02.mkv"}, {Name: "Show.S01/Subs/English.srt", Size: 9}}, ep, 2)
 	if len(got.Matched) != 0 || got.Other != 1 {
 		t.Fatalf("loose pack subs: %+v", got)
+	}
+}
+
+func TestSidecarEpisodeBoundary(t *testing.T) {
+	ep := File{Name: "Show.S01E1.mkv"}
+	files := []File{
+		ep, {Name: "Show.S01E10.mkv"},
+		{Name: "Show.S01E10.en.srt", Size: 1},
+		{Name: "Subs/Show.S01E10.en.srt", Size: 1},
+		{Name: "Subs/Show.S01E1_fr.srt", Size: 1},
+	}
+	got := FindSidecars(files, ep, 2)
+	if len(got.Matched) != 1 || got.Matched[0].Name != files[4].Name || got.Other != 2 {
+		t.Fatalf("E1 sidecars: %+v", got)
+	}
+}
+
+func TestSidecarFlags(t *testing.T) {
+	ep := File{Name: "Show.S01E1.mkv"}
+	for _, tc := range []struct {
+		suffix string
+		lang   string
+		forced bool
+	}{
+		{"hi.en", "eng", false},
+		{"en.hi", "eng", false},
+		{"hi", "hin", false},
+		{"en.foreign", "eng", true},
+	} {
+		sub := File{Name: "Show.S01E1." + tc.suffix + ".srt", Size: 1}
+		got := FindSidecars([]File{ep, sub}, ep, 1)
+		if len(got.Matched) != 1 || got.Matched[0].Lang != tc.lang || got.Matched[0].Forced != tc.forced {
+			t.Errorf("%s: %+v", sub.Name, got)
+		}
 	}
 }
 
@@ -91,10 +125,13 @@ func TestVerifyUsesSidecarSubtitles(t *testing.T) {
 		Release:    "Movie.2024.MULTi.VFF.1080p.BluRay.x265.10bit.HDR.ENG.SUBS-GRP",
 		Kind:       media.Movie,
 		RuntimeMin: 44,
-		Files:      []File{{Name: "Movie/Movie.mkv", Path: file, Size: 1 << 30}, {Name: "Movie/Movie.eng.srt", Size: 40000}},
+		Files:      []File{{Name: "Movie/Movie.mkv", Path: file, Size: 1 << 30}, {Name: "Movie/Movie.eng.srt", Size: 40000}, {Name: "Movie/Movie.fr.IDX", Size: 900}},
 	})
 	c, _ := checkByName(vd.Checks, "subtitles")
 	if c.Level != Pass || !strings.Contains(c.Reason, "sidecar") || vd.Level != Pass {
 		t.Fatalf("subtitles %s (%s); verdict %s: %s", c.Level, c.Reason, vd.Level, vd.Summary)
+	}
+	if len(vd.Media.Subtitles) != 1 || vd.Media.Subtitles[0] != "eng srt sidecar" {
+		t.Errorf("subtitle tracks: %v", vd.Media.Subtitles)
 	}
 }

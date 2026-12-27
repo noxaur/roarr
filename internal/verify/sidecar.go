@@ -17,6 +17,12 @@ type Sidecar struct {
 	Size   int64  `json:"size"`
 }
 
+// A VobSub index carries no subtitles. Its .sub holds the data and also
+// counts on its own, since text subtitles can use .sub too.
+func (s Sidecar) isIndex() bool {
+	return strings.EqualFold(path.Ext(s.Name), ".idx")
+}
+
 // Sidecars are the subtitle files of a download relative to one video.
 type Sidecars struct {
 	Matched []Sidecar // belong to the video
@@ -37,14 +43,16 @@ func FindSidecars(files []File, primary File, videos int) Sidecars {
 			continue
 		}
 		dir, base := splitName(name)
+		suffix, named := strings.CutPrefix(base, pBase)
+		named = named && (suffix == "" || strings.ContainsAny(suffix[:1], "._- [("))
 		rest, ok := "", false
 		switch {
-		case dir == pDir && strings.HasPrefix(base, pBase):
-			rest, ok = base[len(pBase):], true
+		case dir == pDir && named:
+			rest, ok = suffix, true
 		case inSubDir(dir, pDir):
 			switch {
-			case strings.HasPrefix(base, pBase):
-				rest, ok = base[len(pBase):], true
+			case named:
+				rest, ok = suffix, true
 			case hasComponent(dir, pBase):
 				rest, ok = base, true
 			case videos == 1:
@@ -56,13 +64,20 @@ func FindSidecars(files []File, primary File, videos int) Sidecars {
 			continue
 		}
 		s := Sidecar{Name: name, Size: f.Size}
+		hi := false
 		for _, tok := range strings.FieldsFunc(rest, func(r rune) bool { return r < 'a' || r > 'z' }) {
 			switch {
-			case tok == "forced":
+			case tok == "forced" || tok == "foreign":
 				s.Forced = true
+			case tok == "hi":
+				hi = true
 			case s.Lang == "":
 				s.Lang = NormLang(tok)
 			}
+		}
+		// Beside another language, "hi" means hearing impaired.
+		if hi && s.Lang == "" {
+			s.Lang = NormLang("hi")
 		}
 		sc.Matched = append(sc.Matched, s)
 	}

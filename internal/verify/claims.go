@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/noxaur/roarr/internal/release"
@@ -28,31 +29,56 @@ var (
 	// Single tokens that name a subtitle language: VOSTFR, SUBFRENCH, ENGSUB,
 	// ESub, SUBITA, NLSubs.
 	subPrefix = regexp.MustCompile(`(?i)^subs?([a-z]{2,10})$`)
-	subSuffix = regexp.MustCompile(`(?i)^([a-z]{1,10})subs?$`)
+	subSuffix = regexp.MustCompile(`(?i)^([a-z]{1,10})(?:subs?|subtitles?|subbed)$`)
 	// "VOSTFR", "VOST" = original audio with French subtitles; "VOSTA"
 	// with English ones.
 	vost = regexp.MustCompile(`(?i)^vost(fr)?$`)
 )
 
 // Audio-only language tokens from French scene names.
-var frenchAudio = map[string]bool{"truefrench": true, "vff": true, "vfq": true, "vfi": true, "vf": true, "vf2": true, "french": true}
+var frenchAudio = map[string]bool{"truefrench": true, "vff": true, "vfq": true, "vfi": true, "vf": true, "vf2": true}
+
+// Scene aliases used specifically in subtitle tags.
+func subLang(token string) string {
+	switch token {
+	case "ptbr":
+		return "por"
+	case "jp":
+		return "jpn"
+	case "dk":
+		return "dan"
+	}
+	return NormLang(token)
+}
 
 // ParseClaims reads a release title.
 func ParseClaims(title string) Claims {
+	title = strings.TrimSpace(title)
+	if ext := path.Ext(title); videoExts[strings.ToLower(ext)] {
+		title = strings.TrimSuffix(title, ext)
+	}
 	info := release.Parse(title)
 	c := Claims{Resolution: info.Resolution, Codec: info.Codec, HDR: info.HDR, TenBit: info.BitDepth10, Multi: info.Multi, HardSubbed: info.HardSubbed}
 
-	toks := tokenSplit.Split(title, -1)
-	// Drop a trailing file extension and the group.
-	if n := len(toks); n > 0 && videoExts["."+strings.ToLower(toks[n-1])] {
-		toks = toks[:n-1]
+	// A leading [Group] is already outside the tags we scan.
+	group := info.Group
+	if strings.HasPrefix(title, "[") {
+		group = ""
 	}
+	// Don't split a group like FR&Co into language tokens. ENG&FR is
+	// a language pair even when the release parser calls it a group.
+	if a, b, pair := strings.Cut(group, "&"); pair && (NormLang(a) == "" || NormLang(b) == "") {
+		if i := strings.LastIndex(title, group); i >= 0 {
+			title = title[:i] + title[i+len(group):]
+		}
+	}
+	toks := tokenSplit.Split(title, -1)
 	low := make([]string, len(toks))
 	for i, t := range toks {
 		low[i] = strings.ToLower(t)
 	}
 	isSub := func(i int) bool {
-		return i >= 0 && i < len(low) && (low[i] == "sub" || low[i] == "subs" || low[i] == "subtitles" || low[i] == "subbed" || low[i] == "subtitled")
+		return i >= 0 && i < len(low) && (low[i] == "sub" || low[i] == "subs" || low[i] == "subtitle" || low[i] == "subtitles" || low[i] == "subbed" || low[i] == "subtitled")
 	}
 	addSub := func(l string) {
 		if l != "" && !containsStr(c.Subs, l) {
@@ -66,11 +92,14 @@ func ParseClaims(title string) Claims {
 	}
 	// Words that are also language codes appear in ordinary titles ("It",
 	// "No Country for Old Men"); a short code only counts when written in
-	// capitals as scene names do, a full name in any case.
-	langOf := func(i int) string {
+	// capitals or in an explicit subtitle tag ("Eng Sub").
+	langOf := func(i int, subtitle bool) string {
 		t := toks[i]
-		if len(t) <= 3 && (t != strings.ToUpper(t) || ambiguousCodes[low[i]]) {
+		if len(t) <= 3 && (ambiguousCodes[low[i]] || !subtitle && t != strings.ToUpper(t)) {
 			return ""
+		}
+		if subtitle {
+			return subLang(low[i])
 		}
 		return NormLang(t)
 	}
@@ -89,13 +118,13 @@ func ParseClaims(title string) Claims {
 		case t == "vosta":
 			addSub("eng")
 			continue
-		case frenchAudio[t] && !(t == "french" && isSub(i+1)): // "FRENCH SUBS" names subtitles
+		case frenchAudio[t]:
 			addAudio("fra")
 			if t == "vf2" {
 				c.Multi = true
 			}
 			continue
-		case t == "msubs" || t == "multisub" || t == "multisubs" || (t == "multi" && isSub(i+1)):
+		case t == "msubs" || t == "multisub" || t == "multisubs" || (t == "multi" || t == "multiple") && isSub(i+1):
 			c.MultiSubs, c.AnySubs = true, true
 			continue
 		case t == "dl" && i > 0 && low[i-1] != "web":
@@ -104,11 +133,11 @@ func ParseClaims(title string) Claims {
 			continue
 		case isSub(i):
 			c.AnySubs = true
-			subRun = t == "sub" || t == "subs"
+			subRun = t == "sub" || t == "subs" || t == "subtitle" || t == "subtitles"
 			continue
 		}
-		if m := subPrefix.FindStringSubmatch(t); m != nil && NormLang(m[1]) != "" {
-			addSub(NormLang(m[1]))
+		if m := subPrefix.FindStringSubmatch(t); m != nil && subLang(m[1]) != "" {
+			addSub(subLang(m[1]))
 			continue
 		}
 		if m := subSuffix.FindStringSubmatch(t); m != nil {
@@ -116,26 +145,27 @@ func ParseClaims(title string) Claims {
 			case m[1] == "e" || m[1] == "eng":
 				addSub("eng") // ESub, EngSub
 				continue
-			case m[1] == "multi" || m[1] == "m":
+			case m[1] == "multi" || m[1] == "multiple" || m[1] == "m":
 				c.MultiSubs, c.AnySubs = true, true
 				continue
-			case NormLang(m[1]) != "" && len(m[1]) >= 2:
-				addSub(NormLang(m[1]))
+			case subLang(m[1]) != "" && len(m[1]) >= 2:
+				addSub(subLang(m[1]))
 				continue
 			}
 		}
-		l := langOf(i)
-		if l == "" {
-			continue
-		}
 		// "Sub ITA ENG" and "ENG SUBS" name subtitle languages; in
 		// "ITA ENG Sub ITA ENG" the first pair is audio.
-		if wasRun || isSub(i+1) && (i+2 >= len(toks) || langOf(i+2) == "") {
+		if wasRun || isSub(i+1) && (i+2 >= len(toks) || langOf(i+2, true) == "") {
+			l := langOf(i, true)
 			addSub(l)
-			subRun = wasRun
+			subRun = wasRun && l != ""
 			continue
 		}
-		addAudio(l)
+		// An isolated -FR could just be a group. Keep ENG-FR.
+		if toks[i] == group && langOf(i-1, false) == "" && !slices.Contains(toks[i+1:], group) {
+			continue
+		}
+		addAudio(langOf(i, false))
 	}
 	if len(c.Subs) > 0 {
 		c.AnySubs = true
@@ -239,6 +269,8 @@ func CompareClaims(cl Claims, p *Probe, sc Sidecars) []Check {
 	if hasVideo && cl.HDR != "" {
 		if hdr, known := v.HDR(); known && !hdr {
 			out = append(out, Check{Name: "hdr", Level: Warn, Reason: fmt.Sprintf("claims %s but the video is SDR (%s)", cl.HDR, v.ColorTransfer)})
+		} else if cl.HDR == "DV" && !v.DolbyVision() {
+			out = append(out, Check{Name: "hdr", Level: Warn, Reason: "cannot confirm Dolby Vision: no Dolby Vision metadata reported"})
 		} else if hdr {
 			out = append(out, Check{Name: "hdr", Level: Pass, Reason: cl.HDR + " claimed, HDR found"})
 		}
@@ -309,10 +341,10 @@ func compareAudio(cl Claims, p *Probe) Check {
 	switch {
 	case len(missing) > 0 && untagged == 0:
 		c.Level, c.Reason = Fail, "claims "+strings.Join(missing, ", ")+" audio, found "+desc
-	case len(missing) > 0:
-		c.Level, c.Reason = Warn, "cannot confirm "+strings.Join(missing, ", ")+" audio: "+desc
 	case cl.Multi && len(tracks) < 2:
 		c.Level, c.Reason = Fail, "claims several audio languages (MULTi/dual), found "+desc
+	case len(missing) > 0:
+		c.Level, c.Reason = Warn, "cannot confirm "+strings.Join(missing, ", ")+" audio: "+desc
 	case cl.Multi && len(langs) < 2 && untagged == 0:
 		c.Level, c.Reason = Fail, "claims several audio languages (MULTi/dual), but every track is "+strings.Join(found, ", ")
 	case cl.Multi && len(langs) < 2:
@@ -378,18 +410,12 @@ func CheckSubtitleLanguage(p *Probe, sc Sidecars, hardsubbed bool, want []string
 	if len(ok) == 0 {
 		return Check{}, false
 	}
-	var srcs []subSource
-	for _, s := range p.Kind("subtitle") {
-		srcs = append(srcs, subSource{lang: s.Lang(), forced: s.Is("forced"), empty: s.Frames() == 0})
-	}
-	for _, f := range sc.Matched {
-		srcs = append(srcs, subSource{lang: f.Lang, forced: f.Forced, empty: f.Size == 0, sidecar: path.Base(f.Name)})
-	}
+	srcs := subtitleSources(p, sc)
 	unsure := sc.Other > 0
 	var full []subSource
 	for _, s := range srcs {
 		switch {
-		case s.forced || s.empty || orphanIdx(s.sidecar, sc):
+		case s.forced || s.empty:
 		case s.lang == "":
 			unsure = true
 		case ok[s.lang]:
@@ -418,27 +444,26 @@ func CheckSubtitleLanguage(p *Probe, sc Sidecars, hardsubbed bool, want []string
 	return c, true
 }
 
-// orphanIdx reports a VobSub index without its .sub, which holds the
-// subtitles themselves.
-func orphanIdx(name string, sc Sidecars) bool {
-	if !strings.EqualFold(path.Ext(name), ".idx") {
-		return false
-	}
-	sub := strings.TrimSuffix(name, path.Ext(name)) + ".sub"
-	for _, f := range sc.Matched {
-		if strings.EqualFold(path.Base(f.Name), sub) && f.Size > 0 {
-			return false
-		}
-	}
-	return true
-}
-
 // subSource is one subtitle track, embedded or a sidecar file.
 type subSource struct {
 	lang    string
 	forced  bool
 	empty   bool
 	sidecar string // file name, for sidecars
+}
+
+func subtitleSources(p *Probe, sc Sidecars) []subSource {
+	var srcs []subSource
+	for _, s := range p.Kind("subtitle") {
+		srcs = append(srcs, subSource{lang: s.Lang(), forced: s.Is("forced"), empty: s.Frames() == 0})
+	}
+	for _, f := range sc.Matched {
+		if f.isIndex() {
+			continue
+		}
+		srcs = append(srcs, subSource{lang: f.Lang, forced: f.Forced, empty: f.Size == 0, sidecar: path.Base(f.Name)})
+	}
+	return srcs
 }
 
 // compareSubs checks subtitle claims against embedded streams and sidecar
@@ -451,13 +476,7 @@ func compareSubs(cl Claims, p *Probe, sc Sidecars) (Check, bool) {
 		return Check{}, false
 	}
 	c := Check{Name: "subtitles", Level: Pass}
-	var srcs []subSource
-	for _, s := range p.Kind("subtitle") {
-		srcs = append(srcs, subSource{lang: s.Lang(), forced: s.Is("forced"), empty: s.Frames() == 0})
-	}
-	for _, f := range sc.Matched {
-		srcs = append(srcs, subSource{lang: f.Lang, forced: f.Forced, empty: f.Size == 0, sidecar: path.Base(f.Name)})
-	}
+	srcs := subtitleSources(p, sc)
 	if len(srcs) == 0 {
 		switch {
 		case cl.HardSubbed:
@@ -537,9 +556,13 @@ func compareSubs(cl Claims, p *Probe, sc Sidecars) (Check, bool) {
 	case nonEmpty == 0:
 		c.Level = Worse(c.Level, Fail)
 		parts = append(parts, "every subtitle track is empty")
-	case cl.MultiSubs && len(langs) < 2 && nonEmpty < 2:
+	case cl.MultiSubs && len(langs) < 2:
 		c.Level = Worse(c.Level, Warn)
-		parts = append(parts, "claims multiple subtitle languages, found "+subLangList(srcs))
+		if unsure {
+			parts = append(parts, "cannot confirm multiple subtitle languages: "+unsureWhy(untagged, sc.Other))
+		} else {
+			parts = append(parts, "claims multiple subtitle languages, found only one")
+		}
 	case len(cl.Subs) == 0:
 		parts = append(parts, fmt.Sprintf("%d subtitle track(s): %s", len(srcs), subLangList(srcs)))
 	}

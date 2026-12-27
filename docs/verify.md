@@ -31,6 +31,9 @@ download is verified when its first file is imported; the reasons are in
   flat or identical frames throughout are not.
 - A subtitle claim fails only when the absence is certain: every track is
   tagged and no subtitle file in the download is left unexplained.
+  A VobSub index carries no cues, so only the data file counts. A pack
+  with a subtitle for episode 10 leaves episode 1 unverified unless its
+  own subtitles can be identified.
 
 - Language: it fails only when every audio track is tagged and none is a
   picked language. An untagged track is usually the original audio, so it
@@ -82,7 +85,9 @@ folder check for other clients.
 
 Each check, and the verdict, is `pass`, `warn`, `fail` or `skip`. `skip`
 means the check could not run: no ffprobe or ffmpeg, the file not visible to
-roarr, or a cancelled run.
+roarr, a tool that cannot start or times out, or a cancelled run. These
+failures tell us nothing about the file. A tool that runs and reports
+undecodable media can still fail the check.
 
 The verdict is the worst of the checks that ran. If none of them warns or
 fails and any check was skipped, the verdict is `skip`, and its summary

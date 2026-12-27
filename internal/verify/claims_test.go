@@ -34,8 +34,30 @@ func TestParseClaims(t *testing.T) {
 		{"[SubsPlease] Frieren - 05 (1080p) [ABCD1234].mkv", Claims{Resolution: 1080}},
 		{"Anime.S01.1080p.BluRay.x265.Dual.Audio.Multi-Subs-GRP", Claims{Resolution: 1080, Codec: "x265", Multi: true, MultiSubs: true, AnySubs: true}},
 		{"Film.2022.1080p.WEB-DL.ITA.ENG.Sub.ITA.ENG-GRP", Claims{Resolution: 1080, Multi: true, Audio: []string{"ita", "eng"}, AnySubs: true, Subs: []string{"ita", "eng"}}},
+		{"Film.2021.1080p.Sub.French.mkv", Claims{Resolution: 1080, AnySubs: true, Subs: []string{"fra"}}},
+		{"Film.2021.ENG.Sub.French", Claims{Audio: []string{"eng"}, AnySubs: true, Subs: []string{"fra"}}},
+		{"Film.2021.French", Claims{Audio: []string{"fra"}}},
+		{"Film.2021.French.VF2", Claims{Audio: []string{"fra"}, Multi: true}},
+		{"[Anime Time] Show - 02 [1080p][Eng Sub]", Claims{Resolution: 1080, AnySubs: true, Subs: []string{"eng"}}},
+		{"Movie.2021.1080p.PTBR.SUBS.mkv", Claims{Resolution: 1080, AnySubs: true, Subs: []string{"por"}}},
+		{"Movie.2021.DKSub.Jp.Subtitles", Claims{AnySubs: true, Subs: []string{"dan", "jpn"}}},
+		{"[Erai-raws] Show - 27v2 [1080p][Multiple Subtitle]", Claims{Resolution: 1080, AnySubs: true, MultiSubs: true}},
+		{"Show.S01E01.1080p.WEB.x264-FR&Co.mkv", Claims{Resolution: 1080, Codec: "x264"}},
+		{"Show.S01E01.1080p.WEB.x264-FR&Co.m4v", Claims{Resolution: 1080, Codec: "x264"}},
+		{"Show.S01E01.1080p.WEB.x264-FR.mkv", Claims{Resolution: 1080, Codec: "x264"}},
+		{"Show.S01E01.1080p.WEB.x264-FR [ABCD1234].mkv", Claims{Resolution: 1080, Codec: "x264"}},
+		{"Show.S01E01.1080p.WEB.x264-FR [WEB].mkv", Claims{Resolution: 1080, Codec: "x264"}},
+		{"Show.S01E01.1080p.WEB.x264[FR].mkv", Claims{Resolution: 1080, Codec: "x264"}},
+		{"Show.S01E01.1080p.WEB.x264- FR.mkv", Claims{Resolution: 1080, Codec: "x264"}},
+		{"[FR] Show.S01E01.1080p.WEB-DL.FR.mkv", Claims{Resolution: 1080, Audio: []string{"fra"}}},
+		{"Show.S01E01.FR.1080p.WEB.x264-FR.mkv", Claims{Resolution: 1080, Codec: "x264", Audio: []string{"fra"}}},
+		{"Show.S01E01.1080p.WEB-DL.FR.mkv", Claims{Resolution: 1080, Audio: []string{"fra"}}},
+		{"Show.S01E01.WEB-DL.ENG-FR", Claims{Multi: true, Audio: []string{"eng", "fra"}}},
+		{"Show.S01E01.WEB-DL-ENG&FR", Claims{Multi: true, Audio: []string{"eng", "fra"}}},
+		{"Show.S01E01.WEB-DL.ENG-SUBS", Claims{AnySubs: true, Subs: []string{"eng"}}},
 		// Language-looking title words do not count.
 		{"It.2017.1080p.BluRay.x264-GRP", Claims{Resolution: 1080, Codec: "x264"}},
+		{"Show.S01E01.It.Is.No.Game.1080p.WEB-DL", Claims{Resolution: 1080}},
 		{"The.Office.UK.S01E01.720p.WEB-DL-GRP", Claims{Resolution: 720}},
 		{"Show.S01E01.1080p.WEB-DL.x264.HC-GRP", Claims{Resolution: 1080, Codec: "x264", HardSubbed: true}},
 	}
@@ -70,7 +92,8 @@ func TestCompareClaimsMatches(t *testing.T) {
 		}
 	}
 	// The cover art is not the video stream.
-	if v, _ := p.Video(); v.CodecName != "hevc" {
+	coverFirst := &Probe{Streams: []Stream{p.Streams[len(p.Streams)-1], p.Streams[0]}}
+	if v, _ := coverFirst.Video(); v.CodecName != "hevc" {
 		t.Fatalf("video stream = %s", v.CodecName)
 	}
 }
@@ -97,6 +120,19 @@ func TestCompareClaimsMismatches(t *testing.T) {
 	}
 }
 
+func TestDolbyVisionClaim(t *testing.T) {
+	p := loadProbe(t, "multi.json")
+	claim := ParseClaims("Film.2020.1080p.DV")
+	c, _ := checkByName(CompareClaims(claim, p, Sidecars{}), "hdr")
+	if c.Level != Warn || !strings.Contains(c.Reason, "cannot confirm Dolby Vision") {
+		t.Errorf("PQ alone: %+v", c)
+	}
+	p.Streams[0].SideData = []map[string]any{{"side_data_type": "DOVI configuration record"}}
+	if c, _ := checkByName(CompareClaims(claim, p, Sidecars{}), "hdr"); c.Level != Pass {
+		t.Errorf("with Dolby Vision metadata: %+v", c)
+	}
+}
+
 func TestCompareAudioLanguage(t *testing.T) {
 	p := loadProbe(t, "fake.json")
 	c := compareAudio(ParseClaims("Film.2020.GERMAN.1080p.BluRay.x264-GRP"), p)
@@ -112,6 +148,35 @@ func TestCompareAudioLanguage(t *testing.T) {
 	// No claim: one track is fine.
 	if c := compareAudio(ParseClaims("Film.2020.1080p.BluRay.x264-GRP"), p); c.Level != Pass {
 		t.Fatalf("no claim: %s %s", c.Level, c.Reason)
+	}
+	multi := ParseClaims("Film.2020.MULTi.TRUEFRENCH.1080p")
+	if c := compareAudio(multi, p); c.Level != Fail {
+		t.Errorf("one untagged track cannot be MULTi: %+v", c)
+	}
+	p.Streams = append(p.Streams, Stream{CodecType: "audio", Tags: map[string]string{"language": "eng"}})
+	if c := compareAudio(multi, p); c.Level != Warn {
+		t.Errorf("second language unconfirmed: %+v", c)
+	}
+}
+
+func TestMultipleSubtitleLanguages(t *testing.T) {
+	cl := ParseClaims("Film.2021.Multi.Subs")
+	eng := Stream{CodecType: "subtitle", Tags: map[string]string{"language": "eng"}}
+	for _, tc := range []struct {
+		second string
+		frames string
+		want   Level
+	}{
+		{"en", "20", Warn},
+		{"fr", "0", Warn},
+		{"", "20", Warn},
+		{"fr", "20", Pass},
+	} {
+		p := &Probe{Streams: []Stream{eng, {CodecType: "subtitle", NbFrames: tc.frames, Tags: map[string]string{"language": tc.second}}}}
+		got, ran := compareSubs(cl, p, Sidecars{})
+		if !ran || got.Level != tc.want {
+			t.Errorf("second language %q, %s frames: %+v, want %s", tc.second, tc.frames, got, tc.want)
+		}
 	}
 }
 
@@ -189,7 +254,7 @@ func TestProbeRules(t *testing.T) {
 		if got := s.DolbyVision(); got != want {
 			t.Errorf("DolbyVision(%q) = %v", label, got)
 		}
-		if hdr, known := s.HDR(); want && !(hdr && known) {
+		if hdr, known := s.HDR(); hdr != want || known != want {
 			t.Errorf("HDR(%q) = %v, %v", label, hdr, known)
 		}
 	}
@@ -319,8 +384,22 @@ func TestCheckSubtitleLanguageEdges(t *testing.T) {
 	if got, ran := CheckSubtitleLanguage(&Probe{}, idx, false, en); !ran || got.Level != Fail {
 		t.Errorf("idx without .sub: %+v (ran %v), want a failure", got, ran)
 	}
-	idx.Matched = append(idx.Matched, Sidecar{Name: "Film.en.sub", Lang: "eng", Size: 4e6})
+	claim := ParseClaims("Film.2021.ENG.SUBS")
+	if got, _ := compareSubs(claim, &Probe{}, idx); got.Level != Fail {
+		t.Errorf("claim with index alone: %+v", got)
+	}
+	idx.Matched = append(idx.Matched, Sidecar{Name: "Film.en.sub", Lang: "eng"})
+	if got, _ := compareSubs(claim, &Probe{}, idx); got.Level != Fail {
+		t.Errorf("claim with empty data: %+v", got)
+	}
+	idx.Matched[1].Size = 4e6
 	if got, _ := CheckSubtitleLanguage(&Probe{}, idx, false, en); got.Level != Pass {
 		t.Errorf("idx with .sub: %+v, want a pass", got)
+	}
+	if got, _ := compareSubs(Claims{AnySubs: true}, &Probe{}, idx); got.Level != Pass || !strings.HasPrefix(got.Reason, "1 subtitle track") {
+		t.Errorf("index and data should count once: %+v", got)
+	}
+	if got, _ := compareSubs(claim, &Probe{}, Sidecars{Matched: idx.Matched[1:]}); got.Level != Pass {
+		t.Errorf("standalone .sub: %+v", got)
 	}
 }
