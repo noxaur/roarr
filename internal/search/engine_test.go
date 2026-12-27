@@ -128,7 +128,7 @@ func queuedWaiters(e *Engine, term string) int {
 	if q := e.queues[1]; q != nil {
 		for _, en := range q.pending {
 			if en.j.q.Term == term {
-				return en.waiters
+				return waiterCount(en)
 			}
 		}
 	}
@@ -216,30 +216,48 @@ func TestQueryWithRemainingWaiterRuns(t *testing.T) {
 	}
 }
 
+// The in-memory transport lets synctest wait for the queue to settle
+// while one indexer is blocked.
+func gatedEngine(t *testing.T, id string) (*Engine, *fakeProwlarr, func()) {
+	gate := make(chan struct{})
+	f := &fakeProwlarr{order: map[string][]string{}, gate: map[string]chan struct{}{id: gate}}
+	p := arr.NewProwlarr("http://prowlarr", "k")
+	p.HTTP.Transport = f
+	e := NewEngine(p)
+	unblock := sync.OnceFunc(func() { close(gate) })
+	t.Cleanup(e.Close)
+	t.Cleanup(unblock)
+	return e, f, unblock
+}
+
+func queueSearch(t *testing.T, e *Engine, ctx context.Context, req Request) {
+	go func() {
+		if err := e.Run(ctx, req, nil, func(Batch) {}); err != nil {
+			t.Error(err)
+		}
+	}()
+	synctest.Wait()
+}
+
 func TestFocusJumpsAheadOfPrefetch(t *testing.T) {
-	e, f := busyEngine(t)
-	bg := context.Background()
-
-	go e.Run(bg, Request{Kind: media.TV, Title: "Show", TvdbID: 1, PrefetchSeasons: []int{1, 2}}, nil, func(Batch) {})
-	waitFor(t, "both prefetches to queue", func() bool { return queuedWaiters(e, s01) == 1 && queuedWaiters(e, s02) == 1 })
-	go e.Run(bg, Request{Kind: media.TV, Title: "Show", TvdbID: 1, Broad: true, BroadPriority: PShow}, nil, func(Batch) {})
-	waitFor(t, "show query to queue", func() bool { return queuedWaiters(e, "{TvdbId:1}") == 1 })
-	// Clicking season 2 promotes the queued query instead of adding another.
-	go e.Run(bg, seasonReq(2), nil, func(Batch) {})
-	waitFor(t, "focus to join prefetch", func() bool { return queuedWaiters(e, s02) == 2 })
-	const s05 = "{TvdbId:1}{Season:05}"
-	go e.Run(bg, seasonReq(5), nil, func(Batch) {})
-	waitFor(t, "fresh focus to queue", func() bool { return queuedWaiters(e, s05) == 1 })
-
-	want := []string{s03, s02, s05, "{TvdbId:1}", s01}
-	for range want {
-		f.gate["1"] <- struct{}{}
-	}
-	waitFor(t, "the queue to drain", func() bool { return len(f.ran("1")) == len(want) })
-	got := f.ran("1")
-	if !slices.Equal(got, want) {
-		t.Fatalf("indexer 1 ran %v, want %v", got, want)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		e, f, unblock := gatedEngine(t, "1")
+		ctx := t.Context()
+		queueSearch(t, e, ctx, seasonReq(3))
+		queueSearch(t, e, ctx, Request{Kind: media.TV, Title: "Show", TvdbID: 1, PrefetchSeasons: []int{1, 2}})
+		queueSearch(t, e, ctx, Request{Kind: media.TV, Title: "Show", TvdbID: 1, Broad: true, BroadPriority: PShow})
+		queueSearch(t, e, ctx, seasonReq(2))
+		if n := queuedWaiters(e, s02); n != 2 {
+			t.Errorf("season 2 has %d waiters, want a shared prefetch and focus", n)
+		}
+		queueSearch(t, e, ctx, seasonReq(5))
+		unblock()
+		synctest.Wait()
+		want := []string{s03, s02, "{TvdbId:1}{Season:05}", "{TvdbId:1}", s01}
+		if got := f.ran("1"); !slices.Equal(got, want) {
+			t.Fatalf("indexer 1 ran %v, want %v", got, want)
+		}
+	})
 }
 
 func TestStuckIndexerDoesNotBlockOthers(t *testing.T) {
@@ -266,12 +284,7 @@ func TestStuckIndexerDoesNotBlockOthers(t *testing.T) {
 
 func TestCanceledRunWaitsForCallbackButNotStuckIndexer(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		gate := make(chan struct{})
-		f := &fakeProwlarr{order: map[string][]string{}, gate: map[string]chan struct{}{"2": gate}}
-		p := arr.NewProwlarr("http://prowlarr", "k")
-		p.HTTP.Transport = f
-		e := NewEngine(p)
-		defer e.Close()
+		e, f, unblock := gatedEngine(t, "2")
 
 		ctx, cancel := context.WithCancel(t.Context())
 		release := make(chan struct{})
@@ -311,7 +324,7 @@ func TestCanceledRunWaitsForCallbackButNotStuckIndexer(t *testing.T) {
 		if !isClosed(done) {
 			t.Error("canceled Run waited for the stuck indexer")
 		}
-		close(gate)
+		unblock()
 		synctest.Wait()
 		if calls != 1 || len(got) != 2 || got[1].IndexerID != 2 || f.calls != 2 {
 			t.Errorf("old stream got %d batches, reconnect got %+v, upstream calls = %d", calls, got, f.calls)
@@ -338,7 +351,7 @@ func TestCanceledRunDropsReadyBatches(t *testing.T) {
 		e.mu.Lock()
 		defer e.mu.Unlock()
 		for _, en := range e.cache {
-			if en.waiters != 0 {
+			if waiterCount(en) != 0 {
 				return false
 			}
 		}
@@ -474,6 +487,25 @@ func BenchmarkRunCached(b *testing.B) {
 	}
 }
 
+func checkBatches(t *testing.T, e *Engine, req Request, cached, failed bool) {
+	t.Helper()
+	wantResults := 1
+	if failed {
+		wantResults = 0
+	}
+	var ids []int
+	err := e.Run(t.Context(), req, nil, func(b Batch) {
+		ids = append(ids, b.IndexerID)
+		if b.Cached != cached || (b.Error != "") != failed || len(b.Results) != wantResults {
+			t.Errorf("expected cached=%t failed=%t, got %+v", cached, failed, b)
+		}
+	})
+	slices.Sort(ids)
+	if err != nil || !slices.Equal(ids, []int{1, 2}) {
+		t.Fatalf("expected both indexers, got %v, err %v", ids, err)
+	}
+}
+
 func TestIdenticalQueriesShareOneCall(t *testing.T) {
 	e, f := busyEngine(t)
 	req := seasonReq(1)
@@ -485,12 +517,7 @@ func TestIdenticalQueriesShareOneCall(t *testing.T) {
 	f.gate["1"] <- struct{}{}
 	f.gate["1"] <- struct{}{}
 	wg.Wait()
-	// A later identical search is served from cache.
-	e.Run(t.Context(), req, nil, func(b Batch) {
-		if !b.Cached {
-			t.Errorf("repeat search on indexer %d was not cached", b.IndexerID)
-		}
-	})
+	checkBatches(t, e, req, true, false)
 	for _, ix := range []string{"1", "2"} {
 		got := slices.DeleteFunc(f.ran(ix), func(term string) bool { return term == s03 })
 		if !slices.Equal(got, []string{s01}) {
@@ -503,27 +530,17 @@ func TestFailuresAreRememberedBriefly(t *testing.T) {
 	f := &fakeProwlarr{order: map[string][]string{}, fail: true}
 	e := newTestEngine(t, f)
 	req := Request{Kind: media.Movie, Title: "Film", ImdbID: "tt1"}
-	var errs int
-	e.Run(context.Background(), req, nil, func(b Batch) {
-		if b.Error != "" {
-			errs++
-		}
-	})
-	e.Run(context.Background(), req, nil, func(Batch) {})
-	if errs != 2 || f.calls != 2 {
-		t.Fatalf("want 2 errors from 2 calls, got errs=%d calls=%d", errs, f.calls)
+	checkBatches(t, e, req, false, true)
+	checkBatches(t, e, req, true, true)
+	if f.calls != 2 {
+		t.Fatalf("cached errors made %d upstream calls, want 2 total", f.calls)
 	}
 	f.mu.Lock()
 	f.fail = false
 	f.mu.Unlock()
 	req.RetryErrors = true
-	for range 2 {
-		e.Run(t.Context(), req, nil, func(b Batch) {
-			if b.Error != "" {
-				t.Errorf("retry returned cached error: %s", b.Error)
-			}
-		})
-	}
+	checkBatches(t, e, req, false, false)
+	checkBatches(t, e, req, true, false)
 	if f.calls != 4 {
 		t.Fatalf("explicit retry should refresh only failures, got %d calls", f.calls)
 	}
@@ -590,33 +607,26 @@ func TestForgetDropsOneIndexersAnswers(t *testing.T) {
 }
 
 func TestForgetDetachesQueriesInFlight(t *testing.T) {
-	e, f := busyEngine(t)
-	ctx := context.Background()
-	go e.Run(ctx, seasonReq(1), nil, func(Batch) {})
-	waitFor(t, "season 1 to be queued", func() bool { return queuedWaiters(e, s01) == 1 })
-	e.Forget(1)
-	done := make(chan struct{})
-	go func() { e.Run(ctx, seasonReq(1), nil, func(Batch) {}); close(done) }()
-	waitFor(t, "a second season 1 query", func() bool {
-		return queuedWaiters(e, s01) == 1 && func() bool {
-			e.mu.Lock()
-			defer e.mu.Unlock()
-			n := 0
-			for _, en := range e.queues[1].pending {
-				if en.j.q.Term == s01 {
-					n++
-				}
-			}
-			return n == 2
-		}()
+	synctest.Test(t, func(t *testing.T) {
+		e, f, unblock := gatedEngine(t, "1")
+		ctx := t.Context()
+		queueSearch(t, e, ctx, seasonReq(3))
+		queueSearch(t, e, ctx, seasonReq(1))
+		if !slices.Equal(f.ran("1"), []string{s03}) || queuedWaiters(e, s01) != 1 {
+			t.Fatal("expected season 3 in flight and season 1 queued")
+		}
+		e.Forget(1)
+		queueSearch(t, e, ctx, seasonReq(3))
+		queueSearch(t, e, ctx, seasonReq(1))
+		unblock()
+		synctest.Wait()
+		if got := f.ran("1"); !slices.Equal(got, []string{s03, s01, s03, s01}) {
+			t.Fatalf("indexer 1 calls: %v", got)
+		}
+		if got := f.ran("2"); !slices.Equal(got, []string{s03, s01}) {
+			t.Fatalf("indexer 2 calls: %v", got)
+		}
 	})
-	for range 3 {
-		f.gate["1"] <- struct{}{}
-	}
-	<-done
-	if got := f.ran("1"); len(got) != 3 {
-		t.Fatalf("indexer 1 calls: %q", got)
-	}
 }
 
 func TestFeedReturnsWhatCameInWhenCut(t *testing.T) {
@@ -627,4 +637,147 @@ func TestFeedReturnsWhatCameInWhenCut(t *testing.T) {
 	if err == nil || len(b) != 1 || b[0].IndexerID != 2 {
 		t.Fatalf("feed on cut: %+v %v", b, err)
 	}
+}
+
+func TestFocusFirstOnIdleIndexer(t *testing.T) {
+	f := &fakeProwlarr{order: map[string][]string{}}
+	e := newTestEngine(t, f)
+	req := seasonReq(1)
+	req.Episodes = []EpQuery{{Season: 1, Episode: 4}}
+	req.Broad, req.BroadPriority = true, PShow
+	req.PrefetchSeasons = []int{3, 2}
+	if err := e.Run(t.Context(), req, nil, func(Batch) {}); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{s01 + "{Episode:04}", s01, "{TvdbId:1}", s03, s02}
+	for _, id := range []string{"1", "2"} {
+		if got := f.ran(id); !slices.Equal(got, want) {
+			t.Errorf("idle indexer %s ran %v, want %v", id, got, want)
+		}
+	}
+}
+
+func TestCancelFocusRestoresPrefetchPriority(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e, f, unblock := gatedEngine(t, "1")
+		queueSearch(t, e, t.Context(), seasonReq(3))
+		queueSearch(t, e, t.Context(), Request{Kind: media.TV, Title: "Show", TvdbID: 1, PrefetchSeasons: []int{2}})
+		ctx, cancel := context.WithCancel(t.Context())
+		queueSearch(t, e, ctx, seasonReq(2))
+		cancel()
+		synctest.Wait()
+		queueSearch(t, e, t.Context(), seasonReq(1))
+		unblock()
+		synctest.Wait()
+		if got := f.ran("1"); !slices.Equal(got, []string{s03, s01, s02}) {
+			t.Fatalf("order after cancel %v", got)
+		}
+	})
+}
+
+func TestEngineClosedDuringPlan(t *testing.T) {
+	f := &fakeProwlarr{order: map[string][]string{}}
+	e := newTestEngine(t, f)
+	e.Run(t.Context(), seasonReq(1), nil, func(Batch) {})
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	err := e.Run(ctx, seasonReq(2), func([]IndexerPlan) { e.Close() }, func(Batch) { t.Error("response from closed engine") })
+	if err != context.Canceled || ctx.Err() != nil {
+		t.Fatalf("closed engine returned %v, caller %v", err, ctx.Err())
+	}
+	if _, err := e.Feed(ctx, media.TV); err != context.Canceled {
+		t.Errorf("feed after close: %v", err)
+	}
+}
+
+func TestEngineCloseReleasesSearchAndFeed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e, _, _ := gatedEngine(t, "1")
+		var runErr, feedErr error
+		var ids []int
+		var feed []Batch
+		go func() {
+			runErr = e.Run(t.Context(), seasonReq(1), nil, func(b Batch) { ids = append(ids, b.IndexerID) })
+		}()
+		synctest.Wait()
+		go func() { feed, feedErr = e.Feed(t.Context(), media.TV) }()
+		synctest.Wait()
+		e.Close()
+		synctest.Wait()
+		if runErr != context.Canceled || !slices.Equal(ids, []int{2}) {
+			t.Errorf("search on close returned %v, %v", ids, runErr)
+		}
+		if feedErr != context.Canceled || len(feed) != 1 || feed[0].IndexerID != 2 || len(feed[0].Results) != 1 {
+			t.Errorf("feed on close returned %+v, %v", feed, feedErr)
+		}
+	})
+}
+
+func TestCachedBatchUsesCurrentIndexerName(t *testing.T) {
+	e := newTestEngine(t, &fakeProwlarr{order: map[string][]string{}})
+	checkBatches(t, e, seasonReq(1), false, false)
+	e.mu.Lock()
+	e.ix = slices.Clone(e.ix)
+	e.ix[0].Name = "renamed"
+	e.mu.Unlock()
+	var got Batch
+	err := e.Run(t.Context(), seasonReq(1), nil, func(b Batch) {
+		if b.IndexerID == 1 {
+			got = b
+		}
+	})
+	if err != nil || !got.Cached || got.Indexer != "renamed" {
+		t.Fatalf("batch after rename = %+v, %v", got, err)
+	}
+}
+
+func TestCachedDisableTimeExpires(t *testing.T) {
+	f := &fakeProwlarr{order: map[string][]string{}}
+	e := newTestEngine(t, f)
+	if _, _, err := e.Indexers(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	e.mu.Lock()
+	e.disabled = map[int]time.Time{1: time.Now().Add(-time.Second), 2: time.Now().Add(time.Minute)}
+	e.mu.Unlock()
+	var ids []int
+	err := e.Run(t.Context(), seasonReq(1), func(plan []IndexerPlan) {
+		if len(plan) != 2 || plan[0].Queries != 1 || plan[0].Disabled != "" || plan[1].Disabled == "" {
+			t.Errorf("plan %v", plan)
+		}
+	}, func(b Batch) { ids = append(ids, b.IndexerID) })
+	if err != nil || !slices.Equal(ids, []int{1}) {
+		t.Errorf("batches %v: %v", ids, err)
+	}
+	feeds, err := e.Feed(t.Context(), media.TV)
+	if err != nil || len(feeds) != 1 || feeds[0].IndexerID != 1 {
+		t.Errorf("feeds %v: %v", feeds, err)
+	}
+}
+
+func TestDrainedQueueReleasesResults(t *testing.T) {
+	e := newTestEngine(t, &fakeProwlarr{order: map[string][]string{}})
+	e.TTL = 0
+	checkBatches(t, e, seasonReq(1), false, false)
+	e.Sweep()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if len(e.cache) != 0 || len(e.queues) != 2 {
+		t.Fatalf("after sweep: %d cached, %d queues", len(e.cache), len(e.queues))
+	}
+	for _, q := range e.queues {
+		for _, item := range q.pending[:cap(q.pending)] {
+			if item != nil {
+				t.Fatal("drained queue retained an entry")
+			}
+		}
+	}
+}
+
+func waiterCount(en *entry) int {
+	total := 0
+	for _, n := range en.waiters {
+		total += n
+	}
+	return total
 }
