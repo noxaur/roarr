@@ -21,7 +21,6 @@ export const TORRENT_OPTION: ConfirmOption = {
 export interface ConfirmRequest {
   title: string;
   body: ReactNode;
-  /** Label of the main button. */
   confirm: string;
   /** A second, softer way out ("Only get the missing ones"). */
   alt?: string;

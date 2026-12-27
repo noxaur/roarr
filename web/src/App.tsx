@@ -169,7 +169,6 @@ function Shell({ authMode }: { authMode: string }) {
   return (
     <ShellCtx.Provider value={shell}>
       <Nav authMode={authMode} />
-      {/* One padding on every side: 16 px on phones, 48 px next to the sidebar. Wide screens centre the content. */}
       <main className="px-4 pt-4 pb-28 md:ml-[240px] md:p-12">
         <div className="mx-auto max-w-[1104px]">
           <Suspense fallback={null}>{page}</Suspense>

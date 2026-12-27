@@ -23,11 +23,8 @@ export interface Command {
   run: () => void;
 }
 
-/**
- * Search from anywhere. Library hits are instant (the library is already in
- * the browser); everything else comes from TMDB through Seerr. Movies can be
- * fetched straight from here with ⌘↵.
- */
+// Rank the local shelf while discovery queries Seerr or the Arr services.
+// Ctrl/⌘ + Enter gets a new movie without opening its page.
 export function SearchPalette({ open, onOpenChange, commands = [] }: { open: boolean; onOpenChange: (o: boolean) => void; commands?: Command[] }) {
   const { library, reloadActivity, reloadLibrary } = useStore();
   const { navigate } = useRouter();

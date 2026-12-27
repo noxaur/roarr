@@ -232,7 +232,6 @@ function MovieView({ d, reload }: { d: MovieDetail; reload: () => void }) {
           <TitleHead
             poster={d.poster}
             title={d.title}
-            year={d.year}
             meta={[d.year, d.runtime && `${d.runtime} min`, d.hasFile && d.sizeOnDisk ? bytes(d.sizeOnDisk) : null]}
             state={
               d.hasFile ? (
@@ -280,7 +279,6 @@ function MovieView({ d, reload }: { d: MovieDetail; reload: () => void }) {
             cta={cta}
             onGet={get}
             busy={busy}
-            disabled={n === 0}
             plan={plan}
             wantedCount={n}
             search={search}

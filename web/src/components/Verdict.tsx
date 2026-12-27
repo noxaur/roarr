@@ -9,12 +9,7 @@ import { headline, outcome, problems, tag } from "@/lib/verify";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useConfirm } from "./Confirm";
-import { Spec, Spinner, type Tone } from "./kit";
-
-// A download's check verdict where the person decides on it: the reasons,
-// then the choice to replace, recheck or keep it.
-
-export const verdictTone = (r: VerifyRecord): Tone => (outcome(r) === "warn" ? "miss" : outcome(r) === "checking" ? "live" : "bad");
+import { Spec, Spinner } from "./kit";
 
 type Busy = "recheck" | "regrab" | "keep" | null;
 
@@ -142,7 +137,7 @@ export function VerdictBadge({ r, className }: { r: VerifyRecord; className?: st
           className={cn("shrink-0 cursor-pointer rounded-[2px] outline-none focus-visible:ring-2 focus-visible:ring-ring/60", className)}
           aria-label={`${r.title}: ${tag(r)}`}
         >
-          <Spec tone={verdictTone(r)}>{tag(r)}</Spec>
+          <Spec tone={outcome(r) === "warn" ? "miss" : "bad"}>{tag(r)}</Spec>
         </button>
       </PopoverTrigger>
       <PopoverContent align="start" className="w-[min(92vw,380px)] p-4" onClick={stop} onPointerDown={stop} onMouseDown={stop}>

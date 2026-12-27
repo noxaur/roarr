@@ -20,30 +20,40 @@ export function totalSpeed(activity: ActivityItem[]): number {
   return activity.reduce((n, a) => n + (a.speed ?? 0), 0);
 }
 
-/** The quick downloads panel (D). Right-click a download for more. */
-export function DownloadsDrawer({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boolean) => void }) {
-  const { activity, reloadActivity, verify } = useStore();
-  const { navigate } = useRouter();
+export function useRemoveDownload() {
   const confirm = useConfirm();
-  const total = totalSpeed(activity);
-  const { attention, rest, done, recOf, needs } = downloadGroups(activity, verify);
+  const { reloadActivity } = useStore();
 
-  const remove = async (a: ActivityItem, blocklist: boolean) => {
-    const ok = await confirm({
-      title: blocklist ? `Remove and blocklist ${a.title}?` : `Remove ${a.title}?`,
-      body: <p className="font-mono text-xs break-all">{a.release}</p>,
+  return async (item: ActivityItem, blocklist: boolean) => {
+    const a = await confirm({
+      title: blocklist ? `Remove and blocklist ${item.title}?` : `Remove ${item.title}?`,
+      body: (
+        <>
+          <p>{blocklist ? "The download is removed from the client and this release is blocklisted." : "The download is removed from the client."}</p>
+          <p className="font-mono text-xs break-all text-foreground/70">{item.release}</p>
+        </>
+      ),
       confirm: blocklist ? "Remove and blocklist" : "Remove",
       danger: true,
     });
-    if (!ok) return;
+    if (!a) return;
     try {
-      await api.removeActivity(a.id, blocklist);
-      toast.success(blocklist ? `Removed and blocklisted ${a.title}` : `Removed ${a.title}`);
+      await api.removeActivity(item.id, blocklist);
+      toast.success(blocklist ? `Removed and blocklisted ${item.title}` : `Removed ${item.title}`);
       reloadActivity();
     } catch (e) {
       toast.error(errText(e));
     }
   };
+}
+
+/** The quick downloads panel (D). Right-click a download for more. */
+export function DownloadsDrawer({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boolean) => void }) {
+  const { activity, verify } = useStore();
+  const { navigate } = useRouter();
+  const remove = useRemoveDownload();
+  const total = totalSpeed(activity);
+  const { attention, rest, done, recOf, needs } = downloadGroups(activity, verify);
 
   const go = (href: string) => {
     onOpenChange(false);

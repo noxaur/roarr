@@ -8,13 +8,10 @@ import { cn } from "@/lib/utils";
 
 export type Tone = "have" | "miss" | "live" | "bad" | "none";
 
-export function PageHeader({ title, sub, children }: { title: ReactNode; sub?: ReactNode; children?: ReactNode }) {
+export function PageHeader({ title, children }: { title: ReactNode; children?: ReactNode }) {
   return (
     <header className="flex flex-wrap items-end justify-between gap-x-8 gap-y-4">
-      <div className="min-w-0">
-        <h1 className="text-[24px] leading-8 font-semibold">{title}</h1>
-        {sub && <p className="meta mt-1">{sub}</p>}
-      </div>
+      <h1 className="min-w-0 text-[24px] leading-8 font-semibold">{title}</h1>
       {children}
     </header>
   );

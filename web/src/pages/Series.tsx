@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Bookmark, Check, ChevronRight, Download, ListChecks, Radar, RefreshCw, RotateCcw, ShieldCheck, Trash2 } from "lucide-react";
 import type { CSSProperties } from "react";
-import { api, type EpisodeAction, type EpisodeDetail, type Release, type SeriesDetail, type Settings, type VerifyRecord } from "@/lib/api";
-import { peek } from "@/lib/cache";
-import { keys, loadSeries, loadSeriesByTvdb, loadSettings } from "@/lib/prefetch";
+import { api, type EpisodeAction, type EpisodeDetail, type Release, type SeriesDetail, type VerifyRecord } from "@/lib/api";
+import { keys, loadSeries, loadSeriesByTvdb, loadSettings, savedBehaviour } from "@/lib/prefetch";
 import { autoGet, run } from "@/lib/actions";
 import { bytes, plural, epCode, pad, pct } from "@/lib/format";
 import { useGrabber, useLivePlan } from "@/lib/releases";
@@ -29,22 +28,37 @@ export function SeriesPage({ id, tvdb, tmdb }: { id?: number; tvdb?: number; tmd
   const { library } = useStore();
   const key = id ? keys.series(id) : keys.seriesTvdb(tvdb ?? 0, tmdb);
   const { detail: d, error, reload } = useTitleDetail(key, (fresh) => id ? loadSeries(id, fresh) : loadSeriesByTvdb(tvdb ?? 0, tmdb, fresh));
-  const [prefs, setPrefs] = useState(() => prefsOf(peek("settings")));
+  const [prefs, setPrefs] = useState(savedBehaviour);
   useEffect(() => {
     loadSettings()
-      .then((s) => setPrefs(prefsOf(s)))
+      .then((s) => setPrefs(s.settings.behaviour))
       .catch(() => {});
   }, []);
   if (error) return <Notice tone="bad">{error}</Notice>;
   if (!d) return <TitleSkeleton section="Shows" known={library.find((i) => i.kind === "tv" && (id ? i.id === id : tvdb ? i.tvdbId === tvdb : !!tmdb && i.tmdbId === tmdb))} />;
-  return <SeriesView d={d} reload={reload} prefs={prefs} />;
-}
-
-function prefsOf(s?: { settings: Settings }) {
-  return s ? { prefetch: s.settings.behaviour.prefetch, watchFirst: s.settings.behaviour.watchFirst } : { prefetch: true, watchFirst: true };
+  return <SeriesView d={d} reload={reload} prefetch={prefs?.prefetch ?? false} watchFirst={prefs?.watchFirst ?? true} />;
 }
 
 type Scope = "missing" | "all" | "season" | "custom";
+
+export function seriesStreams(
+  d: Pick<SeriesDetail, "inLibrary" | "id" | "tvdbId" | "tmdbId">,
+  ids: number[],
+  seasons: number[],
+  { prefetch, requested }: { prefetch: boolean; requested: boolean },
+): Record<string, string>[] {
+  // Get can run on the server without opening any browser streams.
+  if (!prefetch && !requested) return [];
+  const target: Record<string, string> = d.inLibrary ? { id: String(d.id) } : { tvdb: String(d.tvdbId ?? 0), tmdb: String(d.tmdbId ?? 0) };
+  const streams: Record<string, string>[] = [];
+  if (prefetch || ids.length > 3) streams.push({ kind: "tv", ...target, show: "1" });
+  if (ids.length > 0 && ids.length <= 3) {
+    const episodes = ids.filter((id) => id > 0);
+    if (episodes.length) streams.push({ kind: "tv", ...target, episodes: episodes.join(",") });
+    if (!prefetch && seasons.length) streams.push({ kind: "tv", ...target, seasons: seasons.join(",") });
+  }
+  return streams;
+}
 
 function epState(e: EpisodeDetail): "have" | "live" | "miss" | "unaired" {
   if (e.hasFile) return "have";
@@ -75,7 +89,7 @@ export function episodeFiles(episodes: EpisodeDetail[], all?: EpisodeDetail[]) {
   return { count: files.size, size, unknown, siblings };
 }
 
-function SeriesView({ d, reload, prefs }: { d: SeriesDetail; reload: () => void; prefs: { prefetch: boolean; watchFirst: boolean } }) {
+function SeriesView({ d, reload, prefetch, watchFirst }: { d: SeriesDetail; reload: () => void; prefetch: boolean; watchFirst: boolean }) {
   const { reloadLibrary, verify, activity } = useStore();
   const { app, roarr } = useKeeper("tv");
   const seasons = useMemo(() => d.seasons.filter((s) => s.episodes.length > 0 || d.synthetic), [d]);
@@ -123,7 +137,7 @@ function SeriesView({ d, reload, prefs }: { d: SeriesDetail; reload: () => void;
   const [ticked, setTicked] = useState<Set<number>>(new Set());
   const [openSeasons, setOpenSeasons] = useState<Set<number>>(() => new Set(seasons.length === 1 ? [seasons[0].number] : [focusSeason]));
   const [sheet, setSheet] = useReleaseSheet();
-  const watchFirst = prefs.watchFirst;
+  const [keepSearching, setKeepSearching] = useState(false);
   const [busy, setBusy] = useState(false);
   // The "got it" moment: the grabbed cells turn live in one 300 ms sweep, and
   // the button confirms for 2 s.
@@ -162,24 +176,11 @@ function SeriesView({ d, reload, prefs }: { d: SeriesDetail; reload: () => void;
     return { swept, st, on: sel.has(e.id) } as const;
   };
   const selKey = selArr.join(",");
-
-  const ref: Record<string, string> = d.inLibrary ? { id: String(d.id) } : { tvdb: String(d.tvdbId ?? 0), tmdb: String(d.tmdbId ?? 0) };
-
-  // Streams: the whole show (prefetched as soon as the page opens) plus
-  // exact episode queries when only a few episodes are selected.
-  const streams = useMemo(() => {
-    const out: Record<string, string>[] = [];
-    if (prefs.prefetch || selArr.length > 3) out.push({ kind: "tv", ...ref, show: "1" });
-    if (selArr.length > 0 && selArr.length <= 3) {
-      out.push({ kind: "tv", ...ref, episodes: selArr.filter((x) => x > 0).join(",") });
-      if (!prefs.prefetch) {
-        const ss = [...new Set(selArr.map((x) => byId.get(x)?.season).filter((x) => x !== undefined))];
-        out.push({ kind: "tv", ...ref, seasons: ss.join(",") });
-      }
-    }
-    return out.filter((s) => s.episodes !== "");
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selKey, prefs.prefetch, d.key]);
+  const selectedSeasons = useMemo(
+    () => [...new Set(selArr.map((id) => byId.get(id)?.season).filter((x) => x !== undefined))].sort((a, b) => a - b),
+    [selArr, byId],
+  );
+  const streams = seriesStreams(d, selArr, selectedSeasons, { prefetch, requested: sheet || keepSearching });
   const langs = useTitleLanguages("tv", d.tvdbId, d);
   const search = useSearch(`${d.key}|${langs.key}`, streams);
 
@@ -194,7 +195,13 @@ function SeriesView({ d, reload, prefs }: { d: SeriesDetail; reload: () => void;
 
   const afterGrab = useAfterGrab(d, reload);
 
-  const recovery = { review: () => setSheet(true), retry: search.retry };
+  const recovery = {
+    review: () => setSheet(true),
+    retry: () => {
+      setKeepSearching(true);
+      search.retry();
+    },
+  };
   const grabber = useGrabber(
     plan, selArr, d,
     useCallback(
@@ -379,8 +386,6 @@ function SeriesView({ d, reload, prefs }: { d: SeriesDetail; reload: () => void;
     }
   };
 
-  // Replace = delete what is there, then get it again: roarr's best pick,
-  // or the release sheet to choose from.
   const replace = async (ids: number[], pick = false) => {
     const eps = onDisk(ids);
     if (!eps.length) return;
@@ -558,12 +563,13 @@ function SeriesView({ d, reload, prefs }: { d: SeriesDetail; reload: () => void;
   const regularSeasons = seasons.filter((s) => s.number > 0).length;
   // The release sheet's covers strip: every episode of the seasons the selection touches.
   const sheetCells = useMemo(() => {
-    const nums = [...new Set(selArr.map((id) => byId.get(id)?.season).filter((x): x is number => x !== undefined))].sort((a, b) => a - b);
     const tone = { have: "have", live: "live", miss: "miss", unaired: "none" } as const;
-    const cells = seasons.filter((s) => nums.includes(s.number)).flatMap((s) => s.episodes.map((e) => ({ id: e.id, tone: tone[epState(e)] })));
-    const label = nums.length === 0 ? "" : nums.length === 1 ? `S${pad(nums[0])}` : `S${pad(nums[0])}–S${pad(nums[nums.length - 1])}`;
+    const cells = seasons.filter((s) => selectedSeasons.includes(s.number)).flatMap((s) => s.episodes.map((e) => ({ id: e.id, tone: tone[epState(e)] })));
+    const first = selectedSeasons[0];
+    const last = selectedSeasons[selectedSeasons.length - 1];
+    const label = first === undefined ? "" : first === last ? `S${pad(first)}` : `S${pad(first)}–S${pad(last)}`;
     return { cells, label };
-  }, [selArr, byId, seasons]);
+  }, [selectedSeasons, seasons]);
   const ctaWhat =
     scope === "all"
       ? "the whole show"
@@ -595,7 +601,6 @@ function SeriesView({ d, reload, prefs }: { d: SeriesDetail; reload: () => void;
           <TitleHead
             poster={d.poster}
             title={d.title}
-            year={d.year}
             meta={[years, d.anime && "anime", d.runtime && `${d.runtime} min`, lib && d.sizeOnDisk ? bytes(d.sizeOnDisk) : null]}
             state={!d.inLibrary ? <State tone="none">Not in {app}</State> : !d.monitored ? <State tone="none">Not monitored</State> : undefined}
             actions={
@@ -620,7 +625,6 @@ function SeriesView({ d, reload, prefs }: { d: SeriesDetail; reload: () => void;
             cta={cta}
             onGet={get}
             busy={busy}
-            disabled={n === 0}
             plan={plan}
             wantedCount={n}
             search={search}
@@ -827,7 +831,11 @@ function SeriesView({ d, reload, prefs }: { d: SeriesDetail; reload: () => void;
       </Dialog>
       <ReleaseSheet
         open={sheet && n > 0}
-        onOpenChange={setSheet}
+        onOpenChange={(open) => {
+          // Get still needs the displayed plan after the picker closes.
+          setKeepSearching(true);
+          setSheet(open);
+        }}
         title={d.title}
         detail={sheetDetail}
         kind="tv"
