@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 
@@ -97,5 +98,53 @@ func TestVerifyLanguagesOfOldRecord(t *testing.T) {
 	l := v.languages(context.Background(), VerifyRecord{Kind: media.TV, SeriesID: 3})
 	if !reflect.DeepEqual(l.AudioLanguages, []string{"Japanese"}) {
 		t.Fatalf("languages = %+v, want the show's Japanese", l)
+	}
+}
+
+func TestTitleLanguagesPreserveCorruptInput(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "languages.json")
+	const corrupt = `{"movie:tmdb:1":{"audio":["French"]},"movie:tmdb:2":{"audio":1}}`
+	if err := os.WriteFile(path, []byte(corrupt), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a := &App{langs: openTitleLanguages(dir)}
+	if len(a.langs.m) != 0 {
+		t.Errorf("loaded partial state: %+v", a.langs.m)
+	}
+	if err := a.SetLanguages(media.Movie, 4, "audio", []string{}); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := filepath.Glob(path + ".corrupt-*")
+	if err != nil || len(saved) != 1 {
+		t.Fatalf("recovery files %v: %v", saved, err)
+	}
+	if b, err := os.ReadFile(saved[0]); err != nil || string(b) != corrupt {
+		t.Fatalf("backup %q: %v", b, err)
+	}
+	if got := openTitleLanguages(dir).m; len(got) != 1 || !reflect.DeepEqual(got[languageKey(media.Movie, 4)], titlePick{Audio: []string{}}) {
+		t.Fatalf("reloaded picks: %+v", got)
+	}
+}
+
+func TestTitleLanguagesProtectUnreadableFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "languages.json")
+	const original = `{"movie:tmdb:1":{"audio":["French"]}}`
+	if err := os.WriteFile(path, []byte(original), 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.ReadFile(path); err == nil {
+		t.Skip("this user can read a file with no permissions")
+	}
+	a := &App{langs: openTitleLanguages(dir)}
+	if err := a.SetLanguages(media.Movie, 2, "audio", []string{"German"}); err == nil {
+		t.Fatal("saved over unreadable preferences")
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(path); err != nil || string(b) != original {
+		t.Fatalf("original preferences %q: %v", b, err)
 	}
 }

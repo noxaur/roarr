@@ -124,8 +124,6 @@ func copyFile(src, dst string, si os.FileInfo) error {
 	_ = os.Chmod(tmp.Name(), si.Mode().Perm()|0o644)
 	_ = os.Chtimes(tmp.Name(), si.ModTime(), si.ModTime())
 	if _, err := os.Stat(dst); err == nil {
-		os.Remove(tmp.Name())
-		done = true
 		return fmt.Errorf("%w: %s", ErrExists, dst)
 	}
 	if err := os.Rename(tmp.Name(), dst); err != nil {

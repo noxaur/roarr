@@ -17,12 +17,21 @@ import (
 )
 
 func TestNaming(t *testing.T) {
+	im, dir, _ := newImporter(t)
+	destination := func(kind media.Kind, name string, year, season int, episodes ...int) string {
+		t.Helper()
+		path, err := im.Destination(Title{Kind: kind, Title: name, Year: year}, Placement{Season: season, Episodes: episodes})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return filepath.ToSlash(strings.TrimPrefix(path, dir))
+	}
 	cases := []struct{ got, want string }{
-		{EpisodePath("/tv", "Severance", 2022, 1, []int{2}), "/tv/Severance (2022)/Season 01/Severance - S01E02"},
-		{EpisodePath("/tv", "Show", 0, 3, []int{4, 5, 6}), "/tv/Show/Season 03/Show - S03E04-E06"},
-		{EpisodePath("/tv", "Doctor Who", 2005, 0, []int{1}), "/tv/Doctor Who (2005)/Season 00/Doctor Who - S00E01"},
-		{MoviePath("/movies", "Inception", 2010), "/movies/Inception (2010)/Inception (2010)"},
-		{MoviePath("/movies", "Mission: Impossible", 1996), "/movies/Mission - Impossible (1996)/Mission - Impossible (1996)"},
+		{destination(media.TV, "Severance", 2022, 1, 2), "/tv/Severance (2022)/Season 01/Severance - S01E02"},
+		{destination(media.TV, "Show", 0, 3, 4, 5, 6), "/tv/Show/Season 03/Show - S03E04-E06"},
+		{destination(media.TV, "Doctor Who", 2005, 0, 1), "/tv/Doctor Who (2005)/Season 00/Doctor Who - S00E01"},
+		{destination(media.Movie, "Inception", 2010, 0), "/movies/Inception (2010)/Inception (2010)"},
+		{destination(media.Movie, "Mission: Impossible", 1996, 0), "/movies/Mission - Impossible (1996)/Mission - Impossible (1996)"},
 		{TitleWithYear("The Office (US)", 2005), "The Office (US) (2005)"},
 		{TitleWithYear("Dune (2021)", 2021), "Dune (2021)"},
 		{CleanName(`What If...?`), "What If"},
@@ -852,11 +861,10 @@ func TestImportCombinedEpisodeLeavesOtherSidecars(t *testing.T) {
 	im, dir, _ := newImporter(t)
 	ti := showTitle(8)
 	season := filepath.Join(dir, "tv", "The Show (2020)", "Season 01")
-	for _, e := range []string{"01", "02"} {
+	for i, e := range []string{"01", "02"} {
 		src := filepath.Join(dir, "dl", "The.Show.S01E"+e+".720p.HDTV.mkv")
 		write(t, src, "old"+e)
-		n := atoi(e)
-		pl := Placement{Video: SourceFile{Rel: filepath.Base(src), Path: src}, Season: 1, Episodes: []int{n}}
+		pl := Placement{Video: SourceFile{Rel: filepath.Base(src), Path: src}, Season: 1, Episodes: []int{i + 1}}
 		if _, err := im.Import(context.Background(), Request{Title: ti, Placement: pl, Release: "x"}); err != nil {
 			t.Fatal(err)
 		}
@@ -877,14 +885,6 @@ func TestImportCombinedEpisodeLeavesOtherSidecars(t *testing.T) {
 			t.Errorf("sidecar of E%s changed: %q", e, b)
 		}
 	}
-}
-
-func atoi(s string) int {
-	n := 0
-	for _, c := range s {
-		n = n*10 + int(c-'0')
-	}
-	return n
 }
 
 func TestPlanTVKeepsExplicitEpisodesMissingFromMetadata(t *testing.T) {

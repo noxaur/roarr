@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -155,17 +154,7 @@ func (w *WatchFirst) Remove(key string) {
 func (w *WatchFirst) save() {
 	w.saveMu.Lock()
 	defer w.saveMu.Unlock()
-	w.mu.Lock()
-	jobs := make([]*WatchJob, 0, len(w.jobs))
-	for _, j := range w.jobs {
-		jobs = append(jobs, j)
-	}
-	b, err := json.MarshalIndent(jobs, "", " ")
-	w.mu.Unlock()
-	if err == nil {
-		err = writeState(w.path, b)
-	}
-	if err != nil {
+	if err := writeJobState(w.path, &w.mu, w.jobs); err != nil {
 		slog.Error("could not save watch state", "err", err)
 	}
 }

@@ -414,16 +414,7 @@ func (n *Native) Remove(hash string) {
 func (n *Native) save() error {
 	n.saveMu.Lock()
 	defer n.saveMu.Unlock()
-	n.mu.Lock()
-	jobs := make([]*NativeJob, 0, len(n.jobs))
-	for _, j := range n.jobs {
-		jobs = append(jobs, j)
-	}
-	b, err := json.MarshalIndent(jobs, "", " ")
-	n.mu.Unlock()
-	if err == nil {
-		err = writeState(n.path, b)
-	}
+	err := writeJobState(n.path, &n.mu, n.jobs)
 	n.mu.Lock()
 	firstFailure := err != nil && !n.saveFailed
 	n.saveFailed = err != nil
