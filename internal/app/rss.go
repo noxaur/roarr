@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strconv"
@@ -23,7 +24,7 @@ import (
 func (n *Native) rssLoop(ctx context.Context) {
 	start := time.Now()
 	var last time.Time
-	st := &rssState{seen: map[string]time.Time{}, tries: map[string]int{}}
+	st := map[string]*rssState{}
 	t := time.NewTicker(time.Minute)
 	defer t.Stop()
 	for {
@@ -41,12 +42,11 @@ func (n *Native) rssLoop(ctx context.Context) {
 	}
 }
 
-// rssState is what RSS sync remembers between polls: when each feed item
-// was first seen, and how often its search ran without getting what it
-// wanted.
 type rssState struct {
-	seen  map[string]time.Time
-	tries map[string]int
+	seen    time.Time
+	tries   int
+	covered int
+	retry   bool
 }
 
 // rssTries is how many polls search again for an item whose search got
@@ -63,19 +63,17 @@ const rssSeenFor = 3 * 24 * time.Hour
 // is the same one Get makes: scores, blocklist, packs and every indexer's
 // copy of the release. The indexers that published something are asked
 // again, not answered from the cache.
-func (n *Native) rssSync(ctx context.Context, st *rssState) {
+func (n *Native) rssSync(ctx context.Context, st map[string]*rssState) {
+	now := time.Now()
+	for k, item := range st {
+		if now.Sub(item.seen) > rssSeenFor {
+			delete(st, k)
+		}
+	}
 	a := n.app
 	eng := a.C().Search
 	if eng == nil {
 		return
-	}
-	now := time.Now()
-	seen := st.seen
-	for k, at := range seen {
-		if now.Sub(at) > rssSeenFor {
-			delete(seen, k)
-			delete(st.tries, k)
-		}
 	}
 	var fresh []arr.SearchResult
 	for _, kind := range media.Kinds {
@@ -94,10 +92,14 @@ func (n *Native) rssSync(ctx context.Context, st *rssState) {
 			}
 			for _, r := range b.Results {
 				key := rssKey(r)
-				if _, ok := seen[key]; ok {
+				item := st[key]
+				if item == nil {
+					st[key] = &rssState{seen: now}
+				} else if !item.retry {
 					continue
+				} else {
+					item.retry = false
 				}
-				seen[key] = now
 				fresh = append(fresh, r)
 			}
 		}
@@ -105,15 +107,8 @@ func (n *Native) rssSync(ctx context.Context, st *rssState) {
 	if len(fresh) == 0 {
 		return
 	}
-	found, retry := n.rssMatch(ctx, fresh)
+	found := n.rssMatch(ctx, fresh, st)
 	slog.Info("rss sync", "new", len(fresh), "titles", len(found))
-	// An item that could not start its search yet stays new, so the next
-	// poll tries it again.
-	defer func() {
-		for _, r := range retry {
-			delete(seen, rssKey(r))
-		}
-	}()
 	for _, f := range found {
 		if ctx.Err() != nil {
 			return
@@ -121,42 +116,45 @@ func (n *Native) rssSync(ctx context.Context, st *rssState) {
 		for _, id := range f.indexers {
 			eng.Forget(id)
 		}
-		if !n.claimSearch(f.title.Key()) {
-			retry = append(retry, f.items...)
+		key := f.title.Key()
+		if !n.claimSearch(key) {
+			for _, r := range f.items {
+				st[rssKey(r)].retry = true
+			}
 			continue
 		}
 		// Searches take minutes: what the title wants is read again before
 		// each one (unmonitored, grabbed, deleted meanwhile), and once more
 		// after the last, to retry what is still wanted.
-		wants := func(upgrade bool) (AutoRequest, bool) {
-			cur, _ := n.rssMatch(ctx, f.items)
+		wants := func() []AutoRequest {
+			cur := n.rssMatch(ctx, f.items, nil)
 			for _, c := range cur {
-				for _, r := range c.reqs {
-					if c.title.Key() == f.title.Key() && r.Upgrade == upgrade {
-						return r, true
-					}
+				if c.title.Key() == key {
+					return c.reqs
 				}
 			}
-			return AutoRequest{}, false
+			return nil
 		}
 		for _, upgrade := range []bool{false, true} {
-			if req, ok := wants(upgrade); ok {
+			for _, req := range wants() {
+				if req.Upgrade != upgrade {
+					continue
+				}
 				tctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 				a.logAuto(tctx, f.title, req)
 				cancel()
 			}
 		}
-		_, miss := wants(false)
-		_, up := wants(true)
-		if miss || up {
+		if len(wants()) > 0 {
 			for _, r := range f.items {
-				if k := rssKey(r); st.tries[k] < rssTries {
-					st.tries[k]++
-					retry = append(retry, r)
+				item := st[rssKey(r)]
+				item.tries++
+				if item.tries <= rssTries {
+					item.retry = true
 				}
 			}
 		}
-		n.releaseSearch(f.title.Key())
+		n.releaseSearch(key)
 		select {
 		case <-ctx.Done():
 			return
@@ -175,7 +173,6 @@ func rssKey(r arr.SearchResult) string {
 	return strconv.Itoa(r.IndexerID) + "|" + id
 }
 
-// rssItem is a feed item and what its name says.
 type rssItem struct {
 	r    arr.SearchResult
 	i    release.Info
@@ -187,7 +184,7 @@ func parseRSSItem(r arr.SearchResult) rssItem {
 	i := release.Parse(r.Title)
 	p := rssItem{r: r, i: i, name: release.Normalize(i.Title)}
 	if r.ImdbID != 0 {
-		p.imdb = "tt" + pad7(r.ImdbID)
+		p.imdb = fmt.Sprintf("tt%07d", r.ImdbID)
 	}
 	return p
 }
@@ -201,13 +198,10 @@ type rssFind struct {
 	items    []arr.SearchResult // the feed items behind reqs
 }
 
-// rssMatch finds the monitored native titles that feed items bring
-// something for: an episode or movie that is missing, or one whose file is
-// below the quality cutoff when the item is at it. A show whose episode
-// list does not know an episode an item names (a new episode TMDB added
-// since the list was loaded) has its list loaded again first; an item that
-// still names no known episode is returned in retry, for the next poll.
-func (n *Native) rssMatch(ctx context.Context, items []arr.SearchResult) (out []rssFind, retry []arr.SearchResult) {
+// rssMatch finds monitored titles that need missing episodes or upgrades.
+// Only the first pass updates retry state. Rechecks around a grab use the
+// current library without counting the same poll again.
+func (n *Native) rssMatch(ctx context.Context, items []arr.SearchResult, st map[string]*rssState) (out []rssFind) {
 	a := n.app
 	prefs := a.Settings.Get().Prefs
 	ps := make([]rssItem, 0, len(items))
@@ -258,8 +252,18 @@ func (n *Native) rssMatch(ctx context.Context, items []arr.SearchResult) (out []
 			var miss, up []int
 			for _, h := range hits {
 				covers := release.Covers(h.i, show)
-				if rssUnknown(h.i, covers) {
-					retry = append(retry, h.r)
+				if st != nil {
+					item := st[rssKey(h.r)]
+					if rssUnknown(h.i, covers) {
+						item.retry = true
+					}
+					// After the last attempt, new coverage reopens the search.
+					if len(covers) > item.covered {
+						item.covered, item.tries = len(covers), 0
+					}
+					if item.tries > rssTries {
+						continue
+					}
 				}
 				m := slices.DeleteFunc(slices.Clone(covers), func(id int) bool { return !missing[id] })
 				u := slices.DeleteFunc(slices.Clone(covers), func(id int) bool { return !upgrade[id] || !prefs.AtCutoff(h.i) })
@@ -289,7 +293,7 @@ func (n *Native) rssMatch(ctx context.Context, items []arr.SearchResult) (out []
 			out = append(out, f)
 		}
 	}
-	return out, retry
+	return out
 }
 
 type rssMatcher struct {
@@ -340,14 +344,6 @@ func (m *rssMatcher) matchesName(parsed string) bool {
 	return false
 }
 
-func pad7(n int) string {
-	s := strconv.Itoa(n)
-	for len(s) < 7 {
-		s = "0" + s
-	}
-	return s
-}
-
 // rssWants returns a show's episodes that a release can bring: missing
 // (monitored, aired or due within rssEarlyDays, not on disk, not
 // downloading) and below the cutoff,
@@ -375,10 +371,10 @@ func (n *Native) rssWants(t importer.Title, hits []rssItem) (missing, upgrade ma
 	return missing, upgrade, show, unknown
 }
 
-// rssUnknown reports whether a release names an episode that the show's
-// list does not have (covers is what it covers of the list).
+// A complete series names no particular season to look up. A season
+// pack with no coverage can be the first sign of a new season.
 func rssUnknown(i release.Info, covers []int) bool {
-	if i.Complete || i.FullSeason {
+	if i.Complete {
 		return false
 	}
 	return len(covers) == 0 || len(covers) < max(len(i.Episodes), len(i.Absolute))

@@ -11,6 +11,7 @@ import (
 	"github.com/noxaur/roarr/internal/arr"
 	"github.com/noxaur/roarr/internal/importer"
 	"github.com/noxaur/roarr/internal/media"
+	"github.com/noxaur/roarr/internal/seerr"
 )
 
 func TestRSSMatchFindsWhatMonitoredTitlesMiss(t *testing.T) {
@@ -45,7 +46,7 @@ func TestRSSMatchFindsWhatMonitoredTitlesMiss(t *testing.T) {
 		{Title: "Perfect.Days.2023.1080p.BluRay.x264-GRP", IndexerID: 6},
 		{Title: "Perfect.Days.S01E01.1080p.WEB-DL.x264-GRP", IndexerID: 7},
 	}
-	got, _ := n.rssMatch(ctx, feed)
+	got := n.rssMatch(ctx, feed, nil)
 	if len(got) != 2 {
 		t.Fatalf("finds: %+v", got)
 	}
@@ -64,11 +65,10 @@ func TestRSSMatchFindsWhatMonitoredTitlesMiss(t *testing.T) {
 
 	// An episode that is downloading is not wanted again.
 	n.Track(NativeJob{Hash: "q", Kind: media.TV, TitleKey: show.Key(), Wanted: [][2]int{{1, 10}}})
-	again, _ := n.rssMatch(ctx, feed)
-	for _, f := range again {
-		if f.title.Kind == media.TV && slices.Contains(f.reqs[0].EpisodeIDs, 10010) {
-			t.Fatalf("queued episode wanted: %+v", f)
-		}
+	again := n.rssMatch(ctx, feed, nil)
+	i := slices.IndexFunc(again, func(f rssFind) bool { return f.title.Key() == show.Key() })
+	if i < 0 || len(again[i].reqs) != 1 || !slices.Equal(again[i].reqs[0].EpisodeIDs, []int{10011}) {
+		t.Fatalf("want only the unqueued episode: %+v", again)
 	}
 }
 
@@ -95,9 +95,18 @@ func TestRSSMatchUsesSharedIDsBeforeNamesInFeedOrder(t *testing.T) {
 		{Title: "Movie.2020.1080p", ImdbID: 99, IndexerID: 8},
 		{Title: "Show.S01E01.1080p", IndexerID: 2},
 	}
-	got, retry := n.rssMatch(t.Context(), feed)
-	if len(got) != 2 || len(retry) != 0 {
-		t.Fatalf("finds %+v retry %+v", got, retry)
+	st := map[string]*rssState{}
+	for _, r := range feed {
+		st[rssKey(r)] = &rssState{}
+	}
+	got := n.rssMatch(t.Context(), feed, st)
+	if len(got) != 2 {
+		t.Fatalf("finds %+v", got)
+	}
+	for key, item := range st {
+		if item.retry {
+			t.Errorf("unexpected retry for %s", key)
+		}
 	}
 	if got[0].title.Key() != movie.Key() || !slices.Equal(got[0].indexers, []int{3, 7}) {
 		t.Fatalf("movie: %+v", got[0])
@@ -109,28 +118,46 @@ func TestRSSMatchUsesSharedIDsBeforeNamesInFeedOrder(t *testing.T) {
 }
 
 func TestRSSRetriesItemsOfUnknownEpisodes(t *testing.T) {
-	a, _, _ := nativeLibraryApp(t)
-	n := a.Native
-	show := importer.Title{Kind: media.TV, Title: "Show", TmdbID: 5, MetaAt: time.Now().UTC().Format(time.RFC3339),
-		Episodes: []importer.Episode{{Season: 1, Number: 1, AirDate: "2020-01-01"}}}
-	_ = n.Store().PutTitle(show)
-	_, _ = n.Store().UpdateTitle(show.Key(), func(x *importer.Title) { x.Monitor = []int{10001} })
-	got, retry := n.rssMatch(context.Background(), []arr.SearchResult{{Title: "Show.S01E02.1080p.WEB-DL-GRP", GUID: "e2"}})
-	if len(got) != 0 || len(retry) != 1 || retry[0].GUID != "e2" {
-		t.Fatalf("finds %+v retry %+v", got, retry)
+	n := rssRetryFixture(t)
+	item := arr.SearchResult{Title: "Show.S01E02.1080p.WEB-DL-GRP", GUID: "e2"}
+	st := map[string]*rssState{rssKey(item): {}}
+	got := n.rssMatch(t.Context(), []arr.SearchResult{item}, st)
+	if len(got) != 0 || !st[rssKey(item)].retry {
+		t.Fatalf("finds %+v state %+v", got, st[rssKey(item)])
 	}
 }
 
 func TestRSSRetriesMultiEpisodeItemsWithAnUnknownEpisode(t *testing.T) {
-	a, _, _ := nativeLibraryApp(t)
-	n := a.Native
-	show := importer.Title{Kind: media.TV, Title: "Show", TmdbID: 5, MetaAt: time.Now().UTC().Format(time.RFC3339),
-		Episodes: []importer.Episode{{Season: 1, Number: 1, AirDate: "2020-01-01"}}}
-	_ = n.Store().PutTitle(show)
-	_, _ = n.Store().UpdateTitle(show.Key(), func(x *importer.Title) { x.Monitor = []int{10001} })
-	got, retry := n.rssMatch(context.Background(), []arr.SearchResult{{Title: "Show.S01E01E02.1080p.WEB-DL-GRP", GUID: "e12"}})
-	if len(got) != 1 || !slices.Equal(got[0].reqs[0].EpisodeIDs, []int{10001}) || len(retry) != 1 {
-		t.Fatalf("finds %+v retry %+v", got, retry)
+	defer func(old time.Duration) { missingPause = old }(missingPause)
+	missingPause = 0
+	n := rssRetryFixture(t)
+	item := arr.SearchResult{IndexerID: 1, Title: "Show.S01E01E02.1080p.WEB-DL-GRP", GUID: "e12"}
+	setSearchResults(t, n.app, item)
+	st := map[string]*rssState{}
+	n.rssSync(t.Context(), st)
+	state := st[rssKey(item)]
+	match := func() []rssFind { return n.rssMatch(t.Context(), []arr.SearchResult{item}, nil) }
+	got := match()
+	if len(got) != 1 || !slices.Equal(got[0].reqs[0].EpisodeIDs, []int{10001}) || state == nil || !state.retry || state.tries != 1 {
+		t.Fatalf("finds %+v state %+v", got, state)
+	}
+	for range 4 {
+		n.rssSync(t.Context(), st)
+	}
+	if !state.retry || state.tries != 4 {
+		t.Fatalf("exhausted searches should only recheck metadata: %+v", state)
+	}
+	show := n.Store().Titles()[0]
+	if _, err := n.Store().UpdateTitle(show.Key(), func(t *importer.Title) {
+		t.Episodes = append(t.Episodes, importer.Episode{Season: 1, Number: 2, AirDate: "2020-01-08"})
+		t.Monitor = append(t.Monitor, 10002)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	n.rssSync(t.Context(), st)
+	got = match()
+	if len(got) != 1 || !slices.Equal(got[0].reqs[0].EpisodeIDs, []int{10001, 10002}) || state.tries != 1 {
+		t.Fatalf("newly covered episode should reopen search: %+v %+v", got, state)
 	}
 }
 
@@ -140,5 +167,78 @@ func TestRSSKeyIsPerIndexer(t *testing.T) {
 	b.IndexerID = 2
 	if rssKey(a) == rssKey(b) {
 		t.Fatal("two indexers' copies of one release share a key")
+	}
+}
+
+func rssRetryFixture(t *testing.T) *Native {
+	t.Helper()
+	a, _, _ := nativeLibraryApp(t)
+	n := a.Native
+	show := importer.Title{Kind: media.TV, Title: "Show", TmdbID: 5, MetaAt: time.Now().UTC().Format(time.RFC3339),
+		Monitor: []int{10001}, Episodes: []importer.Episode{{Season: 1, Number: 1, AirDate: "2020-01-01"}}}
+	if err := n.Store().PutTitle(show); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func TestRSSRetriesAnUnknownSeasonPack(t *testing.T) {
+	defer func(old time.Duration) { missingPause = old }(missingPause)
+	missingPause = 0
+	a, qb, show := replaceApp(t)
+	a.clients.Seerr = seerr.New(fakeArr(t, map[string]string{
+		"/api/v1/tv/5":          `{"seasons":[{"seasonNumber":1},{"seasonNumber":2}]}`,
+		"/api/v1/tv/5/season/1": `{"episodes":[{"episodeNumber":1,"airDate":"2020-01-01"}]}`,
+		"/api/v1/tv/5/season/2": `{"episodes":[{"episodeNumber":1,"airDate":"2020-09-01"},{"episodeNumber":2,"airDate":"2020-09-08"}]}`,
+	}), "k")
+	item := arr.SearchResult{IndexerID: 1, Title: "Show.S02.1080p.WEB-DL-GRP", GUID: "s2",
+		Protocol: "torrent", Size: 2 << 30, Seeders: ptr(10), MagnetURL: "magnet:?xt=urn:btih:" + goodHash}
+	setSearchResults(t, a, item)
+	st := map[string]*rssState{}
+	a.Native.rssSync(t.Context(), st)
+	if current, _ := a.Native.Store().Title(show.Key()); len(current.Episodes) != 1 || qb.has(goodHash) || len(a.Native.Jobs()) != 0 {
+		t.Fatal("refreshed or grabbed season 2 while metadata was still fresh")
+	}
+
+	if _, err := a.Native.Store().UpdateTitle(show.Key(), func(t *importer.Title) {
+		t.MetaAt = time.Now().Add(-2 * time.Hour).Format(time.RFC3339)
+		t.Monitor = []int{20001}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	a.Native.rssSync(t.Context(), st)
+	jobs := a.Native.Jobs()
+	if !qb.has(goodHash) || len(jobs) != 1 || !slices.Equal(jobs[0].Wanted, [][2]int{{2, 1}}) {
+		t.Fatalf("want only S02E01 after metadata arrives, got %+v", jobs)
+	}
+}
+
+func TestRSSForgottenRetryExpires(t *testing.T) {
+	defer func(old time.Duration) { missingPause = old }(missingPause)
+	missingPause = 0
+	n := rssRetryFixture(t)
+	item := arr.SearchResult{IndexerID: 1, Title: "Show.S01E01.1080p.WEB-DL", GUID: "early"}
+	setSearchResults(t, n.app, item)
+	key := rssKey(item)
+	st := map[string]*rssState{}
+	n.rssSync(t.Context(), st)
+	if st[key] == nil || !st[key].retry || st[key].tries != 1 {
+		t.Fatalf("expected one unsuccessful search: %+v", st[key])
+	}
+	seen := st[key].seen
+	show := n.Store().Titles()[0]
+	if !n.claimSearch(show.Key()) {
+		t.Fatal("could not hold search")
+	}
+	n.rssSync(t.Context(), st)
+	n.releaseSearch(show.Key())
+	if st[key] == nil || !st[key].retry || st[key].tries != 1 || st[key].seen != seen {
+		t.Fatalf("busy title changed pending retry: %+v", st[key])
+	}
+	st[key].seen = time.Now().Add(-rssSeenFor - time.Minute)
+	setSearchResults(t, n.app, []arr.SearchResult{}...)
+	n.rssSync(t.Context(), st)
+	if len(st) != 0 {
+		t.Fatalf("expired retry survived empty feed: %+v", st)
 	}
 }

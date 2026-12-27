@@ -182,12 +182,16 @@ gone, Jellyfin scans the whole library.
     in one country; simulcasts and streaming drops come days earlier, and
     the release itself shows the episode is out. The air-date searches
     still wait for the date: they have no such proof.
-  - An item that names an episode the stored list lacks reloads the list
-    from TMDB (at most once an hour per show), so an episode TMDB added
-    since the last load is grabbed on the first poll that shows it.
-  - Seen items are remembered in memory for three days. After a restart the
-    first poll looks at every item again; titles that have it already are
-    not missing it, so this costs nothing.
+  - A feed can announce an episode or a whole season before TMDB lists it.
+    If a named episode is unknown or a season pack covers no known episodes,
+    RSS rechecks the item while it stays in the feed. It requests an update
+    if the last successful refresh is missing or over an hour old. A complete
+    series names no new season.
+  - An unsuccessful search gets up to three retries. Waiting for metadata
+    or for another search on the same title costs no attempt. If the list
+    grows to cover more episodes in the release, the search can start again.
+    Each indexer's counter expires three days after first sighting, even
+    if the item leaves the feed. A restart clears this memory.
   - The air-date searches and the periodic missing search stay. A feed
     shows only what is new: they catch what appeared while roarr was down,
     and indexers whose feeds are empty or filtered.

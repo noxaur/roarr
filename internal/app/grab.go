@@ -161,7 +161,7 @@ func (a *App) ensureSeries(ctx context.Context, g *GrabRequest) (*SeriesDetail, 
 		// Matching the release before that sees no episodes, so a pack
 		// would get no watch-first job and nothing would track it.
 		id := g.SeriesID
-		return await(ctx, func(ctx context.Context) (*SeriesDetail, error) { return a.sonarrSeries(ctx, id, false) }, hasEpisodes)
+		return awaitEpisodes(ctx, func(ctx context.Context) (*SeriesDetail, error) { return a.sonarrSeries(ctx, id, false) })
 	}
 	return a.sonarrSeries(ctx, g.SeriesID, false)
 }
@@ -172,13 +172,12 @@ var (
 	refreshPoll = time.Second
 )
 
-// await fetches until ready says yes or refreshWait runs out, and returns
-// the last fetch either way.
-func await[T any](ctx context.Context, fetch func(context.Context) (T, error), ready func(T) bool) (T, error) {
+// Sonarr can return the new series before its first episode list is ready.
+func awaitEpisodes(ctx context.Context, fetch func(context.Context) (*SeriesDetail, error)) (*SeriesDetail, error) {
 	deadline := time.Now().Add(refreshWait)
 	for {
 		v, err := fetch(ctx)
-		if err != nil || ready(v) || !time.Now().Before(deadline) {
+		if err != nil || hasEpisodes(v) || !time.Now().Before(deadline) {
 			return v, err
 		}
 		select {
@@ -255,7 +254,8 @@ func (d *SeriesDetail) episodesOnDisk() map[int]bool {
 	return hasFile
 }
 
-func (a *App) grabEpisodes(ctx context.Context, g GrabRequest) (res GrabResult, err error) {
+func (b arrBackend) GrabEpisodes(ctx context.Context, g GrabRequest) (res GrabResult, err error) {
+	a := b.a
 	d, err := a.ensureSeries(ctx, &g)
 	if err != nil {
 		return GrabResult{}, err
@@ -347,7 +347,8 @@ func (a *App) grabEpisodes(ctx context.Context, g GrabRequest) (res GrabResult, 
 	return res, nil
 }
 
-func (a *App) grabMovie(ctx context.Context, g GrabRequest) (res GrabResult, err error) {
+func (b arrBackend) GrabMovie(ctx context.Context, g GrabRequest) (res GrabResult, err error) {
+	a := b.a
 	c := a.C()
 	if c.Radarr == nil {
 		return GrabResult{}, fmt.Errorf("radarr %w", ErrNotConfigured)
@@ -806,7 +807,6 @@ func (a *App) addToQBit(ctx context.Context, add qbit.Add, r Release) (string, e
 	}
 	if scheme, _, _ := strings.Cut(link, ":"); strings.EqualFold(scheme, "magnet") {
 		add.URL = link
-		ids = magnetIDs(link)
 	} else {
 		body, magnet, err := fetchTorrent(ctx, link)
 		if err != nil {
@@ -817,7 +817,6 @@ func (a *App) addToQBit(ctx context.Context, add qbit.Add, r Release) (string, e
 		}
 		if magnet != "" {
 			add.URL = magnet
-			ids = magnetIDs(magnet)
 		} else {
 			h, err := torrent.IDs(body)
 			if err != nil {
@@ -826,6 +825,9 @@ func (a *App) addToQBit(ctx context.Context, add qbit.Add, r Release) (string, e
 			}
 			add.Torrent, ids = body, h
 		}
+	}
+	if add.URL != "" {
+		ids = magnetIDs(add.URL)
 	}
 	if len(ids) == 0 {
 		return "", releaseError{errors.New("cannot track a magnet without a valid BitTorrent info hash")}
@@ -956,9 +958,6 @@ func fetchTorrent(ctx context.Context, link string) ([]byte, string, error) {
 	req.Header.Set("User-Agent", httpx.UserAgent)
 	res, err := cl.Do(req)
 	if err != nil {
-		if magnet != "" {
-			return nil, magnet, nil
-		}
 		return nil, "", httpx.TransportError("fetching torrent", err)
 	}
 	defer res.Body.Close()

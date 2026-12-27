@@ -92,10 +92,10 @@ type Scope struct {
 func buildRequest(t Target, sc Scope, movie *MovieDetail) search.Request {
 	if t.Kind == media.Movie {
 		m := movie
-		return search.Request{Kind: media.Movie, Title: m.Title, Aliases: m.Aliases, Year: m.Year, TmdbID: m.TmdbID, ImdbID: m.ImdbID, Broad: true}
+		return search.Request{Kind: media.Movie, Title: m.Title, Year: m.Year, TmdbID: m.TmdbID, ImdbID: m.ImdbID}
 	}
 	d := t.Series
-	req := search.Request{Kind: media.TV, Title: d.Title, Aliases: d.Aliases, Year: d.Year, TvdbID: d.TvdbID, TmdbID: d.TmdbID, ImdbID: d.ImdbID, Anime: d.Anime}
+	req := search.Request{Kind: media.TV, Title: d.Title, Aliases: d.Aliases, TvdbID: d.TvdbID, ImdbID: d.ImdbID, Anime: d.Anime}
 	focus := map[int]bool{}
 	for _, s := range sc.Seasons {
 		if !focus[s] {
@@ -139,12 +139,22 @@ func buildRequest(t Target, sc Scope, movie *MovieDetail) search.Request {
 		// Seasons with missing episodes first: they are the likeliest next click.
 		var missingFirst, rest []int
 		for _, s := range d.Seasons {
-			if s.Number == 0 || focus[s.Number] || !hasAired(s) {
+			if s.Number == 0 || focus[s.Number] {
 				continue
 			}
-			if seasonMissing(s) {
+			aired, missing := false, len(s.Episodes) == 0
+			for _, e := range s.Episodes {
+				if e.Aired {
+					aired = true
+					if !e.HasFile {
+						missing = true
+						break
+					}
+				}
+			}
+			if missing {
 				missingFirst = append(missingFirst, s.Number)
-			} else {
+			} else if aired {
 				rest = append(rest, s.Number)
 			}
 		}
@@ -152,27 +162,6 @@ func buildRequest(t Target, sc Scope, movie *MovieDetail) search.Request {
 	}
 	sort.Ints(req.Seasons)
 	return req
-}
-
-func seasonMissing(s SeasonDetail) bool {
-	for _, e := range s.Episodes {
-		if e.Aired && !e.HasFile {
-			return true
-		}
-	}
-	return len(s.Episodes) == 0
-}
-
-func hasAired(s SeasonDetail) bool {
-	if len(s.Episodes) == 0 {
-		return true
-	}
-	for _, e := range s.Episodes {
-		if e.Aired {
-			return true
-		}
-	}
-	return false
 }
 
 // Only the exact title goes into Parse. Even case can change language and
@@ -460,6 +449,10 @@ func (s *Session) count() int {
 // Search streams annotated results for a target. emit is never called
 // concurrently.
 func (a *App) Search(ctx context.Context, t Target, sc Scope, emit func(SearchEvent)) (*Session, error) {
+	return a.search(ctx, t, sc, newSession(), emit)
+}
+
+func (a *App) search(ctx context.Context, t Target, sc Scope, sess *Session, emit func(SearchEvent)) (*Session, error) {
 	c := a.C()
 	if c.Search == nil {
 		return nil, fmt.Errorf("prowlarr %w", ErrNotConfigured)
@@ -468,7 +461,6 @@ func (a *App) Search(ctx context.Context, t Target, sc Scope, emit func(SearchEv
 	an := newAnnotator(t, settings.Prefs, a.Languages)
 	native := settings.Import.Native()
 	an.parsed = &a.parsed
-	sess := newSession()
 	start := time.Now()
 	var emitMu sync.Mutex
 	send := func(ev SearchEvent) {
