@@ -3,10 +3,14 @@ package app
 import (
 	"context"
 	"log/slog"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/noxaur/roarr/internal/media"
+	"github.com/noxaur/roarr/internal/qbit"
 )
 
 // Recovery runs even with no open browser and verification turned off.
@@ -95,7 +99,7 @@ func (a *App) recoverDownloads(ctx context.Context) {
 func (n *Native) cleanFinished(ctx context.Context) {
 	c := n.app.C()
 	cfg := n.app.Settings.Get().Import
-	if c.QBit == nil || cfg.Mode != "native" || cfg.Category == "" {
+	if c.QBit == nil || cfg.Mode != "native" {
 		return
 	}
 	retire := map[string]*NativeJob{}
@@ -111,17 +115,27 @@ func (n *Native) cleanFinished(ctx context.Context) {
 	if len(hashes) == 0 {
 		return
 	}
-	ts, err := c.QBit.Torrents(ctx, hashes...)
-	if err != nil {
-		slog.WarnContext(ctx, "cannot check finished downloads", "err", err)
-		return
+	// Keep the hashes query below common proxy request-line limits.
+	var ts []qbit.Torrent
+	for batch := range slices.Chunk(hashes, 100) {
+		rows, err := c.QBit.Torrents(ctx, batch...)
+		if err != nil {
+			slog.WarnContext(ctx, "cannot check finished downloads", "err", err)
+			return
+		}
+		ts = append(ts, rows...)
 	}
+	pm := pathMap("QBIT_PATH_MAP", cfg.PathMap)
 	for _, t := range ts {
 		h := strings.ToLower(t.Hash)
 		j := retire[h]
 		n.mu.Lock()
-		current := j != nil && !n.retiredLocked(j) && j.State == "done"
-		same := current && t.AddedOn == j.SeedAddedOn && t.Category == cfg.Category
+		if j == nil || n.retiredLocked(j) || j.State != "done" {
+			n.mu.Unlock()
+			delete(retire, h)
+			continue
+		}
+		same := t.AddedOn == j.SeedAddedOn && t.Category != "" && t.Category == j.SeedCategory
 		n.mu.Unlock()
 		if !same {
 			continue
@@ -129,6 +143,9 @@ func (n *Native) cleanFinished(ctx context.Context) {
 		// Deletion is asynchronous. Keep polling until the torrent is gone.
 		delete(retire, h)
 		if t.Progress < 1 || (t.State != "stoppedUP" && t.State != "pausedUP") {
+			continue
+		}
+		if !separateDownloads(pm.Map(t.SavePath), cfg.MovieRoot, cfg.TVRoot) {
 			continue
 		}
 		if err := c.QBit.Delete(ctx, h, true); err != nil {
@@ -146,4 +163,36 @@ func (n *Native) cleanFinished(ctx context.Context) {
 		n.mu.Unlock()
 		n.save()
 	}
+}
+
+// qBittorrent deletes the whole payload, including skipped episodes.
+// Never let a library path double as the download directory.
+func separateDownloads(save string, roots ...string) bool {
+	if !filepath.IsAbs(save) {
+		return false
+	}
+	dir, err := filepath.EvalSymlinks(save)
+	if err != nil {
+		return false
+	}
+	for _, root := range roots {
+		if root == "" {
+			continue
+		}
+		library, err := filepath.EvalSymlinks(root)
+		if os.IsNotExist(err) {
+			library = filepath.Clean(root)
+		} else if err != nil {
+			return false
+		}
+		rel, err := filepath.Rel(library, dir)
+		if err != nil || filepath.IsLocal(rel) {
+			return false
+		}
+		rel, err = filepath.Rel(dir, library)
+		if err != nil || filepath.IsLocal(rel) {
+			return false
+		}
+	}
+	return true
 }

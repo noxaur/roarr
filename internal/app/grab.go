@@ -771,7 +771,7 @@ func (a *App) directAdd(ctx context.Context, src *arr.Client, catField string, r
 			break
 		}
 	}
-	hash, err = a.addToQBit(ctx, qbit.Add{Category: category, Paused: paused}, r)
+	hash, err = a.addToQBit(ctx, qbit.Add{Category: category, Paused: paused}, r, nil)
 	return hash, hasClient, err
 }
 
@@ -794,7 +794,7 @@ func alternateID(err error) string {
 // qBittorrent with add's category, save path and paused state. It returns
 // a hash alongside an error only when the add succeeded but listing it
 // failed, so native import and watch-first can keep tracking it.
-func (a *App) addToQBit(ctx context.Context, add qbit.Add, r Release) (string, error) {
+func (a *App) addToQBit(ctx context.Context, add qbit.Add, r Release, native *NativeJob) (string, error) {
 	c := a.C()
 	if c.QBit == nil {
 		return "", fmt.Errorf("qbittorrent %w (set QBIT_URL / QBIT_PASSWORD)", ErrNotConfigured)
@@ -833,6 +833,13 @@ func (a *App) addToQBit(ctx context.Context, add qbit.Add, r Release) (string, e
 		return "", releaseError{errors.New("cannot track a magnet without a valid BitTorrent info hash")}
 	}
 	slog.Info("adding torrent to qbittorrent", "category", category, "hashes", ids, "paused", paused, "file", len(add.Torrent) > 0)
+	// A duplicate can be accepted or recategorized. qBittorrent's
+	// second-resolution timestamps cannot establish ownership.
+	fresh := false
+	if native != nil {
+		existing, err := c.QBit.Torrents(ctx, ids...)
+		fresh = err == nil && len(existing) == 0
+	}
 	id, err := c.QBit.AddWithID(ctx, add)
 	if err != nil {
 		if !errors.Is(err, qbit.ErrRejected) {
@@ -858,6 +865,9 @@ func (a *App) addToQBit(ctx context.Context, add qbit.Add, r Release) (string, e
 			}
 		}
 		return hash, nil
+	}
+	if fresh {
+		native.SeedCategory = category
 	}
 	// Adding is asynchronous for magnets and links; make sure it landed.
 	if id != "" {

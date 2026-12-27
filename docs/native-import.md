@@ -523,12 +523,12 @@ removes the torrent and its data through qBittorrent after a successful
 import. Active seeds and unfinished packs stay. Cleanup retries client
 errors and survives restarts.
 
-A duplicate grab can recategorize a pre-existing torrent. Cleanup therefore
-excludes torrents added before the grab began. The job records
-qBittorrent’s addition time at import. A matching hash
-alone could refer to a later grab. A changed addition time or category
-ends cleanup without deleting anything. Old jobs without this record
-and unrelated downloads in the same folder stay untouched.
+A duplicate grab can recategorize an existing torrent. Only a successful
+lookup showing no matching torrent before submission enables cleanup.
+The original category and addition time distinguish that download from
+later grabs. Changing the default category leaves earlier jobs alone.
+Because qBittorrent removes the whole payload, including skipped files,
+cleanup also requires separate download and library directories.
 
 ## Path mapping and hardlinks
 

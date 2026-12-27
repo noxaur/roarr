@@ -141,7 +141,7 @@ func TestNativeImportsSeasonPackEpisodeByEpisode(t *testing.T) {
 	if err := a.Native.Store().PutTitle(title); err != nil {
 		t.Fatal(err)
 	}
-	a.Native.Track(NativeJob{Hash: "ABC", Created: time.Unix(fq.torrent.AddedOn, 0), Release: pack, Kind: media.TV, TitleKey: title.Key(), TitleName: title.Title, Watch: true, Wanted: [][2]int{{1, 1}, {1, 2}}})
+	a.Native.Track(NativeJob{Hash: "ABC", SeedCategory: "roarr", Release: pack, Kind: media.TV, TitleKey: title.Key(), TitleName: title.Title, Watch: true, Wanted: [][2]int{{1, 1}, {1, 2}}})
 
 	ctx := context.Background()
 	a.Native.tick(ctx)
