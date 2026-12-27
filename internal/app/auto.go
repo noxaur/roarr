@@ -402,7 +402,11 @@ func summarize(r AutoResult) string {
 	}
 	ok := 0
 	reason := ""
+	var warnings []string
 	for _, g := range r.Grabs {
+		if w := g.Result.warning; w != "" && !slices.Contains(warnings, w) {
+			warnings = append(warnings, w)
+		}
 		if g.Result.OK {
 			ok++
 		} else if reason == "" {
@@ -414,14 +418,22 @@ func summarize(r AutoResult) string {
 			}
 		}
 	}
+	var msg string
 	if ok == 0 && reason != "" {
-		return "Nothing grabbed: " + reason
+		msg = "Nothing grabbed: " + reason
+	} else {
+		msg = fmt.Sprintf("Grabbed %d release(s) in %d attempt(s)", ok, len(r.Grabs))
+		if len(r.Missing) > 0 {
+			msg += fmt.Sprintf("; nothing suitable for %d item(s)", len(r.Missing))
+		}
+		msg += "."
 	}
-	msg := fmt.Sprintf("Grabbed %d release(s) in %d attempt(s)", ok, len(r.Grabs))
-	if len(r.Missing) > 0 {
-		msg += fmt.Sprintf("; nothing suitable for %d item(s)", len(r.Missing))
+	for _, w := range warnings {
+		if !strings.Contains(msg, w) {
+			msg += " " + w
+		}
 	}
-	return msg + "."
+	return msg
 }
 
 func (r *Release) option() release.Option {

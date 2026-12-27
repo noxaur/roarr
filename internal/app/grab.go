@@ -42,6 +42,7 @@ type GrabRequest struct {
 
 // GrabResult reports what happened.
 type GrabResult struct {
+	warning     string   // also shown in the Auto summary
 	OK          bool     `json:"ok"`
 	Via         string   `json:"via,omitempty"` // sonarr | radarr | qbittorrent
 	Message     string   `json:"message"`
@@ -53,6 +54,11 @@ type GrabResult struct {
 	MovieID     int      `json:"movieId,omitempty"`
 	Hash        string   `json:"hash,omitempty"`
 	WatchFirst  bool     `json:"watchFirst,omitempty"`
+}
+
+func (r *GrabResult) warn(msg string) {
+	r.warning = msg
+	r.Message += " " + msg
 }
 
 // A failed fetch is safe to replace. A lost response to an add may mean
@@ -288,7 +294,7 @@ func (a *App) grabEpisodes(ctx context.Context, g GrabRequest) (res GrabResult, 
 	if g.WatchFirst != nil {
 		watch = *g.WatchFirst
 	}
-	isPack := len(covers) > 1 && g.Release.Protocol != "usenet"
+	isPack := len(covers) > 1
 	// Sonarr's decision engine refuses multi-season / complete-series packs
 	// outright. With qBittorrent available roarr takes them directly and
 	// imports every episode itself.
@@ -304,16 +310,20 @@ func (a *App) grabEpisodes(ctx context.Context, g GrabRequest) (res GrabResult, 
 
 	var warning, alternate string
 	if g.Force {
-		hash, err := a.directAdd(ctx, c.Sonarr.Client, "tvCategory", g.Release, watch && isPack)
+		track := watch && isPack && g.Release.Protocol != "usenet"
+		hash, hasClient, err := a.directAdd(ctx, c.Sonarr.Client, "tvCategory", g.Release, track)
 		if err != nil && hash == "" {
 			return GrabResult{}, err
 		}
 		res.OK, res.Via, res.Hash = true, "qbittorrent", hash
-		res.Message = "Sent straight to qBittorrent; Sonarr will import it."
+		res.Message = "Sent straight to qBittorrent."
 		if err != nil {
 			warning = err.Error()
 			alternate = alternateID(err)
 			res.Message = warning + "."
+		}
+		if !track && !hasClient {
+			res.warn("Sonarr has no enabled qBittorrent client. The download may need a manual import.")
 		}
 	} else {
 		push := pushFor(g.Release)
@@ -327,12 +337,12 @@ func (a *App) grabEpisodes(ctx context.Context, g GrabRequest) (res GrabResult, 
 			},
 			setProfile: func(ctx context.Context, id int) error { return c.Sonarr.SetQualityProfile(ctx, d.ID, id) },
 			anyway:     func() (url.Values, map[string]any) { return sonarrSearchFor(d, covers, wanted) },
-		}, g, res)
+		}, &g.Release, res)
 		if err != nil || !res.OK {
 			return res, err
 		}
 	}
-	if watch && isPack && c.QBit != nil {
+	if watch && isPack && g.Release.Protocol != "usenet" && c.QBit != nil {
 		a.Watch.Track(WatchJob{Hash: res.Hash, AlternateID: alternate, Message: warning, Title: g.Release.Title, Kind: media.TV, SeriesID: d.ID, TvdbID: d.TvdbID, SeriesTitle: d.Title, Wanted: wanted, Covers: covers, AddedPaused: g.Force})
 		res.WatchFirst = true
 		res.Message += " Episodes will be imported one by one as they finish."
@@ -369,13 +379,16 @@ func (a *App) grabMovie(ctx context.Context, g GrabRequest) (res GrabResult, err
 	}
 	res = GrabResult{MovieID: g.MovieID}
 	if g.Force {
-		hash, err := a.directAdd(ctx, c.Radarr.Client, "movieCategory", g.Release, false)
+		hash, hasClient, err := a.directAdd(ctx, c.Radarr.Client, "movieCategory", g.Release, false)
 		if err != nil && hash == "" {
 			return GrabResult{}, err
 		}
-		res.OK, res.Via, res.Hash, res.Message = true, "qbittorrent", hash, "Sent straight to qBittorrent; Radarr will import it."
+		res.OK, res.Via, res.Hash, res.Message = true, "qbittorrent", hash, "Sent straight to qBittorrent."
 		if err != nil {
 			res.Message = err.Error()
+		}
+		if !hasClient {
+			res.warn("Radarr has no enabled qBittorrent client. The download may need a manual import.")
 		}
 		return res, nil
 	}
@@ -392,7 +405,7 @@ func (a *App) grabMovie(ctx context.Context, g GrabRequest) (res GrabResult, err
 		anyway: func() (url.Values, map[string]any) {
 			return url.Values{"movieId": {strconv.Itoa(g.MovieID)}}, map[string]any{"movieId": g.MovieID}
 		},
-	}, g, res)
+	}, &g.Release, res)
 }
 
 // arrPush is a release for an *arr app to download, with how to get past
@@ -409,14 +422,12 @@ type arrPush struct {
 	anyway func() (url.Values, map[string]any)
 }
 
-// pushGrab pushes a release to an *arr app. A release it declines for
-// quality is pushed again under a profile that takes any quality; one
-// declined for anything else is grabbed from the app's own search, as its
-// "grab anyway" does. res carries what the caller already knows.
-func (a *App) pushGrab(ctx context.Context, p arrPush, g GrabRequest, res GrabResult) (out GrabResult, err error) {
+// After a decline, retry under the permissive profile. If that still
+// fails, try the same release from the app's own search cache.
+func (a *App) pushGrab(ctx context.Context, p arrPush, r *Release, res GrabResult) (out GrabResult, err error) {
 	c := a.C()
-	a.pushTarget(ctx, p.cl, p.app, g.Release, &p.push)
-	grabbed := confirmGrab(ctx, p.cl, g.Release.Title)
+	a.pushTarget(ctx, p.cl, p.app, *r, &p.push)
+	grabbed := confirmGrab(ctx, p.cl, r.Title)
 	decisions, err := p.cl.Push(ctx, p.push)
 	if err != nil {
 		return GrabResult{}, submissionError(err)
@@ -424,7 +435,7 @@ func (a *App) pushGrab(ctx context.Context, p arrPush, g GrabRequest, res GrabRe
 	bypassed, stuck := false, ""
 	defer func() {
 		if stuck != "" {
-			out.Message += " " + stuck
+			out.warn(stuck)
 		}
 	}()
 	if ok, _ := approved(decisions); !ok {
@@ -442,14 +453,14 @@ func (a *App) pushGrab(ctx context.Context, p arrPush, g GrabRequest, res GrabRe
 	if ok, rej := approved(decisions); !ok {
 		q, extra := p.anyway()
 		if q == nil {
-			return a.declined(res, p.app+" declined this release", rej, g, c), nil
+			return a.declined(res, p.app+" declined this release", rej, r, c), nil
 		}
-		if err := a.grabAnyway(ctx, p.cl, q, extra, g.Release); err != nil {
+		if err := a.grabAnyway(ctx, p.cl, q, extra, r); err != nil {
 			var uncertain uncertainGrab
 			if errors.As(err, &uncertain) {
 				return GrabResult{}, err
 			}
-			return a.declined(res, p.app+" declined this release and could not be made to take it ("+err.Error()+")", rej, g, c), nil
+			return a.declined(res, p.app+" declined this release and could not be made to take it ("+err.Error()+")", rej, r, c), nil
 		}
 		forced = true
 	}
@@ -457,17 +468,15 @@ func (a *App) pushGrab(ctx context.Context, p arrPush, g GrabRequest, res GrabRe
 	if !forced {
 		ok, err := grabbed()
 		if err == nil && !ok {
-			res.Message = p.app + " accepted the release but its download client did not take it (see " + p.app + " → System → Logs)"
-			res.CanForce = c.QBit != nil && g.Release.Protocol != "usenet"
-			return res, nil
+			return a.declined(res, p.app+" accepted the release but its download client did not take it (see "+p.app+" → System → Logs)", nil, r, c), nil
 		}
 		unknown = err
 	}
-	res.OK, res.Via, res.Hash = true, strings.ToLower(p.app), strings.ToLower(g.Release.InfoHash)
+	res.OK, res.Via, res.Hash = true, strings.ToLower(p.app), strings.ToLower(r.InfoHash)
 	switch {
 	case unknown != nil:
 		res.Unconfirmed = true
-		res.Message = unconfirmed(p.app, unknown)
+		res.Message = fmt.Sprintf("%s accepted the release, but roarr could not check that its download client took it (%v). Look in %s → Activity.", p.app, unknown, p.app)
 	case forced:
 		res.Message = p.app + " is downloading it (all " + p.app + " checks skipped)."
 	case bypassed:
@@ -478,10 +487,10 @@ func (a *App) pushGrab(ctx context.Context, p arrPush, g GrabRequest, res GrabRe
 	return res, nil
 }
 
-func (a *App) declined(res GrabResult, msg string, rej []string, g GrabRequest, c *Clients) GrabResult {
+func (a *App) declined(res GrabResult, msg string, rej []string, r *Release, c *Clients) GrabResult {
 	res.Message = msg
 	res.Rejections = rej
-	res.CanForce = c.QBit != nil && g.Release.Protocol != "usenet"
+	res.CanForce = c.QBit != nil && r.Protocol != "usenet"
 	return res
 }
 
@@ -524,7 +533,7 @@ func sonarrSearchFor(d *SeriesDetail, covers, wanted []int) (url.Values, map[str
 //
 // That search is as slow as the *arr's slowest indexer, so it gets its own
 // deadline: an auto run grabs its other picks on the caller's budget.
-func (a *App) grabAnyway(ctx context.Context, c *arr.Client, q url.Values, extra map[string]any, r Release) error {
+func (a *App) grabAnyway(ctx context.Context, c *arr.Client, q url.Values, extra map[string]any, r *Release) error {
 	ctx, cancel := context.WithTimeout(ctx, grabAnywayWait)
 	defer cancel()
 	results, err := c.InteractiveSearch(ctx, q)
@@ -541,6 +550,15 @@ func (a *App) grabAnyway(ctx context.Context, c *arr.Client, q url.Values, extra
 			return uncertainGrab{err}
 		}
 		return err
+	}
+	// A title and size match can be another tracker's copy. If the
+	// cache lacks a hash, watch-first needs this title for queue lookup.
+	r.InfoHash = hit.InfoHash
+	if hit.Title != "" {
+		r.Title = hit.Title
+	}
+	if hit.Protocol != "" {
+		r.Protocol = hit.Protocol
 	}
 	return nil
 }
@@ -631,12 +649,6 @@ func confirmGrab(ctx context.Context, c *arr.Client, title string) func() (bool,
 			}
 		}
 	}
-}
-
-// unconfirmed is the grab message for an approved push whose "grabbed" event
-// could not be looked up.
-func unconfirmed(app string, err error) string {
-	return fmt.Sprintf("%s accepted the release, but roarr could not check that its download client took it (%v). Look in %s → Activity.", app, err, app)
 }
 
 func pushFor(r Release) arr.PushRelease {
@@ -734,7 +746,7 @@ func swapOrigin(link, from, to string) string {
 	if err1 != nil || err2 != nil || err3 != nil || tu.Host == "" {
 		return link
 	}
-	if !strings.EqualFold(lu.Host, fu.Host) || strings.EqualFold(lu.Host, tu.Host) {
+	if !strings.EqualFold(lu.Host, fu.Host) {
 		return link
 	}
 	lu.Scheme, lu.Host = tu.Scheme, tu.Host
@@ -744,26 +756,25 @@ func swapOrigin(link, from, to string) string {
 // directAdd fetches the release and adds it to qBittorrent in the *arr's
 // category, so the *arr picks it up for import. For packs it starts paused
 // so watch-first priorities are in place before the first byte arrives.
-func (a *App) directAdd(ctx context.Context, src *arr.Client, catField string, r Release, paused bool) (string, error) {
+func (a *App) directAdd(ctx context.Context, src *arr.Client, catField string, r Release, paused bool) (hash string, hasClient bool, err error) {
 	c := a.C()
 	if c.QBit == nil {
-		return "", fmt.Errorf("qbittorrent %w (set QBIT_URL / QBIT_PASSWORD)", ErrNotConfigured)
+		return "", false, fmt.Errorf("qbittorrent %w (set QBIT_URL / QBIT_PASSWORD)", ErrNotConfigured)
 	}
 	category := ""
 	dcs, err := src.DownloadClients(ctx)
 	if err != nil {
-		return "", fmt.Errorf("reading the qBittorrent category from %s: %w", src.Service, err)
+		return "", false, fmt.Errorf("reading the qBittorrent category from %s: %w", src.Service, err)
 	}
 	for _, d := range dcs {
 		if d.Implementation == "QBittorrent" && d.Enable {
+			hasClient = true
 			category = d.FieldString(catField)
 			break
 		}
 	}
-	if category == "" {
-		slog.Warn("no enabled qBittorrent download client in the *arr: the torrent is added without its category and will not be imported automatically", "service", src.Service)
-	}
-	return a.addToQBit(ctx, qbit.Add{Category: category, Paused: paused}, r)
+	hash, err = a.addToQBit(ctx, qbit.Add{Category: category, Paused: paused}, r)
+	return hash, hasClient, err
 }
 
 // Older clients can accept a hybrid without telling us which ID they use.
