@@ -24,11 +24,12 @@ import (
 // swarmQBit keeps torrents by hash: adds create them in state, deletes
 // remove them.
 type swarmQBit struct {
-	mu       sync.Mutex
-	torrents map[string]qbit.Torrent
-	files    map[string][]qbit.File
-	state    string // state of added torrents
-	deleted  []string
+	mu           sync.Mutex
+	torrents     map[string]qbit.Torrent
+	files        map[string][]qbit.File
+	state        string // state of added torrents
+	deleted      []string
+	refuseDelete bool
 }
 
 func (f *swarmQBit) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -57,6 +58,10 @@ func (f *swarmQBit) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.torrents[h] = qbit.Torrent{Hash: h, Name: h, State: f.state, SavePath: "/downloads/"}
 		_, _ = w.Write([]byte("Ok."))
 	case "/api/v2/torrents/delete":
+		if f.refuseDelete {
+			http.Error(w, "busy", http.StatusInternalServerError)
+			return
+		}
 		for _, h := range strings.Split(r.Form.Get("hashes"), "|") {
 			delete(f.torrents, h)
 			f.deleted = append(f.deleted, h+":"+r.Form.Get("deleteFiles"))
@@ -428,5 +433,103 @@ func TestReplaceActiveNativeDownload(t *testing.T) {
 	res, err := a.Native.Replace(t.Context(), deadHash, "replaced from Downloads", false)
 	if err != nil || !fq.has(goodHash) {
 		t.Fatalf("replacement skipped its own queued episode: %+v, %v", res, err)
+	}
+}
+
+func TestReplaceActivePackKeepsOtherDownloadsQueued(t *testing.T) {
+	for _, other := range []bool{false, true} {
+		name := "missing"
+		if other {
+			name = "already queued elsewhere"
+		}
+		t.Run(name, func(t *testing.T) {
+			a, fq, show := replaceApp(t)
+			n := a.Native
+			fq.torrents[deadHash] = qbit.Torrent{Hash: deadHash, State: "downloading"}
+			j := NativeJob{Hash: deadHash, Kind: media.TV, TitleKey: show.Key(), Release: "Show.S01E01.1080p.WEB-DL-DEAD", Wanted: [][2]int{{1, 1}, {1, 2}}}
+			n.Track(j)
+			if other {
+				n.Track(NativeJob{Hash: "other", Kind: media.TV, TitleKey: show.Key(), Wanted: [][2]int{{1, 1}}})
+			}
+			p := filepath.Join(n.Importer().TitleFolder(show), "Season 01", "Show - S01E01.mkv")
+			writeLib(t, p)
+			if err := n.Store().Put(importer.FileRecord{TitleKey: show.Key(), Season: 1, Episodes: []int{1}, Path: p, Hash: deadHash}); err != nil {
+				t.Fatal(err)
+			}
+			res, err := n.Replace(t.Context(), deadHash, "verification warning", true)
+			if err != nil || fileExists(p) || fq.has(deadHash) || fq.has(goodHash) == other {
+				t.Fatalf("re-grab: %+v, %v, jobs %+v", res, err, n.Jobs())
+			}
+		})
+	}
+}
+
+func TestReplaceStopsBeforeDiscardWhenClientRefuses(t *testing.T) {
+	a, fq, show := replaceApp(t)
+	n := a.Native
+	fq.torrents[deadHash] = qbit.Torrent{Hash: deadHash}
+	fq.refuseDelete = true
+	n.Track(NativeJob{Hash: deadHash, Kind: media.TV, TitleKey: show.Key(), Release: "Show.S01E01.1080p.WEB-DL-DEAD", Wanted: [][2]int{{1, 1}}})
+	p := filepath.Join(n.Importer().TitleFolder(show), "Season 01", "Show - S01E01.mkv")
+	writeLib(t, p)
+	if err := n.Store().Put(importer.FileRecord{TitleKey: show.Key(), Path: p, Hash: deadHash}); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := n.Replace(t.Context(), deadHash, "warning", true); err == nil || len(res.Grabs) != 0 || !fq.has(deadHash) || !fileExists(p) {
+		t.Fatalf("failed removal discarded the file or started a replacement: %+v, %v", res, err)
+	}
+	n.failRelease(n.jobs[deadHash], "bad release")
+	if _, err := n.Replace(t.Context(), deadHash, "", false); err == nil || n.Jobs()[0].Replacement != "" {
+		t.Fatalf("could not retry failed job after refusal: %+v, %v", n.Jobs(), err)
+	}
+	fq.mu.Lock()
+	fq.refuseDelete = false
+	fq.mu.Unlock()
+	if _, err := n.Replace(t.Context(), deadHash, "warning", true); err != nil || fileExists(p) || !fq.has(goodHash) {
+		t.Fatalf("retry: %+v, %v", n.Jobs(), err)
+	}
+}
+
+func TestRemovedFailureDoesNotRetireAnotherJobWithSameHash(t *testing.T) {
+	for name, readded := range map[string]bool{"removed": false, "already readded": true} {
+		t.Run(name, func(t *testing.T) {
+			a, _, dir := nativeLibraryApp(t)
+			n := a.Native
+			title := importer.Title{Kind: media.Movie, Title: "Film", TmdbID: 7}
+			if err := n.Store().PutTitle(title); err != nil {
+				t.Fatal(err)
+			}
+			j := NativeJob{Hash: deadHash, Kind: media.Movie, TitleKey: title.Key(), Release: "Film.1080p"}
+			n.Track(j)
+			n.failRelease(n.jobs[deadHash], "stalled")
+			n.tick(t.Context())
+			if len(n.bad) != 1 {
+				t.Fatal("failure was not queued")
+			}
+			queued := <-n.bad
+
+			n.Remove(deadHash)
+			writeLib(t, filepath.Join(dir, "Film.mkv"))
+			fq := &swarmQBit{
+				torrents: map[string]qbit.Torrent{deadHash: {Hash: deadHash, State: "uploading", SavePath: dir, Progress: 1}},
+				files:    map[string][]qbit.File{deadHash: {{Name: "Film.mkv", Progress: 1, Priority: 1}}},
+			}
+			srv := httptest.NewServer(fq)
+			defer srv.Close()
+			a.clients.QBit = qbit.New(srv.URL, "", "")
+			if readded {
+				n.Track(j)
+			}
+			if _, err := n.replaceClaimed(t.Context(), queued, "", false); err == nil || !fq.has(deadHash) {
+				t.Fatalf("stale replacement deleted a new download: %v, %v", fq.deleted, err)
+			}
+			if !readded {
+				n.Track(j)
+			}
+			n.tick(t.Context())
+			if job := n.Jobs()[0]; job.State != "done" || len(n.Store().Files(title.Key())) != 1 {
+				t.Fatalf("replacement kept a stale claim on the hash: %+v", job)
+			}
+		})
 	}
 }

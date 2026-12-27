@@ -421,14 +421,15 @@ func (a *App) takeOverSonarr(ctx context.Context, son *arr.Sonarr, root string, 
 		}
 		n.setTakeover(func(st *TakeoverState) { st.Step = fmt.Sprintf("Sonarr: %s (%d of %d)", sr.Title, i+1, len(series)) })
 		if sr.TmdbID == 0 { // Sonarr v3 has no TMDB ids, and roarr reloads episode lists from TMDB
-			if sr.TmdbID = a.tmdbForTvdb(ctx, sr.Title, sr.TvdbID); sr.TmdbID == 0 {
-				skip(sr.Title, errors.New("taken over, but TMDB does not know its TVDB id, so roarr will not learn of new episodes"))
-			}
+			sr.TmdbID = a.tmdbForTvdb(ctx, sr.Title, sr.TvdbID)
 		}
 		t, files, err := a.takeOverShow(ctx, son, sr, roots, root, maps)
 		if err != nil {
 			skip(sr.Title, err)
 			continue
+		}
+		if t.TMDB() == 0 {
+			skip(sr.Title, errors.New("taken over, but TMDB does not know its TVDB id, so roarr will not learn of new episodes"))
 		}
 		if err := batch.add(ctx, t, files); err != nil {
 			return err
@@ -455,6 +456,7 @@ func (a *App) takeOverShow(ctx context.Context, son *arr.Sonarr, sr arr.Series, 
 	}
 	t := importer.Title{Kind: media.TV, Title: sr.Title, Year: sr.Year, TmdbID: sr.TmdbID, TvdbID: sr.TvdbID, ImdbID: sr.ImdbID,
 		Anime: sr.SeriesType == "anime", Poster: arr.Poster(sr.Images), MetaAt: time.Now().UTC().Format(time.RFC3339), Unmonitored: !sr.Monitored}
+	a.Native.keepShowKey(&t)
 	t.Folder = folderName(root, folder, t)
 	for _, alt := range sr.AlternateTitles {
 		t.Aliases = append(t.Aliases, alt.Title)
@@ -740,6 +742,7 @@ func (a *App) takeOverFolders(ctx context.Context, skip func(string, error)) err
 				skip(e.Name(), err)
 				continue
 			}
+			n.keepShowKey(&t)
 			t.Folder = folderName(root, dir, t)
 			if _, ok := n.store.Title(t.Key()); ok || claimed[t.Key()] {
 				skip(e.Name(), errors.New("another folder already holds "+importer.TitleWithYear(t.Title, t.Year)))

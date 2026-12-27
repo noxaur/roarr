@@ -539,7 +539,7 @@ func (v *Verification) beforeImport(ctx context.Context, c importer.Candidate) e
 	v.mu.Lock()
 	r, ok := v.recs[hash]
 	if !ok {
-		r = &VerifyRecord{Hash: hash, Source: "roarr", Kind: c.Title.Kind, TmdbID: c.Title.TmdbID, TvdbID: c.Title.TvdbID, Title: c.Title.Title, Release: c.Release, Added: time.Now(), State: "pending"}
+		r = &VerifyRecord{Hash: hash, Source: "roarr", Kind: c.Title.Kind, TmdbID: c.Title.TMDB(), TvdbID: c.Title.TvdbID, Title: c.Title.Title, Release: c.Release, Added: time.Now(), State: "pending"}
 		v.addLocked(r)
 	}
 	judged := r.Verdict != nil

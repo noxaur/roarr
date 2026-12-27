@@ -23,13 +23,13 @@ func (n *Native) replaceLoop(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case hash := <-n.bad:
+		case j := <-n.bad:
 			rctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-			switch _, err := n.Replace(rctx, hash, "", false); {
+			switch _, err := n.replaceClaimed(rctx, j, "", false); {
 			case errors.Is(err, errSearchBusy):
-				slog.Debug("native: replacement waits for a running search", "hash", hash)
+				slog.Debug("native: replacement waits for a running search", "hash", j.Hash)
 			case err != nil:
-				slog.Warn("native: could not replace a failed download", "hash", hash, "err", err)
+				slog.Warn("native: could not replace a failed download", "hash", j.Hash, "err", err)
 			}
 			cancel()
 		}
@@ -46,20 +46,35 @@ func (n *Native) replaceLoop(ctx context.Context) {
 func (n *Native) Replace(ctx context.Context, hash, reason string, discard bool) (AutoResult, error) {
 	hash = strings.ToLower(hash)
 	n.mu.Lock()
-	j, ok := n.jobs[hash]
-	var job NativeJob
-	if ok {
-		job = *j
-		job.Files = append([]NativeFile(nil), j.Files...)
-		n.replacing[hash] = true
-	}
-	n.mu.Unlock()
-	if !ok {
+	j := n.jobs[hash]
+	if j == nil {
+		n.mu.Unlock()
 		return AutoResult{}, fmt.Errorf("download %s not found", hash)
 	}
+	if j.replacing {
+		n.mu.Unlock()
+		return AutoResult{}, errSearchBusy
+	}
+	j.replacing = true
+	n.mu.Unlock()
+	return n.replaceClaimed(ctx, j, reason, discard)
+}
+
+// A failed job can be removed and the same hash added again before the
+// replacement worker gets to it. Only the original job owns the claim.
+func (n *Native) replaceClaimed(ctx context.Context, j *NativeJob, reason string, discard bool) (AutoResult, error) {
+	n.mu.Lock()
+	hash := j.Hash
+	if n.jobs[hash] != j {
+		n.mu.Unlock()
+		return AutoResult{}, fmt.Errorf("download %s is no longer tracked", hash)
+	}
+	job := *j
+	job.Files = append([]NativeFile(nil), j.Files...)
+	n.mu.Unlock()
 	defer func() {
 		n.mu.Lock()
-		delete(n.replacing, hash)
+		j.replacing = false
 		n.mu.Unlock()
 	}()
 	if reason == "" {

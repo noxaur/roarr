@@ -24,8 +24,8 @@ import (
 // actions come from roarr's own library.json, with metadata from TMDB
 // through Seerr. The API shapes are the same as in arr mode:
 //
-//   - A title's library id is its TMDB id (without one: tvdbIDBase plus
-//     its TVDB id).
+//   - The library id is set at first import to the TMDB id if known,
+//     otherwise tvdbIDBase plus the TVDB id.
 //   - An episode's id is season*10000 + number (importer.EpisodeID).
 //   - Monitoring: a title is monitored unless switched off. Its monitored
 //     episodes are the ones grabbed or monitored on purpose, and every
@@ -130,7 +130,7 @@ func (n *Native) queued(key string) map[[2]int]bool {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	for _, j := range n.jobs {
-		if j.TitleKey != key || j.final() || n.replacing[j.Hash] {
+		if j.TitleKey != key || j.final() || j.replacing {
 			continue
 		}
 		if j.Kind == media.Movie {
@@ -281,7 +281,7 @@ func bestMovieFile(files []importer.LibraryFile) (importer.LibraryFile, bool) {
 func nativeItem(t importer.Title) LibraryItem {
 	id := NativeID(t)
 	return LibraryItem{Key: string(t.Kind) + ":" + strconv.Itoa(id), Kind: t.Kind, ID: id, Title: t.Title, Year: t.Year, Poster: t.Poster,
-		Monitored: !t.Unmonitored, TvdbID: t.TvdbID, TmdbID: t.TmdbID, ImdbID: t.ImdbID, Aliases: t.Aliases, Anime: t.Anime}
+		Monitored: !t.Unmonitored, TvdbID: t.TvdbID, TmdbID: t.TMDB(), ImdbID: t.ImdbID, Aliases: t.Aliases, Anime: t.Anime}
 }
 
 func (st showState) libraryItem(t importer.Title) LibraryItem {
@@ -327,21 +327,8 @@ func (a *App) nativeTitleID(kind media.Kind, tvdbID, tmdbID int) int {
 	if !a.nativeLib(kind) || a.Native == nil || (tvdbID == 0 && tmdbID == 0) {
 		return 0
 	}
-	if tvdbID == 0 && tmdbID > 0 {
-		key := importer.Title{Kind: kind, TmdbID: tmdbID}.Key()
-		if _, ok := a.Native.store.Title(key); ok {
-			return tmdbID
-		}
-		return 0
-	}
-	// A TVDB ID can match a title keyed by TMDB. With both IDs, the
-	// first match in key order wins.
-	for _, t := range a.Native.store.Titles() {
-		if t.Kind == kind && (tmdbID != 0 && t.TmdbID == tmdbID || tvdbID != 0 && t.TvdbID == tvdbID) {
-			return NativeID(t)
-		}
-	}
-	return 0
+	t, _ := a.Native.store.FindTitle(kind, tvdbID, tmdbID)
+	return NativeID(t)
 }
 
 // appendNativeItems lists only the kinds roarr manages itself.
@@ -370,10 +357,10 @@ func (a *App) appendNativeItems(items []LibraryItem) []LibraryItem {
 
 func (a *App) nativeSeriesMeta(ctx context.Context, t importer.Title, fresh bool) (importer.Title, *seerr.TV) {
 	c := a.C()
-	if c.Seerr == nil || t.TmdbID == 0 {
+	if c.Seerr == nil || t.TMDB() == 0 {
 		return t, nil
 	}
-	tv, err := c.Seerr.TV(ctx, t.TmdbID)
+	tv, err := c.Seerr.TV(ctx, t.TMDB())
 	if err != nil {
 		slog.Warn("native library: TMDB lookup failed; using stored metadata", "title", t.Title, "err", err)
 		return t, nil
@@ -470,7 +457,7 @@ func (a *App) refreshShowMeta(ctx context.Context, t importer.Title, tv *seerr.T
 	for _, s := range tv.Seasons {
 		seasons = append(seasons, s.SeasonNumber)
 	}
-	eps, err := seerrEpisodes(ctx, a.C().Seerr, t.TmdbID, seasons)
+	eps, err := seerrEpisodes(ctx, a.C().Seerr, t.TMDB(), seasons)
 	if err != nil {
 		slog.Warn("native library: episode list not refreshed", "title", t.Title, "err", err)
 		return t
@@ -589,7 +576,7 @@ func (a *App) nativeEpisodes(ctx context.Context, id int, act EpisodeAction) (Ac
 		}
 		return ActionResult{OK: true, Count: len(ids), Message: fmt.Sprintf("%s %s", verb, plural(len(ids), "episode"))}, nil
 	case "search":
-		req := AutoRequest{Kind: media.TV, SeriesID: id, TvdbID: t.TvdbID, TmdbID: t.TmdbID, EpisodeIDs: ids}
+		req := AutoRequest{Kind: media.TV, SeriesID: id, TvdbID: t.TvdbID, TmdbID: t.TMDB(), EpisodeIDs: ids}
 		if !n.startSearch(t.Key(), func(ctx context.Context) { a.logAuto(ctx, t, req) }) {
 			return ActionResult{OK: true, Message: "roarr is already searching for " + t.Title}, nil
 		}
@@ -994,7 +981,7 @@ func (a *App) missingRequest(ctx context.Context, t importer.Title, all bool) (A
 	if len(ids) == 0 {
 		return AutoRequest{}, 0, nil
 	}
-	return AutoRequest{Kind: media.TV, SeriesID: id, TvdbID: t.TvdbID, TmdbID: t.TmdbID, EpisodeIDs: ids, Monitored: !all}, len(ids), nil
+	return AutoRequest{Kind: media.TV, SeriesID: id, TvdbID: t.TvdbID, TmdbID: t.TMDB(), EpisodeIDs: ids, Monitored: !all}, len(ids), nil
 }
 
 // SearchMissing starts a search for what a native library title misses
@@ -1177,7 +1164,7 @@ func (a *App) upgradeRequest(t importer.Title) (AutoRequest, int) {
 	}
 	sort.Ints(ids)
 	ids = slices.Compact(ids) // two files can hold one episode
-	return AutoRequest{Kind: media.TV, SeriesID: NativeID(t), TvdbID: t.TvdbID, TmdbID: t.TmdbID, EpisodeIDs: ids, Upgrade: true, Monitored: true}, len(ids)
+	return AutoRequest{Kind: media.TV, SeriesID: NativeID(t), TvdbID: t.TvdbID, TmdbID: t.TMDB(), EpisodeIDs: ids, Upgrade: true, Monitored: true}, len(ids)
 }
 
 // airLoop grabs new episodes soon after they air, and keeps the episode
@@ -1246,7 +1233,7 @@ func (n *Native) refreshShows(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		if t.TmdbID == 0 || n.app.C().Seerr == nil {
+		if t.TMDB() == 0 || n.app.C().Seerr == nil {
 			continue
 		}
 		tctx, cancel := context.WithTimeout(ctx, time.Minute)
@@ -1299,7 +1286,7 @@ func (n *Native) searchAired(ctx context.Context, last map[string]time.Time, now
 		}
 		last[key] = now
 		tctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-		a.logAuto(tctx, t, AutoRequest{Kind: media.TV, SeriesID: NativeID(t), TvdbID: t.TvdbID, TmdbID: t.TmdbID, EpisodeIDs: ids, Monitored: true})
+		a.logAuto(tctx, t, AutoRequest{Kind: media.TV, SeriesID: NativeID(t), TvdbID: t.TvdbID, TmdbID: t.TMDB(), EpisodeIDs: ids, Monitored: true})
 		cancel()
 		n.releaseSearch(key)
 		select {
