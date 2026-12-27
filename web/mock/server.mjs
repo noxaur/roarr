@@ -267,7 +267,8 @@ const findRec = (h) => verifyRecs.find((r) => r.hash === h.toLowerCase());
 // The activity, verify, status and requests feeds, sent whole on connect and on every change.
 const activityMessage = () => ({ type: "activity", items: activity.items, errors: activity.errors });
 const verifyMessage = () => ({ type: "verify", enabled: true, items: verifyRecs });
-const appStatus = () => ({ version: "mock", importMode: settings.settings.import.mode, standalone: !!settings.settings.import.standalone, library: keepers(), seerrAutoFetch: settings.settings.behaviour.seerrAutoFetch || !!settings.settings.import.standalone, languages: LANGUAGES });
+const standaloneMode = () => settings.settings.import.mode === "native" && !!settings.settings.import.standalone;
+const appStatus = () => ({ version: "mock", importMode: settings.settings.import.mode, standalone: standaloneMode(), library: keepers(), seerrAutoFetch: settings.settings.behaviour.seerrAutoFetch || standaloneMode(), languages: LANGUAGES });
 const statusMessage = () => ({ type: "status", ...appStatus() });
 const requestsMessage = () => ({ type: "requests", pending: null });
 const publishFeed = (message) => {
@@ -329,7 +330,7 @@ function importsStatus(query) {
     files: [{ titleKey: "tv:tvdb:70004", path: "/media/tv/Pluribus/Season 01/Pluribus - S01E04.mkv", size: 1.2e9, importedAt: ago(190) }],
     takeover: { ...takeover },
     blocklist,
-    standalone: !!im.standalone,
+    standalone: standaloneMode(),
     missingSearchHours: im.missingSearchHours ?? 24,
   };
   if (query.get("summary") === "1") {
@@ -358,7 +359,7 @@ const blocklist = [
 
 const takeover = { running: false, shows: 0, movies: 0, files: 0 };
 function takeoverPlan() {
-  const standalone = !!settings.settings.import.standalone;
+  const standalone = standaloneMode();
   return {
     standalone,
     ...(standalone ? {} : { sonarr: { titles: 3, roots: [{ path: "/tv", local: "/media/tv", ok: true }] }, radarr: { titles: 4, roots: [{ path: "/movies", local: "/media/movies", ok: true }] } }),
@@ -699,7 +700,7 @@ async function handle(req, res) {
     return json(res, takeoverPlan(), 202);
   }
   if (route === "GET /api/status") return json(res, { ...appStatus(), services: { prowlarr: { configured: true, ok: true, version: "2.0", ms: 12 }, sonarr: { configured: true, ok: true, version: "4.0", ms: 20 }, radarr: { configured: true, ok: true, version: "6.0", ms: 18 }, seerr: { configured: false, ok: false }, jellyfin: { configured: false, ok: false }, qbittorrent: { configured: true, ok: false, error: "connection refused" } } });
-  if (route === "GET /api/requests") return json(res, { items: [], configured: false });
+  if (route === "GET /api/requests") return json(res, { items: [], configured: false, autoFetch: appStatus().seerrAutoFetch });
   if (/^POST \/api\/requests\/\d+\/(approve|decline)$/.test(route)) return json(res, { error: "seerr is not configured" }, 424);
   if ((m = route.match(/^GET \/api\/profiles\/(tv|movie)$/)) && keepers()[m[1]] === "roarr") return json(res, { error: "roarr has no quality profiles" }, 424);
   if (/^GET \/api\/profiles\/(tv|movie)$/.test(route)) return json(res, { profiles: [{ id: 1, name: "HD-1080p" }, { id: 2, name: "Ultra-HD" }] });

@@ -435,3 +435,31 @@ func TestLibraryDeleteTargetsDisplayedServer(t *testing.T) {
 		t.Fatalf("current page deleted TMDB %d", deleted.Load())
 	}
 }
+
+func TestRequestsReportsEffectiveAutoFetch(t *testing.T) {
+	t.Setenv("SEERR_AUTO_FETCH", "false")
+	seerr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"results":[]}`)
+	}))
+	defer seerr.Close()
+	for _, mode := range []string{"native", "arr"} {
+		_, roarr := startLiveTestServer(t, func(s *config.Settings) {
+			s.Seerr.URL = seerr.URL
+			s.Import.Mode, s.Import.Standalone = mode, true
+		})
+		res, err := http.Get(roarr.URL + "/api/requests")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var inbox struct {
+			Configured bool
+			AutoFetch  *bool
+			Items      []app.RequestItem
+		}
+		err = json.NewDecoder(res.Body).Decode(&inbox)
+		res.Body.Close()
+		if err != nil || !inbox.Configured || inbox.Items == nil || inbox.AutoFetch == nil || *inbox.AutoFetch != (mode == "native") {
+			t.Errorf("%s inbox: %+v, %v", mode, inbox, err)
+		}
+	}
+}

@@ -840,19 +840,14 @@ func (s *Server) requests(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 	items, err := s.app.Requests(ctx, r.URL.Query().Get("filter"))
-	// Seerr is optional: the UI asks on every load and hides Requests.
-	if errors.Is(err, app.ErrNotConfigured) {
-		writeJSON(w, 200, map[string]any{"items": []app.RequestItem{}, "configured": false})
-		return
-	}
-	if err != nil {
+	configured := !errors.Is(err, app.ErrNotConfigured)
+	if !configured {
+		items = []app.RequestItem{}
+	} else if err != nil {
 		writeErr(w, statusFor(err), err)
 		return
 	}
-	if items == nil {
-		items = []app.RequestItem{}
-	}
-	writeJSON(w, 200, map[string]any{"items": items, "configured": true})
+	writeJSON(w, 200, map[string]any{"items": items, "configured": configured, "autoFetch": s.app.SeerrAutoFetch()})
 }
 
 func (s *Server) requestAction(w http.ResponseWriter, r *http.Request) {

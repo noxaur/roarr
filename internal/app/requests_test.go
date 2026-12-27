@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/noxaur/roarr/internal/arr"
 	"github.com/noxaur/roarr/internal/media"
+	"github.com/noxaur/roarr/internal/search"
 	"github.com/noxaur/roarr/internal/seerr"
 )
 
@@ -85,7 +87,7 @@ func TestRequestsSharesMetadataPerTitle(t *testing.T) {
 				http.Error(w, "unavailable", 503)
 				return
 			}
-			fmt.Fprint(w, `{"name":"Show","firstAirDate":"2020-01-01","posterPath":"/show.jpg"}`)
+			fmt.Fprint(w, `{"name":"Show","firstAirDate":"2020-01-01","posterPath":"/show.jpg","voteAverage":"unknown"}`)
 		case "/api/v1/movie/42":
 			movie.Add(1)
 			fmt.Fprint(w, `{"title":"Film","releaseDate":"2010-01-01"}`)
@@ -159,4 +161,144 @@ func TestSeerrPassRetriesFailedAutoFetch(t *testing.T) {
 	if a.seerrPass(context.Background(), s, handled) || lookups.Load() != 2 {
 		t.Fatalf("a handled request must not be fetched a third time: %d lookups", lookups.Load())
 	}
+}
+
+func TestSeerrPassRecentApprovals(t *testing.T) {
+	now := time.Now()
+	old := now.Add(-8 * 24 * time.Hour)
+	handled := map[int]time.Time{}
+	for i := 1; i <= 30; i++ {
+		handled[i] = now
+	}
+	var movies, episodes atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/request":
+			q := r.URL.Query()
+			if q.Get("filter") != "approved" || q.Get("sort") != "modified" || q.Get("take") != "30" {
+				t.Errorf("approval query %v", q)
+			}
+			switch q.Get("skip") {
+			case "0":
+				var rows []any
+				for i := 1; i <= 30; i++ {
+					rows = append(rows, map[string]any{"id": i, "status": 2, "createdAt": now})
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"results": rows})
+			case "30":
+				fmt.Fprintf(w, `{"results":[
+					{"id":31,"type":"movie","status":2,"createdAt":%[1]q,"updatedAt":%[2]q,"media":{"tmdbId":6,"status":3}},
+					{"id":32,"type":"tv","status":2,"createdAt":%[2]q,"media":{"tvdbId":7,"status":4},"seasons":[{"seasonNumber":2}]},
+					{"id":33,"type":"tv","status":2,"createdAt":%[2]q,"media":{"tvdbId":7,"status":4}},
+					{"id":34,"type":"movie","status":2,"createdAt":%[2]q,"media":{"tmdbId":8,"status":5}},
+					{"id":35,"type":"movie","status":2,"createdAt":%[1]q,"media":{"tmdbId":9,"status":3}}
+				]}`, old.Format(time.RFC3339), now.Format(time.RFC3339))
+			default:
+				t.Errorf("unexpected page %s", r.URL)
+			}
+		case "/api/v3/movie/lookup":
+			movies.Add(1)
+			fmt.Fprint(w, `[{"tmdbId":6,"title":"Film","hasFile":true}]`)
+		case "/api/v3/series/lookup":
+			fmt.Fprint(w, `[{"tvdbId":7,"title":"Series","seasons":[
+				{"seasonNumber":1,"statistics":{"totalEpisodeCount":2}},
+				{"seasonNumber":2,"statistics":{"totalEpisodeCount":1}}]}]`)
+		case "/api/v1/search":
+			switch query := r.URL.Query().Get("query"); query {
+			case "{TvdbId:7}{Season:02}{Episode:01}":
+				episodes.Add(1)
+			case "{TvdbId:7}{Season:02}":
+			default:
+				t.Errorf("unexpected search %q", query)
+			}
+			fmt.Fprint(w, "[]")
+		default:
+			releasesProwlarr{}.ServeHTTP(w, r)
+		}
+	}))
+	defer srv.Close()
+	p := arr.NewProwlarr(srv.URL, "k")
+	a := testApp(t, &Clients{Sonarr: arr.NewSonarr(srv.URL, "k"), Radarr: arr.NewRadarr(srv.URL, "k"), Search: search.NewEngine(p)})
+	defer a.C().Search.Close()
+	a.Native = newNative(a, t.TempDir())
+	a.Library = newLibrary(a)
+	a.seerrPass(t.Context(), seerr.New(srv.URL, "k"), handled)
+	if len(handled) != 32 || handled[31].IsZero() || handled[32].IsZero() || movies.Load() != 1 || episodes.Load() != 1 {
+		t.Fatalf("handled %d, movie lookups %d, S02E01 searches %d", len(handled), movies.Load(), episodes.Load())
+	}
+}
+
+func TestSeerrPassRetriesUnansweredSearch(t *testing.T) {
+	for _, scenario := range []string{"offline", "disabled", "mixed"} {
+		t.Run(scenario, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var queries atomic.Int32
+				handle := handlerTransport(func(w http.ResponseWriter, r *http.Request) {
+					switch r.URL.Path {
+					case "/api/v1/request":
+						fmt.Fprintf(w, `{"results":[{"id":22,"type":"movie","status":2,"createdAt":%q,"media":{"tmdbId":603,"status":3}}]}`, time.Now().Format(time.RFC3339))
+					case "/api/v3/movie/lookup":
+						fmt.Fprint(w, `[{"tmdbId":603,"title":"The Matrix","year":1999}]`)
+					case "/api/v1/indexer":
+						fmt.Fprint(w, `[{"id":1,"enable":true},{"id":2,"enable":true}]`)
+					case "/api/v1/indexerstatus":
+						if scenario == "disabled" {
+							until := time.Now().Add(time.Hour).Format(time.RFC3339)
+							fmt.Fprintf(w, `[{"indexerId":1,"disabledTill":%[1]q},{"indexerId":2,"disabledTill":%[1]q}]`, until)
+						} else {
+							fmt.Fprint(w, "[]")
+						}
+					case "/api/v1/search":
+						if queries.Add(1) <= 2 && (scenario != "mixed" || r.URL.Query().Get("indexerIds") == "1") {
+							http.Error(w, "offline", 503)
+							return
+						}
+						fmt.Fprint(w, "[]")
+					}
+				})
+				a := testInbox(t, handle)
+				c := a.C()
+				c.Radarr, c.Prowlarr = arr.NewRadarr("http://radarr", "k"), arr.NewProwlarr("http://prowlarr", "k")
+				c.Radarr.HTTP.Transport, c.Prowlarr.HTTP.Transport = handle, handle
+				c.Search = search.NewEngine(c.Prowlarr)
+				defer c.Search.Close()
+				handled := map[int]time.Time{}
+				a.seerrPass(t.Context(), c.Seerr, handled)
+				if _, done := handled[22]; done != (scenario == "mixed") {
+					t.Fatalf("handled after %s: %v", scenario, handled)
+				}
+				if scenario == "offline" {
+					time.Sleep(91 * time.Second)
+					a.seerrPass(t.Context(), c.Seerr, handled)
+					if handled[22].IsZero() || queries.Load() != 4 {
+						t.Fatalf("retry after outage: %v, %d queries", handled, queries.Load())
+					}
+				}
+			})
+		})
+	}
+}
+
+func TestRequestsKeep4KEditionSeparate(t *testing.T) {
+	a := testInbox(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/request" {
+			fmt.Fprintf(w, `{"results":[
+				{"id":1,"type":"movie","status":2,"is4k":true,"createdAt":%q,"media":{"tmdbId":603,"status":5,"status4k":3}},
+				{"id":2,"type":"movie","status":2,"is4k":true,"createdAt":%q,"media":{"tmdbId":604,"status":3,"status4k":5}}
+			]}`, time.Now().Format(time.RFC3339), time.Now().Format(time.RFC3339))
+			return
+		}
+		fmt.Fprint(w, `{"title":"Movie"}`)
+	})
+	rows, err := a.Requests(t.Context(), "approved")
+	data, _ := json.Marshal(rows)
+	if err != nil || len(rows) != 2 || strings.Count(string(data), `"is4k":true`) != 2 || rows[0].Available != "processing" || rows[1].Available != "available" {
+		t.Errorf("edition availability: %+v, %v", rows, err)
+	}
+	radarr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("4K edition sent to the regular library: %s", r.URL)
+	}))
+	defer radarr.Close()
+	a.clients.Radarr = arr.NewRadarr(radarr.URL, "k")
+	a.seerrPass(t.Context(), a.clients.Seerr, map[int]time.Time{})
 }

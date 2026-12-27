@@ -498,13 +498,13 @@ Sonarr and Radarr, so it can run again. Switching the import mode back to
 
 ## Seerr requests
 
-When roarr runs the library, Seerr has no Sonarr or Radarr to send a
+After a standalone takeover, Seerr has no Sonarr or Radarr to send a
 request to, so roarr grabs approved requests itself (`SEERR_AUTO_FETCH` is
-on, whatever the setting). Seerr marks a request available when its
-Jellyfin scan finds the title, and roarr asks Jellyfin to refresh after
-each import. Setting the status through Seerr's media API was rejected: it
-is per title, not per season, so a show with one requested season would
-show as complete.
+on, whatever the setting). Missing clients alone do not enable automatic
+downloads because discovery can still add them. After each import roarr
+asks Jellyfin to refresh. Seerr marks a request available when its Jellyfin
+scan finds the title. Setting that status through Seerr's media API could
+mark a whole show complete after importing just one season.
 
 ## Path mapping and hardlinks
 
@@ -603,8 +603,12 @@ Native mode does not do these things yet:
   roarr imported but that Sonarr/Radarr do not know are not in the library
   list.
 - **Usenet.** Native mode handles torrents only. Use `arr` mode for usenet.
-- **Seerr requests** that were approved more than 7 days ago are not
-  fetched. The missing search still gets their monitored episodes.
+- **Seerr requests** use the last seven days of changes. Seerr exposes
+  modification time, so a late approval or another edit to an old
+  approval can bring it into this window. If no indexer answers and no
+  grab was attempted, roarr retries. A successful empty search counts
+  as an answer. Separate 4K editions stay with Seerr because roarr
+  cannot target a second library or quality profile for the same title.
 - **Monitoring.** roarr has no RSS sync and no calendar.
 - **Seeding.** roarr does not remove torrents after seeding. Set ratio
   and time limits in qBittorrent. With `IMPORT_TRANSFER=move`, the torrent

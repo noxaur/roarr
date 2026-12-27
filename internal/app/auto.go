@@ -56,6 +56,7 @@ func (a *App) cutoff(r AutoRequest, rels []Release) []Release {
 
 // AutoResult reports the plan and what was grabbed.
 type AutoResult struct {
+	unanswered    bool
 	IndexerErrors int        `json:"indexerErrors,omitempty"`
 	Rejected      int        `json:"rejected,omitempty"`
 	Grabs         []AutoGrab `json:"grabs"`
@@ -333,6 +334,7 @@ func (s *Session) grabPlan(ctx context.Context, kind media.Kind, wanted []int, r
 	if len(res.Missing) > 0 {
 		s.mu.Lock()
 		res.IndexerErrors = len(s.indexerErrors)
+		res.unanswered = !s.answered && len(res.Grabs) == 0
 		s.mu.Unlock()
 		if len(res.Grabs) == 0 {
 			missing := make(map[int]bool, len(res.Missing))
@@ -524,17 +526,19 @@ func (a *App) searchUntilStable(ctx context.Context, t Target, sc Scope, decide 
 	done := make(chan error, 1)
 	go func() {
 		_, err := a.Search(sctx, t, sc, func(ev SearchEvent) {
-			if ev.Type != "batch" {
+			if ev.Batch == nil {
 				return
 			}
-			if ev.Batch != nil && ev.Batch.Error != "" {
-				live.mu.Lock()
+			live.mu.Lock()
+			if ev.Batch.Error == "" {
+				live.answered = true
+			} else {
 				if live.indexerErrors == nil {
 					live.indexerErrors = map[int]bool{}
 				}
 				live.indexerErrors[ev.Batch.IndexerID] = true
-				live.mu.Unlock()
 			}
+			live.mu.Unlock()
 			for _, r := range ev.Releases {
 				live.merge(r)
 			}
