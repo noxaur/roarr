@@ -3,6 +3,7 @@
 export type Kind = "tv" | "movie";
 
 export interface LibraryItem {
+  source?: string;
   key: string;
   kind: Kind;
   id: number;
@@ -656,6 +657,14 @@ async function send(method: string, path: string, body?: unknown, headers?: Reco
 
 const call = async <T>(method: string, path: string, body?: unknown) => (await send(method, path, body)).json() as Promise<T>;
 
+type LibraryTarget = Pick<LibraryItem, "kind" | "id" | "source">;
+
+// A shelf saved by an older browser has no server identity.
+function librarySource(item: LibraryTarget) {
+  if (!item.source) throw new ApiError(409, "Wait for the library to refresh and try again.");
+  return item.source;
+}
+
 export const api = {
   me: () => call<{ authMode: string; authenticated: boolean; user?: string; version: string }>("GET", "/api/me"),
   login: (username: string, password: string) => call<{ ok: boolean }>("POST", "/api/login", { username, password }),
@@ -694,18 +703,23 @@ export const api = {
   requests: (filter: string) => call<{ items: RequestItem[]; configured: boolean }>("GET", `/api/requests?filter=${filter}`),
   requestAction: (id: number, action: "approve" | "decline") => call<{ ok: boolean }>("POST", `/api/requests/${id}/${action}`, {}),
   /** keepMonitored: a delete in roarr's library keeps the episodes monitored (Replace). */
-  episodes: (seriesId: number, action: EpisodeAction, episodeIds: number[], o: DeleteOptions = {}) =>
-    call<ActionResult>("POST", `/api/tv/${seriesId}/episodes`, { action, episodeIds, ...o }),
-  patchTitle: (kind: Kind, id: number, patch: { monitored?: boolean; qualityProfileId?: number; season?: number }) =>
-    call<{ ok: boolean }>("PATCH", `/api/${kind}/${id}`, patch),
-  removeTitle: (kind: Kind, id: number, deleteFiles: boolean, removeTorrent = false) =>
-    call<{ ok: boolean }>("DELETE", `/api/${kind}/${id}${deleteFiles ? `?deleteFiles=1${removeTorrent ? "&removeTorrent=1" : ""}` : ""}`),
-  titleCommand: (kind: Kind, id: number, name: "refresh" | "search") => call<ActionResult>("POST", `/api/${kind}/${id}/command/${name}`, {}),
-  deleteMovieFile: (id: number, o: DeleteOptions = {}) => {
-    const q = new URLSearchParams();
+  episodes: (item: LibraryTarget, action: EpisodeAction, episodeIds: number[], o: DeleteOptions = {}) =>
+    call<ActionResult>("POST", `/api/tv/${item.id}/episodes`, { action, episodeIds, source: librarySource(item), ...o }),
+  patchTitle: async (item: LibraryTarget, patch: { monitored?: boolean; qualityProfileId?: number; season?: number }) =>
+    call<{ ok: boolean }>("PATCH", `/api/${item.kind}/${item.id}`, { ...patch, source: librarySource(item) }),
+  removeTitle: (item: LibraryTarget, deleteFiles: boolean, removeTorrent = false) => {
+    const q = new URLSearchParams({ source: librarySource(item) });
+    if (deleteFiles) q.set("deleteFiles", "1");
+    if (deleteFiles && removeTorrent) q.set("removeTorrent", "1");
+    return call<{ ok: boolean }>("DELETE", `/api/${item.kind}/${item.id}?${q}`);
+  },
+  titleCommand: (item: LibraryTarget, name: "refresh" | "search") =>
+    call<ActionResult>("POST", `/api/${item.kind}/${item.id}/command/${name}?source=${encodeURIComponent(librarySource(item))}`, {}),
+  deleteMovieFile: (item: LibraryTarget, o: DeleteOptions = {}) => {
+    const q = new URLSearchParams({ source: librarySource(item) });
     if (o.removeTorrent) q.set("removeTorrent", "1");
     if (o.keepMonitored) q.set("keepMonitored", "1");
-    return call<ActionResult>("DELETE", `/api/movie/${id}/file${q.size ? `?${q}` : ""}`);
+    return call<ActionResult>("DELETE", `/api/movie/${item.id}/file?${q}`);
   },
   profiles: (kind: Kind) => call<{ profiles: { id: number; name: string }[] }>("GET", `/api/profiles/${kind}`),
   settings: () => call<{ settings: Settings; locked: Record<string, boolean> }>("GET", "/api/settings"),

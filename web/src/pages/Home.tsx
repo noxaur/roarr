@@ -229,7 +229,7 @@ export function Home({ kind }: { kind?: Kind }) {
       const what = xs.length === 1 ? xs[0].title : plural(xs.length, "title");
       done(on ? `Monitoring ${what}` : `Stopped monitoring ${what}`, () => setMonitored(xs, !on, true));
     }
-    const ok = await Promise.all(xs.map((it) => api.patchTitle(it.kind, it.id, { monitored: on }).then(() => true, () => false)));
+    const ok = await Promise.all(xs.map((it) => api.patchTitle(it, { monitored: on }).then(() => true, () => false)));
     const failed = xs.filter((_, i) => !ok[i]);
     for (const it of failed) patchLibrary([it.key], { monitored: was.get(it.key) });
     if (failed.length) toast.error(`${failed.length} of ${xs.length} could not be changed`);
@@ -254,7 +254,7 @@ export function Home({ kind }: { kind?: Kind }) {
     if (!xs.length) return;
     run(
       name === "search" ? `Asking ${appsOf(xs)} to search…` : "Asking for a rescan…",
-      () => Promise.all(xs.map((it) => api.titleCommand(it.kind, it.id, name))),
+      () => Promise.all(xs.map((it) => api.titleCommand(it, name))),
       name === "search" ? `Search started for ${xs.length === 1 ? xs[0].title : plural(xs.length, "title")}` : "Rescan started",
     ).then((ok) => ok && name === "refresh" && setTimeout(() => reloadLibrary(true), 2500));
   };
@@ -272,7 +272,7 @@ export function Home({ kind }: { kind?: Kind }) {
     if (!a) return;
     const ok = await run(
       `Removing ${one ? one.title : plural(xs.length, "title")}…`,
-      () => Promise.all(xs.map((it) => api.removeTitle(it.kind, it.id, a.checked.files, a.checked.files && a.checked.torrent))),
+      () => Promise.all(xs.map((it) => api.removeTitle(it, a.checked.files, a.checked.files && a.checked.torrent))),
       a.checked.files ? "Removed, files deleted" : "Removed from the library",
     );
     if (ok) {

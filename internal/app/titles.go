@@ -148,6 +148,19 @@ type cachedDetail struct {
 	movie  *MovieDetail
 }
 
+func (a *App) cacheDetail(source *Clients, entry cachedDetail, keys ...string) {
+	a.detailMu.Lock()
+	defer a.detailMu.Unlock()
+	// setClientsLocked takes both locks before replacing the clients.
+	if a.clients != source {
+		return
+	}
+	entry.at = time.Now()
+	for _, key := range keys {
+		a.details[key] = entry
+	}
+}
+
 // SyntheticID encodes season/episode for shows not yet in Sonarr.
 func SyntheticID(season, ep int) int { return -(season*10000 + ep) }
 
@@ -212,6 +225,7 @@ func (a *App) sonarrSeries(ctx context.Context, id int, full bool) (*SeriesDetai
 		byFile[files[i].ID] = &files[i]
 	}
 	d := &SeriesDetail{LibraryItem: seriesItem(s), InLibrary: true, Overview: s.Overview, Fanart: arr.Fanart(s.Images), Genres: s.Genres, Runtime: s.Runtime, Path: s.Path, ProfileID: s.QualityProfile, queueErr: errQ}
+	d.Source = c.librarySource(media.TV)
 	seasonMon := map[int]bool{}
 	for _, sn := range s.Seasons {
 		seasonMon[sn.SeasonNumber] = sn.Monitored
@@ -245,9 +259,7 @@ func (a *App) sonarrSeries(ctx context.Context, id int, full bool) (*SeriesDetai
 		slog.Warn("sonarr: show loaded without its queue or files", "series", id, "queue", errQ, "files", errF)
 		return d, nil
 	}
-	a.detailMu.Lock()
-	a.details[d.Key] = cachedDetail{at: time.Now(), series: d}
-	a.detailMu.Unlock()
+	a.cacheDetail(c, cachedDetail{series: d}, d.Key)
 	return d, nil
 }
 
@@ -301,14 +313,12 @@ func (a *App) SeriesByTvdb(ctx context.Context, tvdbID, tmdbID int) (*SeriesDeta
 		}
 	}
 	cachePreview := func(d *SeriesDetail) *SeriesDetail {
-		a.detailMu.Lock()
-		defer a.detailMu.Unlock()
-		entry := cachedDetail{at: time.Now(), series: d}
-		a.details[key] = entry
+		keys := []string{key}
 		// Discovery can supply only TMDB. The page searches with both IDs.
 		if resolved && !d.incompleteSeasons && d.TvdbID == tvdbID && d.TmdbID == tmdbID {
-			a.details[previewKey(tvdbID)] = entry
+			keys = append(keys, previewKey(tvdbID))
 		}
+		a.cacheDetail(c, cachedDetail{series: d}, keys...)
 		return d
 	}
 	if c.Sonarr == nil {
@@ -403,6 +413,7 @@ func (a *App) movie(ctx context.Context, id int, withCollection bool, batch *mov
 		return nil, errQ
 	}
 	d := movieDetail(m, true)
+	d.Source = c.librarySource(media.Movie)
 	d.queueErr = errQ
 	for _, q := range queue {
 		if q.MovieID == id {
@@ -428,9 +439,7 @@ func (a *App) movie(ctx context.Context, id int, withCollection bool, batch *mov
 		slog.Warn("radarr: movie loaded without its queue", "movie", id, "err", errQ)
 		return d, nil
 	}
-	a.detailMu.Lock()
-	a.details[key] = cachedDetail{at: time.Now(), movie: d}
-	a.detailMu.Unlock()
+	a.cacheDetail(c, cachedDetail{movie: d}, key)
 	return d, nil
 }
 
@@ -536,9 +545,7 @@ func (a *App) MovieTarget(ctx context.Context, tmdbID int) (*MovieDetail, error)
 		}
 		d = movieDetail(m, false)
 	}
-	a.detailMu.Lock()
-	a.details[key] = cachedDetail{at: time.Now(), movie: d}
-	a.detailMu.Unlock()
+	a.cacheDetail(c, cachedDetail{movie: d}, key)
 	return d, nil
 }
 

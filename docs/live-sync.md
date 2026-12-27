@@ -135,3 +135,15 @@ subscribers, for a caller that wants its own change visible in the UI first.
 `POST /api/activity/refresh` and `POST /api/verify/refresh` make their feed
 poll now and answer at once; the new state arrives over the socket if it
 changed.
+
+## Changing library servers
+
+Sonarr and Radarr assign local IDs independently. When a server changes,
+roarr drops its rows before refreshing and rejects late cache writes from
+previous connections. A completed refresh supersedes earlier requests still
+in flight. Only an explicit empty list clears a healthy server’s last rows.
+
+An open tab can still show the old title. The shelf and title details carry
+a `source` derived from the server’s base URL, or `roarr` for native titles.
+Management actions echo it so a stale tab gets HTTP 409 before any write.
+Older callers can omit it. A replacement at the same URL is indistinguishable.

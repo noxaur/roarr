@@ -95,15 +95,6 @@ func (a *App) arrSources() (*arr.Sonarr, *arr.Radarr) {
 	return son, rad
 }
 
-// Only an explicit [] means the library is empty. A missing or null
-// response must not let the takeover skip the checks for that library.
-func takeoverList[T any](items []T, err error) ([]T, error) {
-	if err == nil && items == nil {
-		return nil, errors.New("expected a list from the server")
-	}
-	return items, err
-}
-
 // TakeoverPlan checks what a takeover needs and counts what it would move.
 func (a *App) TakeoverPlan(ctx context.Context) TakeoverPlan {
 	s := a.Settings.Get()
@@ -113,7 +104,7 @@ func (a *App) TakeoverPlan(ctx context.Context) TakeoverPlan {
 	maps := a.arrPathMaps()
 	if son != nil {
 		p.Sonarr = &TakeoverSource{}
-		series, err := takeoverList(son.AllSeries(ctx))
+		series, err := requireList(son.AllSeries(ctx))
 		if err != nil {
 			p.Sonarr.Error = err.Error()
 		} else {
@@ -127,7 +118,7 @@ func (a *App) TakeoverPlan(ctx context.Context) TakeoverPlan {
 	}
 	if rad != nil {
 		p.Radarr = &TakeoverSource{}
-		movies, err := takeoverList(rad.Movies(ctx))
+		movies, err := requireList(rad.Movies(ctx))
 		if err != nil {
 			p.Radarr.Error = err.Error()
 		} else {
@@ -487,7 +478,7 @@ func (a *App) runTakeover(ctx context.Context) error {
 
 func (a *App) takeOverSonarr(ctx context.Context, son *arr.Sonarr, root string, maps []importer.PathMap) error {
 	n := a.Native
-	series, err := takeoverList(son.AllSeries(ctx))
+	series, err := requireList(son.AllSeries(ctx))
 	if err != nil {
 		return err
 	}
@@ -523,11 +514,11 @@ func (a *App) takeOverShow(ctx context.Context, son *arr.Sonarr, sr arr.Series, 
 	if sr.TmdbID == 0 && sr.TvdbID == 0 {
 		return importer.Title{}, nil, errors.New("no TMDB or TVDB id")
 	}
-	eps, err := takeoverList(son.Episodes(ctx, sr.ID))
+	eps, err := requireList(son.Episodes(ctx, sr.ID))
 	if err != nil {
 		return importer.Title{}, nil, err
 	}
-	files, err := takeoverList(son.EpisodeFiles(ctx, sr.ID))
+	files, err := requireList(son.EpisodeFiles(ctx, sr.ID))
 	if err != nil {
 		return importer.Title{}, nil, err
 	}
@@ -595,7 +586,7 @@ func (a *App) takeOverShow(ctx context.Context, son *arr.Sonarr, sr arr.Series, 
 
 func (a *App) takeOverRadarr(ctx context.Context, rad *arr.Radarr, root string, maps []importer.PathMap) error {
 	n := a.Native
-	movies, err := takeoverList(rad.Movies(ctx))
+	movies, err := requireList(rad.Movies(ctx))
 	if err != nil {
 		return err
 	}

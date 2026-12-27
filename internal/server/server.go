@@ -493,14 +493,21 @@ func (s *Server) patchTitle(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
+func deleteOptions(r *http.Request) app.DeleteOptions {
+	q := r.URL.Query()
+	return app.DeleteOptions{
+		Source: q.Get("source"), DeleteFiles: q.Get("deleteFiles") == "1",
+		RemoveTorrent: q.Get("removeTorrent") == "1", KeepMonitored: q.Get("keepMonitored") == "1",
+	}
+}
+
 func (s *Server) removeTitle(w http.ResponseWriter, r *http.Request) {
 	kind, id, err := titleKind(r)
 	if err != nil {
 		writeErr(w, 400, err)
 		return
 	}
-	q := r.URL.Query()
-	if err := s.app.RemoveTitle(r.Context(), kind, id, q.Get("deleteFiles") == "1", q.Get("removeTorrent") == "1"); err != nil {
+	if err := s.app.RemoveTitle(r.Context(), kind, id, deleteOptions(r)); err != nil {
 		writeErr(w, statusFor(err), err)
 		return
 	}
@@ -517,7 +524,7 @@ func (s *Server) titleCommand(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, fmt.Errorf("unknown command %q", n))
 		return
 	}
-	res, err := s.app.TitleCommand(r.Context(), kind, id, r.PathValue("name"))
+	res, err := s.app.TitleCommand(r.Context(), kind, id, r.PathValue("name"), r.URL.Query().Get("source"))
 	if err != nil {
 		writeErr(w, statusFor(err), err)
 		return
@@ -527,7 +534,7 @@ func (s *Server) titleCommand(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) deleteMovieFile(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.Atoi(r.PathValue("id"))
-	res, err := s.app.DeleteMovieFile(r.Context(), id, r.URL.Query().Get("removeTorrent") == "1", r.URL.Query().Get("keepMonitored") == "1")
+	res, err := s.app.DeleteMovieFile(r.Context(), id, deleteOptions(r))
 	if err != nil {
 		writeErr(w, statusFor(err), err)
 		return
@@ -991,6 +998,8 @@ func statusFor(err error) int {
 		return http.StatusFailedDependency
 	case errors.Is(err, app.ErrNotFound):
 		return http.StatusNotFound
+	case errors.Is(err, app.ErrLibraryChanged):
+		return http.StatusConflict
 	case errors.Is(err, app.ErrUnknownKind):
 		return http.StatusBadRequest
 	case errors.As(err, &he):
