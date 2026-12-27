@@ -128,3 +128,123 @@ func BenchmarkSearchCached(b *testing.B) {
 		run()
 	}
 }
+
+func setSearchResults(t *testing.T, a *App, results ...arr.SearchResult) {
+	t.Helper()
+	if a.clients.Search != nil {
+		a.clients.Search.Close()
+	}
+	pr := httptest.NewServer(releasesProwlarr{results: results})
+	t.Cleanup(pr.Close)
+	a.clients.Prowlarr = arr.NewProwlarr(pr.URL, "k")
+	a.clients.Search = search.NewEngine(a.clients.Prowlarr)
+	t.Cleanup(a.clients.Search.Close)
+}
+
+func TestSearchRejectsWrongCatalogueIDsAndEpisodesAsMovies(t *testing.T) {
+	show := testShow()
+	tv := newAnnotator(Target{Kind: media.TV, Series: show}, release.DefaultPrefs(), noLanguages)
+	if got := tv.annotate(arr.SearchResult{Title: "The.Expanse.S02E01.1080p.WEB-DL", TvdbID: 9999, Seeders: ptr(50)}, nil); got.Match || !got.Rejected || len(got.Covers) != 0 {
+		t.Errorf("wrong TVDB id: %+v", got)
+	}
+	if got := tv.annotate(arr.SearchResult{Title: "Alias.S02E01.1080p.WEB-DL", TvdbID: show.TvdbID}, nil); !got.Match || len(got.Covers) != 1 {
+		t.Errorf("matching TVDB id: %+v", got)
+	}
+
+	m := &MovieDetail{LibraryItem: LibraryItem{Title: "Movie", Year: 2024, TmdbID: 65, ImdbID: "tt0012345"}}
+	movies := newAnnotator(Target{Kind: media.Movie, Movies: []*MovieDetail{m}}, release.DefaultPrefs(), noLanguages)
+	for _, tc := range []struct {
+		title      string
+		tmdb, imdb int
+		match      bool
+	}{
+		{"Movie.2024.1080p.WEB-DL", 66, 12345, false},
+		{"Movie.2024.1080p.WEB-DL", 0, 12346, false},
+		{"Movie.2024.1080p.WEB-DL", 0, 0, true},
+		{"Alias.2024.1080p.WEB-DL", 0, 12345, true},
+		{"Alias.2023.1080p.WEB-DL", 65, 0, true},
+		{"Movie.2019.1080p.WEB-DL", 65, 0, false},
+		{"[SubsPlease] Movie - 01 (1080p) [044E081D]", 65, 0, false},
+	} {
+		got := movies.annotate(arr.SearchResult{Title: tc.title, TmdbID: tc.tmdb, ImdbID: tc.imdb, Seeders: ptr(50)}, m)
+		if got.Match != tc.match || !tc.match && !got.Rejected {
+			t.Errorf("%+v: %+v", tc, got)
+		}
+	}
+}
+
+func TestNativeSearchExcludesUsenetBeforeMerging(t *testing.T) {
+	a, q, show := replaceApp(t)
+	usenet := arr.SearchResult{Title: "Show.S01E01.1080p.WEB-DL-GRP", Protocol: "usenet", IndexerID: 1, Indexer: "one", Size: 1 << 30, Seeders: ptr(50)}
+	torrent := usenet
+	torrent.Protocol, torrent.MagnetURL, torrent.Seeders = "torrent", "magnet:?xt=urn:btih:"+goodHash, ptr(10)
+	setSearchResults(t, a, usenet, torrent)
+	res, err := a.Auto(t.Context(), AutoRequest{Kind: media.TV, SeriesID: NativeID(show)})
+	if err != nil || len(res.Grabs) != 1 || !res.Grabs[0].Result.OK || !q.has(goodHash) {
+		t.Fatalf("torrent displaced by unusable cross-post: %+v %v", res, err)
+	}
+
+	arrApp := testApp(t, &Clients{})
+	setSearchResults(t, arrApp, usenet)
+	d := testShow()
+	d.Title = show.Title
+	s, err := arrApp.Search(t.Context(), Target{Kind: media.TV, Series: d}, Scope{Episodes: []int{1}}, func(SearchEvent) {})
+	if err != nil || len(s.All()) != 1 || s.All()[0].Rejected {
+		t.Fatalf("arr Usenet search: %+v %v", s, err)
+	}
+}
+
+func TestAutoRecognisesBlocklistedMagnet(t *testing.T) {
+	a, q, show := replaceApp(t)
+	a.Blocklist().Add(Blocked{Hash: deadHash, Release: "Renamed", Reason: "fake"})
+	res, err := a.Auto(t.Context(), AutoRequest{Kind: media.TV, SeriesID: NativeID(show)})
+	if err != nil || len(res.Grabs) != 1 || q.has(deadHash) || !q.has(goodHash) {
+		t.Fatalf("blocklisted magnet: %+v %v", res, err)
+	}
+}
+
+func TestSearchUsesDownloadMagnetHash(t *testing.T) {
+	a := testApp(t, &Clients{})
+	target := Target{Kind: media.TV, Series: testShow()}
+	magnet := "magnet:?xt=urn:btih:" + goodHash
+	for _, tc := range []struct{ download, other, hash, want string }{
+		{magnet, "magnet:?xt=urn:btih:" + deadHash, "", goodHash},
+		{magnet, "", deadHash, deadHash},
+		{"", "http://proxy/?xt=urn:btih:" + deadHash, "", ""},
+	} {
+		setSearchResults(t, a, arr.SearchResult{Title: "The.Expanse.S02E01.1080p.WEB-DL", IndexerID: 1, Indexer: "one", Protocol: "torrent", DownloadURL: tc.download, MagnetURL: tc.other, InfoHash: tc.hash})
+		session, err := a.Search(t.Context(), target, Scope{Episodes: []int{11}}, func(SearchEvent) {})
+		if err != nil {
+			t.Fatal(err)
+		}
+		hits := session.All()
+		if len(hits) != 1 {
+			t.Fatalf("got %d results", len(hits))
+		}
+		got := hits[0]
+		if got.InfoHash != tc.want {
+			t.Errorf("%+v: got hash %q", tc, got.InfoHash)
+		}
+	}
+}
+
+func TestNativeSearchChecksBothHybridIDs(t *testing.T) {
+	a, _, show := replaceApp(t)
+	a.Blocklist().Add(Blocked{Hash: deadHash, Release: "Different Name", Reason: "fake"})
+	a.Verify = &Verification{recs: map[string]*VerifyRecord{
+		deadHash: {Hash: deadHash, Release: "Another Name", Rejected: true},
+	}}
+	magnet := "magnet:?xt=urn:btih:" + goodHash + "&xt=urn:btmh:1220" + deadHash + strings.Repeat("0", 24)
+	setSearchResults(t, a, arr.SearchResult{Title: "Show.S01E01.1080p.WEB-DL-GRP", Protocol: "torrent", IndexerID: 1, Indexer: "one", Size: 1 << 30, Seeders: ptr(50), MagnetURL: magnet})
+	d, err := a.Series(t.Context(), NativeID(show), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := a.Search(t.Context(), Target{Kind: media.TV, Series: d}, Scope{Episodes: []int{10001}}, func(SearchEvent) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hits := s.All(); len(hits) != 1 || !hits[0].Rejected || !slices.Contains(hits[0].Reasons, "blocklisted: fake") || !slices.Contains(hits[0].Reasons, "thrown away after download") {
+		t.Fatalf("blocked hybrid: %+v", hits)
+	}
+}

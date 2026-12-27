@@ -792,10 +792,7 @@ func (a *App) addToQBit(ctx context.Context, add qbit.Add, r Release) (string, e
 	}
 	category, paused := add.Category, add.Paused
 	var ids []string
-	link := r.DownloadURL
-	if link == "" {
-		link = r.MagnetURL
-	}
+	link := r.downloadLink()
 	if link == "" {
 		return "", releaseError{errors.New("this release has no download link")}
 	}

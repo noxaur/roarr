@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 
 	"github.com/noxaur/roarr/internal/importer"
@@ -107,7 +108,7 @@ func (a *App) SetLanguages(kind media.Kind, id int, which string, langs []string
 		if code == "" {
 			return fmt.Errorf("unknown language %q", l)
 		}
-		if n := verify.LangName(code); !containsStr(clean, n) {
+		if n := verify.LangName(code); !slices.Contains(clean, n) {
 			clean = append(clean, n)
 		}
 	}

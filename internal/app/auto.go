@@ -102,20 +102,26 @@ func (a *App) Auto(ctx context.Context, r AutoRequest) (AutoResult, error) {
 	if d.queueErr != nil {
 		return AutoResult{}, fmt.Errorf("%w: %w", errQueueUnknown, d.queueErr)
 	}
-	wanted := r.EpisodeIDs
+	named := make(map[int]bool, len(r.EpisodeIDs))
+	for _, id := range r.EpisodeIDs {
+		named[id] = true
+	}
+	var wanted []int
 	seasonSet := map[int]bool{}
 	for _, s := range r.Seasons {
 		seasonSet[s] = true
 	}
-	if len(wanted) == 0 {
-		for _, s := range d.Seasons {
-			if s.Number == 0 || (len(seasonSet) > 0 && !seasonSet[s.Number]) {
+	for _, s := range d.Seasons {
+		if len(named) == 0 && (s.Number == 0 || len(seasonSet) > 0 && !seasonSet[s.Number]) {
+			continue
+		}
+		for _, e := range s.Episodes {
+			if e.Queued {
 				continue
 			}
-			for _, e := range s.Episodes {
-				if e.Aired && !e.HasFile && !e.Queued {
-					wanted = append(wanted, e.ID)
-				}
+			// Explicit picks include upgrades and early RSS releases.
+			if named[e.ID] || len(named) == 0 && e.Aired && !e.HasFile {
+				wanted = append(wanted, e.ID)
 			}
 		}
 	}
@@ -181,7 +187,15 @@ func (a *App) autoMovieTargets(ctx context.Context, r AutoRequest) ([]*MovieDeta
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	batch := &movieBatch{slots: make(chan struct{}, 4), cancel: cancel}
-	movies := make([]*MovieDetail, len(r.MovieTmdb))
+	ids := make([]int, 0, len(r.MovieTmdb))
+	seen := make(map[int]bool, len(r.MovieTmdb))
+	for _, id := range r.MovieTmdb {
+		if !seen[id] {
+			ids = append(ids, id)
+			seen[id] = true
+		}
+	}
+	movies := make([]*MovieDetail, len(ids))
 	var next atomic.Int64
 	lookup := func() {
 		for ctx.Err() == nil {
@@ -189,7 +203,7 @@ func (a *App) autoMovieTargets(ctx context.Context, r AutoRequest) ([]*MovieDeta
 			if i >= len(movies) {
 				return
 			}
-			m, err := a.movieByTmdb(ctx, r.MovieTmdb[i], false, batch)
+			m, err := a.movieByTmdb(ctx, ids[i], false, batch)
 			if err != nil {
 				cancel(err)
 				return
@@ -273,10 +287,17 @@ func (s *Session) grabPlan(ctx context.Context, kind media.Kind, wanted []int, r
 		}
 		res.Missing = append(res.Missing, plan.Missing...)
 		wanted = nil
+		uncertain := map[int]bool{}
 		for _, p := range plan.Picks {
 			i := byKey[p.Key]
 			if ctx.Err() != nil {
 				res.Missing = append(res.Missing, p.Fills...)
+				continue
+			}
+			// Picks have disjoint fills, but a pack can still download
+			// episodes from a pick whose submission we couldn't confirm.
+			if len(uncertain) > 0 && slices.ContainsFunc(rels[i].Covers, func(id int) bool { return uncertain[id] }) {
+				wanted = append(wanted, p.Fills...)
 				continue
 			}
 			gr, err := grab(rels[i], p.Fills)
@@ -296,6 +317,11 @@ func (s *Session) grabPlan(ctx context.Context, kind media.Kind, wanted []int, r
 				// away from successful and uncertain submissions.
 				for _, id := range p.Fills {
 					settled[id] = true
+				}
+				if err != nil || gr.Unconfirmed {
+					for _, id := range rels[i].Covers {
+						uncertain[id], settled[id] = true, true
+					}
 				}
 				if !gr.OK {
 					res.Missing = append(res.Missing, p.Fills...)
@@ -467,9 +493,8 @@ func scopeFor(d *SeriesDetail, wanted []int) Scope {
 	return sc
 }
 
-// searchUntilStable runs a search and returns early once decide() has
-// returned the same answer for a quiet period after every fast indexer
-// answered. decide must return a comparable summary of the decision.
+// searchUntilStable returns after the minimum wait if the plan covers
+// the selection and has stayed unchanged for the quiet period.
 func (a *App) searchUntilStable(ctx context.Context, t Target, sc Scope, decide func(*Session) any) (*Session, int, error) {
 	const (
 		minWait = 2500 * time.Millisecond
