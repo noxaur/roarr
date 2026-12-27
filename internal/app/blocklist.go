@@ -29,8 +29,8 @@ type Blocked struct {
 	At       time.Time  `json:"at"`
 }
 
-// Blocklist is roarr's own blocklist (blocklist.json). Sonarr and Radarr
-// keep theirs for arr mode; this one is what native mode has instead.
+// Blocklist stores releases blocked by roarr, including watch-first packs
+// that went straight to the client without a Sonarr queue entry.
 // Entries never expire: a person removes them.
 type Blocklist struct {
 	path   string

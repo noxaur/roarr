@@ -175,3 +175,54 @@ func TestSeriesByTvdbRetriesMissingSeasonAfterDiscovery(t *testing.T) {
 		})
 	}
 }
+
+func TestSeriesByTvdbLeavesAnnouncedEpisodesUnaired(t *testing.T) {
+	a := previewApp(t, "arr", func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/tv/123":
+			fmt.Fprint(w, `{"id":123,"lastEpisodeToAir":{"seasonNumber":2,"episodeNumber":1},"seasons":[
+ {"seasonNumber":1,"episodeCount":2},{"seasonNumber":2,"episodeCount":3},
+ {"seasonNumber":3,"episodeCount":1},{"seasonNumber":4,"episodeCount":1},{"seasonNumber":0,"episodeCount":1,"airDate":"2099-01-01"}]}`)
+		case "/api/v3/series/lookup":
+			fmt.Fprint(w, `[{"title":"Show","tvdbId":456,"seasons":[{"seasonNumber":1},{"seasonNumber":2},{"seasonNumber":3},{"seasonNumber":0}]}]`)
+		default:
+			t.Errorf("unexpected lookup %s", r.URL)
+		}
+	})
+	d, err := a.SeriesByTvdb(t.Context(), 456, 123)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.Seasons) != 4 {
+		t.Fatalf("seasons %+v", d.Seasons)
+	}
+	for _, tc := range []struct {
+		season, number int
+		aired          bool
+	}{{1, 2, true}, {2, 1, true}, {2, 2, false}, {3, 1, false}, {0, 1, false}} {
+		e := episode(d, tc.season, tc.number)
+		if e.ID != SyntheticID(tc.season, tc.number) || e.Aired != tc.aired {
+			t.Errorf("S%dE%d want aired=%v, got %+v", tc.season, tc.number, tc.aired, e)
+		}
+	}
+}
+
+func TestSeriesByTvdbFuturePremiereWithoutLastEpisode(t *testing.T) {
+	a := previewApp(t, "arr", func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/tv/123":
+			fmt.Fprint(w, `{"id":123,"firstAirDate":"2099-01-01","seasons":[{"seasonNumber":1}]}`)
+		case "/api/v3/series/lookup":
+			fmt.Fprint(w, `[{"title":"Show","tvdbId":456,"seasons":[{"seasonNumber":1,"statistics":{"totalEpisodeCount":2}}]}]`)
+		default:
+			t.Errorf("unexpected lookup %s", r.URL)
+		}
+	})
+	d, err := a.SeriesByTvdb(t.Context(), 456, 123)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.Seasons) != 1 || len(d.Seasons[0].Episodes) != 2 || episode(d, 1, 1).Aired || episode(d, 1, 2).Aired {
+		t.Fatalf("seasons %+v", d.Seasons)
+	}
+}

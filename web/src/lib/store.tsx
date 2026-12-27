@@ -3,6 +3,7 @@ import { api, type ActivityItem, type AppStatus, type Kind, type LibraryItem, ty
 import { LiveSync } from "./liveSync";
 import { ARR_KEEPERS, appName } from "./keeper";
 import { downloadGroups } from "./activity";
+import { forgetTitles } from "./cache";
 
 export { isActive, needsYou } from "./activity";
 
@@ -158,6 +159,7 @@ export function StoreProvider({ children, user }: { children: ReactNode; user?: 
 
   // Nudges the server; the new value arrives over the live socket.
   const reloadActivity = useCallback(() => {
+    forgetTitles();
     api.refreshActivity().catch(() => {});
   }, []);
 

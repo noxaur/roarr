@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/noxaur/roarr/internal/arr"
+	"github.com/noxaur/roarr/internal/media"
 )
 
 func TestActivityReusesTitlesWithCurrentQueueDetails(t *testing.T) {
@@ -56,4 +57,89 @@ func TestActivityReusesTitlesWithCurrentQueueDetails(t *testing.T) {
 	if len(warning) != 1 || warning[0].Status != "warning" || !slices.Equal(warning[0].Messages, []string{"Import blocked"}) {
 		t.Fatalf("warning without details: %+v", warning)
 	}
+}
+
+func TestRemoveActivityBlocklistsDirectWatchPack(t *testing.T) {
+	a, q, _ := nativeLibraryApp(t)
+	a.Watch = newWatchFirst(a, a.DataDir)
+	const release = "Show.S01-S02.1080p"
+	a.Watch.Track(WatchJob{Hash: badHash, Title: release, SeriesID: 7, SeriesTitle: "Show"})
+	if err := a.RemoveActivity(t.Context(), "watch:"+badHash, true); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(q.got(), []string{badHash + ":true"}) || len(a.Watch.Jobs()) != 0 {
+		t.Fatalf("deleted %v, jobs %+v", q.got(), a.Watch.Jobs())
+	}
+	if _, blocked := openBlocklist(a.DataDir).Match(release, badHash); !blocked {
+		t.Fatal("direct watch pack eligible again after restart")
+	}
+}
+
+func TestRemoveActivityEvictsMovieQueueState(t *testing.T) {
+	var removed atomic.Bool
+	a, _, dir := nativeLibraryApp(t)
+	a.Watch = newWatchFirst(a, dir)
+	r := arr.NewRadarr("http://radarr", "k")
+	a.clients.Radarr = r
+	r.HTTP.Transport = handlerTransport(func(w http.ResponseWriter, r *http.Request) {
+		const movie = `{"id":5,"title":"Film","tmdbId":101}`
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/v3/movie/5":
+			fmt.Fprint(w, movie)
+		case "GET /api/v3/queue":
+			if removed.Load() {
+				fmt.Fprint(w, `{"totalRecords":0,"records":[]}`)
+				return
+			}
+			fmt.Fprintf(w, `{"totalRecords":1,"records":[{"id":7,"downloadId":"ABC","movieId":5,"movie":%s}]}`, movie)
+		case "DELETE /api/v3/queue/7":
+			removed.Store(true)
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL)
+		}
+	})
+	if d, err := a.Movie(t.Context(), 5); err != nil || !d.Queued {
+		t.Fatalf("before: %+v, %v", d, err)
+	}
+	if err := a.RemoveActivity(t.Context(), "radarr:abc", true); err != nil {
+		t.Fatal(err)
+	}
+	if d, err := a.Movie(t.Context(), 5); err != nil || d.Queued || !removed.Load() {
+		t.Fatalf("after: %+v, %v", d, err)
+	}
+}
+
+func TestRemoveCachedNativeEpisode(t *testing.T) {
+	a, q, show := replaceApp(t)
+	a.Watch = newWatchFirst(a, a.DataDir)
+	ctx := t.Context()
+	res, err := a.Auto(ctx, AutoRequest{Kind: media.TV, SeriesID: NativeID(show), EpisodeIDs: []int{10001}})
+	if err != nil || len(res.Grabs) != 1 || !q.has(deadHash) {
+		t.Fatalf("native grab: %+v %v", res, err)
+	}
+	read := func(want bool) {
+		t.Helper()
+		d, err := a.Series(ctx, NativeID(show), false)
+		if err != nil || episode(d, 1, 1).ID != 10001 || episode(d, 1, 1).Queued != want {
+			t.Fatalf("want queued=%v, got %+v, %v", want, d, err)
+		}
+	}
+	read(true)
+	q.mu.Lock()
+	q.refuseDelete = true
+	q.mu.Unlock()
+	if err := a.RemoveActivity(ctx, "roarr:"+deadHash, true); err == nil {
+		t.Fatal("delete succeeded while client refused")
+	}
+	if _, ok := a.Blocklist().Match("", deadHash); ok || !q.has(deadHash) {
+		t.Fatal("failed removal lost or blocked the job")
+	}
+	read(true)
+	q.mu.Lock()
+	q.refuseDelete = false
+	q.mu.Unlock()
+	if err := a.RemoveActivity(ctx, "roarr:"+deadHash, true); err != nil {
+		t.Fatal(err)
+	}
+	read(false)
 }

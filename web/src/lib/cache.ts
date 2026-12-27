@@ -16,23 +16,17 @@ export function peek<T>(key: string): T | undefined {
   return entries.get(key)?.value as T | undefined;
 }
 
-/** Milliseconds since the value for a key was stored; Infinity when there is none. */
-export function age(key: string): number {
-  const e = entries.get(key);
-  return e && e.value !== undefined ? Date.now() - e.at : Infinity;
-}
-
 /**
  * Resolves the value for a key. A value younger than maxAge comes from the
- * cache; a request already in flight is shared, never repeated.
+ * cache. A forced read supersedes any request already in flight.
  */
-export function cached<T>(key: string, load: () => Promise<T>, maxAge = 0): Promise<T> {
+export function cached<T>(key: string, load: () => Promise<T>, maxAge = 0, fresh = false): Promise<T> {
   const e = entries.get(key) as Entry<T> | undefined;
-  if (e?.promise) return e.promise;
-  if (e && e.value !== undefined && Date.now() - e.at < maxAge) return Promise.resolve(e.value);
+  if (!fresh && e?.promise) return e.promise;
+  if (!fresh && e && e.value !== undefined && Date.now() - e.at < maxAge) return Promise.resolve(e.value);
   const promise = load().then(
     (value) => {
-      put(key, value);
+      if (entries.get(key)?.promise === promise) put(key, value);
       return value;
     },
     (err) => {
@@ -59,4 +53,8 @@ export function put<T>(key: string, value: T) {
 /** Drops every key that starts with the prefix. */
 export function forget(prefix: string) {
   for (const k of [...entries.keys()]) if (k.startsWith(prefix)) entries.delete(k);
+}
+
+export function forgetTitles() {
+  for (const prefix of ["tv:", "tvdb:", "movie:", "tmdb:", "discover:"]) forget(prefix);
 }

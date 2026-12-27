@@ -393,13 +393,20 @@ func (n *Native) RecentJobs() []NativeJobSummary {
 
 // Remove forgets a job.
 func (n *Native) Remove(hash string) {
+	hash = strings.ToLower(hash)
 	n.mu.Lock()
-	var dirs []string
-	if j, ok := n.jobs[strings.ToLower(hash)]; ok {
-		dirs, j.UnpackDirs = j.UnpackDirs, nil
+	j := n.jobs[hash]
+	if j == nil {
+		n.mu.Unlock()
+		return
 	}
-	delete(n.jobs, strings.ToLower(hash))
+	dirs := j.UnpackDirs
+	j.UnpackDirs = nil
+	delete(n.jobs, hash)
 	n.mu.Unlock()
+	if j.Kind == media.TV {
+		n.forgetShows()
+	}
 	n.save()
 	removeUnpacked(dirs)
 }

@@ -74,7 +74,8 @@ When `IMPORT_MODE=native` and Sonarr is not configured, roarr keeps the
 show library itself. When Radarr is not configured, it keeps the movie
 library itself. The source is `library.json`. The API shapes do not change,
 so the UI works as in arr mode. With Sonarr or Radarr configured, that
-kind stays in Sonarr or Radarr. Arr mode does not change.
+kind stays in Sonarr or Radarr. Title pages and Auto also check active
+roarr jobs because direct downloads can be absent from the upstream queue.
 
 | Item | Native library |
 |---|---|
@@ -292,7 +293,9 @@ fail for time roarr was stopped.
   (`DELETE /api/blocklist/{id}`).
 - It is separate from `verify.json`: verify records are per download and
   are pruned after 30 days, and most failures have no verdict.
-- **Remove and blocklist** in the activity feed adds an entry too.
+- **Remove and blocklist** uses the upstream queue when it has the download.
+  Native downloads and watch-first packs without a queue entry go on
+  roarr's blocklist after client removal succeeds.
   **Try another release** on a verdict deletes the files the download placed, then
   replaces it the same way.
 - Replacements run one at a time on their own loop, so a burst of dead

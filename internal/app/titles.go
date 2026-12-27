@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/noxaur/roarr/internal/arr"
+	"github.com/noxaur/roarr/internal/importer"
 	"github.com/noxaur/roarr/internal/media"
 	"github.com/noxaur/roarr/internal/release"
 	"github.com/noxaur/roarr/internal/seerr"
@@ -73,7 +74,6 @@ func fileInfo(f *arr.MediaFile) *FileInfo {
 	return fi
 }
 
-// SeasonDetail groups episodes.
 type SeasonDetail struct {
 	Number    int             `json:"number"`
 	Monitored bool            `json:"monitored"`
@@ -122,14 +122,12 @@ type MovieDetail struct {
 	queueErr error
 }
 
-// CollectionInfo lists the movies of a collection.
 type CollectionInfo struct {
 	TmdbID int               `json:"tmdbId"`
 	Title  string            `json:"title"`
 	Movies []CollectionMovie `json:"movies"`
 }
 
-// CollectionMovie is one part of a collection.
 type CollectionMovie struct {
 	TmdbID    int    `json:"tmdbId"`
 	ImdbID    string `json:"imdbId,omitempty"`
@@ -163,6 +161,17 @@ func (a *App) cacheDetail(source *Clients, entry cachedDetail, keys ...string) {
 
 // SyntheticID encodes season/episode for shows not yet in Sonarr.
 func SyntheticID(season, ep int) int { return -(season*10000 + ep) }
+
+// In mixed mode the library belongs to Sonarr or Radarr, but the
+// download goes straight to roarr and never appears in their queues.
+func (a *App) nativeQueue(it LibraryItem) map[[2]int]bool {
+	if a.Native == nil || !a.Settings.Get().Import.Native() {
+		return nil
+	}
+	t := importer.Title{Kind: it.Kind, TmdbID: it.TmdbID, TvdbID: it.TvdbID, ImdbID: it.ImdbID, Title: it.Title, Year: it.Year}
+	a.Native.keepShowKey(&t)
+	return a.Native.queued(t.Key())
+}
 
 // Series loads a library show with episodes and queue state.
 func (a *App) Series(ctx context.Context, id int, fresh bool) (*SeriesDetail, error) {
@@ -226,6 +235,7 @@ func (a *App) sonarrSeries(ctx context.Context, id int, full bool) (*SeriesDetai
 	}
 	d := &SeriesDetail{LibraryItem: seriesItem(s), InLibrary: true, Overview: s.Overview, Fanart: arr.Fanart(s.Images), Genres: s.Genres, Runtime: s.Runtime, Path: s.Path, ProfileID: s.QualityProfile, queueErr: errQ}
 	d.Source = c.librarySource(media.TV)
+	native := a.nativeQueue(d.LibraryItem)
 	seasonMon := map[int]bool{}
 	for _, sn := range s.Seasons {
 		seasonMon[sn.SeasonNumber] = sn.Monitored
@@ -233,7 +243,7 @@ func (a *App) sonarrSeries(ctx context.Context, id int, full bool) (*SeriesDetai
 	bySeason := map[int][]EpisodeDetail{}
 	for _, e := range eps {
 		ed := EpisodeDetail{ID: e.ID, Season: e.SeasonNumber, Number: e.EpisodeNumber, Absolute: e.AbsoluteEpisodeNumber, Title: e.Title,
-			Aired: e.Aired(), HasFile: e.HasFile, Monitored: e.Monitored, Queued: queued[e.ID], Runtime: e.Runtime}
+			Aired: e.Aired(), HasFile: e.HasFile, Monitored: e.Monitored, Queued: queued[e.ID] || native[[2]int{e.SeasonNumber, e.EpisodeNumber}], Runtime: e.Runtime}
 		if e.HasFile {
 			ed.fileID = e.EpisodeFileID
 			ed.File = fileInfo(byFile[e.EpisodeFileID])
@@ -343,20 +353,37 @@ func (a *App) SeriesByTvdb(ctx context.Context, tvdbID, tmdbID int) (*SeriesDeta
 	if tv != nil && tv.IsAnime() {
 		d.Anime = true
 	}
+	// Sonarr supplies the season numbering. TMDB counts include announced
+	// episodes, so limit eligibility with dates already in the lookup.
 	counts := map[int]int{}
+	future := map[int]bool{}
+	futurePremiere := tv != nil && tv.FirstAirDate != "" && !aired(tv.FirstAirDate)
 	if tv != nil {
 		for _, sn := range tv.Seasons {
 			counts[sn.SeasonNumber] = sn.EpisodeCount
+			future[sn.SeasonNumber] = sn.AirDate != "" && !aired(sn.AirDate)
 		}
 	}
 	for _, sn := range s.Seasons {
-		sd := SeasonDetail{Number: sn.SeasonNumber, Episodes: []EpisodeDetail{}}
-		n := counts[sn.SeasonNumber]
+		season := sn.SeasonNumber
+		sd := SeasonDetail{Number: season, Episodes: []EpisodeDetail{}}
+		n := counts[season]
 		if n == 0 && sn.Statistics != nil {
 			n = sn.Statistics.TotalEpisodeCount
 		}
+		airedCount := n
+		if future[season] || season > 0 && futurePremiere {
+			airedCount = 0
+		} else if tv != nil && tv.LastEpisodeToAir != nil && season > 0 {
+			last := tv.LastEpisodeToAir
+			if season == last.SeasonNumber {
+				airedCount = last.EpisodeNumber
+			} else if last.SeasonNumber > 0 && season > last.SeasonNumber {
+				airedCount = 0
+			}
+		}
 		for e := 1; e <= n; e++ {
-			sd.Episodes = append(sd.Episodes, EpisodeDetail{ID: SyntheticID(sn.SeasonNumber, e), Season: sn.SeasonNumber, Number: e, Title: fmt.Sprintf("Episode %d", e), Aired: true})
+			sd.Episodes = append(sd.Episodes, EpisodeDetail{ID: SyntheticID(season, e), Season: season, Number: e, Title: fmt.Sprintf("Episode %d", e), Aired: e <= airedCount})
 		}
 		d.Seasons = append(d.Seasons, sd)
 	}
@@ -382,7 +409,7 @@ func (a *App) movie(ctx context.Context, id int, withCollection bool, batch *mov
 	cd, ok := a.details[key]
 	a.detailMu.Unlock()
 	if ok && cd.movie != nil && time.Since(cd.at) < 20*time.Second {
-		return cd.movie, nil
+		return a.withNativeMovieQueue(cd.movie), nil
 	}
 	c := a.C()
 	if c.Radarr == nil {
@@ -420,10 +447,8 @@ func (a *App) movie(ctx context.Context, id int, withCollection bool, batch *mov
 			d.Queued = true
 		}
 	}
-	if m.Collection != nil && m.Collection.TmdbID != 0 {
-		if !withCollection {
-			return d, nil // Only cache complete movie pages.
-		}
+	hasCollection := m.Collection != nil && m.Collection.TmdbID != 0
+	if hasCollection && withCollection {
 		d.Collection = a.collection(ctx, m.Collection.TmdbID, m.Collection.Title)
 		// The library snapshot lags right after a change; this movie is fresh.
 		if d.Collection != nil {
@@ -434,13 +459,23 @@ func (a *App) movie(ctx context.Context, id int, withCollection bool, batch *mov
 			}
 		}
 	}
-	// The page still renders without queue state, but that answer is not kept.
 	if errQ != nil {
 		slog.Warn("radarr: movie loaded without its queue", "movie", id, "err", errQ)
-		return d, nil
+	} else if !hasCollection || withCollection {
+		a.cacheDetail(c, cachedDetail{movie: d}, key)
 	}
-	a.cacheDetail(c, cachedDetail{movie: d}, key)
-	return d, nil
+	return a.withNativeMovieQueue(d), nil
+}
+
+// Cache Radarr's answer alone. A replacement must stop counting the job
+// it just retired even when the movie page is still warm.
+func (a *App) withNativeMovieQueue(d *MovieDetail) *MovieDetail {
+	if d.Queued || !a.nativeQueue(d.LibraryItem)[[2]int{}] {
+		return d
+	}
+	queued := *d
+	queued.Queued = true
+	return &queued
 }
 
 func movieDetail(m arr.Movie, inLib bool) *MovieDetail {
@@ -479,7 +514,7 @@ func (a *App) movieByTmdb(ctx context.Context, tmdbID int, withCollection bool, 
 	if withCollection && m.Collection != nil && m.Collection.TmdbID != 0 {
 		d.Collection = a.collection(ctx, m.Collection.TmdbID, m.Collection.Title)
 	}
-	return d, nil
+	return a.withNativeMovieQueue(d), nil
 }
 
 func (a *App) movieWithoutRadarr(ctx context.Context, tmdbID int, withCollection bool) (*MovieDetail, error) {

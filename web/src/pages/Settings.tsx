@@ -3,7 +3,7 @@ import { Lock, Plus, RefreshCw, X } from "lucide-react";
 import { toast } from "sonner";
 import { api, type ServiceStatus, type Settings } from "@/lib/api";
 import { errText } from "@/lib/actions";
-import { cached, peek, put } from "@/lib/cache";
+import { cached, forgetTitles, peek, put } from "@/lib/cache";
 import { countChanges, withTakeover } from "@/lib/settings";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
@@ -69,8 +69,9 @@ export function SettingsPage() {
   };
   useEffect(() => {
     // Check the cached copy against the server, unless the form is already being changed.
-    cached("settings", api.settings, 5_000).then((r) => {
+    cached("settings", api.settings, 5_000).then((answer) => {
       if (edited.current) return;
+      const r = peek<SettingsAnswer>("settings") ?? answer;
       setS(r.settings);
       setSaved(r.settings);
       setLocked(r.locked);
@@ -92,6 +93,7 @@ export function SettingsPage() {
     if (running) return;
     try {
       const r = await api.settings();
+      forgetTitles();
       put("settings", r);
       setLocked(r.locked);
       setSaved((x) => x && withTakeover(x, saved, r.settings));
@@ -114,6 +116,7 @@ export function SettingsPage() {
       }
       const r = await api.saveSettings(draft);
       if (r.settings.import.standalone) takeoverPending.current = false;
+      forgetTitles();
       put("settings", r);
       edited.current = false;
       setS(r.settings);
