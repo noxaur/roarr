@@ -52,7 +52,9 @@ func TestExecSuspend(t *testing.T) {
 func TestExecCancelSuspended(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	err := ExecRunner{}.Run(ctx, 0, "sleep", []string{"5"}, nil, func(p Proc) {
-		_ = p.Suspend()
+		if err := p.Suspend(); err != nil {
+			t.Error(err)
+		}
 		cancel()
 	})
 	if err != context.Canceled {

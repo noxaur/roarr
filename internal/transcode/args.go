@@ -73,6 +73,7 @@ func BuildArgs(opts Options, enc string, info Info, in, out string) []string {
 	}
 	args = append(args, "-map_chapters", "0", "-map_metadata", "0")
 
+	cover := false
 	ord := 0
 	for _, s := range info.Streams {
 		if s.CodecType != "video" {
@@ -81,12 +82,10 @@ func BuildArgs(opts Options, enc string, info Info, in, out string) []string {
 		i := strconv.Itoa(ord)
 		ord++
 		if !s.IsPicture() {
-			continue // cover art stays as it is
+			cover = true
+			continue
 		}
-		crf := opts.CRF
-		if crf <= 0 {
-			crf = AutoCRF(s.Width, s.Height)
-		}
+		crf := opts.crf(s.Width, s.Height)
 		sp := ":v:" + i
 		args = append(args, "-c"+sp, enc, "-crf"+sp, strconv.Itoa(crf), "-pix_fmt"+sp, "yuv420p10le")
 		switch enc {
@@ -113,18 +112,19 @@ func BuildArgs(opts Options, enc string, info Info, in, out string) []string {
 		}
 	}
 	if mux == "mp4" {
-		args = append(args, "-movflags", "+faststart")
+		// FFmpeg's mdta writer keeps custom tags but drops attached covers.
+		flags := "+faststart"
+		if info.mdta && !cover {
+			flags += "+use_metadata_tags"
+		}
+		args = append(args, "-movflags", flags)
 	}
 	return append(args, "-f", mux, out)
 }
 
-// CRFFor reports the CRF BuildArgs uses for the first real video stream.
-func CRFFor(opts Options, info Info) int {
-	if opts.CRF > 0 {
-		return opts.CRF
+func (o Options) crf(width, height int) int {
+	if o.CRF > 0 {
+		return o.CRF
 	}
-	if v := info.MainVideo(); len(v) > 0 {
-		return AutoCRF(v[0].Width, v[0].Height)
-	}
-	return AutoCRF(0, 0)
+	return AutoCRF(width, height)
 }

@@ -100,8 +100,10 @@ func TestBuildArgsMP4AndCoverArt(t *testing.T) {
 	 {"index":1,"codec_type":"video","codec_name":"mjpeg","width":300,"height":300,"disposition":{"attached_pic":1}},
 	 {"index":2,"codec_type":"video","codec_name":"png","width":600,"height":900},
 	 {"index":3,"codec_type":"audio","codec_name":"aac"}],"format":{"duration":"10"}}`
-	a := BuildArgs(Options{Preset: 6}, EncSVT, mustInfo(t, []byte(b)), "/m/a.mp4", "/m/t")
-	if !has(a, "-c:s", "mov_text") || !has(a, "-f", "mp4", "/m/t") || !has(a, "-crf:v:0", "28") {
+	info := mustInfo(t, []byte(b))
+	info.mdta = true
+	a := BuildArgs(Options{Preset: 6}, EncSVT, info, "/m/a.mp4", "/m/t")
+	if !has(a, "-movflags", "+faststart") || !has(a, "-c:s", "mov_text") || !has(a, "-f", "mp4", "/m/t") || !has(a, "-crf:v:0", "28") {
 		t.Errorf("mp4 args wrong: %v", a)
 	}
 	if has(a, "-c:v:1", "libsvtav1") || has(a, "-c:v:2", "libsvtav1") {
@@ -153,6 +155,12 @@ func TestWorthKeeping(t *testing.T) {
 			t.Errorf("WorthKeeping(%d,%d) = %v", c.src, c.out, got)
 		}
 	}
+	if !WorthKeeping(1_000_000_000, 200_000_000, 80) || WorthKeeping(1_000_000_000, 200_000_001, 80) {
+		t.Error("the 80% savings threshold must include equality")
+	}
+	if !WorthKeeping(9_000_000_000_000_000_004, 1_800_000_000_000_000_000, 80) || WorthKeeping(9_000_000_000_000_000_004, 1_800_000_000_000_000_001, 80) {
+		t.Error("lost precision at a fractional byte threshold")
+	}
 }
 
 func TestVerify(t *testing.T) {
@@ -183,6 +191,27 @@ func TestVerify(t *testing.T) {
 	}
 }
 
+func TestVerifyMP4Metadata(t *testing.T) {
+	src := mustInfo(t, probeJSON("h264", 100, 1, 0, 0, ""))
+	out := mustInfo(t, probeJSON("av1", 100, 1, 0, 0, ""))
+	out.Size = 10
+	out.Format.FormatName = "mov,mp4,m4a,3gp,3g2,mj2"
+	src.Format.FormatName = out.Format.FormatName
+	src.Format.Tags = map[string]string{"originaltitle": "original", "encoder": "old", "compatible_brands": "avc1"}
+	out.Format.Tags = map[string]string{"encoder": "new", "compatible_brands": "av01"}
+	if err := Verify(src, out); err == nil || !strings.Contains(err.Error(), "originaltitle") {
+		t.Fatalf("missing tag accepted: %v", err)
+	}
+	out.Format.Tags["originaltitle"] = "different"
+	if err := Verify(src, out); err == nil {
+		t.Fatal("changed originaltitle accepted")
+	}
+	out.Format.Tags["originaltitle"] = "original"
+	if err := Verify(src, out); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // fakeRunner stands in for ffmpeg and ffprobe.
 type fakeRunner struct {
 	probes   map[string][]byte // path -> ffprobe json
@@ -203,11 +232,8 @@ type fakeProc struct {
 }
 
 func (p *fakeProc) Suspend() error {
-	if p.err != nil {
-		return p.err
-	}
 	p.suspends++
-	return nil
+	return p.err
 }
 
 func (p *fakeProc) Resume() error {
@@ -272,6 +298,22 @@ func setup(t *testing.T, f *fakeRunner, srcBytes int, srcProbe []byte) (*Manager
 	return m, m.jobs[0], path
 }
 
+func setupConversion(t *testing.T) (*Manager, *Job, string, *fakeRunner) {
+	t.Helper()
+	f := &fakeRunner{outSize: 300, outProbe: probeJSON("av1", 100, 2, 3, 4, "")}
+	m, j, path := setup(t, f, 1000, probeJSON("hevc", 100, 2, 3, 4, ""))
+	return m, j, path, f
+}
+
+func assertAbsent(t *testing.T, paths ...string) {
+	t.Helper()
+	for _, path := range paths {
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			t.Errorf("expected %s to be absent, got %v", path, err)
+		}
+	}
+}
+
 func size(t *testing.T, p string) int64 {
 	t.Helper()
 	st, err := os.Stat(p)
@@ -296,12 +338,7 @@ func TestProcessReplacesOriginal(t *testing.T) {
 	if j.Speed != "2.5x" {
 		t.Errorf("speed = %q", j.Speed)
 	}
-	if _, err := os.Stat(tempPath(path)); !os.IsNotExist(err) {
-		t.Error("temp file left behind")
-	}
-	if _, err := os.Stat(backupPath(path)); !os.IsNotExist(err) {
-		t.Error("backup left behind")
-	}
+	assertAbsent(t, tempPath(path), backupPath(path))
 	if st := m.Status(); st.Counts.Done != 1 || st.BytesSaved != 600 {
 		t.Errorf("status = %+v", st)
 	}
@@ -314,9 +351,7 @@ func TestProcessKeepsOriginalWhenNotSmaller(t *testing.T) {
 	if j.State != Skipped || size(t, path) != 1000 || !strings.Contains(j.Message, "10% smaller") {
 		t.Fatalf("state %s (%s), size %d", j.State, j.Message, size(t, path))
 	}
-	if _, err := os.Stat(tempPath(path)); !os.IsNotExist(err) {
-		t.Error("temp file left behind")
-	}
+	assertAbsent(t, tempPath(path))
 }
 
 func TestProcessKeepsOriginalWhenVerifyFails(t *testing.T) {
@@ -347,8 +382,7 @@ func TestProcessSkipsAV1WithoutEncoding(t *testing.T) {
 }
 
 func TestProcessDiscardsResultWhenSourceChanged(t *testing.T) {
-	f := &fakeRunner{outSize: 300, outProbe: probeJSON("av1", 100, 2, 3, 4, "")}
-	m, j, path := setup(t, f, 1000, probeJSON("hevc", 100, 2, 3, 4, ""))
+	m, j, path, f := setupConversion(t)
 	f.onRun = func() { _ = os.WriteFile(path, make([]byte, 1234), 0o644) } // the *arr swapped the file
 	m.process(context.Background(), j, m.opts, EncSVT)
 	if j.State != Failed || size(t, path) != 1234 {
@@ -421,9 +455,7 @@ func TestQueueRunsWithConcurrencyLimitAndPersists(t *testing.T) {
 	f := &fakeRunner{outSize: 100, outProbe: probeJSON("av1", 100, 1, 0, 0, ""), probes: map[string][]byte{}}
 	m := New(f, testTools, dir)
 	m.SetOptions(Options{Enabled: true, Concurrency: 1, Preset: 6, MinSavings: 15})
-	m.mu.Lock()
 	m.enc = EncSVT
-	m.mu.Unlock()
 	for _, n := range []string{"a", "b"} {
 		p := filepath.Join(t.TempDir(), n+".mkv")
 		_ = os.WriteFile(p, make([]byte, 1000), 0o644)
@@ -464,8 +496,7 @@ func replaceFile(t *testing.T, path string, content int) {
 }
 
 func TestSwapKeepsNewerFileReplacedBeforeBackup(t *testing.T) {
-	f := &fakeRunner{outSize: 300, outProbe: probeJSON("av1", 100, 2, 3, 4, "")}
-	m, j, path := setup(t, f, 1000, probeJSON("hevc", 100, 2, 3, 4, ""))
+	m, j, path, _ := setupConversion(t)
 	// Same size and mtime, different inode: only an identity check sees it.
 	m.beforeSwap = func() {
 		st, _ := os.Stat(path)
@@ -476,16 +507,11 @@ func TestSwapKeepsNewerFileReplacedBeforeBackup(t *testing.T) {
 	if j.State != Failed || size(t, path) != 1000 {
 		t.Fatalf("state %s (%s), size %d", j.State, j.Message, size(t, path))
 	}
-	for _, p := range []string{tempPath(path), backupPath(path)} {
-		if _, err := os.Stat(p); !os.IsNotExist(err) {
-			t.Errorf("%s left behind", p)
-		}
-	}
+	assertAbsent(t, tempPath(path), backupPath(path))
 }
 
 func TestSwapDoesNotClobberFileAppearingInGap(t *testing.T) {
-	f := &fakeRunner{outSize: 300, outProbe: probeJSON("av1", 100, 2, 3, 4, "")}
-	m, j, path := setup(t, f, 1000, probeJSON("hevc", 100, 2, 3, 4, ""))
+	m, j, path, _ := setupConversion(t)
 	m.afterBackup = func() { _ = os.WriteFile(path, make([]byte, 777), 0o644) } // *arr imports into the gap
 	m.process(context.Background(), j, m.opts, EncSVT)
 	if j.State != Failed || size(t, path) != 777 {
@@ -515,24 +541,18 @@ func TestConcurrentSavesStayValid(t *testing.T) {
 }
 
 func TestSwapWithoutHardLinksRenamesIn(t *testing.T) {
-	f := &fakeRunner{outSize: 300, outProbe: probeJSON("av1", 100, 2, 3, 4, "")}
-	m, j, path := setup(t, f, 1000, probeJSON("hevc", 100, 2, 3, 4, ""))
+	m, j, path, _ := setupConversion(t)
 	m.linkFn = func(a, b string) error { return &os.LinkError{Op: "link", Old: a, New: b, Err: syscall.ENOTSUP} }
 	m.noReplaceFn = lstatRename
 	m.process(context.Background(), j, m.opts, EncSVT)
 	if j.State != Done || size(t, path) != 300 {
 		t.Fatalf("state %s (%s)", j.State, j.Message)
 	}
-	for _, p := range []string{tempPath(path), backupPath(path)} {
-		if _, err := os.Stat(p); !os.IsNotExist(err) {
-			t.Errorf("%s left behind", p)
-		}
-	}
+	assertAbsent(t, tempPath(path), backupPath(path))
 }
 
 func TestSwapFailureWithoutHardLinksRestoresOriginal(t *testing.T) {
-	f := &fakeRunner{outSize: 300, outProbe: probeJSON("av1", 100, 2, 3, 4, "")}
-	m, j, path := setup(t, f, 1000, probeJSON("hevc", 100, 2, 3, 4, ""))
+	m, j, path, _ := setupConversion(t)
 	m.linkFn = func(a, b string) error { return syscall.ENOTSUP }
 	m.noReplaceFn = func(a, b string) error { // moving the result in fails; everything else works
 		if a == tempPath(path) {
@@ -544,9 +564,7 @@ func TestSwapFailureWithoutHardLinksRestoresOriginal(t *testing.T) {
 	if j.State != Failed || size(t, path) != 1000 {
 		t.Fatalf("state %s (%s)", j.State, j.Message)
 	}
-	if _, err := os.Stat(backupPath(path)); !os.IsNotExist(err) {
-		t.Error("backup left behind after restore")
-	}
+	assertAbsent(t, backupPath(path))
 }
 
 // lstatRename stands in for renameNoReplace on any platform: it is not
@@ -568,8 +586,7 @@ func noHardLinkOnResult(path string) func(a, b string) error {
 }
 
 func TestSwapWithoutHardLinksKeepsFileAppearingAtInstall(t *testing.T) {
-	f := &fakeRunner{outSize: 300, outProbe: probeJSON("av1", 100, 2, 3, 4, "")}
-	m, j, path := setup(t, f, 1000, probeJSON("hevc", 100, 2, 3, 4, ""))
+	m, j, path, _ := setupConversion(t)
 	m.linkFn = noHardLinkOnResult(path)
 	m.noReplaceFn = func(a, b string) error { // *arr imports after the check, before the move
 		if a == tempPath(path) {
@@ -587,22 +604,18 @@ func TestSwapWithoutHardLinksKeepsFileAppearingAtInstall(t *testing.T) {
 }
 
 func TestSwapWithoutNoReplaceRenameRestoresViaLink(t *testing.T) {
-	f := &fakeRunner{outSize: 300, outProbe: probeJSON("av1", 100, 2, 3, 4, "")}
-	m, j, path := setup(t, f, 1000, probeJSON("hevc", 100, 2, 3, 4, ""))
+	m, j, path, _ := setupConversion(t)
 	m.linkFn = noHardLinkOnResult(path)
 	m.noReplaceFn = func(a, b string) error { return errNoReplaceUnsupported }
 	m.process(context.Background(), j, m.opts, EncSVT)
 	if j.State != Failed || size(t, path) != 1000 {
 		t.Fatalf("state %s (%s), size %d", j.State, j.Message, size(t, path))
 	}
-	if _, err := os.Stat(backupPath(path)); !os.IsNotExist(err) {
-		t.Error("backup left behind after restore")
-	}
+	assertAbsent(t, backupPath(path))
 }
 
 func TestSwapWithoutAnyNoReplaceMoveKeepsBackup(t *testing.T) {
-	f := &fakeRunner{outSize: 300, outProbe: probeJSON("av1", 100, 2, 3, 4, "")}
-	m, j, path := setup(t, f, 1000, probeJSON("hevc", 100, 2, 3, 4, ""))
+	m, j, path, _ := setupConversion(t)
 	m.linkFn = func(a, b string) error { return syscall.ENOTSUP }
 	m.noReplaceFn = func(a, b string) error { return errNoReplaceUnsupported }
 	m.process(context.Background(), j, m.opts, EncSVT)
@@ -618,8 +631,7 @@ func TestSwapWithoutAnyNoReplaceMoveKeepsBackup(t *testing.T) {
 }
 
 func TestSwapRefusesWhenBackupExists(t *testing.T) {
-	f := &fakeRunner{outSize: 300, outProbe: probeJSON("av1", 100, 2, 3, 4, "")}
-	m, j, path := setup(t, f, 1000, probeJSON("hevc", 100, 2, 3, 4, ""))
+	m, j, path, _ := setupConversion(t)
 	if err := os.WriteFile(backupPath(path), make([]byte, 555), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -657,8 +669,7 @@ func restart(m *Manager, f *fakeRunner) *Manager {
 }
 
 func TestRecoveryRestoresOriginalAfterCrashInSwap(t *testing.T) {
-	f := &fakeRunner{outSize: 300, outProbe: probeJSON("av1", 100, 2, 3, 4, "")}
-	m, j, path := setup(t, f, 1000, probeJSON("hevc", 100, 2, 3, 4, ""))
+	m, j, path, f := setupConversion(t)
 	stopInSwap(t, m, j, func(stop func()) { m.afterBackup = stop })
 	if _, err := os.Lstat(path); !os.IsNotExist(err) {
 		t.Fatal("the original should be moved aside at this point")
@@ -667,19 +678,14 @@ func TestRecoveryRestoresOriginalAfterCrashInSwap(t *testing.T) {
 	if size(t, path) != 1000 {
 		t.Fatalf("original not restored, size %d", size(t, path))
 	}
-	for _, p := range []string{tempPath(path), backupPath(path)} {
-		if _, err := os.Lstat(p); !os.IsNotExist(err) {
-			t.Errorf("%s left behind", p)
-		}
-	}
+	assertAbsent(t, tempPath(path), backupPath(path))
 	if s := again.jobs[0].State; s != Queued {
 		t.Errorf("state %s (%s), want queued", s, again.jobs[0].Message)
 	}
 }
 
 func TestRecoveryDropsBackupBehindFinishedEncode(t *testing.T) {
-	f := &fakeRunner{outSize: 300, outProbe: probeJSON("av1", 100, 2, 3, 4, "")}
-	m, j, path := setup(t, f, 1000, probeJSON("hevc", 100, 2, 3, 4, ""))
+	m, j, path, f := setupConversion(t)
 	stopInSwap(t, m, j, func(stop func()) {
 		m.linkFn = func(a, b string) error {
 			err := os.Link(a, b)
@@ -696,11 +702,7 @@ func TestRecoveryDropsBackupBehindFinishedEncode(t *testing.T) {
 	if size(t, path) != 300 {
 		t.Fatalf("result not kept, size %d", size(t, path))
 	}
-	for _, p := range []string{tempPath(path), backupPath(path)} {
-		if _, err := os.Lstat(p); !os.IsNotExist(err) {
-			t.Errorf("%s left behind", p)
-		}
-	}
+	assertAbsent(t, tempPath(path), backupPath(path))
 	if aj := again.jobs[0]; aj.State != Done || aj.SavedBytes != 700 || again.Status().BytesSaved != 700 {
 		t.Errorf("state %s (%s), saved %d", aj.State, aj.Message, aj.SavedBytes)
 	}
@@ -724,26 +726,28 @@ func TestRecoveryKeepsBackupBesideUnknownFile(t *testing.T) {
 }
 
 func TestCancelDuringResultProbeRequeues(t *testing.T) {
-	f := &fakeRunner{outSize: 300, outProbe: probeJSON("av1", 100, 2, 3, 4, "")}
-	m, j, path := setup(t, f, 1000, probeJSON("hevc", 100, 2, 3, 4, ""))
+	m, j, path, f := setupConversion(t)
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	f.onProbe = func(p string) {
 		if p == tempPath(path) {
 			cancel() // shutdown while the result is checked
 		}
 	}
-	m.process(ctx, j, m.opts, EncSVT)
+	m.enc = EncSVT
+	m.startReady(ctx)
+	m.workers.Wait()
+	if ctx.Err() != context.Canceled {
+		t.Fatal("the worker never reached the result probe")
+	}
 	if j.State != Queued || size(t, path) != 1000 {
 		t.Fatalf("state %s (%s), size %d", j.State, j.Message, size(t, path))
 	}
-	if _, err := os.Lstat(tempPath(path)); !os.IsNotExist(err) {
-		t.Error("temp file left behind")
-	}
+	assertAbsent(t, tempPath(path))
 }
 
 func TestLoopWaitsForSwap(t *testing.T) {
-	f := &fakeRunner{outSize: 300, outProbe: probeJSON("av1", 100, 2, 3, 4, "")}
-	m, _, path := setup(t, f, 1000, probeJSON("hevc", 100, 2, 3, 4, ""))
+	m, _, path, _ := setupConversion(t)
 	inSwap, release, returned := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	m.beforeSwap = func() { close(inSwap); <-release }
 	ctx, cancel := context.WithCancel(context.Background())
@@ -835,16 +839,13 @@ func TestRecoveryFinishesHardLinkRestore(t *testing.T) {
 	if size(t, path) != 1000 || again.jobs[0].State != Queued {
 		t.Fatalf("restored job = %+v", again.jobs[0])
 	}
-	if _, err := os.Lstat(backupPath(path)); !os.IsNotExist(err) {
-		t.Error("redundant hard link left behind")
-	}
+	assertAbsent(t, backupPath(path))
 }
 
 func TestSwapRefusesBackupCreatedJustBeforeMove(t *testing.T) {
 	for _, fallback := range []bool{false, true} {
 		t.Run(fmt.Sprintf("fallback=%t", fallback), func(t *testing.T) {
-			f := &fakeRunner{outSize: 300, outProbe: probeJSON("av1", 100, 2, 3, 4, "")}
-			m, j, path := setup(t, f, 1000, probeJSON("hevc", 100, 2, 3, 4, ""))
+			m, j, path, _ := setupConversion(t)
 			if fallback {
 				m.noReplaceFn = func(a, b string) error { return errNoReplaceUnsupported }
 			}
@@ -865,8 +866,7 @@ func TestSwapRefusesBackupCreatedJustBeforeMove(t *testing.T) {
 }
 
 func TestBackupCleanupFailurePreservesProofAndRescans(t *testing.T) {
-	f := &fakeRunner{outSize: 300, outProbe: probeJSON("av1", 100, 2, 3, 4, "")}
-	m, j, path := setup(t, f, 1000, probeJSON("hevc", 100, 2, 3, 4, ""))
+	m, j, path, f := setupConversion(t)
 	bak, tmp := backupPath(path), tempPath(path)
 	var rescans int
 	m.OnDone(func(Job) { rescans++ })
@@ -894,18 +894,13 @@ func TestBackupCleanupFailurePreservesProofAndRescans(t *testing.T) {
 	if st := again.Status(); st.BytesSaved != 700 || st.Jobs[0].Message != "" || rescans != 1 || size(t, path) != 300 {
 		t.Errorf("after cleanup %+v, rescans %d", st, rescans)
 	}
-	for _, p := range []string{tmp, bak} {
-		if _, err := os.Lstat(p); !os.IsNotExist(err) {
-			t.Errorf("%s left behind", p)
-		}
-	}
+	assertAbsent(t, tmp, bak)
 }
 
 func TestSubmissionDuringEncodeRechecksOnlyChangedFile(t *testing.T) {
 	for _, upgrade := range []bool{false, true} {
 		t.Run(fmt.Sprintf("upgrade=%t", upgrade), func(t *testing.T) {
-			f := &fakeRunner{outSize: 300, outProbe: probeJSON("av1", 100, 2, 3, 4, "")}
-			m, _, path := setup(t, f, 1000, probeJSON("hevc", 100, 2, 3, 4, ""))
+			m, _, path, f := setupConversion(t)
 			m.enc = EncSVT
 			entered, release := make(chan struct{}), make(chan struct{})
 			f.onRun = func() { close(entered); <-release }
@@ -949,8 +944,7 @@ func TestSubmissionDuringEncodeRechecksOnlyChangedFile(t *testing.T) {
 }
 
 func TestLiveOutputLinkWithoutBackup(t *testing.T) {
-	f := &fakeRunner{outSize: 300, outProbe: probeJSON("av1", 100, 2, 3, 4, "")}
-	m, _, path := setup(t, f, 1000, probeJSON("hevc", 100, 2, 3, 4, ""))
+	m, _, path, f := setupConversion(t)
 	tmp := tempPath(path)
 	if err := os.Rename(path, tmp); err != nil {
 		t.Fatal(err)

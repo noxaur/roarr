@@ -19,7 +19,6 @@ import (
 	"github.com/noxaur/roarr/internal/verify"
 )
 
-// Job states.
 const (
 	Queued  = "queued"
 	Running = "running"
@@ -99,20 +98,19 @@ type Manager struct {
 	tools   verify.Tools
 	onDone  func(Job)
 
-	mu       sync.Mutex
-	opts     Options
-	enc      string
-	encErr   string
-	saveErr  error
-	detected bool
-	jobs     []*Job
-	saved    int64
-	seq      int
-	kick     chan struct{}
-	paused   bool
-	active   map[*Job]*active
-	workers  sync.WaitGroup // running process calls
-	stopped  chan struct{}  // closed when Loop returns
+	mu      sync.Mutex
+	opts    Options
+	enc     string
+	encErr  string
+	saveErr error
+	jobs    []*Job
+	saved   int64
+	seq     int
+	kick    chan struct{}
+	paused  bool
+	active  map[*Job]*active
+	workers sync.WaitGroup // running process calls
+	stopped chan struct{}  // closed when Loop returns
 
 	now func() time.Time // test hook
 
@@ -146,7 +144,6 @@ func New(r Runner, tools verify.Tools, dir string) *Manager {
 // OnDone registers a callback for files that were replaced by a smaller one.
 func (m *Manager) OnDone(f func(Job)) { m.onDone = f }
 
-// SetOptions applies new settings.
 func (m *Manager) SetOptions(o Options) {
 	m.mu.Lock()
 	m.opts = o
@@ -177,7 +174,7 @@ func (m *Manager) heldLocked() bool {
 func (m *Manager) applyHoldLocked() {
 	held := m.heldLocked()
 	for j, a := range m.active {
-		if a.proc == nil || a.stopping || j.Paused == held {
+		if a.stopping || j.Paused == held {
 			continue
 		}
 		if held {
@@ -206,7 +203,7 @@ func (m *Manager) wake() {
 func (m *Manager) Detect(ctx context.Context) {
 	enc, err := detectEncoder(ctx, m.run, m.tools)
 	m.mu.Lock()
-	m.detected, m.enc = true, enc
+	m.enc = enc
 	m.encErr = ""
 	if err != nil {
 		m.encErr = err.Error()
@@ -549,20 +546,16 @@ func (m *Manager) process(ctx context.Context, j *Job, opts Options, enc string)
 			_ = discardTemp(path, tmp)
 		}
 	}()
-	m.update(j, func(j *Job) { j.SrcBytes, j.CRF, j.Encoder = src.Size, CRFFor(opts, src), enc })
+	picture, _ := src.Video()
+	m.update(j, func(j *Job) { j.SrcBytes, j.CRF, j.Encoder = src.Size, opts.crf(picture.Width, picture.Height), enc })
 
 	args := BuildArgs(opts, enc, src, path, tmp)
 	dur := src.Duration()
 	jctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	m.mu.Lock()
-	m.active[j] = &active{cancel: cancel}
-	m.mu.Unlock()
 	started := func(p Proc) {
 		m.mu.Lock()
-		if a := m.active[j]; a != nil {
-			a.proc = p
-		}
+		m.active[j] = &active{proc: p, cancel: cancel}
 		m.applyHoldLocked() // a hold set while the file was probed
 		m.mu.Unlock()
 	}

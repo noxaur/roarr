@@ -3,6 +3,7 @@ package transcode
 import (
 	"fmt"
 	"math"
+	"strings"
 )
 
 // Skip returns why a file should not be converted, or "" when it should be.
@@ -34,10 +35,11 @@ func WorthKeeping(src, out int64, minPercent int) bool {
 	if src <= 0 || out <= 0 {
 		return false
 	}
-	return float64(out) <= float64(src)*(1-float64(minPercent)/100)
+	// Split before multiplying to keep the exact byte cutoff in range.
+	keep := int64(100 - minPercent)
+	return out <= src/100*keep+src%100*keep/100
 }
 
-// savedPercent is how much smaller out is than src.
 func savedPercent(src, out int64) float64 {
 	if src <= 0 {
 		return 0
@@ -62,6 +64,17 @@ func Verify(src, out Info) error {
 	}
 	if len(src.Chapters) != len(out.Chapters) {
 		return fmt.Errorf("chapter count differs: %d before, %d after", len(src.Chapters), len(out.Chapters))
+	}
+	if strings.Contains(out.Format.FormatName, "mp4") {
+		for tag, value := range src.Format.Tags {
+			switch tag {
+			case "major_brand", "minor_version", "compatible_brands", "encoder":
+				continue
+			}
+			if got, ok := out.Format.Tags[tag]; !ok || got != value {
+				return fmt.Errorf("MP4 metadata changed: %s", tag)
+			}
+		}
 	}
 	main := out.MainVideo()
 	if len(main) == 0 {
