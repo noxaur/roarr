@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"os"
+	"sync"
 	"time"
 )
 
@@ -29,6 +30,22 @@ func loadState(path string, v any) bool {
 		return false
 	}
 	return true
+}
+
+// The caller holds saveMu through the rename so an older snapshot cannot
+// overtake a newer one. Allow job updates during disk I/O.
+func writeJobState[T any](path string, mu *sync.Mutex, jobs map[string]*T) error {
+	mu.Lock()
+	records := make([]*T, 0, len(jobs))
+	for _, j := range jobs {
+		records = append(records, j)
+	}
+	b, err := json.MarshalIndent(records, "", " ")
+	mu.Unlock()
+	if err != nil {
+		return err
+	}
+	return writeState(path, b)
 }
 
 // writeState replaces a state file atomically: a crash mid-write leaves the

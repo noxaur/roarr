@@ -272,11 +272,13 @@ skipped, unless you picked it for those episodes. roarr remembers what it
 imported in `/config/library.json`. Its torrents are in `/config/native.json`.
 `GET /api/imports` shows both.
 
-If one of roarr's other files in `/config` (`native.json`, `watch.json`,
-`verify.json`, `blocklist.json` and the like) is not valid JSON, roarr
-renames it to `<name>.corrupt-<time>`, logs an error and starts that file
-empty, so you can still recover it. A broken `library.json` is never
-replaced: roarr runs from memory until you fix it.
+If roarr cannot decode a state file such as `native.json`, `watch.json`,
+`verify.json`, `blocklist.json` or `languages.json`, it renames the file to
+`<name>.corrupt-<time>`, logs an error and starts with empty state for that
+file. If it cannot read or move aside `languages.json`, per-title language
+edits stay disabled until you fix the file or its permissions and restart
+roarr. A broken `library.json` stays in place and roarr runs from memory
+until you fix it.
 
 Metadata comes from Sonarr/Radarr when they are configured, otherwise from
 TMDB through Seerr. Native mode needs Prowlarr and qBittorrent. It also

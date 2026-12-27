@@ -3,6 +3,7 @@ package app
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -42,9 +43,10 @@ type titlePick struct {
 // id and a movie by its TMDB id, the ids every source of a title (page,
 // *arr queue, native job) knows.
 type titleLanguages struct {
-	path string
-	mu   sync.Mutex
-	m    map[string]titlePick
+	path     string
+	readOnly bool
+	mu       sync.Mutex
+	m        map[string]titlePick
 }
 
 func openTitleLanguages(dir string) *titleLanguages {
@@ -53,8 +55,13 @@ func openTitleLanguages(dir string) *titleLanguages {
 		return t
 	}
 	t.path = filepath.Join(dir, "languages.json")
-	if b, err := os.ReadFile(t.path); err == nil {
-		_ = json.Unmarshal(b, &t.m)
+	var picks map[string]titlePick
+	if !loadState(t.path, &picks) {
+		// A writable directory can allow a save to replace an unreadable file.
+		_, err := os.Lstat(t.path)
+		t.readOnly = !os.IsNotExist(err)
+	} else if picks != nil {
+		t.m = picks
 	}
 	return t
 }
@@ -113,13 +120,13 @@ func (a *App) SetLanguages(kind media.Kind, id int, which string, langs []string
 		}
 	}
 	t := a.langs
+	if t.readOnly {
+		return fmt.Errorf("could not load or back up languages.json at startup. Check the file and its permissions, then restart roarr before saving")
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	key := languageKey(kind, id)
-	next := make(map[string]titlePick, len(t.m)+1)
-	for k, v := range t.m {
-		next[k] = v
-	}
+	next := maps.Clone(t.m)
 	pick := next[key]
 	if which == "audio" {
 		pick.Audio = clean
@@ -138,11 +145,7 @@ func (a *App) SetLanguages(kind media.Kind, id int, which string, langs []string
 		if err != nil {
 			return err
 		}
-		tmp := t.path + ".tmp"
-		if err := os.WriteFile(tmp, b, 0o600); err != nil {
-			return err
-		}
-		if err := os.Rename(tmp, t.path); err != nil {
+		if err := writeState(t.path, b); err != nil {
 			return err
 		}
 	}

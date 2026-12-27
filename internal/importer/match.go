@@ -194,19 +194,14 @@ func dedupe(ps []Placement) ([]Placement, []Skip) {
 			}
 		}
 	}
-	drop := map[int]bool{}
-	for i, p := range ps {
-		drop[i] = true
-		for _, e := range p.Episodes {
-			if best[EpisodeID(p.Season, e)] == i {
-				drop[i] = false
-			}
-		}
+	keep := make([]bool, len(ps))
+	for _, i := range best {
+		keep[i] = true
 	}
 	var out []Placement
 	var skips []Skip
 	for i, p := range ps {
-		if drop[i] {
+		if !keep[i] {
 			skips = append(skips, Skip{p.Video, "another file in the download has the same episode"})
 			continue
 		}
@@ -256,7 +251,6 @@ func EpisodesOf(rel string, pack release.Info, show release.Show, anime bool) (s
 	if len(info.Episodes) == 0 && len(info.Absolute) == 0 {
 		return 0, nil, false // a file never stands for a whole season
 	}
-	info.Complete, info.FullSeason = false, false
 	if len(info.Seasons) > 0 && len(info.Episodes) > 0 {
 		// Explicit numbers in the name are kept as they are, even the ones
 		// the metadata does not list (yet): a S01E01E02 file holds E02 too.

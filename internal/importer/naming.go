@@ -81,20 +81,6 @@ func EpisodeToken(season int, episodes []int) string {
 	return token.String()
 }
 
-// EpisodePath returns the library path (without extension) of an episode:
-// root/Show (Year)/Season 01/Show - S01E02.
-func EpisodePath(root, show string, year, season int, episodes []int) string {
-	base := CleanName(show) + " - " + EpisodeToken(season, episodes)
-	return filepath.Join(root, TitleWithYear(show, year), SeasonFolder(season), base)
-}
-
-// MoviePath returns the library path (without extension) of a movie:
-// root/Movie (Year)/Movie (Year).
-func MoviePath(root, title string, year int) string {
-	name := TitleWithYear(title, year)
-	return filepath.Join(root, name, name)
-}
-
 // SubtitleName is the sidecar name for a subtitle next to a video whose
 // path without extension is videoBase: "<base>.en.forced.srt".
 func SubtitleName(videoBase string, s SubtitleInfo, ext string) string {

@@ -356,14 +356,8 @@ func (s *Store) ForEpisode(titleKey string, season, episode int) []FileRecord {
 	defer s.mu.RUnlock()
 	var out []FileRecord
 	for _, f := range s.d.Files {
-		if f.TitleKey != titleKey || f.Season != season {
-			continue
-		}
-		for _, e := range f.Episodes {
-			if e == episode {
-				out = append(out, *f)
-				break
-			}
+		if f.TitleKey == titleKey && f.Season == season && slices.Contains(f.Episodes, episode) {
+			out = append(out, *f)
 		}
 	}
 	return out

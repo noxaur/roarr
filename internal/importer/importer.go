@@ -76,17 +76,11 @@ func New(cfg Config, store *Store, hooks *Hooks) *Importer {
 	if hooks == nil {
 		hooks = &Hooks{}
 	}
-	if cfg.Mode == "" {
-		cfg.Mode = ModeHardlink
-	}
 	return &Importer{cfg: cfg, store: store, hooks: hooks}
 }
 
 // Store returns the importer's store.
 func (im *Importer) Store() *Store { return im.store }
-
-// Config returns the importer's configuration.
-func (im *Importer) Config() Config { return im.cfg }
 
 // Destination returns the library path (with extension) a placement goes to.
 func (im *Importer) Destination(t Title, p Placement) (string, error) {
@@ -94,12 +88,8 @@ func (im *Importer) Destination(t Title, p Placement) (string, error) {
 	if root, setting := im.cfg.Root(t.Kind); root == "" {
 		return "", fmt.Errorf("no %s library folder configured (%s)", t.Kind, setting)
 	}
-	switch t.Kind {
-	case media.Movie:
+	if t.Kind == media.Movie {
 		return filepath.Join(im.TitleFolder(t), TitleWithYear(t.Title, t.Year)) + ext, nil
-	case media.TV:
-	default:
-		return "", fmt.Errorf("cannot import a %q title", t.Kind)
 	}
 	if len(p.Episodes) == 0 {
 		return "", errors.New("the file is not mapped to an episode")
