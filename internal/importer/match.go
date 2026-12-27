@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"path"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -382,64 +383,77 @@ func PlanMovie(files []SourceFile, releaseTitle string, t Title) ([]Placement, [
 	return out, skips
 }
 
-// attachSubtitles gives each subtitle to the video it belongs to:
-//  1. its name starts with the video's name ("Show.S01E02.en.srt"),
-//  2. it sits in a folder named after the video ("Subs/Show.S01E02/2_English.srt"),
-//  3. it names the same episodes,
-//  4. the download has a single video.
-//
-// Anything else is dropped rather than guessed.
 func attachSubtitles(ps []Placement, subs []SourceFile, pack release.Info, show release.Show, anime bool) {
 	if len(ps) == 0 {
 		return
 	}
-	stem := func(rel string) string {
-		b := path.Base(strings.ReplaceAll(rel, `\`, "/"))
-		return strings.TrimSuffix(b, path.Ext(b))
-	}
 	for _, s := range subs {
 		rel := strings.ReplaceAll(s.Rel, `\`, "/")
-		sStem := strings.ToLower(stem(rel))
-		owner, owned := -1, ""
-		for i, p := range ps {
-			vs := strings.ToLower(stem(p.Video.Rel))
-			if strings.HasPrefix(sStem, vs+".") || strings.HasPrefix(sStem, vs+"_") || sStem == vs {
-				owner, owned = i, stem(p.Video.Rel)
-				break
-			}
-			if strings.EqualFold(path.Base(path.Dir(rel)), vs) {
-				owner = i
-				break
-			}
+		i, stem := subtitleOwner(ps, rel, pack, show, anime)
+		if i >= 0 {
+			ps[i].Subtitles = append(ps[i].Subtitles, SubtitleRef{File: s, Info: ParseSubtitle(rel, stem)})
 		}
-		if owner < 0 && show.Episodes != nil {
-			if season, eps, _ := EpisodesOf(rel, pack, show, anime); len(eps) > 0 {
-				for i, p := range ps {
-					if p.Season == season && sameInts(p.Episodes, eps) {
-						owner = i
-						break
-					}
-				}
-			}
-		}
-		if owner < 0 && len(ps) == 1 {
-			owner = 0
-		}
-		if owner < 0 {
-			continue
-		}
-		ps[owner].Subtitles = append(ps[owner].Subtitles, SubtitleRef{File: s, Info: ParseSubtitle(rel, owned)})
 	}
 }
 
-func sameInts(a, b []int) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
+func subtitleOwner(ps []Placement, rel string, pack release.Info, show release.Show, anime bool) (int, string) {
+	dir := path.Dir(rel)
+	name := strings.ToLower(strings.TrimSuffix(path.Base(rel), path.Ext(rel)))
+	owner, stem, matches := -1, "", 0
+	for i, p := range ps {
+		video := strings.ReplaceAll(p.Video.Rel, `\`, "/")
+		base := strings.TrimSuffix(path.Base(video), path.Ext(video))
+		v := strings.ToLower(base)
+		switch {
+		case name == v || strings.HasPrefix(name, v+".") || strings.HasPrefix(name, v+"_"):
+			if path.Dir(video) == dir {
+				return i, base
+			}
+			owner, stem = i, base
+		case strings.EqualFold(path.Base(dir), base):
+			owner, stem = i, ""
+		default:
+			continue
 		}
+		matches++
 	}
-	return true
+	if len(ps[0].Episodes) == 0 {
+		return 0, stem // movie
+	}
+
+	// A loose Subs/2_English.srt can be track 2 of a single video.
+	// Require an episode in the name itself to override that video.
+	if len(ps) == 1 && matches == 0 && strings.EqualFold(path.Base(dir), "Subs") {
+		rel = path.Base(rel)
+	}
+	if matches > 0 || len(ps) == 1 {
+		// A season in the path can disambiguate a name. An assumed pack
+		// season or a derived absolute number cannot.
+		pack, show = release.Info{}, release.Show{}
+	}
+	// In Subs/<video>/2_English.srt the number identifies a track.
+	var season int
+	var eps []int
+	byFolder := matches > 0 && stem == ""
+	if byFolder || strings.EqualFold(path.Base(path.Dir(dir)), "Subs") {
+		season, eps, _ = EpisodesOf(dir+path.Ext(rel), pack, show, anime)
+	}
+	if !byFolder && len(eps) == 0 {
+		season, eps, _ = EpisodesOf(rel, pack, show, anime)
+	}
+	if len(eps) > 0 {
+		for i, p := range ps {
+			if p.Season == season && slices.Equal(p.Episodes, eps) {
+				return i, stem
+			}
+		}
+		return -1, ""
+	}
+	if matches > 1 {
+		return -1, ""
+	}
+	if len(ps) == 1 {
+		return 0, stem
+	}
+	return owner, stem
 }

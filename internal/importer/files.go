@@ -141,7 +141,7 @@ func ParseSubtitle(rel, videoStem string) SubtitleInfo {
 	base := path.Base(strings.ReplaceAll(rel, `\`, "/"))
 	stem := strings.TrimSuffix(base, path.Ext(base))
 	trustAll := false
-	if videoStem != "" && len(stem) > len(videoStem) && strings.EqualFold(stem[:len(videoStem)], videoStem) {
+	if videoStem != "" && len(stem) >= len(videoStem) && strings.EqualFold(stem[:len(videoStem)], videoStem) {
 		stem, trustAll = stem[len(videoStem):], true
 	}
 	toks := strings.FieldsFunc(strings.ToLower(stem), func(r rune) bool {

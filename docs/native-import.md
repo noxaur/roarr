@@ -373,15 +373,17 @@ Limits:
   not download or import extras.
 - **Movies:** roarr imports the largest video that is not a sample. It
   skips the other videos as extras.
-- **Subtitles** belong to a video when one of these is true:
-  - The subtitle name starts with the video name.
-  - The subtitle is in a folder with the video name
-    (`Subs/<video>/2_English.srt`).
-  - The subtitle names the same episode.
-  - The download has only one video.
+- **Subtitles** prefer a matching video in the same folder. Two seasons
+  can both have `01.mkv`, so a loose `01.en.srt` needs a season to choose
+  between them. In `Subs/<video>/2_English.srt` the folder names the video
+  and the number identifies a track. Explicit episode numbers work even
+  without metadata. An unmatched subtitle can accompany a single video
+  unless it identifies a different episode.
 
-  roarr reads the language from ISO codes or English language names. It
-  reads the flags `forced` and `sdh`/`cc`/`hi`.
+  roarr reads language codes, English language names and the flags
+  `forced` and `sdh`/`cc`/`hi` from the suffix. A standalone name such as
+  `Subs/en.srt` also gives the language. An exact match like `It.srt`
+  beside `It.mkv` has no language tag.
 
 ## Duplicates and upgrades
 
@@ -404,6 +406,10 @@ During a replacement, roarr first moves the old video aside. If the new
 video cannot be placed, roarr puts the old video back. A move that
 finishes copying but cannot remove the source counts as a copy. Retrying
 it would leave an untracked video blocking its own destination.
+
+An upgrade carries forward deletion records only for imported subtitles
+that stayed with the video. roarr checks ownership before moving any
+sidecars, since a hand-added file can move to a missing subtitle's old path.
 
 A subtitle that finishes after its video is placed on a later pass, but
 only if that video is still the one from the same release. If another
