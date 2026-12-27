@@ -13,7 +13,8 @@ docker compose -f lab/docker-compose.yml --profile full up -d
 python3 lab/scripts/bootstrap_full.py > /tmp/full.env   # prints their API keys
 ```
 
-roarr runs at http://localhost:3847 (service `roarr` in the compose file).
+The lab publishes its ports on `127.0.0.1` only. Open roarr at
+http://localhost:3847 on the Docker host.
 
 | Service | URL | Credentials |
 |---|---|---|
@@ -62,7 +63,14 @@ and import tests.
 - `make swarm`, with the lab running: download-order strategies for season
   packs on a local throttled swarm (3 seeders, `swarm/experiment.py`). The
   first run builds the pack with ffmpeg in Docker and its torrent with
-  `swarm/maketorrent.py`, which needs `uv`. The Makefile has the commands.
+  `swarm/maketorrent.py`, which needs `uv`. If either the torrent or its index
+  is missing, Make rebuilds both and restarts the mock indexer. The experiment
+  deletes its own pack under `/data/downloads/exp` between runs. It stops if
+  the same torrent is already downloading elsewhere. In `/tmp/swarm-results.json`,
+  stalled trials have `null` timings.
+
+Run `python3 -B -m unittest discover -s lab` from the repository root to
+check the setup and swarm scripts without starting containers.
 
 Results: [../docs/experiments.md](../docs/experiments.md).
 
