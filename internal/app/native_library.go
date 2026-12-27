@@ -742,7 +742,8 @@ func (a *App) nativeRemoveTitle(ctx context.Context, kind media.Kind, id int, de
 		for _, f := range n.store.Files(key) {
 			paths = append(paths, f.Path)
 		}
-		res := n.Importer().Delete(paths)
+		var res importer.DeleteResult
+		res, err = n.Importer().Delete(paths)
 		n.libMu.Unlock()
 		for p, why := range res.Refused {
 			slog.Warn("native library: file not deleted", "path", p, "reason", why)
@@ -755,6 +756,9 @@ func (a *App) nativeRemoveTitle(ctx context.Context, kind media.Kind, id int, de
 	if a.Library != nil {
 		a.Library.Load(ctx)
 	}
+	if err != nil {
+		return fmt.Errorf("title removed but files kept: %w", err)
+	}
 	return nil
 }
 
@@ -764,8 +768,11 @@ func (a *App) nativeRemoveTitle(ctx context.Context, kind media.Kind, id int, de
 // does not get it again; Get and Replace monitor it again.
 func (n *Native) deleteFiles(ctx context.Context, t importer.Title, paths []string, removeTorrent, unmonitor bool) (ActionResult, error) {
 	n.libMu.Lock()
-	res := n.Importer().Delete(paths)
+	res, err := n.Importer().Delete(paths)
 	n.libMu.Unlock()
+	if err != nil {
+		return ActionResult{}, err
+	}
 	for p, why := range res.Refused {
 		slog.Warn("native library: file not deleted", "path", p, "reason", why)
 	}

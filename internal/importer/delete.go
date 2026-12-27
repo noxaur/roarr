@@ -25,6 +25,10 @@ func InsideRoot(root, p string) error {
 	if !filepath.IsAbs(root) || !filepath.IsAbs(p) {
 		return fmt.Errorf("%w: %s (relative path)", ErrOutsideLibrary, p)
 	}
+	// Cleaning a link followed by ".." can change the path the OS opens.
+	if strings.Contains(filepath.ToSlash(p)+"/", "/../") {
+		return fmt.Errorf("%w: %s (parent component)", ErrOutsideLibrary, p)
+	}
 	root, p = filepath.Clean(root), filepath.Clean(p)
 	if !below(root, p) {
 		return fmt.Errorf("%w: %s", ErrOutsideLibrary, p)
@@ -64,8 +68,6 @@ type DeleteResult struct {
 	Subtitles []string `json:"subtitles,omitempty"`
 	// Refused are paths that were not deleted, with the reason.
 	Refused map[string]string `json:"refused,omitempty"`
-	// Freed is the size of the deleted videos.
-	Freed int64 `json:"freed"`
 }
 
 // Delete removes library videos that roarr imported, and the subtitles
@@ -73,15 +75,18 @@ type DeleteResult struct {
 // record of it and it is inside the TV or movie folder of its title.
 // Sidecars that roarr did not place (subtitles added by hand) stay.
 // Folders that are empty afterwards are removed, up to the library folder.
-func (im *Importer) Delete(paths []string) DeleteResult {
+func (im *Importer) Delete(paths []string) (DeleteResult, error) {
 	im.mu.Lock()
 	defer im.mu.Unlock()
 	res := DeleteResult{Refused: map[string]string{}}
-	var gone []string
-	dirs := map[string]string{} // folder -> its library root
+	pending := make(map[string]FileRecord, len(paths))
+	var forget []string
 	for _, p := range paths {
+		if _, ok := pending[p]; ok {
+			continue
+		}
 		rec, ok := im.store.Record(p)
-		if !ok {
+		if !ok || rec.Path != p {
 			res.Refused[p] = "roarr did not import this file"
 			continue
 		}
@@ -90,10 +95,25 @@ func (im *Importer) Delete(paths []string) DeleteResult {
 			res.Refused[p] = err.Error()
 			continue
 		}
+		pending[p] = rec
+		forget = append(forget, p)
+	}
+	// An old record surviving a restart could authorize deleting a
+	// hand-placed replacement at the same path.
+	if err := im.store.Forget(forget...); err != nil {
+		return res, fmt.Errorf("nothing deleted: could not save library.json: %w", err)
+	}
+
+	dirs := map[string]string{}
+	var failed []FileRecord
+	for _, p := range forget {
+		rec := pending[p]
 		if err := removeFile(p); err != nil {
 			res.Refused[p] = err.Error()
+			failed = append(failed, rec)
 			continue
 		}
+		root := im.rootOf(rec.TitleKey)
 		for _, s := range rec.Subtitles {
 			if InsideRoot(root, s) != nil {
 				continue
@@ -102,18 +122,20 @@ func (im *Importer) Delete(paths []string) DeleteResult {
 				res.Subtitles = append(res.Subtitles, s)
 			}
 		}
-		gone = append(gone, p)
 		res.Deleted = append(res.Deleted, rec)
-		res.Freed += rec.Size
 		dirs[filepath.Dir(p)] = root
 	}
-	if len(gone) > 0 {
-		_ = im.store.Forget(gone...)
+	if len(failed) > 0 {
+		if err := im.store.Put(failed...); err != nil {
+			for _, f := range failed {
+				res.Refused[f.Path] += "; could not restore record in library.json: " + err.Error()
+			}
+		}
 	}
 	for dir, root := range dirs {
 		pruneEmpty(dir, root)
 	}
-	return res
+	return res, nil
 }
 
 // removeFile deletes a regular file or a link. A missing file is not an

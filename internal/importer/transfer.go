@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -75,7 +76,8 @@ func Transfer(src, dst string, mode Mode) (string, error) {
 			return "", err
 		}
 		if err := os.Remove(src); err != nil {
-			return "copy", fmt.Errorf("copied, but could not remove the source: %w", err)
+			slog.Warn("import: copied file but could not remove the source", "path", src, "err", err)
+			return "copy", nil
 		}
 		return "move", nil
 	case ModeCopy:
