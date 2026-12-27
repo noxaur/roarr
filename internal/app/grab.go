@@ -245,6 +245,16 @@ func realEpisodes(d *SeriesDetail, g GrabRequest) (wanted, covers []int) {
 	return wanted, covers
 }
 
+func (d *SeriesDetail) episodesOnDisk() map[int]bool {
+	hasFile := map[int]bool{}
+	for _, s := range d.Seasons {
+		for _, e := range s.Episodes {
+			hasFile[e.ID] = e.HasFile
+		}
+	}
+	return hasFile
+}
+
 func (a *App) grabEpisodes(ctx context.Context, g GrabRequest) (res GrabResult, err error) {
 	d, err := a.ensureSeries(ctx, &g)
 	if err != nil {
@@ -254,12 +264,7 @@ func (a *App) grabEpisodes(ctx context.Context, g GrabRequest) (res GrabResult, 
 	wanted, covers := realEpisodes(d, g)
 	// Monitor everything the release brings that is not on disk yet, so the
 	// decision engine does not refuse it as "not monitored".
-	hasFile := map[int]bool{}
-	for _, s := range d.Seasons {
-		for _, e := range s.Episodes {
-			hasFile[e.ID] = e.HasFile
-		}
-	}
+	hasFile := d.episodesOnDisk()
 	toMonitor := []int{}
 	seen := map[int]bool{}
 	seasons := map[int]bool{}

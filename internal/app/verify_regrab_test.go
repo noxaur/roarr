@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
+	"net/url"
 	"path/filepath"
 	"reflect"
 	"strconv"
@@ -26,17 +26,18 @@ const badHash = "abcdef0123456789abcdef0123456789abcdef01"
 type fakeStack struct {
 	mu sync.Mutex
 
-	queue       []map[string]any
-	queueFail   bool // GET /queue answers 500
-	removeFail  bool // DELETE /queue/{id} answers 500
-	torrents    []string
-	keepTorrent bool // qBittorrent ignores deletes
-	episodes    []arr.Episode
-	files       map[int]string      // episode file id -> path
-	history     []arr.HistoryRecord // the whole series' (or movie's) history
-	movieFile   map[string]any
-	deleted     []int
-	calls       []string
+	queue                        []map[string]any
+	queueFail                    bool // GET /queue answers 500
+	removeFail                   bool // DELETE /queue/{id} answers 500
+	torrents                     []string
+	keepTorrent                  bool // qBittorrent ignores deletes
+	episodes                     []arr.Episode
+	files                        map[int]string      // episode file id -> path
+	history                      []arr.HistoryRecord // the whole series' (or movie's) history
+	movieFile                    map[string]any
+	deleted                      []int
+	calls                        []string
+	firstRemoval, torrentRemoval url.Values
 }
 
 func (f *fakeStack) sonarr(w http.ResponseWriter, r *http.Request) {
@@ -52,6 +53,9 @@ func (f *fakeStack) sonarr(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"totalRecords": len(f.queue), "records": f.queue})
 	case strings.HasPrefix(p, "/queue/") && r.Method == http.MethodDelete:
+		if f.firstRemoval == nil {
+			f.firstRemoval = r.URL.Query()
+		}
 		if f.removeFail {
 			http.Error(w, "boom", 500)
 			return
@@ -99,6 +103,8 @@ func (f *fakeStack) qbit(w http.ResponseWriter, r *http.Request) {
 	f.calls = append(f.calls, "qbit "+r.URL.Path)
 	switch r.URL.Path {
 	case "/api/v2/torrents/delete":
+		_ = r.ParseForm()
+		f.torrentRemoval = r.PostForm
 		if !f.keepTorrent {
 			f.torrents = nil
 		}
@@ -181,6 +187,9 @@ func TestRegrabDeletesOnlyFilesImportedByTheDownload(t *testing.T) {
 	r, _ := v.Record(badHash)
 	if err := v.removeDownload(context.Background(), c, r); err != nil {
 		t.Fatal(err)
+	}
+	if f.firstRemoval.Get("removeFromClient") != "true" || f.firstRemoval.Get("blocklist") != "true" || f.torrentRemoval.Get("hashes") != badHash || f.torrentRemoval.Get("deleteFiles") != "true" {
+		t.Fatalf("queue removal %v, torrent removal %v", f.firstRemoval, f.torrentRemoval)
 	}
 	if len(f.queue) != 0 || len(f.torrents) != 0 {
 		t.Fatalf("queue %v torrents %v left", f.queue, f.torrents)
@@ -308,23 +317,22 @@ func TestVerifySaveConcurrent(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
-	// The last save on disk holds every record.
-	v.save()
-	loaded := newVerificationFromFile(t, v.path)
+	loaded := newVerification(&App{}, filepath.Dir(v.path)).Records(0, 0)
 	if len(loaded) != 20 {
 		t.Fatalf("saved %d records, want 20", len(loaded))
 	}
 }
 
-func newVerificationFromFile(t *testing.T, p string) []*VerifyRecord {
-	t.Helper()
-	b, err := os.ReadFile(p)
-	if err != nil {
-		t.Fatal(err)
+func TestRegrabCountsSharedFilesOnce(t *testing.T) {
+	const path = "/tv/Show/S01E01E02.mkv"
+	f := &fakeStack{episodes: []arr.Episode{{ID: 101, EpisodeFileID: 11}, {ID: 102, EpisodeFileID: 11}}, files: map[int]string{11: path}}
+	v, c := newRegrabApp(t, f)
+	r := v.mustRecord(badHash)
+	if deleted, kept, err := v.deleteImported(t.Context(), c, r); err != nil || deleted != 0 || kept != 1 || len(f.deleted) != 0 {
+		t.Fatalf("without history: deleted %d kept %d ids %v err %v", deleted, kept, f.deleted, err)
 	}
-	var recs []*VerifyRecord
-	if err := json.Unmarshal(b, &recs); err != nil {
-		t.Fatalf("verify.json corrupt: %v", err)
+	f.history = []arr.HistoryRecord{imported(101, 11, badHash, path, time.Now())}
+	if deleted, kept, err := v.deleteImported(t.Context(), c, r); err != nil || deleted != 1 || kept != 0 || !reflect.DeepEqual(f.deleted, []int{11}) {
+		t.Fatalf("with history: deleted %d kept %d ids %v err %v", deleted, kept, f.deleted, err)
 	}
-	return recs
 }

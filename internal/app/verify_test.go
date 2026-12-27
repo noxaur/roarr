@@ -1,15 +1,23 @@
 package app
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/noxaur/roarr/internal/arr"
+	"github.com/noxaur/roarr/internal/importer"
 	"github.com/noxaur/roarr/internal/media"
 	"github.com/noxaur/roarr/internal/qbit"
 	"github.com/noxaur/roarr/internal/verify"
@@ -36,7 +44,8 @@ func TestVerifyTickWaitsForCompletionAfterEarlySkip(t *testing.T) {
 	}))
 	defer srv.Close()
 	a := testApp(t, &Clients{QBit: qbit.New(srv.URL, "", "")})
-	v := newVerification(a, t.TempDir())
+	dir := t.TempDir()
+	v := newVerification(a, dir)
 	v.learn("sonarr", []arr.QueueRecord{{DownloadID: hash}})
 
 	// The first episode is complete but not yet visible at the save path.
@@ -44,6 +53,11 @@ func TestVerifyTickWaitsForCompletionAfterEarlySkip(t *testing.T) {
 	early := v.mustRecord(hash)
 	if early.State != "pending" || !early.triedEarly || early.Verdict == nil || early.Verdict.Level != verify.Skip {
 		t.Fatalf("early check = %+v", early)
+	}
+	v = newVerification(a, dir)
+	early = v.mustRecord(hash)
+	if early.State != "pending" || !early.triedEarly {
+		t.Fatalf("early check after restart = %+v", early)
 	}
 	initial := files.Load()
 	added := time.Now().Add(-time.Hour).Unix()
@@ -79,7 +93,8 @@ func TestJoinClientPath(t *testing.T) {
 }
 
 func TestVerifyLearnAndBlock(t *testing.T) {
-	v := &Verification{recs: map[string]*VerifyRecord{}}
+	dir := t.TempDir()
+	v := newVerification(&App{}, dir)
 	q := []arr.QueueRecord{
 		{ID: 1, SeriesID: 7, EpisodeID: 101, Title: "Show.S01.1080p.WEB-DL.x264-FAKE", DownloadID: "ABCDEF0123456789ABCDEF0123456789ABCDEF01"},
 		{ID: 2, SeriesID: 7, EpisodeID: 102, Title: "Show.S01.1080p.WEB-DL.x264-FAKE", DownloadID: "ABCDEF0123456789ABCDEF0123456789ABCDEF01"},
@@ -104,7 +119,7 @@ func TestVerifyLearnAndBlock(t *testing.T) {
 		t.Fatal("pending release must not be blocked")
 	}
 	v.update(r.Hash, func(rec *VerifyRecord) {
-		rec.State, rec.Verdict = "done", &verify.Verdict{Level: verify.Fail, Summary: "only archives"}
+		rec.State, rec.Rejected, rec.Verdict = "done", true, &verify.Verdict{Level: verify.Fail, Summary: "only archives"}
 	})
 	got := v.annotate(rel)
 	if !got.Rejected || len(got.Reasons) != 1 || got.Reasons[0] != "failed verification: only archives" {
@@ -114,9 +129,10 @@ func TestVerifyLearnAndBlock(t *testing.T) {
 	if !v.annotate(Release{Title: "x", InfoHash: "ABCDEF0123456789ABCDEF0123456789ABCDEF01"}).Rejected {
 		t.Fatal("hash match")
 	}
-	v.mu.Lock()
-	v.recs[r.Hash].Dismissed = true
-	v.mu.Unlock()
+	if _, err := v.Dismiss(r.Hash); err != nil {
+		t.Fatal(err)
+	}
+	v = newVerification(&App{}, dir)
 	if v.annotate(rel).Rejected {
 		t.Fatal("dismissed release must not be blocked")
 	}
@@ -141,5 +157,258 @@ func TestRecheckReportsFileListFailure(t *testing.T) {
 	v.learn("sonarr", []arr.QueueRecord{{DownloadID: deadHash}})
 	if _, err := v.Recheck(t.Context(), deadHash); err == nil || !strings.Contains(err.Error(), "file list unavailable") {
 		t.Fatalf("err=%v", err)
+	}
+}
+
+func TestVerifyRecheckWaitsForTorrent(t *testing.T) {
+	fq := &fakeQBit{torrent: qbit.Torrent{Hash: badHash, Progress: 0.25, SavePath: t.TempDir()}, files: []qbit.File{
+		{Name: "Show.S01E01.mkv", Priority: qbit.PrioNormal, Progress: 0.25},
+		{Index: 1, Name: "Show.S01E02.mkv", Priority: qbit.PrioNormal},
+	}}
+	a := nativeTestApp(t, t.TempDir(), fq)
+	v := newVerification(a, a.DataDir)
+	v.tools.FFprobe = "test"
+	v.learn("sonarr", []arr.QueueRecord{{DownloadID: badHash}})
+	if _, err := v.Recheck(t.Context(), badHash); err == nil || v.mustRecord(badHash).State != "pending" {
+		t.Fatalf("partial video: %+v, %v", v.mustRecord(badHash), err)
+	}
+	fq.mu.Lock()
+	fq.files[0].Progress = 1
+	fq.mu.Unlock()
+	r, err := v.Recheck(t.Context(), badHash)
+	if err != nil || r.State != "pending" || !r.triedEarly {
+		t.Fatalf("early recheck: %+v, %v", r, err)
+	}
+}
+
+const silentVideo = probeRunner(`{"streams":[{"index":0,"codec_type":"video","codec_name":"h264","width":1920,"height":1080}],"format":{"format_name":"matroska,webm","duration":"2400"}}`)
+
+func TestVerifyRecheckUsesOriginalFilesAfterRestart(t *testing.T) {
+	for _, native := range []bool{false, true} {
+		name := "other client"
+		if native {
+			name = "native"
+		}
+		t.Run(name, func(t *testing.T) {
+			a, _, dir := nativeLibraryApp(t)
+			fq := &fakeQBit{torrent: qbit.Torrent{Hash: badHash, Progress: 1, SavePath: "/downloads"}, files: []qbit.File{
+				{Name: "Show.S01E01.mkv", Priority: qbit.PrioNormal, Progress: 1},
+				{Index: 1, Name: "other.exe", Priority: qbit.PrioNormal, Progress: 1},
+			}}
+			srv := httptest.NewServer(fq)
+			defer srv.Close()
+			a.clients.QBit = qbit.New(srv.URL, "", "")
+			open := func() *Verification {
+				v := newVerification(a, a.DataDir)
+				v.tools, v.runner = verify.Tools{FFprobe: "test"}, silentVideo
+				return v
+			}
+			v := open()
+			hash := "nzb"
+			src := filepath.Join(dir, "downloads", "Show.S01E01.mkv")
+			writeLib(t, src)
+			if native {
+				hash = badHash
+				if err := v.beforeImport(t.Context(), importer.Candidate{Title: importer.Title{Kind: media.TV, Title: "Show"}, Release: "Show.S01E01.1080p", Source: src, Hash: hash, Subtitles: []importer.SubtitleRef{{File: importer.SourceFile{Rel: "Show.en.srt", Size: 800}, Info: importer.SubtitleInfo{Lang: "en"}}}}); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				v.learn("sonarr", []arr.QueueRecord{{DownloadID: hash, Title: "Show.S01E01.1080p", Status: "completed", OutputPath: filepath.Dir(src)}})
+				if _, err := v.Recheck(t.Context(), hash); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := v.mustRecord(hash)
+			v = open()
+			r, err := v.Recheck(t.Context(), hash)
+			if err != nil || r.Verdict == nil || r.Verdict.File != src || r.Verdict.Level != verify.Warn || r.Verdict.Summary != before.Verdict.Summary {
+				t.Fatalf("recheck of %s: %+v, %v", src, r.Verdict, err)
+			}
+			data, err := json.Marshal(r)
+			if err != nil || strings.Contains(string(data), "outputPath") || strings.Contains(string(data), "Show.en.srt") {
+				t.Fatalf("unexpected output path in API: %s, %v", data, err)
+			}
+			if native {
+				if r.Verdict.Media == nil || !slices.Contains(r.Verdict.Media.Subtitles, "eng srt sidecar") {
+					t.Fatalf("recheck lost matched subtitles: %+v", r.Verdict.Media)
+				}
+				if err := os.Remove(src); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := v.Recheck(t.Context(), hash); err == nil || v.mustRecord(hash).Verdict.Level != verify.Warn {
+					t.Fatalf("missing source overwrote original warning: %v", err)
+				}
+			}
+		})
+	}
+}
+
+func TestVerifyLearnsDirectPacksOutsideTheQueue(t *testing.T) {
+	dir := t.TempDir()
+	const name = "Show.S02E05.mkv"
+	writeLib(t, filepath.Join(dir, name))
+	fq := &fakeQBit{torrent: qbit.Torrent{Hash: badHash, Progress: 1, SavePath: dir}, files: []qbit.File{
+		{Name: "Show.S01E01.mkv", Progress: 1, Priority: qbit.PrioNormal},
+		{Index: 1, Name: "Show.S01E05.mkv", Priority: qbit.PrioSkip},
+		{Index: 2, Name: name, Progress: 1, Priority: qbit.PrioNormal},
+	}}
+	a := nativeTestApp(t, dir, fq)
+	queued := arr.NewSonarr(fakeArr(t, map[string]string{
+		"/api/v3/queue":    fmt.Sprintf(`{"totalRecords":1,"records":[{"downloadId":%q,"seriesId":7,"episodeId":105}]}`, badHash),
+		"/api/v3/series/7": `{"id":7,"title":"Show","runtime":45}`,
+	}), "k")
+	a.clients.Sonarr = queued
+	a.Watch = newWatchFirst(a, dir)
+	a.Watch.Track(WatchJob{Hash: badHash, Title: "Show.S01-S02", SeriesID: 7, AddedPaused: true})
+	v := newVerification(a, dir)
+	v.tools, v.runner = verify.Tools{FFprobe: "test"}, silentVideo
+	v.tick(t.Context())
+	if got := v.mustRecord(badHash); got.Verdict != nil {
+		t.Fatalf("judged the pack before an episode was selected: %+v", got.Verdict)
+	}
+
+	a.clients.Sonarr = arr.NewSonarr(fakeArr(t, map[string]string{
+		"/api/v3/queue":    `{"totalRecords":0,"records":[]}`,
+		"/api/v3/series/7": `{"id":7,"title":"Show","runtime":45}`,
+	}), "k")
+	a.Watch.Track(WatchJob{Hash: badHash, Title: "Show.S01-S02", SeriesID: 7, SeriesTitle: "Show", TvdbID: 17, AddedPaused: true, Started: true,
+		Files: []WatchFile{
+			{Index: 1, Name: "Show.S01E05.mkv", EpisodeIDs: []int{105}, Skipped: true},
+			{Index: 2, Name: name, EpisodeIDs: []int{205}, Imported: true},
+		}})
+	a.Watch.jobs[badHash].State = "done"
+	a.Watch.save()
+	a.Watch = newWatchFirst(a, dir)
+	v.tick(t.Context())
+	r := v.mustRecord(badHash)
+	if r.Source != "sonarr" || r.SeriesID != 7 || r.TvdbID != 17 || !reflect.DeepEqual(r.EpisodeIDs, []int{205}) || r.Verdict == nil || r.Verdict.File != filepath.Join(dir, name) || r.Verdict.Level != verify.Warn {
+		t.Fatalf("direct pack %+v, verdict %+v", r, r.Verdict)
+	}
+	a.clients.Sonarr = queued
+	a.Watch.Remove(badHash)
+	v.tick(t.Context())
+	if !slices.Equal(v.mustRecord(badHash).EpisodeIDs, []int{205}) {
+		t.Errorf("queue added a skipped episode: %v", v.mustRecord(badHash).EpisodeIDs)
+	}
+	if got := v.Records(7, 0); len(got) != 1 || got[0].Verdict != r.Verdict {
+		t.Fatalf("duplicate verification: %+v", got)
+	}
+	v = newVerification(a, dir)
+	v.tools, v.runner = verify.Tools{FFprobe: "test"}, silentVideo
+	checked, err := v.Recheck(t.Context(), badHash)
+	if err != nil || checked.Verdict == nil || checked.Verdict.File != filepath.Join(dir, name) {
+		t.Fatalf("recheck after watch job expired: %+v, %v", checked.Verdict, err)
+	}
+	fq.mu.Lock()
+	fq.files[2].Priority = qbit.PrioSkip
+	fq.mu.Unlock()
+	if _, err := v.Recheck(t.Context(), badHash); err == nil || v.mustRecord(badHash).Verdict != checked.Verdict {
+		t.Fatalf("no planned video left: %+v, %v", v.mustRecord(badHash), err)
+	}
+	fq.mu.Lock()
+	fq.files = append(fq.files, qbit.File{Index: 3, Name: "install.exe", Priority: qbit.PrioSkip})
+	fq.mu.Unlock()
+	if got, err := v.Recheck(t.Context(), badHash); err != nil || !got.Failed() || !strings.Contains(got.Verdict.Summary, "install.exe") {
+		t.Fatalf("deselected executable escaped verification: %+v, %v", got.Verdict, err)
+	}
+}
+
+func TestVerifyLearnsLateQueueIDs(t *testing.T) {
+	a, _, dir := nativeLibraryApp(t)
+	a.clients.Sonarr = arr.NewSonarr(fakeArr(t, map[string]string{
+		"/api/v3/queue": `{"totalRecords":1,"records":[{"downloadId":"sonarr","seriesId":7,"episodeId":42,"series":{"title":"Show","tvdbId":71}}]}`,
+	}), "k")
+	a.clients.Radarr = arr.NewRadarr(fakeArr(t, map[string]string{
+		"/api/v3/queue": `{"totalRecords":1,"records":[{"downloadId":"radarr","movie":{"id":9,"title":"Film","tmdbId":91}}]}`,
+	}), "k")
+	v := newVerification(a, dir)
+	for _, source := range []string{"sonarr", "radarr"} {
+		v.learn(source, []arr.QueueRecord{{DownloadID: source}})
+		v.recs[source].State = "done"
+	}
+	v.save()
+	v.tick(t.Context())
+	v = newVerification(a, dir)
+	v.learn("sonarr", []arr.QueueRecord{{DownloadID: "sonarr", SeriesID: 8, EpisodeID: 33}, {DownloadID: "radarr", SeriesID: 8, EpisodeID: 33}})
+	if r := v.mustRecord("sonarr"); r.SeriesID != 7 || r.TvdbID != 71 || r.Title != "Show" || !reflect.DeepEqual(r.EpisodeIDs, []int{42}) {
+		t.Errorf("series: %+v", r)
+	}
+	if r := v.mustRecord("radarr"); r.MovieID != 9 || r.TmdbID != 91 || r.Title != "Film" || r.SeriesID != 0 || len(r.EpisodeIDs) > 0 {
+		t.Errorf("movie: %+v", r)
+	}
+}
+
+func TestVerifyKeepsLateOutputPath(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "downloads", "Show.S01E01.mkv")
+	sonarr := arr.NewSonarr(fakeArr(t, map[string]string{
+		"/api/v3/queue": fmt.Sprintf(`{"totalRecords":1,"records":[{"downloadId":"nzb","status":"completed","outputPath":%q}]}`, filepath.Dir(src)),
+	}), "k")
+	a := testApp(t, &Clients{Sonarr: sonarr})
+	v := newVerification(a, dir)
+	v.learn("sonarr", []arr.QueueRecord{{DownloadID: "nzb"}})
+	v.save()
+	v.tick(t.Context())
+	// The download folder becomes visible only after Sonarr clears its queue.
+	a.clients.Sonarr = nil
+	writeLib(t, src)
+	v = newVerification(a, dir)
+	v.tools, v.runner = verify.Tools{FFprobe: "test"}, silentVideo
+	r, err := v.Recheck(t.Context(), "nzb")
+	if err != nil || r.Verdict == nil || r.Verdict.File != src {
+		t.Fatalf("recheck: %+v, %v", r.Verdict, err)
+	}
+}
+
+type cancelProbe struct{ cancel context.CancelFunc }
+
+func (p cancelProbe) Output(context.Context, string, ...string) ([]byte, error) {
+	p.cancel()
+	return nil, context.Canceled
+}
+
+func TestVerifyCanceledRecheckKeepsPreviousVerdict(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "video.mkv")
+	writeLib(t, src)
+	v := newVerification(testApp(t, &Clients{}), dir)
+	v.tools, v.runner = verify.Tools{FFprobe: "test"}, silentVideo
+	v.learn("sonarr", []arr.QueueRecord{{DownloadID: "nzb", Status: "completed", OutputPath: src}})
+	before, err := v.Recheck(t.Context(), "nzb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	v.runner = cancelProbe{cancel}
+	_, err = v.Recheck(ctx, "nzb")
+	if r := v.mustRecord("nzb"); !errors.Is(err, context.Canceled) || r.State != "done" || r.Verdict != before.Verdict {
+		t.Fatalf("canceled recheck: %+v, %v", r, err)
+	}
+}
+
+func TestVerifyReportsUnsavedActions(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "video.mkv")
+	writeLib(t, src)
+	v := newVerification(testApp(t, &Clients{}), dir)
+	v.tools, v.runner = verify.Tools{FFprobe: "test"}, silentVideo
+	v.learn("sonarr", []arr.QueueRecord{{DownloadID: "nzb", Status: "completed", OutputPath: src}})
+	v.save()
+	if err := os.Mkdir(v.path+".tmp", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.Recheck(t.Context(), "nzb"); err == nil {
+		t.Error("recheck succeeded despite failed save")
+	}
+	if _, err := v.finishRegrab("nzb", false, "", &AutoResult{Message: "Nothing is missing."}, nil); err == nil {
+		t.Error("re-grab succeeded despite failed save")
+	}
+	if err := os.Remove(v.path + ".tmp"); err != nil {
+		t.Fatal(err)
+	}
+	v.tick(t.Context())
+	if got := newVerification(v.app, dir).mustRecord("nzb"); got.Verdict == nil || got.Regrab == nil {
+		t.Fatalf("save did not recover: %+v", got)
 	}
 }

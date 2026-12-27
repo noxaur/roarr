@@ -47,6 +47,15 @@ func IsExtra(name string) bool {
 	return sampleWord.MatchString(base) || trailerEnd.MatchString(base) && len(release.Parse(base).Episodes) == 0
 }
 
+func IsVideo(name string) bool {
+	return videoExts[strings.ToLower(path.Ext(name))]
+}
+
+func IsExecutable(name string) bool {
+	// Old RARBG releases include a harmless marker.
+	return dangerExts[strings.ToLower(path.Ext(name))] && !strings.EqualFold(path.Base(name), "RARBG_DO_NOT_MIRROR.exe")
+}
+
 // CheckPayload judges the file list of a download and returns the video
 // files worth probing (no samples or trailers).
 func CheckPayload(files []File) (Check, []File) {
@@ -54,13 +63,10 @@ func CheckPayload(files []File) (Check, []File) {
 	var danger, archives, discs, extras []string
 	for _, f := range files {
 		name := strings.TrimSuffix(f.Name, ".!qB")
-		ext := strings.ToLower(path.Ext(name))
 		switch {
-		case strings.EqualFold(path.Base(name), "RARBG_DO_NOT_MIRROR.exe"):
-			// A harmless marker in every old RARBG release.
-		case dangerExts[ext]:
+		case IsExecutable(name):
 			danger = append(danger, path.Base(name))
-		case videoExts[ext]:
+		case IsVideo(name):
 			if IsExtra(name) {
 				extras = append(extras, path.Base(f.Name))
 			} else {
@@ -68,7 +74,7 @@ func CheckPayload(files []File) (Check, []File) {
 			}
 		case extract.IsArchive(name) || extract.IsVolume(name) || splitArchive.MatchString(name):
 			archives = append(archives, path.Base(name))
-		case discExts[ext]:
+		case discExts[strings.ToLower(path.Ext(name))]:
 			discs = append(discs, path.Base(name))
 		}
 	}
