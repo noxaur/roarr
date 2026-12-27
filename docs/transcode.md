@@ -7,6 +7,16 @@ race may lose it or a file that replaced it.
 
 ## Catching up on imports
 
+Sonarr and Radarr number imports independently on each server. A cursor
+includes a digest of the service's base URL, so changing addresses starts
+at the newest import without replaying the library. Rotating an API key
+keeps the cursor. A replacement behind the same URL is indistinguishable
+from the original server.
+
+The first successful poll binds older cursors to the current address.
+Only an explicit empty history can start at zero. Treating a missing list
+as empty would queue old imports when the server recovers.
+
 Each service's new imports share one queue save. Saving after every file
 rewrites the growing queue for each episode of a pack. Workers see the batch
 only after the save succeeds, so a failed save can leave the cursor in place

@@ -89,7 +89,6 @@ type VerifyRegrab struct {
 	Result  *AutoResult `json:"result,omitempty"`
 }
 
-// Verification follows downloads and verifies them.
 type Verification struct {
 	app    *App
 	path   string

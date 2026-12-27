@@ -74,7 +74,6 @@ type WatchFile struct {
 	Error      string  `json:"error,omitempty"`
 }
 
-// WatchFirst manages watch-first jobs.
 type WatchFirst struct {
 	app  *App
 	path string
@@ -249,22 +248,18 @@ func (w *WatchFirst) step(ctx context.Context, c *Clients, j *WatchJob, queue *w
 				break
 			}
 		}
-		if hash != "" {
-			w.mu.Lock()
-			live := w.jobs[jobKey(j)] == j // not removed while Sonarr answered
-			if live {
-				delete(w.jobs, jobKey(j))
-				j.Hash = hash
-				w.jobs[hash] = j
-			}
-			w.mu.Unlock()
-			if !live {
-				return false
-			}
-		}
 		if hash == "" {
 			return w.timeout(j, queue.readAt, startTimeout, "Sonarr never sent the release to qBittorrent")
 		}
+		w.mu.Lock()
+		if w.jobs[jobKey(j)] != j { // removed while Sonarr answered
+			w.mu.Unlock()
+			return false
+		}
+		delete(w.jobs, jobKey(j))
+		j.Hash = hash
+		w.jobs[hash] = j
+		w.mu.Unlock()
 	}
 
 	ids := []string{hash}
