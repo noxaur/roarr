@@ -9,7 +9,7 @@ import { useKeeper, useStore } from "@/lib/store";
 import { peek } from "@/lib/cache";
 import { keys, loadMovie, loadMovieByTmdb } from "@/lib/prefetch";
 import { baseName, jobTag, useConverting } from "@/lib/transcode";
-import { forMovie, isBlocking, isFlagged } from "@/lib/verify";
+import { forMovie, isBlocking, isFlagged, tag } from "@/lib/verify";
 import { useSearch } from "@/lib/useSearch";
 import { cn } from "@/lib/utils";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -189,7 +189,7 @@ function MovieView({ d, reload }: { d: MovieDetail; reload: () => void }) {
     setScope("this");
     const res = await autoGet({ kind: "movie", movies: [d.tmdbId!] }, d.title, recovery);
     if (res) {
-      markGot(String(d.tmdbId));
+      if (res.complete) markGot(String(d.tmdbId));
       after(d.id, d.tmdbId);
     }
   };
@@ -212,8 +212,8 @@ function MovieView({ d, reload }: { d: MovieDetail; reload: () => void }) {
       } else {
         const res = await autoGet({ kind: "movie", movies: selArr }, selArr.length === 1 ? (movies.get(selArr[0])?.title ?? d.title) : `${selArr.length} movies`, recovery);
         if (res) {
-          if (!res.missing?.length) markGot(selKey);
-          after(res.grabs?.find((g) => g.result.ok)?.result.movieId, selArr.length === 1 ? selArr[0] : undefined);
+          if (res.complete) markGot(selKey);
+          after(res.confirmed.movieId, selArr.length === 1 ? selArr[0] : undefined);
         }
       }
     } finally {
@@ -267,7 +267,7 @@ function MovieView({ d, reload }: { d: MovieDetail; reload: () => void }) {
               d.hasFile ? (
                 <>
                   <State tone="have">On disk</State>
-                  {check && isBlocking(check) && <State tone="bad">Fails check</State>}
+                  {check && isBlocking(check) && <State tone="bad">{tag(check)}</State>}
                   {!d.monitored && <State tone="none">Not monitored</State>}
                 </>
               ) : d.queued ? (

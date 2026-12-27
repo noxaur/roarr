@@ -406,7 +406,6 @@ export interface ImportSettings {
 export type VerifyLevel = "pass" | "warn" | "fail" | "skip";
 
 export interface VerifyCheck {
-  /** payload | streams | duration | picture | resolution | codec | hdr | bitdepth | audio | subtitles */
   name: string;
   level: VerifyLevel;
   reason: string;

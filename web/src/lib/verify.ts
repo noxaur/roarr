@@ -1,20 +1,17 @@
 import type { ActivityItem, VerifyCheck, VerifyRecord } from "./api";
 
-// Verdicts from the download checks (internal/verify), reduced to what a
-// person decides on: re-check, re-grab, or keep it anyway.
-
-/**
- * What a record means for the person looking at it:
- *   fail     — failed a check, nobody kept it: decide
- *   warn     — passed with doubts: decide if it matters
- *   regrabFailed — thrown away, but the re-grab did not go through: decide
- *   checking — not judged yet
- *   ok       — passed, could not run, kept anyway, or re-grabbed
- */
-export type Outcome = "fail" | "warn" | "regrabFailed" | "checking" | "ok";
+/** "ok" means no decision is needed, including skipped checks and nothing missing. */
+export type Outcome = "fail" | "warn" | "regrabFailed" | "unconfirmed" | "regrabbed" | "checking" | "ok";
 
 export function outcome(r: VerifyRecord): Outcome {
-  if (r.rejected) return r.regrab?.error ? "regrabFailed" : "ok";
+  if (r.rejected) {
+    const g = r.regrab;
+    if (!g) return "checking";
+    if (g.error) return "regrabFailed";
+    if (g.result?.grabs?.some((x) => x.result.unconfirmed)) return "unconfirmed";
+    if (g.result?.missing?.length) return "regrabFailed";
+    return g.result?.grabs?.some((x) => x.result.ok) ? "regrabbed" : "ok";
+  }
   if (r.dismissed) return "ok";
   if (r.state !== "done" || !r.verdict) return "checking";
   if (r.verdict.level === "fail") return "fail";
@@ -25,46 +22,46 @@ export function outcome(r: VerifyRecord): Outcome {
 /** Records that wait for a decision and belong with stuck downloads. */
 export const isBlocking = (r: VerifyRecord) => {
   const o = outcome(r);
-  return o === "fail" || o === "regrabFailed";
+  return o === "fail" || o === "regrabFailed" || o === "unconfirmed";
 };
 
 /** Records worth a badge: anything a person may want to act on. */
 export const isFlagged = (r: VerifyRecord) => {
   const o = outcome(r);
-  return o === "fail" || o === "warn" || o === "regrabFailed";
+  return o !== "ok" && o !== "checking" && o !== "regrabbed";
 };
 
-const RANK: Record<string, number> = { fail: 0, warn: 1, skip: 2, pass: 3 };
-
-/** The checks that did not pass, worst first. Order within a level is kept. */
+/** Keep the original order within each level. */
 export function problems(r: VerifyRecord): VerifyCheck[] {
   const checks = r.verdict?.checks ?? [];
-  return checks
-    .map((c, i) => ({ c, i }))
-    .filter(({ c }) => c.level === "fail" || c.level === "warn")
-    .sort((a, b) => RANK[a.c.level] - RANK[b.c.level] || a.i - b.i)
-    .map(({ c }) => c);
+  return checks.filter((c) => c.level === "fail").concat(checks.filter((c) => c.level === "warn"));
 }
 
 /** One line for a row: the reason a person reads first. Pair it with tag(). */
 export function headline(r: VerifyRecord): string {
-  if (outcome(r) === "regrabFailed") return r.regrab?.error ?? "";
-  return r.verdict?.summary ?? "";
+  if (!r.rejected) return r.verdict?.summary ?? "";
+  if (!r.regrab) return "Finding a replacement";
+  if (outcome(r) === "unconfirmed") return "Check your download client before trying again.";
+  return r.regrab.error || r.regrab.result?.message || r.regrab.message;
 }
 
 /** Short tag text for a badge. */
 export function tag(r: VerifyRecord): string {
   switch (outcome(r)) {
     case "fail":
-      return "fails check";
+      return "Failed check";
     case "warn":
-      return "check warns";
+      return "Check warns";
     case "regrabFailed":
-      return "re-grab failed";
+      return "Replacement failed";
+    case "unconfirmed":
+      return "Replacement unconfirmed";
+    case "regrabbed":
+      return "Re-grabbed";
     case "checking":
-      return "checking";
+      return "Checking";
   }
-  return "checked";
+  return "Checked";
 }
 
 const lower = (s?: string) => (s ?? "").toLowerCase();

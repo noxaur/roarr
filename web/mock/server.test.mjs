@@ -33,6 +33,20 @@ async function live() {
   };
 }
 
+test("re-grab publishes a pending check before the confirmed result", async () => {
+  const next = await live();
+  const hash = "c0ffee06";
+  const record = async () => (await next("verify")).items.find(r => r.hash === hash);
+  await record();
+  const response = api(`/verify/${hash}/regrab`, {});
+  const pending = await record();
+  expect(pending.rejected).toBe(true);
+  expect(pending.regrab).toBeUndefined();
+  const done = await record();
+  expect(done).toEqual(await response);
+  expect(done.regrab.result.grabs).toMatchObject([{ fills: 1, result: { ok: true, seriesId: 1 } }]);
+});
+
 test("deleting files updates detail and live sizes without losing transcode job paths", async () => {
   const next = await live();
   const before = await api("/transcode");
