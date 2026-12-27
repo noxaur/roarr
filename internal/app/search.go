@@ -289,7 +289,7 @@ func (an *annotator) annotate(r arr.SearchResult, movie *MovieDetail) Release {
 	}
 	rel.Key = releaseKey(rel)
 	rel.Info = an.parsed.parse(r.Title)
-	cand := release.Candidate{Title: r.Title, Size: r.Size, Seeders: rel.Seeders, Protocol: r.Protocol, AgeHours: rel.AgeHours, Info: rel.Info}
+	cand := release.Candidate{Title: r.Title, Size: r.Size, Seeders: rel.Seeders, Protocol: r.Protocol, Info: rel.Info}
 
 	if movie != nil {
 		rel.Kind = string(release.KindMovie)

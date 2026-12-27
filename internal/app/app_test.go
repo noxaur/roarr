@@ -52,6 +52,12 @@ func TestAnnotateCoverageAndWrongShow(t *testing.T) {
 	if pack.Kind != "season" || len(pack.Covers) != 10 || pack.Covers[0] != 11 || pack.Rejected {
 		t.Fatalf("pack = %+v", pack)
 	}
+	for _, title := range []string{"The.Expanse.S02E03.5.1.1080p.WEB-DL", "The Expanse Season 2 Episode 3 1080p WEB-DL"} {
+		single := an.annotate(arr.SearchResult{Title: title, Size: 3e9, Seeders: &seeders}, nil)
+		if single.Rejected || single.Kind != "episode" || !reflect.DeepEqual(single.Covers, []int{13}) {
+			t.Errorf("expected only S02E03: %+v", single)
+		}
+	}
 	other := an.annotate(arr.SearchResult{Title: "The.Expanse.Aftershow.S02E01.1080p.WEB.h264-X", Size: 1e9, Seeders: &seeders}, nil)
 	if !other.Rejected || len(other.Covers) != 0 {
 		t.Fatalf("aftershow should be rejected: %+v", other)

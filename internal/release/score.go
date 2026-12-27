@@ -80,7 +80,6 @@ type Candidate struct {
 	Size     int64
 	Seeders  int
 	Protocol string // torrent | usenet
-	AgeHours float64
 	Info     Info
 }
 
@@ -99,9 +98,7 @@ func Score(c Candidate, p Prefs, runtimeMin float64) Verdict {
 	var v Verdict
 	add := func(pts float64, note string) {
 		v.Score += pts
-		if note != "" {
-			v.Notes = append(v.Notes, fmt.Sprintf("%+.0f %s", pts, note))
-		}
+		v.Notes = append(v.Notes, fmt.Sprintf("%+.0f %s", pts, note))
 	}
 	reject := func(reason string) {
 		v.Rejected = true
@@ -211,12 +208,13 @@ func Score(c Candidate, p Prefs, runtimeMin float64) Verdict {
 		if c.Seeders < p.MinSeeders {
 			reject(fmt.Sprintf("%d seeders", c.Seeders))
 		}
-		add(math.Min(20, 20*math.Log2(1+float64(c.Seeders))/math.Log2(201)), "seeders")
+		add(math.Min(20, 20*math.Log2(1+float64(max(0, c.Seeders)))/math.Log2(201)), "seeders")
 	}
 
 	for _, g := range p.PreferredGroups {
 		if g != "" && strings.EqualFold(g, i.Group) {
 			add(12, "preferred group")
+			break
 		}
 	}
 	lt := strings.ToLower(c.Title)
