@@ -96,3 +96,74 @@ func TestImportWaitsForLibrarySpace(t *testing.T) {
 		t.Fatalf("recovered job %+v", j)
 	}
 }
+
+func TestNativeFinishedCleanup(t *testing.T) {
+	var deletes []string
+	var mu sync.Mutex
+	a := nativeTestApp(t, t.TempDir(), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v2/auth/login":
+			w.Write([]byte("Ok."))
+		case "/api/v2/torrents/info":
+			var ts []qbit.Torrent
+			for _, h := range strings.Split(r.FormValue("hashes"), "|") {
+				row := qbit.Torrent{Hash: h, State: "stoppedUP", AddedOn: 123, Category: "roarr", Progress: 1}
+				switch h {
+				case "missing":
+					continue
+				case "new":
+					row.AddedOn++
+				case "other":
+					row.Category = "personal"
+				case "seeding":
+					row.State = "uploading"
+				case "partial":
+					row.Progress = 0.9
+				case "retry":
+					mu.Lock()
+					gone := len(deletes) == 2
+					mu.Unlock()
+					if gone {
+						continue
+					}
+					row.State = "pausedUP"
+				default:
+					t.Errorf("unexpected cleanup candidate %q", h)
+				}
+				ts = append(ts, row)
+			}
+			json.NewEncoder(w).Encode(ts)
+		case "/api/v2/torrents/delete":
+			mu.Lock()
+			defer mu.Unlock()
+			deletes = append(deletes, r.FormValue("hashes"))
+			if r.FormValue("deleteFiles") != "true" {
+				t.Error("download data would remain")
+			}
+			if len(deletes) == 1 {
+				http.Error(w, "busy", 500)
+			}
+		default:
+			t.Errorf("unexpected request %s", r.URL)
+		}
+	}))
+	n := a.Native
+	for _, h := range []string{"missing", "new", "other", "seeding", "partial", "retry"} {
+		n.jobs[h] = &NativeJob{Hash: h, Kind: media.Movie, State: "done", SeedAddedOn: 123, Created: time.Now().Add(-8 * 24 * time.Hour)}
+	}
+	n.tick(t.Context())
+	n.cleanFinished(t.Context())
+	n = newNative(a, a.DataDir)
+	n.tick(t.Context())
+	if len(n.Jobs()) != 3 {
+		t.Fatalf("expected only retry, partial and seeding to survive: %+v", n.Jobs())
+	}
+	n.cleanFinished(t.Context())
+	n.cleanFinished(t.Context())
+	n.tick(t.Context())
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Equal(deletes, []string{"retry", "retry"}) || len(n.Jobs()) != 2 {
+		t.Fatalf("deletes %v, jobs %+v", deletes, n.Jobs())
+	}
+}

@@ -268,6 +268,8 @@ With `IMPORT_MODE=native` roarr does it itself:
 
 4. Jellyfin refreshes the title. Sonarr/Radarr rescan it too, if they
    are still configured and know it.
+5. Once the import succeeds and seeding stops, roarr removes the torrent
+   and its download files automatically. Library files stay in place.
 
 Packs still download watch-first, in episode order. A better release
 replaces the old file and its subtitles. An equal or worse release is

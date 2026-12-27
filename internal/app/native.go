@@ -67,6 +67,7 @@ type Native struct {
 type NativeJob struct {
 	Hash        string     `json:"hash"`
 	AlternateID string     `json:"alternateId,omitempty"`
+	SeedAddedOn int64      `json:"seedAddedOn,omitempty"` // qBittorrent instance awaiting removal after seeding
 	Cleanup     bool       `json:"cleanup,omitempty"`
 	Release     string     `json:"release"`
 	Kind        media.Kind `json:"kind"`
@@ -459,7 +460,7 @@ func (n *Native) tick(ctx context.Context) {
 			if len(j.UnpackDirs) > 0 {
 				scratch, j.UnpackDirs, changed = append(scratch, j.UnpackDirs...), nil, true
 			}
-			unresolved := j.Cleanup || j.Bad && j.Replacement == "" // its torrent is still there
+			unresolved := j.SeedAddedOn != 0 || j.Cleanup || j.Bad && j.Replacement == "" // its torrent is still there
 			if time.Since(j.Created) > 7*24*time.Hour && !unresolved {
 				delete(n.jobs, j.Hash)
 				changed = true
@@ -656,6 +657,9 @@ func (n *Native) advance(ctx context.Context, c *Clients, j *NativeJob) {
 		j.State = "importing"
 	case pending == 0:
 		j.State, j.Message = "done", ""
+		if imported > 0 && t.AddedOn > 0 && t.Category != "" && t.Category == n.app.Settings.Get().Import.Category {
+			j.SeedAddedOn = t.AddedOn
+		}
 	case spaceErr != "":
 		j.State, j.Message = "importing", "Waiting for library space. Retrying every minute. "+spaceErr
 		j.CompletedAt = time.Time{}

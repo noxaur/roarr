@@ -22,6 +22,7 @@ func (a *App) recoveryLoop(ctx context.Context) {
 		case <-ticker.C:
 			pass, cancel := context.WithTimeout(ctx, 45*time.Second)
 			a.recoverDownloads(pass)
+			a.Native.cleanFinished(pass)
 			cancel()
 		}
 	}
@@ -86,5 +87,63 @@ func (a *App) recoverDownloads(ctx context.Context) {
 		} else {
 			slog.InfoContext(ctx, "asked qBittorrent to retry interrupted download", "hash", h)
 		}
+	}
+}
+
+// A hash can be added again while an older job is still in history.
+// Match the original addition and category before removing any data.
+func (n *Native) cleanFinished(ctx context.Context) {
+	c := n.app.C()
+	cfg := n.app.Settings.Get().Import
+	if c.QBit == nil || cfg.Mode != "native" || cfg.Category == "" {
+		return
+	}
+	retire := map[string]*NativeJob{}
+	var hashes []string
+	n.mu.Lock()
+	for h, j := range n.jobs {
+		if j.State == "done" && j.SeedAddedOn != 0 && !j.replacing {
+			retire[h] = j
+			hashes = append(hashes, h)
+		}
+	}
+	n.mu.Unlock()
+	if len(hashes) == 0 {
+		return
+	}
+	ts, err := c.QBit.Torrents(ctx, hashes...)
+	if err != nil {
+		slog.WarnContext(ctx, "cannot check finished downloads", "err", err)
+		return
+	}
+	for _, t := range ts {
+		h := strings.ToLower(t.Hash)
+		j := retire[h]
+		n.mu.Lock()
+		current := j != nil && !n.retiredLocked(j) && j.State == "done"
+		same := current && t.AddedOn == j.SeedAddedOn && t.Category == cfg.Category
+		n.mu.Unlock()
+		if !same {
+			continue
+		}
+		// Deletion is asynchronous. Keep polling until the torrent is gone.
+		delete(retire, h)
+		if t.Progress < 1 || (t.State != "stoppedUP" && t.State != "pausedUP") {
+			continue
+		}
+		if err := c.QBit.Delete(ctx, h, true); err != nil {
+			slog.WarnContext(ctx, "cannot remove finished download", "hash", h, "err", err)
+			continue
+		}
+		slog.InfoContext(ctx, "requested cleanup of finished download", "hash", h)
+	}
+	// Missing torrents and ones now owned by someone else also retire.
+	if len(retire) > 0 {
+		n.mu.Lock()
+		for _, j := range retire {
+			j.SeedAddedOn = 0
+		}
+		n.mu.Unlock()
+		n.save()
 	}
 }
