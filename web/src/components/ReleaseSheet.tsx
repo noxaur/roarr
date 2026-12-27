@@ -1,20 +1,35 @@
-import { Fragment, memo, useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { ArrowDown, ArrowUp, Check, CircleHelp, ExternalLink } from "lucide-react";
 import type { GrabResult, Release } from "@/lib/api";
-import { age, bytes, epCode } from "@/lib/format";
+import { age, bytes, epCode, plural } from "@/lib/format";
 import { codecName, langCode, langsOf, resName } from "@/lib/langs";
-import { fitScore, type Grabber, type Kind, type LivePlan } from "@/lib/releases";
+import { fitScore, isPack, sheetSelection, type Grabber, type Kind, type LivePlan } from "@/lib/releases";
+import { useRouter } from "@/lib/router";
 import type { SearchState } from "@/lib/useSearch";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
-import { Notice, Spec, Spinner, type Tone } from "./kit";
+import { CellStrip, Notice, Spec, Spinner, type Tone } from "./kit";
 
-type SortKey = "best" | "score" | "res" | "size" | "seeders" | "age";
+type SortKey = "best" | "res" | "size" | "seeders" | "age";
 type AudioFilter = "any" | "en" | "multi" | `lang:${string}`;
 type SubsFilter = "any" | "en" | "tagged" | "none";
 type Shape = "all" | "packs" | "singles";
+
+export function useReleaseSheet() {
+  const { path, search, navigate } = useRouter();
+  const pick = search.get("pick") === "1";
+  const [open, setOpen] = useState(pick);
+  useEffect(() => {
+    if (!pick) return;
+    setOpen(true);
+    const rest = new URLSearchParams(search);
+    rest.delete("pick");
+    navigate(path + (rest.size ? `?${rest}` : ""), { replace: true });
+  }, [pick, path, search, navigate]);
+  return [open, setOpen] as const;
+}
 
 export interface ReleaseSheetProps {
   open: boolean;
@@ -36,18 +51,10 @@ export interface ReleaseSheetProps {
   cellsLabel?: string;
 }
 
-const fillOf: Record<Tone, string> = { have: "bg-have", miss: "bg-miss", live: "bg-live", bad: "bg-bad", none: "bg-unlit" };
-
 /** The season's cells, unlit where this release does not cover them. */
 function Covers({ r, cells }: { r: Release; cells: { id: number; tone: Tone }[] }) {
   const covers = new Set(r.covers ?? []);
-  return (
-    <span aria-hidden className="flex flex-wrap gap-1">
-      {cells.map((c) => (
-        <i key={c.id} className={cn("block size-2 rounded-[1px]", covers.has(c.id) ? fillOf[c.tone] : "bg-unlit")} />
-      ))}
-    </span>
-  );
+  return <CellStrip cells={cells.map((c) => covers.has(c.id) ? c.tone : "none")} />;
 }
 
 /**
@@ -67,45 +74,43 @@ export function ReleaseSheet(p: ReleaseSheetProps) {
   const [expanded, setExpanded] = useState<string | null>(null);
   const [limit, setLimit] = useState(60);
   const want = useMemo(() => new Set(p.wanted), [p.wanted]);
-  // The releases to get. roarr's picks start selected; once you change the
-  // selection, new picks no longer replace it.
-  const pickKey = plan.picks.map((x) => x.release.key).join(",");
-  const [chosen, setChosen] = useState<Set<string>>(new Set());
-  const [touched, setTouched] = useState(false);
-  useEffect(() => {
-    if (!touched) setChosen(new Set(pickKey ? pickKey.split(",") : []));
-  }, [pickKey, touched]);
-  useEffect(() => setTouched(false), [p.wanted.join(",")]); // eslint-disable-line react-hooks/exhaustive-deps
+  const picks = useMemo(() => new Map(plan.picks.map((x) => [x.release.key, x.fills])), [plan.picks]);
+  const [manual, setManual] = useState<Set<string> | null>(null);
+  const chosen = manual ?? picks;
+  const scope = p.wanted.join(",");
+  useEffect(() => setManual(null), [scope]);
   const choose = useCallback((key: string, on: boolean) => {
-    setTouched(true);
-    setChosen((s) => {
-      const n = new Set(s);
-      if (on) n.add(key);
-      else n.delete(key);
-      return n;
+    setManual((prior) => {
+      const next = new Set(prior ?? picks.keys());
+      if (on) next.add(key);
+      else next.delete(key);
+      return next;
     });
-  }, []);
+  }, [picks]);
 
-  // Filter options come from what is actually on offer.
+  // Keep selected resolutions available to untick when the scope changes.
   const facets = useMemo(() => {
-    const r = new Set<number>();
+    const r = new Set(res);
     const langs = new Set<string>();
     for (const x of plan.all) {
       if (x.info.resolution) r.add(x.info.resolution);
       for (const l of x.info.languages ?? []) langs.add(l);
     }
     return { res: [...r].sort((a, b) => b - a), langs: [...langs].sort() };
-  }, [plan.all]);
+  }, [plan.all, res]);
 
   const rejectedCount = plan.all.filter((r) => r.rejected).length;
   const allRejected = state.done && rejectedCount > 0 && rejectedCount === plan.all.length;
+  const clearFilters = () => {
+    setRes(new Set());
+    setAudio("any");
+    setSubs("any");
+    setShape("all");
+  };
   useEffect(() => {
     if (p.open && allRejected) {
       setShowRejected(true);
-      setRes(new Set());
-      setAudio("any");
-      setSubs("any");
-      setShape("all");
+      clearFilters();
     }
   }, [p.open, allRejected]);
   const list = useMemo(() => {
@@ -119,13 +124,12 @@ export function ReleaseSheet(p: ReleaseSheetProps) {
       if (subs === "en" && !l.subs.includes("English") && !l.subs.includes("Multi")) return false;
       if (subs === "tagged" && !l.subbed) return false;
       if (subs === "none" && l.subbed) return false;
-      if (p.kind === "tv" && shape !== "all" && ((r.covers?.length ?? 0) > 1) !== (shape === "packs")) return false;
+      if (p.kind === "tv" && shape !== "all" && isPack(r) !== (shape === "packs")) return false;
       return true;
     });
     const fit = new Map(sort.key === "best" ? xs.map((r) => [r.key, fitScore(r, want, p.kind)]) : []);
     const by: Record<SortKey, (a: Release, b: Release) => number> = {
       best: (a, b) => fit.get(a.key)! - fit.get(b.key)! || a.seeders - b.seeders,
-      score: (a, b) => a.score - b.score,
       res: (a, b) => (a.info.resolution ?? 0) - (b.info.resolution ?? 0),
       size: (a, b) => a.size - b.size,
       seeders: (a, b) => a.seeders - b.seeders,
@@ -140,15 +144,15 @@ export function ReleaseSheet(p: ReleaseSheetProps) {
     if (firstRejected) setExpanded(firstRejected);
   }, [firstRejected]);
 
-  const picks = useMemo(() => new Map(plan.picks.map((x) => [x.release.key, x.fills])), [plan.picks]);
   const bestScore = plan.picks.length ? Math.max(...plan.picks.map((x) => x.release.score)) : 0;
   const indexers = [...state.indexers.values()];
   const live = indexers.filter((i) => !i.disabled);
   const answered = live.filter((i) => i.answered >= i.queries).length;
   const failed = live.filter((i) => i.answered >= i.queries && i.errors.length > 0 && i.errors.length >= i.answered);
-  const selected = plan.all.filter((r) => chosen.has(r.key) && !grabber.results.get(r.key)?.ok);
-  const planned = plan.picks.filter(({ release }) => !grabber.results.get(release.key)?.ok);
-  const picksToGrab = selected.length === planned.length && planned.every((p) => chosen.has(p.release.key)) ? planned : selected;
+  const { selected, hidden, picksToGrab } = sheetSelection(plan, list, chosen, grabber.results);
+  const missing = plan.missing;
+  const missingLabel = p.kind === "movie" ? p.movieLabel : p.epLabel;
+  const unit = p.kind === "movie" ? "movie" : "episode";
   const size = selected.reduce((n, r) => n + r.size, 0);
   const cells = p.kind === "tv" ? p.cells : undefined;
 
@@ -186,7 +190,7 @@ export function ReleaseSheet(p: ReleaseSheetProps) {
         )}
 
         <div className="flex flex-wrap items-center gap-x-1 gap-y-2 px-6 pb-3">
-          {facets.res.length > 1 && (
+          {(facets.res.length > 1 || res.size > 0) && (
             <Group label="Res">
               {facets.res.map((r) => (
                 <Chip
@@ -310,15 +314,28 @@ export function ReleaseSheet(p: ReleaseSheetProps) {
           )}
         </div>
 
-        <div className="flex items-center justify-end gap-4 border-t px-6 py-4">
-          {plan.missing.length > 0 && state.done && <span className="meta mr-auto">{plan.missing.length === 1 ? (p.epLabel?.(plan.missing[0]) ?? "1 episode") : `${plan.missing.length} episodes`} not available yet</span>}
-          <Button size="lg" className="min-w-[240px] justify-between" disabled={selected.length === 0 || grabber.busy.size > 0} onClick={() => grabber.grabAll(picksToGrab, { watchFirst: p.watchFirst })}>
-            <span className="flex items-center gap-2">
-              {grabber.busy.size > 0 && <Spinner className="size-4" />}
-              {selected.length === 0 ? "Select releases" : `Get ${selected.length === 1 ? (p.detail ?? "1 release") : `${selected.length} releases`}`}
+        <div className="flex flex-wrap items-center justify-end gap-4 border-t px-6 py-4">
+          {missing.length > 0 && state.done && (
+            <span className="meta mr-auto">
+              {missing.length === 1 ? (missingLabel?.(missing[0]) ?? `1 ${unit}`) : `${missing.length} ${unit}s`} not available yet
             </span>
-            {size > 0 && <span className="font-mono text-[12px] tabular">{bytes(size)}</span>}
-          </Button>
+          )}
+          {hidden > 0 ? (
+            <Button size="lg" onClick={() => {
+              clearFilters();
+              if (selected.some((r) => r.rejected)) setShowRejected(true);
+            }}>
+              Show {plural(hidden, "hidden pick")}
+            </Button>
+          ) : (
+            <Button size="lg" className="min-w-[240px] justify-between" disabled={selected.length === 0 || grabber.busy.size > 0} onClick={() => grabber.grabAll(picksToGrab, { watchFirst: p.watchFirst })}>
+              <span className="flex items-center gap-2">
+                {grabber.busy.size > 0 && <Spinner className="size-4" />}
+                {selected.length === 0 ? "Select releases" : `Get ${plural(selected.length, "release")}`}
+              </span>
+              {size > 0 && <span className="font-mono text-[12px] tabular">{bytes(size)}</span>}
+            </Button>
+          )}
         </div>
       </SheetContent>
     </Sheet>
@@ -356,21 +373,18 @@ function Th({
   k,
   onClick,
   right,
-  title,
 }: {
   children: ReactNode;
   sort?: { key: SortKey; dir: 1 | -1 };
   k?: SortKey;
   onClick?: (k: SortKey) => void;
   right?: boolean;
-  title?: string;
 }) {
   const active = sort && k && sort.key === k;
   if (!k || !onClick) return <span className={cn("meta", right && "text-right")}>{children}</span>;
   return (
     <button
       type="button"
-      title={title}
       onClick={() => onClick(k)}
       className={cn("meta inline-flex cursor-pointer items-center gap-1 outline-none hover:text-foreground focus-visible:underline", right && "justify-end", active && "text-foreground")}
     >
@@ -384,16 +398,19 @@ function Th({
 function coverLabel(r: Release, p: ReleaseSheetProps): string {
   if (p.kind === "movie") return p.movieLabel && r.movieTmdb && p.wanted.length > 1 ? p.movieLabel(r.movieTmdb) : "";
   const n = r.covers?.length ?? 0;
+  const countLabel = n ? ` ${plural(n, "ep")}` : "";
   const i = r.info;
   switch (r.kind) {
     case "complete":
-      return `All${n ? ` ${n} eps` : ""}`;
+      return `All${countLabel}`;
     case "multi-season":
-      return `S${String(i.seasons?.[0]).padStart(2, "0")}–S${String(i.seasons?.[i.seasons.length - 1]).padStart(2, "0")}${n ? ` ${n} eps` : ""}`;
+      return `S${String(i.seasons?.[0]).padStart(2, "0")}–S${String(i.seasons?.[i.seasons.length - 1]).padStart(2, "0")}${countLabel}`;
     case "season":
-      return `S${String(i.seasons?.[0] ?? "").padStart(2, "0")} pack${n ? ` ${n} eps` : ""}`;
-    case "multi":
-      return `${n || i.episodes?.length} eps`;
+      return `S${String(i.seasons?.[0] ?? "").padStart(2, "0")} pack${countLabel}`;
+    case "multi": {
+      const count = n || i.episodes?.length || i.absolute?.length;
+      return count ? plural(count, "ep") : "Multiple episodes";
+    }
     default:
       if (i.seasons?.length && i.episodes?.length) return epCode(i.seasons[0], i.episodes[0]);
       if (i.absolute?.length) return `#${i.absolute[0]}`;
@@ -476,7 +493,6 @@ const Row = memo(function Row({
   const audioBits = [i.audio, i.channels].filter(Boolean).join(" ");
   const sent = result?.ok;
   const failed = result && !result.ok;
-  const showDetail = open || failed;
 
   const why = r.rejected ? (
     <span className="text-bad">Rejected: {(r.reasons ?? []).join(", ")}</span>
@@ -565,7 +581,7 @@ const Row = memo(function Row({
         </button>
       </div>
 
-      {showDetail && (
+      {open && (
         <div className="mb-2 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-[2px] bg-card px-4 py-3 text-[13px] md:ml-8">
           <span className="mr-auto">
             {why}
@@ -596,18 +612,18 @@ const Row = memo(function Row({
               </a>
             </Button>
           )}
-          {failed && (
-            <Fragment>
-              <span className="basis-full text-bad">
-                {result.message}
-                {result.rejections?.length ? `: ${result.rejections.join(", ")}` : ""}
-              </span>
-              {result.canForce && (
-                <Button variant="outline" size="sm" className="text-destructive" disabled={busy} onClick={() => p.grabber.grab(r, { watchFirst: p.watchFirst, force: true })}>
-                  Download anyway
-                </Button>
-              )}
-            </Fragment>
+        </div>
+      )}
+      {failed && (
+        <div className="mb-2 flex flex-wrap items-center gap-2 rounded-[2px] bg-card px-4 py-3 text-[13px] md:ml-8">
+          <span className="text-bad">
+            {result.message}
+            {result.rejections?.length ? `: ${result.rejections.join(", ")}` : ""}
+          </span>
+          {result.canForce && (
+            <Button variant="outline" size="sm" className="text-destructive" disabled={busy} onClick={() => p.grabber.grab(r, { watchFirst: p.watchFirst, force: true })}>
+              Download anyway
+            </Button>
           )}
         </div>
       )}

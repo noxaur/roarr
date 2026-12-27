@@ -2,9 +2,9 @@ import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMem
 import { Check, ChevronDown, Copy, Download, ExternalLink, Eye, FolderSync, LayoutGrid, List, ListChecks, Pin, Radar, Search, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
 import { api, type LibraryItem } from "@/lib/api";
-import { autoGet, run } from "@/lib/actions";
+import { autoGet, run, withPick } from "@/lib/actions";
 import { copyText } from "@/lib/copy";
-import { bytes, fold } from "@/lib/format";
+import { bytes, plural, fold } from "@/lib/format";
 import { foldedTitles, libraryHref } from "@/lib/rank";
 import { Link, useRouter } from "@/lib/router";
 import { usePointerSelect } from "@/lib/select";
@@ -59,7 +59,6 @@ const SORTS: [Sort, string][] = [
 const MIN: Record<Size, number> = { s: 124, m: 164, l: 224 };
 
 const missingOf = (it: LibraryItem) => Math.max(0, it.total - it.have);
-const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
 
 export function missingRequest(it: LibraryItem, downloading: boolean): Parameters<typeof api.auto>[0] | undefined {
   if (!missingOf(it)) return;
@@ -121,7 +120,6 @@ export function Home({ kind }: { kind?: Kind }) {
     }
   }, [search, setFilter, navigate]);
 
-  // Progress of every title that is downloading right now.
   const progress = useMemo(() => {
     const m = new Map<string, number>();
     for (const a of activity) if (a.href && isActive(a)) m.set(a.href, Math.max(m.get(a.href) ?? 0, a.progress));
@@ -436,7 +434,7 @@ export function Home({ kind }: { kind?: Kind }) {
         </ContextMenuItem>
       )}
       {menuOne && (
-        <ContextMenuItem onSelect={() => navigate(`${libraryHref(menuOne)}?pick=1`)}>
+        <ContextMenuItem onSelect={() => navigate(withPick(libraryHref(menuOne)))}>
           <ListChecks /> {menuOne.have > 0 && missingOf(menuOne) === 0 ? "Pick a replacement manually…" : menuOne.kind === "movie" ? "Pick release manually…" : "Pick releases manually…"}
         </ContextMenuItem>
       )}
@@ -931,7 +929,7 @@ function QuickLook({
                   variant="outline"
                   onClick={() => {
                     onClose();
-                    navigate(`${libraryHref(item)}?pick=1`);
+                    navigate(withPick(libraryHref(item)));
                   }}
                 >
                   <ListChecks /> {item.kind === "movie" ? "Pick release manually" : "Pick releases manually"}

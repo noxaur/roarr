@@ -1,7 +1,7 @@
 import { Ban, ExternalLink, ListChecks, MoreHorizontal, RefreshCw, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { api, type ActivityItem, type VerifyRecord, type WatchJob } from "@/lib/api";
-import { autoGet, errText } from "@/lib/actions";
+import { autoGet, errText, withPick } from "@/lib/actions";
 import { bytes, epCode, pct, speed } from "@/lib/format";
 import { Link, useRouter } from "@/lib/router";
 import { downloadGroups, downloadMessages, retryRequest, statusText } from "@/lib/activity";
@@ -13,8 +13,6 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { useConfirm } from "@/components/Confirm";
 import { Bar, Empty, Notice, PageHeader, SectionHead } from "@/components/kit";
 import { VerdictActions, VerdictBadge, VerdictChecks } from "@/components/Verdict";
-
-const withPick = (href: string) => `${href}${href.includes("?") ? "&" : "?"}pick=1`;
 
 /**
  * Everything in flight, with the ones that need a decision first. For a

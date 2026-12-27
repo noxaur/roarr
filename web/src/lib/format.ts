@@ -62,3 +62,5 @@ export function ago(iso: string): string {
   if (s < 86400 * 60) return rtf.format(-Math.round(s / 604800), "week");
   return new Date(iso).toLocaleDateString();
 }
+
+export const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;

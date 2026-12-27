@@ -1,7 +1,7 @@
 import { Ban, Copy, ExternalLink, ListChecks, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { api, type ActivityItem, type VerifyRecord } from "@/lib/api";
-import { errText } from "@/lib/actions";
+import { errText, withPick } from "@/lib/actions";
 import { copyText } from "@/lib/copy";
 import { bytes, pct, speed } from "@/lib/format";
 import { Link, useRouter } from "@/lib/router";
@@ -19,8 +19,6 @@ import { VerdictActions } from "./Verdict";
 export function totalSpeed(activity: ActivityItem[]): number {
   return activity.reduce((n, a) => n + (a.speed ?? 0), 0);
 }
-
-const withPick = (href: string) => `${href}${href.includes("?") ? "&" : "?"}pick=1`;
 
 /** The quick downloads panel (D). Right-click a download for more. */
 export function DownloadsDrawer({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boolean) => void }) {

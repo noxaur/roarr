@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Release } from "./api";
-import { fitScore, grabWithRetries, planFor } from "./releases";
+import { fitScore, grabWithRetries, isPack, planFor, sheetSelection } from "./releases";
 
 const rel = (covers: number[]) => ({ score: 100, covers }) as Release;
 
@@ -157,4 +157,27 @@ it("keeps an approved but unconfirmed push out of retries and the confirmed coun
   expect(calls).toEqual(["approved"]);
   expect(out.sent).toBe(0);
   expect(out.error?.unconfirmed).toBe(true);
+});
+
+it("filters packs by release kind even when only part of a season is mapped", () => {
+  for (const kind of ["season", "multi-season", "complete", "multi"]) {
+    expect(isPack({ ...rel([1]), kind })).toBe(true);
+  }
+  expect(isPack({ ...rel([1, 2]), kind: "episode" })).toBe(false);
+  expect(isPack({ ...rel([1, 2]), kind: "unknown" })).toBe(true);
+  expect(isPack({ ...rel([]), kind: "unknown" })).toBe(false);
+});
+
+it("holds filtered picks for review without losing the plan or a manual choice", () => {
+  const hd = { ...rel([]), key: "movie,hd", movieTmdb: 1 };
+  const uhd = { ...hd, key: "uhd", score: 80 };
+  const plan = planFor([hd, uhd], [1], "movie");
+  const automatic = new Map(plan.picks.map((p) => [p.release.key, p.fills]));
+  const results = new Map();
+  expect(sheetSelection(plan, [uhd], automatic, results)).toMatchObject({ hidden: 1, picksToGrab: [] });
+  expect(sheetSelection(plan, plan.all, automatic, results).picksToGrab).toEqual([{ release: hd, fills: [1] }]);
+  expect(sheetSelection(plan, [uhd], new Set([uhd.key]), results).picksToGrab).toEqual([uhd]);
+  expect(sheetSelection(plan, [uhd], new Set(), results).picksToGrab).toEqual([]);
+  results.set(hd.key, { ok: true, message: "sent" });
+  expect(sheetSelection(plan, [uhd], automatic, results)).toMatchObject({ hidden: 0, picksToGrab: [] });
 });

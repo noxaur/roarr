@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useMemo, useState, type ComponentType } from
 import { api, setUnauthorizedHandler } from "./lib/api";
 import { Router, match, useRouter } from "./lib/router";
 import { StoreProvider, forgetLocalCopy, lastMe, rememberMe, type Me } from "./lib/store";
-import { pages, warmPages, type Chunk } from "./lib/prefetch";
+import { keys, pages, warmPages, type Chunk } from "./lib/prefetch";
 import { Toaster } from "./components/ui/sonner";
 import { TooltipProvider } from "./components/ui/tooltip";
 import { ConfirmProvider } from "./components/Confirm";
@@ -126,16 +126,18 @@ function Shell({ authMode }: { authMode: string }) {
     { id: "activity", label: "Downloads", run: () => navigate("/downloads") },
     { id: "requests", label: "Requests", run: () => navigate("/requests") },
     { id: "settings", label: "Admin", run: () => navigate("/admin") },
-    { id: "downloads", label: downloads ? "Hide downloads panel" : "Downloads panel", kbd: "D", run: () => setDownloads((d) => !d) },
+    { id: "downloads", label: downloads ? "Hide downloads panel" : "Downloads panel", run: () => setDownloads((d) => !d) },
     { id: "missing", label: "Library: missing only", run: () => navigate("/?filter=missing") },
-    { id: "undo", label: "Undo last change", kbd: "⌘Z", run: undoLast },
-    { id: "shortcuts", label: "Keyboard shortcuts", kbd: "?", run: () => setShortcuts(true) },
+    { id: "undo", label: "Undo last change", run: undoLast },
+    { id: "shortcuts", label: "Keyboard shortcuts", run: () => setShortcuts(true) },
   ];
 
   let page = <Home />;
   let m: Record<string, string> | null;
-  if ((m = match("/tv/tvdb/:tvdb", path))) page = <SeriesPage key={path} tvdb={+m.tvdb} tmdb={+(search.get("tmdb") ?? 0)} />;
-  else if ((m = match("/tv/:id", path))) page = <SeriesPage key={path} id={+m.id} />;
+  if ((m = match("/tv/tvdb/:tvdb", path))) {
+    const tmdb = +(search.get("tmdb") ?? 0);
+    page = <SeriesPage key={keys.seriesTvdb(+m.tvdb, tmdb)} tvdb={+m.tvdb} tmdb={tmdb} />;
+  } else if ((m = match("/tv/:id", path))) page = <SeriesPage key={path} id={+m.id} />;
   else if ((m = match("/movie/tmdb/:tmdb", path))) page = <MoviePage key={path} tmdb={+m.tmdb} />;
   else if ((m = match("/movie/:id", path))) page = <MoviePage key={path} id={+m.id} />;
   else if (isDownloadsPath(path)) page = <ActivityPage />;

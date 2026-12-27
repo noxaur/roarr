@@ -5,6 +5,8 @@ import { api, type GrabResult } from "./api";
 export type AutoBody = Parameters<typeof api.auto>[0] & { replaceNative?: { hash: string; href: string } };
 type AutoProgress = { complete: boolean; confirmed: GrabResult };
 
+export const withPick = (href: string) => `${href}${href.includes("?") ? "&" : "?"}pick=1`;
+
 const checkDownloads = { message: "Check the download queue before trying again", action: { label: "Downloads", onClick: () => location.assign("/downloads") } };
 
 export function grabFailure(result: GrabResult, review: () => void) {
@@ -37,7 +39,7 @@ export async function autoGet(body: AutoBody, what: string, recovery?: { review:
     } else {
       const libraryId = body.seriesId;
       const href = body.replaceNative?.href ?? discoverHref({ ...body, title: what, tmdbId: body.movies?.[0] ?? body.tmdbId, inLibrary: !!libraryId, libraryId });
-      const review = recovery?.review ?? (() => location.assign(href + (href.includes("?") ? "&" : "?") + "pick=1"));
+      const review = recovery?.review ?? (() => location.assign(withPick(href)));
       const action = res.rejected
         ? { label: "Review", onClick: review }
         : !recovery

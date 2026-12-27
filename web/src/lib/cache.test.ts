@@ -2,6 +2,20 @@ import { describe, expect, it, vi } from "vitest";
 import { cached, forget, peek, put } from "./cache";
 
 describe("cached", () => {
+  it("can withhold expired discovery results while retaining the cached value", () => {
+    const now = vi.spyOn(Date, "now").mockReturnValue(100);
+    try {
+      put("term", "old");
+      now.mockReturnValue(109);
+      expect(peek("term", 10)).toBe("old");
+      now.mockReturnValue(110);
+      expect(peek("term", 10)).toBeUndefined();
+      expect(peek("term")).toBe("old");
+    } finally {
+      now.mockRestore();
+    }
+  });
+
   it("shares one request between callers and keeps the answer", async () => {
     const load = vi.fn(() => Promise.resolve(1));
     const [a, b] = await Promise.all([cached("a", load, 1000), cached("a", load, 1000)]);

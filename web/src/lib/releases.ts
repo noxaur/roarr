@@ -59,6 +59,24 @@ export function planFor(all: Release[], wanted: number[], kind: Kind): LivePlan 
   return { all, picks, missing, size: picks.reduce((n, x) => n + x.release.size, 0) };
 }
 
+export function isPack(r: Release): boolean {
+  if (r.kind === "episode") return false;
+  if (["season", "multi-season", "complete", "multi"].includes(r.kind)) return true;
+  return (r.covers?.length ?? 0) > 1;
+}
+
+export function sheetSelection(plan: LivePlan, visible: Release[], chosen: Pick<Set<string>, "has">, results: Map<string, GrabResult>) {
+  const pending = (r: Release) => chosen.has(r.key) && !results.get(r.key)?.ok;
+  const selected = plan.all.filter(pending);
+  const hidden = visible.length === plan.all.length ? 0 : selected.length - visible.filter(pending).length;
+  if (hidden) return { selected, hidden, picksToGrab: [] };
+
+  // Keep the planner's episode assignments until the user changes the picks.
+  const planned = plan.picks.filter(({ release }) => !results.get(release.key)?.ok);
+  const unchanged = selected.length === planned.length && planned.every((p) => chosen.has(p.release.key));
+  return { selected, hidden, picksToGrab: unchanged ? planned : selected };
+}
+
 /** "Best" for this selection: a 60-episode pack is a poor answer to "just episode 5". */
 export function fitScore(r: Release, wanted: Set<number>, kind: Kind): number {
   if (kind === "movie" || !r.covers?.length) return r.score;
