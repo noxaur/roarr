@@ -6,7 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Notice, Spinner } from "@/components/kit";
 import { Wordmark } from "@/components/Nav";
 
-export function Login({ mode, onDone }: { mode: string; onDone: () => void }) {
+export function Login({ mode, onDone }: { mode: string; onDone: () => Promise<void> }) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -17,7 +17,7 @@ export function Login({ mode, onDone }: { mode: string; onDone: () => void }) {
     setError(null);
     try {
       await api.login(username, password);
-      onDone();
+      await onDone();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -26,7 +26,6 @@ export function Login({ mode, onDone }: { mode: string; onDone: () => void }) {
   };
   return (
     <div className="grid min-h-svh place-items-center p-6">
-      {/* The one screen where the mark roars. */}
       <form onSubmit={submit} className="flex w-full max-w-[360px] flex-col gap-3">
         <Wordmark className="mb-8 gap-4 text-[96px] leading-[0.8]" markClassName="size-24" />
         <h1 className="sr-only">Sign in</h1>

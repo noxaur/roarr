@@ -5,6 +5,22 @@ import { Dialog as DialogPrimitive } from "radix-ui"
 
 import { Button } from "@/components/ui/button"
 
+// Controlled dialogs opened by a shortcut have no Radix trigger to refocus.
+export function useDialogFocus() {
+  const opener = React.useRef<{ element: Element | null; href: string } | null>(null)
+  const rememberFocus = React.useCallback(() => {
+    opener.current = { element: document.activeElement, href: location.href }
+  }, [])
+  function restoreFocus(event: Event) {
+    event.preventDefault()
+    const from = opener.current
+    opener.current = null
+    if (from?.href !== location.href || document.activeElement !== document.body) return
+    if (from.element instanceof HTMLElement && from.element.isConnected) from.element.focus({ preventScroll: true })
+  }
+  return { rememberFocus, restoreFocus }
+}
+
 function Dialog({
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Root>) {
@@ -53,11 +69,14 @@ function DialogContent({
 }: React.ComponentProps<typeof DialogPrimitive.Content> & {
   showCloseButton?: boolean
 }) {
+  const { rememberFocus, restoreFocus } = useDialogFocus()
   return (
     <DialogPortal data-slot="dialog-portal">
       <DialogOverlay />
       <DialogPrimitive.Content
         data-slot="dialog-content"
+        onOpenAutoFocus={rememberFocus}
+        onCloseAutoFocus={restoreFocus}
         className={cn(
           "fixed top-[50%] left-[50%] z-50 grid w-full max-w-[calc(100%-2rem)] translate-x-[-50%] translate-y-[-50%] gap-4 rounded-lg border bg-background p-6 duration-200 outline-none data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 sm:max-w-lg",
           className

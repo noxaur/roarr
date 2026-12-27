@@ -55,6 +55,13 @@ export function SettingsPage() {
   const [error, setError] = useState("");
   const [checking, setChecking] = useState(false);
   const [tab, setTab] = useState(() => location.hash.slice(1) || "picking");
+  const [desktop] = useState(() => matchMedia("(min-width: 48rem)"));
+  const [vertical, setVertical] = useState(desktop.matches);
+  useEffect(() => {
+    const update = () => setVertical(desktop.matches);
+    desktop.addEventListener("change", update);
+    return () => desktop.removeEventListener("change", update);
+  }, [desktop]);
 
   const loadStatus = async (fresh = false) => {
     const id = ++probe.current;
@@ -158,13 +165,13 @@ export function SettingsPage() {
         setTab(v);
         history.replaceState(null, "", `#${v}`);
       }}
-      orientation="vertical"
+      orientation={vertical ? "vertical" : "horizontal"}
       className="grid gap-8 md:grid-cols-[220px_minmax(0,1fr)] md:gap-12"
     >
       <div>
         <h1 className="text-[24px] leading-8 font-semibold">Admin</h1>
         <p className="meta mt-1 font-mono">roarr {status?.version}</p>
-        <TabsList className="mt-6 h-auto! w-full flex-row flex-wrap items-stretch gap-1 rounded-none bg-transparent p-0 md:flex-col">
+        <TabsList className="mt-6 h-auto! w-full flex-wrap items-stretch justify-start gap-1 rounded-none bg-transparent p-0">
           {(
             [
               ["picking", "Release rules", ""],
@@ -179,7 +186,7 @@ export function SettingsPage() {
             <TabsTrigger
               key={v}
               value={v}
-              className="h-9 flex-none justify-between rounded-[2px] border-0 px-3 text-[14px] font-normal text-muted-foreground data-[state=active]:bg-card! data-[state=active]:text-foreground data-[state=active]:shadow-none md:w-full"
+              className="h-9 flex-none justify-between rounded-[2px] border-0 px-3 text-[14px] font-normal text-muted-foreground data-[state=active]:bg-card! data-[state=active]:text-foreground data-[state=active]:shadow-none"
             >
               {name}
             </TabsTrigger>
