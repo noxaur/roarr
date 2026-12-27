@@ -122,7 +122,7 @@ func TestNativeImportsSeasonPackEpisodeByEpisode(t *testing.T) {
 		}
 	}
 	fq := &fakeQBit{prio: map[string]string{},
-		torrent: qbit.Torrent{Hash: "abc", Name: pack, State: "downloading", Progress: 0.5, SavePath: "/downloads/"},
+		torrent: qbit.Torrent{Hash: "abc", Name: pack, Category: "roarr", AddedOn: time.Now().Unix(), State: "downloading", Progress: 0.5, SavePath: "/downloads/"},
 		files: []qbit.File{
 			{Index: 0, Name: pack + "/The.Show.S01E01.1080p.WEB-DL-GRP.mkv", Size: 3, Progress: 1, Priority: 1},
 			{Index: 1, Name: pack + "/The.Show.S01E01.1080p.WEB-DL-GRP.en.srt", Size: 4, Progress: 1, Priority: 1},
@@ -141,7 +141,7 @@ func TestNativeImportsSeasonPackEpisodeByEpisode(t *testing.T) {
 	if err := a.Native.Store().PutTitle(title); err != nil {
 		t.Fatal(err)
 	}
-	a.Native.Track(NativeJob{Hash: "ABC", Release: pack, Kind: media.TV, TitleKey: title.Key(), TitleName: title.Title, Watch: true, Wanted: [][2]int{{1, 1}, {1, 2}}})
+	a.Native.Track(NativeJob{Hash: "ABC", SeedCategory: "roarr", Release: pack, Kind: media.TV, TitleKey: title.Key(), TitleName: title.Title, Watch: true, Wanted: [][2]int{{1, 1}, {1, 2}}})
 
 	ctx := context.Background()
 	a.Native.tick(ctx)
@@ -175,7 +175,7 @@ func TestNativeImportsSeasonPackEpisodeByEpisode(t *testing.T) {
 		t.Fatal("unfinished subtitle imported")
 	}
 	a.Native = newNative(a, a.DataDir)
-	if j := a.Native.Jobs()[0]; j.State != "importing" || !j.Files[1].Imported || !j.Files[1].waitingForSubs() {
+	if j := a.Native.Jobs()[0]; j.State != "importing" || !j.Files[1].Imported || !j.Files[1].waitingForSubs() || j.SeedAddedOn != 0 {
 		t.Fatalf("lost the import or its pending subtitle on restart: %+v", j)
 	}
 
@@ -196,7 +196,7 @@ func TestNativeImportsSeasonPackEpisodeByEpisode(t *testing.T) {
 	}
 	// Restart: jobs and the library store come back from /config.
 	n2 := newNative(a, filepath.Join(dir, "config"))
-	if got := n2.Jobs(); len(got) != 1 || got[0].State != "done" || len(got[0].Files[1].SubsPlaced) != 1 || !n2.Store().HasEpisode(title.Key(), 1, 2) {
+	if got := n2.Jobs(); len(got) != 1 || got[0].State != "done" || got[0].SeedAddedOn != fq.torrent.AddedOn || len(got[0].Files[1].SubsPlaced) != 1 || !n2.Store().HasEpisode(title.Key(), 1, 2) {
 		t.Fatal("state not persisted")
 	}
 	// Synthetic show pages count natively imported episodes as on disk.

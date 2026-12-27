@@ -514,6 +514,22 @@ asks Jellyfin to refresh. Seerr marks a request available when its Jellyfin
 scan finds the title. Setting that status through Seerr's media API could
 mark a whole show complete after importing just one season.
 
+## Finished downloads
+
+A download hardlink costs no extra space until the library replaces or
+deletes its copy. Native imports therefore keep a cleanup record until
+seeding stops, even past the seven-day history window. The minute poll
+removes the torrent and its data through qBittorrent after a successful
+import. Active seeds and unfinished packs stay. Cleanup retries client
+errors and survives restarts.
+
+A duplicate grab can recategorize an existing torrent. Only a successful
+lookup showing no matching torrent before submission enables cleanup.
+The original category and addition time distinguish that download from
+later grabs. Changing the default category leaves earlier jobs alone.
+Because qBittorrent removes the whole payload, including skipped files,
+cleanup also requires separate download and library directories.
+
 ## Path mapping and hardlinks
 
 qBittorrent reports paths from its own container. `QBIT_PATH_MAP`
@@ -618,9 +634,6 @@ Native mode does not do these things yet:
   as an answer. Separate 4K editions stay with Seerr because roarr
   cannot target a second library or quality profile for the same title.
 - **Monitoring.** roarr has no RSS sync and no calendar.
-- **Seeding.** roarr does not remove torrents after seeding. Set ratio
-  and time limits in qBittorrent. With `IMPORT_TRANSFER=move`, the torrent
-  cannot seed the files that roarr moved.
 - **Split ZIP** (`.z01`): see [Archives](#archives).
 - **Multi-part movies** (`CD1`/`CD2`): roarr imports only the largest
   part.

@@ -106,6 +106,9 @@ type NativeJob struct {
 	Unpacked   bool     `json:"unpacked,omitempty"`
 	UnpackDirs []string `json:"unpackDirs,omitempty"`
 
+	SeedCategory string `json:"seedCategory,omitempty"`
+	SeedAddedOn  int64  `json:"seedAddedOn,omitempty"` // qBittorrent instance awaiting removal after seeding
+
 	replacing bool // queued for replacement or being replaced (under mu)
 }
 
@@ -279,7 +282,9 @@ func (n *Native) grab(ctx context.Context, g GrabRequest) (GrabResult, error) {
 	watch = watch && g.Kind == media.TV && info.IsPack()
 	var hash, warning string
 	msg := "Sent to qBittorrent; roarr imports it into the library when it finishes."
-	if hash, err = a.addToQBit(ctx, qbit.Add{Category: st.Import.Category, SavePath: st.Import.SavePath, Paused: watch}, g.Release); err != nil {
+	job := NativeJob{Release: g.Release.Title, Kind: tg.Title.Kind, TitleKey: tg.Title.Key(), TitleName: tg.Title.Title,
+		Href: tg.Href, Poster: tg.Title.Poster, ArrID: tg.ArrID, Wanted: tg.Wanted, Watch: watch, AddedPaused: watch, Indexer: g.Release.Indexer}
+	if hash, err = a.addToQBit(ctx, qbit.Add{Category: st.Import.Category, SavePath: st.Import.SavePath, Paused: watch}, g.Release, &job); err != nil {
 		if hash == "" {
 			return GrabResult{}, err
 		}
@@ -297,8 +302,8 @@ func (n *Native) grab(ctx context.Context, g GrabRequest) (GrabResult, error) {
 	n.store.PutGrabbedTitle(tg.Title, func(t *importer.Title) {
 		monitorEpisodes(t, ids, true)
 	})
-	saveErr := n.Track(NativeJob{Hash: hash, AlternateID: alternateID(err), Message: warning, Release: g.Release.Title, Kind: tg.Title.Kind, TitleKey: tg.Title.Key(), TitleName: tg.Title.Title,
-		Href: tg.Href, Poster: tg.Title.Poster, ArrID: tg.ArrID, Wanted: tg.Wanted, Watch: watch, AddedPaused: watch, Indexer: g.Release.Indexer})
+	job.Hash, job.AlternateID, job.Message = hash, alternateID(err), warning
+	saveErr := n.Track(job)
 	n.forgetShows()
 	res := GrabResult{OK: true, Via: "roarr", Hash: hash, WatchFirst: watch, Message: msg}
 	libID := tg.ArrID
@@ -459,7 +464,7 @@ func (n *Native) tick(ctx context.Context) {
 			if len(j.UnpackDirs) > 0 {
 				scratch, j.UnpackDirs, changed = append(scratch, j.UnpackDirs...), nil, true
 			}
-			unresolved := j.Cleanup || j.Bad && j.Replacement == "" // its torrent is still there
+			unresolved := j.Cleanup || j.Bad && j.Replacement == "" || j.State == "done" && j.SeedAddedOn != 0
 			if time.Since(j.Created) > 7*24*time.Hour && !unresolved {
 				delete(n.jobs, j.Hash)
 				changed = true
@@ -656,6 +661,9 @@ func (n *Native) advance(ctx context.Context, c *Clients, j *NativeJob) {
 		j.State = "importing"
 	case pending == 0:
 		j.State, j.Message = "done", ""
+		if imported > 0 && t.AddedOn > 0 && t.Category != "" && t.Category == j.SeedCategory {
+			j.SeedAddedOn = t.AddedOn
+		}
 	case spaceErr != "":
 		j.State, j.Message = "importing", "Waiting for library space. Retrying every minute. "+spaceErr
 		j.CompletedAt = time.Time{}
@@ -1064,6 +1072,13 @@ func (n *Native) importReady(ctx context.Context, j *NativeJob, t qbit.Torrent, 
 		// Verification judges subtitles by name and size, so ones still
 		// downloading count.
 		res, err := im.Import(ctx, importer.Request{Title: title, Placement: p, Release: j.Release, Hash: j.Hash, Replace: replace, Subtitles: f.Placement.Subtitles})
+		// A restart can leave the library commit ahead of native.json.
+		if res.Skipped && res.Path != "" {
+			if rec, ok := n.store.Record(res.Path); ok && rec.Hash == j.Hash && rec.TitleKey == j.TitleKey {
+				res.Skipped = false
+				p.Subtitles = nil // retry any sidecars on the next pass
+			}
+		}
 		n.mu.Lock()
 		ff := &j.Files[i]
 		ff.SpaceRetry = time.Time{}

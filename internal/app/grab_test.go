@@ -250,7 +250,7 @@ func TestAddToQBitListErrorIsNotPresence(t *testing.T) {
 				_, _ = w.Write([]byte(`[{"hash":"` + strings.Repeat("ab", 20) + `"}]`))
 			}
 		}))
-		hash, err := testApp(t, &Clients{QBit: qbit.New(srv.URL, "", "")}).addToQBit(context.Background(), qbit.Add{}, Release{MagnetURL: magnet})
+		hash, err := testApp(t, &Clients{QBit: qbit.New(srv.URL, "", "")}).addToQBit(context.Background(), qbit.Add{}, Release{MagnetURL: magnet}, nil)
 		srv.Close()
 		if failures == 1 && (err != nil || hash != strings.Repeat("ab", 20)) {
 			t.Errorf("%s: hash=%q err=%v, want the hash after a retry", name, hash, err)
@@ -698,7 +698,7 @@ func TestHybridMagnetUsesListedID(t *testing.T) {
 	defer srv.Close()
 	a := testApp(t, &Clients{QBit: qbit.New(srv.URL, "", "")})
 	for _, rel := range []Release{{MagnetURL: link}, {DownloadURL: srv.URL + "/download"}} {
-		if id, err := a.addToQBit(t.Context(), qbit.Add{}, rel); id != goodHash || err != nil {
+		if id, err := a.addToQBit(t.Context(), qbit.Add{}, rel, nil); id != goodHash || err != nil {
 			t.Fatalf("release=%+v id=%s err=%v", rel, id, err)
 		}
 	}
