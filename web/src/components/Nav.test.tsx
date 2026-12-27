@@ -52,3 +52,11 @@ it("keeps the desktop navigation compact with no sidebar toggle", () => {
   expect(sidebar).not.toContain("Edit icon bounce");
   expect(sidebar).toContain('aria-label="Toggle downloads"');
 });
+
+it("uses the same artwork for each shared desktop and mobile destination", () => {
+  const [desktop, mobile] = renderNav("/shows", 2).split("</aside>");
+  const icons = (html: string) => html.split("<nav ")[1].match(/<span [^>]*class="nav-lion [^>]*>/g) ?? [];
+  expect(new Set(icons(desktop)).size).toBe(6);
+  const [library, , , downloads, requests, admin] = icons(desktop);
+  expect(icons(mobile)).toEqual([library, downloads, requests, admin]);
+});

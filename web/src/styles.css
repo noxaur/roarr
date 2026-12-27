@@ -247,3 +247,56 @@
     transition-duration: 0.01ms !important;
   }
 }
+
+@property --cub-rise {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 0;
+}
+
+.nav-lion {
+  background: url("./components/nav-lions.webp") no-repeat 0 0 / 300% 200%;
+}
+
+.nav-cub {
+  opacity: .75;
+  filter: grayscale(1);
+  transition: opacity 75ms ease-out, filter 90ms ease-out;
+}
+
+a:is([aria-current="page"], :focus-visible) .nav-cub {
+  opacity: 1;
+  filter: grayscale(0);
+}
+
+@media (hover: hover) {
+  a:hover .nav-cub {
+    opacity: 1;
+    filter: grayscale(0);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) and (hover: hover) {
+  .nav-cub {
+    /* Compositing keeps the icon from snapping between pixels during the dip. */
+    transform: translateZ(0);
+    transform-origin: bottom;
+    --bend: max(0, (var(--cub-rise) - .25) / .75);
+    translate: calc(-.75px * pow(var(--bend), 5)) calc(-1.5px * var(--cub-rise));
+    scale: calc(1 - .03 * var(--cub-rise)) calc(1 + .05 * var(--cub-rise));
+  }
+
+  /* Finish the landing even if the pointer leaves. */
+  a:hover .nav-cub, .nav-cub[data-bouncing] {
+    animation: cub-dip 260ms ease-in-out;
+  }
+}
+
+@keyframes cub-dip {
+  0%, 100% { --cub-rise: 0; }
+  20% {
+    --cub-rise: -.55;
+    animation-timing-function: cubic-bezier(.2, .55, .4, 1);
+  }
+  57% { --cub-rise: 1; }
+}

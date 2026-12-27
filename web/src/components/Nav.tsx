@@ -1,4 +1,5 @@
-import { ArrowDownToLine, Clapperboard, Inbox, Library, Tv, Wrench, ChevronDown, Keyboard, LogOut, Search } from "lucide-react";
+import { ChevronDown, Keyboard, LogOut, Search } from "lucide-react";
+import { useState, type ComponentProps } from "react";
 import { api } from "@/lib/api";
 import { speed } from "@/lib/format";
 import { Link, useRouter } from "@/lib/router";
@@ -9,6 +10,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
 import { Button } from "./ui/button";
 import { totalSpeed } from "./Downloads";
 import { Bar } from "./kit";
+import { NavCub } from "./NavCub";
 import { Mark } from "./Mark";
 
 /** The mark, then the name in Inter Black. */
@@ -26,10 +28,8 @@ export const isAdminPath = (p: string) => p === "/admin" || p === "/settings";
 export const isShowsPath = (p: string) => p === "/shows" || p.startsWith("/tv");
 export const isMoviesPath = (p: string) => p === "/movies" || p.startsWith("/movie/");
 
-const icons = { Library, Shows: Tv, Movies: Clapperboard, Downloads: ArrowDownToLine, Requests: Inbox, Admin: Wrench };
-
-function Item({ to, active, section, count = 0, mobile = false }: { mobile?: boolean; to: string; active: boolean; section: keyof typeof icons; count?: number }) {
-  const Icon = icons[section];
+function Item({ to, active, section, count = 0, mobile = false }: { mobile?: boolean; to: string; active: boolean; section: ComponentProps<typeof NavCub>["section"]; count?: number }) {
+  const [bouncing, setBouncing] = useState(false);
   return (
     <Link
       to={to}
@@ -40,8 +40,15 @@ function Item({ to, active, section, count = 0, mobile = false }: { mobile?: boo
       )}
     >
       {mobile && active && <i aria-hidden className="absolute inset-x-6 top-0 h-1 bg-paper" />}
-      <span className={cn("grid place-items-center", mobile ? "h-6" : "h-9 w-16 rounded-xl group-aria-[current=page]:bg-sidebar-accent")}>
-        <Icon aria-hidden className="size-5 md:size-6" />
+      <span className={cn("grid place-items-center", mobile ? "h-9" : "h-14 w-16 rounded-xl group-aria-[current=page]:bg-sidebar-accent")}>
+        <span
+          className="nav-cub"
+          data-bouncing={bouncing || undefined}
+          onAnimationStart={() => setBouncing(true)}
+          onAnimationEnd={() => setBouncing(false)}
+        >
+          <NavCub section={section} />
+        </span>
       </span>
       {section}
       {count > 0 && (
