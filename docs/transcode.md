@@ -13,7 +13,15 @@ only after the save succeeds, so a failed save can leave the cursor in place
 and retry the whole batch. Each cursor is saved before polling the next
 service, since a stalled request could otherwise leave completed work to
 replay on restart. Native imports have no history to replay, so a failed
-save still leaves their jobs in memory.
+save leaves their jobs in memory. The scheduler retries even when paused
+and holds new conversions until the queue is on disk. Otherwise a crash
+during a swap could leave a backup with no record to recover it from.
+Unreadable queues block writes. Invalid JSON and null entries are kept
+aside for recovery before a new queue can replace them.
+
+An import reported during a conversion can be an upgrade at the same path.
+The worker checks the file again when it exits. It queues a replacement
+only if the path no longer holds the input or the result it installed.
 
 ## The swap: move aside, link in, delete last
 
@@ -35,8 +43,12 @@ only once the result is in place.
   rejected: a file can appear between the two.
 - The backup can never be put back over a newer file. Then both are kept and
   the job's message names the backup.
-- An existing backup is never overwritten. A later job for the same path
-  fails until the backup is removed by hand.
+- The backup move refuses to overwrite an existing backup. Where that
+  rename is unavailable, roarr reserves its private backup name with an
+  exclusive create before moving the original over the reservation.
+  Linking the original and unlinking its name could delete an upgrade
+  imported between those calls. A crash with only the empty reservation
+  leaves the original in place and blocks conversion until manual cleanup.
 
 ## Recovery after a crash
 
@@ -50,9 +62,12 @@ empty. If roarr dies there, `Loop` repairs it before it starts any job:
 | Backup and the path are the same file | Delete the backup | A restore by hard link was cut short, the backup is a second name |
 | Backup, and any other file at the path | Keep both, fail the waiting job | It may be the result, or a file Sonarr/Radarr put there |
 
-The second row is why `swap` deletes the backup before the temporary file:
-while a backup exists next to a linked-in result, the proof still exists
-too. The proof is missing on filesystems without hard links, where the
+Cleanup removes the backup first. If that fails, the job reports the
+backup path and keeps the temporary link as proof for the next restart.
+The installed result still needs a library rescan. Savings measure the
+change in video size, even when another link keeps the old data on disk.
+
+The proof is missing on filesystems without hard links, where the
 result is renamed in and the temporary name is gone with it. Recording the
 result's identity in the state file before each swap would cover that, and
 was rejected: it adds a write and a persisted field for a crash inside a
@@ -62,8 +77,12 @@ loses nothing.
 Leftovers are looked for only beside the files of jobs in the state file.
 Scanning the libraries was rejected: it costs a walk of every media folder
 at each start, and a swap can only have happened to a file that has a job.
-Temporary files of waiting jobs are deleted there as well, since nothing
-runs yet.
+
+Only a regular file at the library path can prove a hard link. A symlink
+can depend on the backup or temporary name. Even without a backup, recovery
+and the next conversion must keep a temporary file that the library link
+still needs. A library can be offline at startup, so a cleanup error alone
+leaves the job queued until it can try again before encoding.
 
 ## Shutdown
 

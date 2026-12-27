@@ -799,3 +799,176 @@ func TestManagerUsesConfiguredTools(t *testing.T) {
 		t.Errorf("ran %v", f.names)
 	}
 }
+
+func TestRecoveryPreservesMediaSymlinks(t *testing.T) {
+	for name, target := range map[string]func(string) string{"backup": backupPath, "result": tempPath} {
+		t.Run(name, func(t *testing.T) {
+			f := &fakeRunner{}
+			m, _, path := setup(t, f, 1000, probeJSON("hevc", 100, 2, 3, 4, ""))
+			if err := os.Rename(path, backupPath(path)); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(tempPath(path), make([]byte, 300), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(filepath.Base(target(path)), path); err != nil {
+				t.Skipf("symlinks unavailable: %v", err)
+			}
+			again := restart(m, f)
+			if j := again.jobs[0]; j.State != Failed || !strings.Contains(j.Message, backupPath(path)) {
+				t.Errorf("state %s (%s), want an ambiguous swap", j.State, j.Message)
+			}
+			if size(t, path) != size(t, target(path)) || size(t, backupPath(path)) != 1000 || size(t, tempPath(path)) != 300 {
+				t.Error("recovery changed the original or the result")
+			}
+		})
+	}
+}
+
+func TestRecoveryFinishesHardLinkRestore(t *testing.T) {
+	f := &fakeRunner{}
+	m, _, path := setup(t, f, 1000, probeJSON("hevc", 100, 2, 3, 4, ""))
+	if err := os.Link(path, backupPath(path)); err != nil {
+		t.Fatal(err)
+	}
+	again := restart(m, f)
+	if size(t, path) != 1000 || again.jobs[0].State != Queued {
+		t.Fatalf("restored job = %+v", again.jobs[0])
+	}
+	if _, err := os.Lstat(backupPath(path)); !os.IsNotExist(err) {
+		t.Error("redundant hard link left behind")
+	}
+}
+
+func TestSwapRefusesBackupCreatedJustBeforeMove(t *testing.T) {
+	for _, fallback := range []bool{false, true} {
+		t.Run(fmt.Sprintf("fallback=%t", fallback), func(t *testing.T) {
+			f := &fakeRunner{outSize: 300, outProbe: probeJSON("av1", 100, 2, 3, 4, "")}
+			m, j, path := setup(t, f, 1000, probeJSON("hevc", 100, 2, 3, 4, ""))
+			if fallback {
+				m.noReplaceFn = func(a, b string) error { return errNoReplaceUnsupported }
+			}
+			m.beforeSwap = func() {
+				if err := os.WriteFile(backupPath(path), make([]byte, 888), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			m.process(context.Background(), j, m.opts, EncSVT)
+			if j.State != Failed || !strings.Contains(j.Message, backupPath(path)) {
+				t.Errorf("state %s (%s)", j.State, j.Message)
+			}
+			if size(t, path) != 1000 || size(t, backupPath(path)) != 888 {
+				t.Error("backup or original touched")
+			}
+		})
+	}
+}
+
+func TestBackupCleanupFailurePreservesProofAndRescans(t *testing.T) {
+	f := &fakeRunner{outSize: 300, outProbe: probeJSON("av1", 100, 2, 3, 4, "")}
+	m, j, path := setup(t, f, 1000, probeJSON("hevc", 100, 2, 3, 4, ""))
+	bak, tmp := backupPath(path), tempPath(path)
+	var rescans int
+	m.OnDone(func(Job) { rescans++ })
+	m.removeBackupFn = func(string) error { return os.ErrPermission }
+	m.enc = EncSVT
+	m.startReady(context.Background())
+	m.workers.Wait()
+	if j.State != Done || !strings.Contains(j.Message, bak) || rescans != 1 || m.Status().BytesSaved != 700 {
+		t.Fatalf("job %+v, rescans %d", j, rescans)
+	}
+	again := New(f, testTools, filepath.Dir(m.path))
+	again.OnDone(func(Job) { rescans++ })
+	again.removeBackupFn = m.removeBackupFn
+	again.recoverSwaps()
+	result, err := os.Lstat(tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, err := os.Lstat(path)
+	if err != nil || !os.SameFile(current, result) || size(t, bak) != 1000 {
+		t.Fatalf("missing proof or original: %v", err)
+	}
+	again.removeBackupFn = nil
+	again.recoverSwaps()
+	if st := again.Status(); st.BytesSaved != 700 || st.Jobs[0].Message != "" || rescans != 1 || size(t, path) != 300 {
+		t.Errorf("after cleanup %+v, rescans %d", st, rescans)
+	}
+	for _, p := range []string{tmp, bak} {
+		if _, err := os.Lstat(p); !os.IsNotExist(err) {
+			t.Errorf("%s left behind", p)
+		}
+	}
+}
+
+func TestSubmissionDuringEncodeRechecksOnlyChangedFile(t *testing.T) {
+	for _, upgrade := range []bool{false, true} {
+		t.Run(fmt.Sprintf("upgrade=%t", upgrade), func(t *testing.T) {
+			f := &fakeRunner{outSize: 300, outProbe: probeJSON("av1", 100, 2, 3, 4, "")}
+			m, _, path := setup(t, f, 1000, probeJSON("hevc", 100, 2, 3, 4, ""))
+			m.enc = EncSVT
+			entered, release := make(chan struct{}), make(chan struct{})
+			f.onRun = func() { close(entered); <-release }
+			m.startReady(t.Context())
+			<-entered
+			func() {
+				defer close(release)
+				if upgrade {
+					replaceFile(t, path, 1200)
+				}
+				it := Item{Path: path, Title: "New import", TitleID: 42}
+				if err := m.SubmitHistory([]Item{it, it}); err != nil {
+					t.Fatal(err)
+				}
+				if st := m.Status(); st.Counts.Running != 1 || st.Counts.Queued != 0 {
+					t.Errorf("parallel jobs for the same path: %+v", st)
+				}
+			}()
+			m.workers.Wait()
+			again := New(f, testTools, filepath.Dir(m.path))
+			st := again.Status()
+			if !upgrade {
+				if st.Counts.Done != 1 || len(st.Jobs) != 1 {
+					t.Fatalf("the conversion was mistaken for an upgrade: %+v", st)
+				}
+				return
+			}
+			if st.Counts.Queued != 1 || st.Jobs[0].TitleID != 42 || size(t, path) != 1200 {
+				t.Fatalf("upgrade lost: %+v", st)
+			}
+			f.onRun = nil
+			again.enc = EncSVT
+			again.SetOptions(m.opts)
+			again.startReady(t.Context())
+			again.workers.Wait()
+			if st := again.Status(); st.Counts.Done != 1 || st.BytesSaved != 900 || size(t, path) != 300 {
+				t.Fatalf("upgrade not converted: %+v", st)
+			}
+		})
+	}
+}
+
+func TestLiveOutputLinkWithoutBackup(t *testing.T) {
+	f := &fakeRunner{outSize: 300, outProbe: probeJSON("av1", 100, 2, 3, 4, "")}
+	m, _, path := setup(t, f, 1000, probeJSON("hevc", 100, 2, 3, 4, ""))
+	tmp := tempPath(path)
+	if err := os.Rename(path, tmp); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Base(tmp), path); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	again := restart(m, f)
+	if size(t, path) != 1000 || again.jobs[0].State != Queued {
+		t.Fatal("restart lost the target or the waiting job")
+	}
+	again.SetOptions(m.opts)
+	again.startReady(t.Context())
+	again.workers.Wait()
+	if j := again.jobs[0]; j.State != Failed || !strings.Contains(j.Message, tmp) || len(f.ran) != 0 {
+		t.Errorf("expected a warning before encoding, got %+v", j)
+	}
+	if size(t, path) != 1000 || size(t, tmp) != 1000 {
+		t.Error("the library link lost its only target")
+	}
+}

@@ -2,4 +2,4 @@
 
 package transcode
 
-func renameNoReplaceOS(oldpath, newpath string) error { return errNoReplaceUnsupported }
+func renameNoReplace(oldpath, newpath string) error { return errNoReplaceUnsupported }
