@@ -393,3 +393,54 @@ func TestAutoBreaksScoreTiesConsistently(t *testing.T) {
 		}
 	}
 }
+
+func TestAutoOnlyGetsMonitoredMissingEpisodesWhenRequested(t *testing.T) {
+	a, q, show := replaceApp(t)
+	show.Added, show.Monitor = "2022-01-01", []int{10011}
+	for i := 2; i <= 11; i++ {
+		show.Episodes = append(show.Episodes, importer.Episode{Season: 1, Number: i, AirDate: "2020-03-04"})
+	}
+	if _, err := a.Native.Store().UpdateTitle(show.Key(), func(t *importer.Title) { *t = show }); err != nil {
+		t.Fatal(err)
+	}
+	a.Library.Load(t.Context())
+	if item, ok := a.Library.Find("tv:5"); !ok || item.Total-item.Have != 1 {
+		t.Fatalf("library count: %+v", item)
+	}
+	setSearchResults(t, a,
+		arr.SearchResult{Title: "Show.S01.1080p.WEB-DL-GRP", IndexerID: 1, Protocol: "torrent", Seeders: ptr(50), Size: 20 << 30, MagnetURL: "magnet:?xt=urn:btih:" + deadHash},
+		arr.SearchResult{Title: "Show.S01E11.720p.WEB-DL-GRP", IndexerID: 1, Protocol: "torrent", Seeders: ptr(10), Size: 1 << 30, MagnetURL: "magnet:?xt=urn:btih:" + goodHash},
+	)
+	var req AutoRequest
+	if err := json.Unmarshal([]byte(`{"kind":"tv","seriesId":5,"missingOnly":true}`), &req); err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Auto(t.Context(), req)
+	after, _ := a.Native.Store().Title(show.Key())
+	if err != nil || len(res.Grabs) != 1 || res.Grabs[0].Fills != 1 || !q.has(goodHash) || q.has(deadHash) || !slices.Equal(after.Monitor, []int{10011}) {
+		t.Fatalf("grab: %+v %v, monitored %v", res, err, after.Monitor)
+	}
+}
+
+func TestGetMissingSkipsQueuedEpisodesAndIncludesMonitoredSpecials(t *testing.T) {
+	a, q, show := replaceApp(t)
+	show.Monitor = []int{10001, 1, 2}
+	show.Episodes = append(show.Episodes,
+		importer.Episode{Season: 0, Number: 1, AirDate: "2020-01-01"},
+		importer.Episode{Season: 0, Number: 2, AirDate: "2999-01-01"})
+	if _, err := a.Native.Store().UpdateTitle(show.Key(), func(t *importer.Title) { *t = show }); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Native.Track(NativeJob{Hash: "active", TitleKey: show.Key(), Kind: media.TV, Wanted: [][2]int{{1, 1}}}); err != nil {
+		t.Fatal(err)
+	}
+	setSearchResults(t, a, arr.SearchResult{Title: "Show.S00E01.720p.WEB-DL-GRP", IndexerID: 1, Protocol: "torrent", Seeders: ptr(10), Size: 1 << 30, MagnetURL: "magnet:?xt=urn:btih:" + goodHash})
+	var req AutoRequest
+	if err := json.Unmarshal([]byte(`{"kind":"tv","seriesId":5,"missingOnly":true}`), &req); err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Auto(t.Context(), req)
+	if err != nil || len(res.Grabs) != 1 || res.Grabs[0].Fills != 1 || len(res.Missing) != 0 || !q.has(goodHash) {
+		t.Fatalf("special: %+v, %v", res, err)
+	}
+}

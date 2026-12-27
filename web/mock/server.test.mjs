@@ -259,3 +259,17 @@ test("Auto skips complete seasons and queued or owned movies but permits explici
   expect(retryMovie.grabs).toMatchObject([{ result: { movieId: 14 } }]);
   expect(retryShow.grabs).toMatchObject([{ fills: 2, release: expect.stringContaining("Severance.S02.") }]);
 });
+
+test("retrying the stalled season of Slow Horses leaves the next season alone", async () => {
+  const retry = await api("/activity/5104e504/replace", {});
+  expect(retry.grabs).toMatchObject([{ fills: 6, release: expect.stringContaining("Slow.Horses.S04.") }]);
+});
+
+test("Get missing respects episode monitoring without limiting a manual search", async () => {
+  await api("/tv/1/episodes", { action: "unmonitor", episodeIds: [1017] });
+  expect(await api("/tv/1")).toMatchObject({ have: 16, total: 17 });
+  const show = { kind: "tv", seriesId: 1 };
+  const [gaps, manual] = await Promise.all([api("/auto", { ...show, missingOnly: true }), api("/auto", show)]);
+  expect(gaps.grabs).toEqual([]);
+  expect(manual.grabs).toMatchObject([{ fills: 1 }]);
+});

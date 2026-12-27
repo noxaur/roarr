@@ -19,13 +19,14 @@ import (
 
 // AutoRequest asks roarr to choose and grab releases on its own.
 type AutoRequest struct {
-	Kind       media.Kind `json:"kind"`
-	SeriesID   int        `json:"seriesId"`
-	TvdbID     int        `json:"tvdbId"`
-	TmdbID     int        `json:"tmdbId"`
-	EpisodeIDs []int      `json:"episodeIds"` // empty = every missing aired episode
-	Seasons    []int      `json:"seasons"`    // alternative to EpisodeIDs
-	MovieTmdb  []int      `json:"movies"`     // one or more movies (collections)
+	Kind        media.Kind `json:"kind"`
+	SeriesID    int        `json:"seriesId"`
+	TvdbID      int        `json:"tvdbId"`
+	TmdbID      int        `json:"tmdbId"`
+	EpisodeIDs  []int      `json:"episodeIds"`            // empty = aired gaps in regular seasons
+	Seasons     []int      `json:"seasons"`               // alternative to EpisodeIDs
+	MissingOnly bool       `json:"missingOnly,omitempty"` // use the monitored gaps counted on the library shelf
+	MovieTmdb   []int      `json:"movies"`                // one or more movies (collections)
 	// Upgrade grabs only releases at the quality cutoff (Prefs.AtCutoff):
 	// the episodes or movie have a file, and anything less is no upgrade.
 	Upgrade bool `json:"upgrade,omitempty"`
@@ -82,7 +83,11 @@ var errQueueUnknown = errors.New("the download queue could not be loaded, so not
 func (a *App) Auto(ctx context.Context, r AutoRequest) (AutoResult, error) {
 	switch r.Kind {
 	case media.Movie:
-		return a.autoMovies(ctx, r)
+		movies, err := a.autoMovieTargets(ctx, r)
+		if err != nil {
+			return AutoResult{}, err
+		}
+		return a.autoMovies(ctx, r, movies)
 	case media.TV:
 	default:
 		return AutoResult{}, fmt.Errorf("%w %q", ErrUnknownKind, r.Kind)
@@ -109,16 +114,17 @@ func (a *App) Auto(ctx context.Context, r AutoRequest) (AutoResult, error) {
 	for _, s := range r.Seasons {
 		seasonSet[s] = true
 	}
+	explicit := len(named) > 0
 	for _, s := range d.Seasons {
-		if len(named) == 0 && (s.Number == 0 || len(seasonSet) > 0 && !seasonSet[s.Number]) {
+		if !explicit && (s.Number == 0 && !r.MissingOnly || len(seasonSet) > 0 && !seasonSet[s.Number]) {
 			continue
 		}
 		for _, e := range s.Episodes {
-			if e.Queued {
+			if e.Queued || explicit && !named[e.ID] || r.MissingOnly && !e.Monitored {
 				continue
 			}
 			// Explicit picks include upgrades and early RSS releases.
-			if named[e.ID] || len(named) == 0 && e.Aired && !e.HasFile {
+			if explicit && !r.MissingOnly || e.Aired && !e.HasFile {
 				wanted = append(wanted, e.ID)
 			}
 		}
@@ -126,6 +132,10 @@ func (a *App) Auto(ctx context.Context, r AutoRequest) (AutoResult, error) {
 	if len(wanted) == 0 {
 		return AutoResult{Message: "Nothing is missing."}, nil
 	}
+	return a.autoEpisodes(ctx, r, d, wanted)
+}
+
+func (a *App) autoEpisodes(ctx context.Context, r AutoRequest, d *SeriesDetail, wanted []int) (AutoResult, error) {
 	sc := scopeFor(d, wanted)
 	var opts []release.Option
 	sess, waited, err := a.searchUntilStable(ctx, Target{Kind: media.TV, Series: d}, sc, func(s *Session) any {
@@ -223,11 +233,7 @@ func (a *App) autoMovieTargets(ctx context.Context, r AutoRequest) ([]*MovieDeta
 	}), nil
 }
 
-func (a *App) autoMovies(ctx context.Context, r AutoRequest) (AutoResult, error) {
-	movies, err := a.autoMovieTargets(ctx, r)
-	if err != nil {
-		return AutoResult{}, err
-	}
+func (a *App) autoMovies(ctx context.Context, r AutoRequest, movies []*MovieDetail) (AutoResult, error) {
 	if len(movies) == 0 {
 		return AutoResult{Message: "Nothing is missing."}, nil
 	}

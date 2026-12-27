@@ -689,7 +689,7 @@ export const api = {
     force?: boolean;
     watchFirst?: boolean;
   }) => call<GrabResult>("POST", "/api/grab", body),
-  auto: (body: { kind: Kind; seriesId?: number; tvdbId?: number; tmdbId?: number; episodeIds?: number[]; seasons?: number[]; movies?: number[] }) =>
+  auto: (body: { kind: Kind; seriesId?: number; tvdbId?: number; tmdbId?: number; episodeIds?: number[]; seasons?: number[]; missingOnly?: boolean; movies?: number[] }) =>
     call<AutoResult>("POST", "/api/auto", body),
   /** Picks the audio or subtitle languages of a show (TVDB id) or movie (TMDB id); null goes back to the default. */
   setLanguages: (kind: Kind, id: number, which: "audio" | "subtitles", languages: string[] | null) =>
@@ -711,7 +711,7 @@ export const api = {
   removeTitle: (item: LibraryTarget, deleteFiles: boolean, removeTorrent = false) => {
     const q = new URLSearchParams({ source: librarySource(item) });
     if (deleteFiles) q.set("deleteFiles", "1");
-    if (deleteFiles && removeTorrent) q.set("removeTorrent", "1");
+    if (removeTorrent) q.set("removeTorrent", "1");
     return call<{ ok: boolean }>("DELETE", `/api/${item.kind}/${item.id}?${q}`);
   },
   titleCommand: (item: LibraryTarget, name: "refresh" | "search") =>

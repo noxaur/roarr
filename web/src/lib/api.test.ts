@@ -104,3 +104,15 @@ it("sends the displayed library source with management actions", async () => {
   expect(() => api.removeTitle({ kind: "movie", id: 5 }, true)).toThrow(/refresh/);
   expect(f).toHaveBeenCalledTimes(5);
 });
+
+it.each([
+  [false, false, ""],
+  [true, false, "&deleteFiles=1"],
+  [false, true, "&removeTorrent=1"],
+  [true, true, "&deleteFiles=1&removeTorrent=1"],
+] as const)("removes titles with independent files=%s and torrent=%s choices", async (files, torrent, query) => {
+  const f = stub(answer(200, { ok: true }));
+  await api.removeTitle({ kind: "movie", id: 42, source: "current" }, files, torrent);
+  expect(f.mock.calls[0][0]).toBe(`/api/movie/42?source=current${query}`);
+  expect(f.mock.calls[0][1]?.method).toBe("DELETE");
+});

@@ -2,7 +2,7 @@ import { toast } from "sonner";
 import { discoverHref } from "./rank";
 import { api, type AutoResult, type GrabResult } from "./api";
 
-type AutoBody = Parameters<typeof api.auto>[0] & { replaceNative?: string };
+export type AutoBody = Parameters<typeof api.auto>[0] & { replaceNative?: { hash: string; href: string } };
 
 const checkDownloads = { message: "Check the download queue before trying again", action: { label: "Downloads", onClick: () => location.assign("/downloads") } };
 
@@ -19,7 +19,7 @@ export function grabFailure(result: GrabResult, review: () => void) {
 export async function autoGet(body: AutoBody, what: string, recovery?: { review: () => void; retry: () => void }): Promise<AutoResult | null> {
   const id = toast.loading(`Finding the best release for ${what}…`);
   try {
-    const res = body.replaceNative ? await api.replaceNative(body.replaceNative) : await api.auto(body);
+    const res = body.replaceNative ? await api.replaceNative(body.replaceNative.hash) : await api.auto(body);
     const grabs = res.grabs ?? [];
     const unconfirmed = grabs.find((g) => g.result.unconfirmed);
     if (unconfirmed) {
@@ -35,7 +35,7 @@ export async function autoGet(body: AutoBody, what: string, recovery?: { review:
       toast.info(res.message, { id });
     } else {
       const libraryId = body.seriesId;
-      const href = discoverHref({ ...body, title: what, tmdbId: body.movies?.[0] ?? body.tmdbId, inLibrary: !!libraryId, libraryId });
+      const href = body.replaceNative?.href ?? discoverHref({ ...body, title: what, tmdbId: body.movies?.[0] ?? body.tmdbId, inLibrary: !!libraryId, libraryId });
       const review = recovery?.review ?? (() => location.assign(href + (href.includes("?") ? "&" : "?") + "pick=1"));
       const action = res.rejected
         ? { label: "Review", onClick: review }
