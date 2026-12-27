@@ -106,3 +106,11 @@ pair is given to both packages, so `FFMPEG_PATH` and `FFPROBE_PATH` apply to
 conversion and verification alike. The reasons for the shared probe are in
 [verify.md](verify.md). The decisions on a probed file (`Skip`, `Verify`,
 `BuildArgs`) stay here.
+
+FFmpeg's default MP4 writer drops custom keys. Its keyed writer (`mdta`)
+omits attached covers and hides ordinary tags from readers that expect
+iTunes fields. Both formats can report identical tag names in ffprobe.
+Reading the MP4 metadata handler lets roarr use the keyed writer only for
+keyed sources without artwork. If a container tag reported by ffprobe
+changes or disappears, roarr keeps the original. Only the muxer's brand,
+version and encoder fields are allowed to change.

@@ -35,9 +35,6 @@ func TestRealFFmpeg(t *testing.T) {
 	}
 	m := New(ExecRunner{}, tools, t.TempDir())
 	m.SetOptions(Options{Enabled: true, Concurrency: 1, Preset: 10, MinSavings: 5, Nice: 5})
-	m.mu.Lock()
-	m.enc = enc
-	m.mu.Unlock()
 	before := size(t, src)
 	m.Submit(Item{Path: src})
 	j := m.jobs[0]
@@ -59,24 +56,38 @@ func TestRealFFmpeg(t *testing.T) {
 }
 
 func TestRealFFmpegMP4(t *testing.T) {
-	ctx := context.Background()
 	tools := verify.FindTools()
-	enc, err := detectEncoder(ctx, ExecRunner{}, tools)
+	enc, err := detectEncoder(t.Context(), ExecRunner{}, tools)
 	if err != nil {
 		t.Skip(err)
 	}
-	src := filepath.Join(t.TempDir(), "clip.mp4")
-	gen := exec.Command(tools.FFmpeg, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=192x108:rate=4:duration=2",
-		"-f", "lavfi", "-i", "sine=duration=2", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "12", "-c:a", "aac", src)
-	if out, err := gen.CombinedOutput(); err != nil {
-		t.Skipf("cannot generate a clip: %v %s", err, out)
-	}
-	m := New(ExecRunner{}, tools, t.TempDir())
-	m.SetOptions(Options{Enabled: true, Concurrency: 1, Preset: 10, MinSavings: 5})
-	m.Submit(Item{Path: src})
-	j := m.jobs[0]
-	m.process(ctx, j, m.opts, enc)
-	if j.State != Done {
-		t.Fatalf("state %s: %s", j.State, j.Message)
+	for _, format := range []string{"iTunes", "mdta"} {
+		t.Run(format, func(t *testing.T) {
+			ctx := t.Context()
+			src := filepath.Join(t.TempDir(), "clip.mp4")
+			args := []string{"-v", "error", "-f", "lavfi", "-i", "testsrc2=size=192x108:rate=4:duration=2",
+				"-f", "lavfi", "-i", "sine=duration=2", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "12", "-c:a", "aac", "-metadata", "title=Clip"}
+			if format == "mdta" {
+				args = append(args, "-movflags", "use_metadata_tags", "-metadata", "originaltitle=Original")
+			}
+			if out, err := exec.CommandContext(ctx, tools.FFmpeg, append(args, src)...).CombinedOutput(); err != nil {
+				t.Skipf("cannot generate a clip: %v %s", err, out)
+			}
+			m := New(ExecRunner{}, tools, t.TempDir())
+			m.SetOptions(Options{Enabled: true, Concurrency: 1, Preset: 10, MinSavings: 5})
+			m.Submit(Item{Path: src})
+			j := m.jobs[0]
+			m.process(ctx, j, m.opts, enc)
+			if j.State != Done {
+				t.Fatalf("state %s: %s", j.State, j.Message)
+			}
+			info, err := Probe(ctx, m.run, tools.FFprobe, src)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if info.mdta != (format == "mdta") || info.Format.Tags["title"] != "Clip" || info.mdta && info.Format.Tags["originaltitle"] != "Original" {
+				t.Errorf("metadata after conversion: mdta=%t, tags=%v", info.mdta, info.Format.Tags)
+			}
+		})
 	}
 }

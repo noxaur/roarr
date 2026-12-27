@@ -51,8 +51,7 @@ func TestRenameNoReplaceRefusesExistingTarget(t *testing.T) {
 // With the real syscall: a file that appears between the existence check and
 // the move is kept, and so is the backup.
 func TestSwapWithoutHardLinksNoReplaceKeepsRacingFile(t *testing.T) {
-	f := &fakeRunner{outSize: 300, outProbe: probeJSON("av1", 100, 2, 3, 4, "")}
-	m, j, path := setup(t, f, 1000, probeJSON("hevc", 100, 2, 3, 4, ""))
+	m, j, path, _ := setupConversion(t)
 	m.linkFn = noHardLinkOnResult(path)
 	m.noReplaceFn = func(a, b string) error {
 		if a == tempPath(path) {

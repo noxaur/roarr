@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 )
@@ -28,7 +29,8 @@ type Proc interface {
 // ExecRunner runs real programs.
 type ExecRunner struct{}
 
-// Output implements Runner.
+type execProc struct{ p *os.Process }
+
 func (ExecRunner) Output(ctx context.Context, name string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	var stderr bytes.Buffer
@@ -40,7 +42,6 @@ func (ExecRunner) Output(ctx context.Context, name string, args ...string) ([]by
 	return out, nil
 }
 
-// Run implements Runner.
 func (ExecRunner) Run(ctx context.Context, nice int, name string, args []string, line func(string), started func(Proc)) error {
 	cmd := exec.CommandContext(ctx, name, args...)
 	var stderr bytes.Buffer

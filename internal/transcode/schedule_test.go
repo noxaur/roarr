@@ -58,8 +58,8 @@ func TestScheduleNextChange(t *testing.T) {
 }
 
 func TestPauseSuspendsAndResumes(t *testing.T) {
-	f := &fakeRunner{outSize: 300, outProbe: probeJSON("av1", 100, 2, 3, 4, ""), proc: &fakeProc{}}
-	m, j, _ := setup(t, f, 1000, probeJSON("hevc", 100, 2, 3, 4, ""))
+	m, j, _, f := setupConversion(t)
+	f.proc = &fakeProc{}
 	f.onRun = func() {
 		m.SetPaused(true)
 		if f.proc.suspends != 1 || !m.Status().Jobs[0].Paused || !m.Status().Held {
@@ -77,8 +77,8 @@ func TestPauseSuspendsAndResumes(t *testing.T) {
 }
 
 func TestPauseBeforeStartSuspendsAtOnce(t *testing.T) {
-	f := &fakeRunner{outSize: 300, outProbe: probeJSON("av1", 100, 2, 3, 4, ""), proc: &fakeProc{}}
-	m, j, _ := setup(t, f, 1000, probeJSON("hevc", 100, 2, 3, 4, ""))
+	m, j, _, f := setupConversion(t)
+	f.proc = &fakeProc{}
 	m.SetPaused(true) // set while the file is probed
 	f.onRun = func() {
 		if f.proc.suspends != 1 {
@@ -93,10 +93,15 @@ func TestPauseBeforeStartSuspendsAtOnce(t *testing.T) {
 }
 
 func TestPauseWithoutSuspendRequeues(t *testing.T) {
-	f := &fakeRunner{outSize: 300, outProbe: probeJSON("av1", 100, 2, 3, 4, ""), proc: &fakeProc{err: errors.ErrUnsupported}}
-	m, j, path := setup(t, f, 1000, probeJSON("hevc", 100, 2, 3, 4, ""))
+	m, j, path, f := setupConversion(t)
+	f.proc = &fakeProc{err: errors.ErrUnsupported}
 	f.onRun = func() { m.SetPaused(true) }
-	m.process(context.Background(), j, m.opts, EncSVT)
+	m.enc = EncSVT
+	m.startReady(t.Context())
+	m.workers.Wait()
+	if f.proc.suspends != 1 {
+		t.Fatalf("got %d suspend attempts, want one", f.proc.suspends)
+	}
 	if j.State != Queued || j.Percent != 0 {
 		t.Fatalf("state %s %.0f%% (%s), want queued", j.State, j.Percent, j.Message)
 	}
@@ -106,8 +111,7 @@ func TestPauseWithoutSuspendRequeues(t *testing.T) {
 }
 
 func TestHeldQueueStartsNothing(t *testing.T) {
-	f := &fakeRunner{outSize: 300, outProbe: probeJSON("av1", 100, 2, 3, 4, "")}
-	m, j, _ := setup(t, f, 1000, probeJSON("hevc", 100, 2, 3, 4, ""))
+	m, j, _, _ := setupConversion(t)
 	m.enc = EncSVT
 	m.now = func() time.Time { return at(0, 12, 0) }
 	o := m.opts
