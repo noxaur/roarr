@@ -27,6 +27,7 @@ func testShow() *SeriesDetail {
 
 func TestBuildRequestPrioritisesScope(t *testing.T) {
 	d := testShow()
+	d.Seasons = append(d.Seasons, SeasonDetail{Number: 4}, SeasonDetail{Number: 5, Episodes: []EpisodeDetail{{Aired: false}}})
 	// One episode of season 3 while the show page prefetches.
 	req := buildRequest(Target{Kind: media.TV, Series: d}, Scope{Show: true, Episodes: []int{25}}, nil)
 	if !reflect.DeepEqual(req.Seasons, []int{3}) {
@@ -38,9 +39,9 @@ func TestBuildRequestPrioritisesScope(t *testing.T) {
 	if req.BroadPriority != search.PShow {
 		t.Fatalf("broad priority = %v, want PShow", req.BroadPriority)
 	}
-	// Season 2 (missing) is prefetched before season 1 (complete).
-	if !reflect.DeepEqual(req.PrefetchSeasons, []int{2, 1}) {
-		t.Fatalf("prefetch = %v, want [2 1]", req.PrefetchSeasons)
+	// Keep missing and unknown seasons ahead of complete ones. Skip the future season.
+	if !reflect.DeepEqual(req.PrefetchSeasons, []int{2, 4, 1}) {
+		t.Fatalf("prefetch = %v, want [2 4 1]", req.PrefetchSeasons)
 	}
 }
 

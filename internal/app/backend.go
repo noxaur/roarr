@@ -23,11 +23,3 @@ func (a *App) Backend() Backend {
 type arrBackend struct{ a *App }
 
 func (b arrBackend) Name() string { return "arr" }
-
-func (b arrBackend) GrabEpisodes(ctx context.Context, g GrabRequest) (GrabResult, error) {
-	return b.a.grabEpisodes(ctx, g)
-}
-
-func (b arrBackend) GrabMovie(ctx context.Context, g GrabRequest) (GrabResult, error) {
-	return b.a.grabMovie(ctx, g)
-}

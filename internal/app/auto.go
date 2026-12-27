@@ -43,15 +43,12 @@ func (a *App) cutoff(r AutoRequest, rels []Release) []Release {
 		return rels
 	}
 	p := a.Settings.Get().Prefs
-	out := make([]Release, len(rels))
-	for i, rel := range rels {
-		if !p.AtCutoff(rel.Info) {
-			rel.Rejected = true
-			rel.Reasons = append(rel.Reasons, "not an upgrade to the quality cutoff")
+	for i := range rels {
+		if !p.AtCutoff(rels[i].Info) {
+			rels[i].Rejected = true
 		}
-		out[i] = rel
 	}
-	return out
+	return rels
 }
 
 // AutoResult reports the plan and what was grabbed.
@@ -525,7 +522,7 @@ func (a *App) searchUntilStable(ctx context.Context, t Target, sc Scope, decide 
 	)
 	done := make(chan error, 1)
 	go func() {
-		_, err := a.Search(sctx, t, sc, func(ev SearchEvent) {
+		_, err := a.search(sctx, t, sc, live, func(ev SearchEvent) {
 			if ev.Batch == nil {
 				return
 			}
@@ -539,9 +536,6 @@ func (a *App) searchUntilStable(ctx context.Context, t Target, sc Scope, decide 
 				live.indexerErrors[ev.Batch.IndexerID] = true
 			}
 			live.mu.Unlock()
-			for _, r := range ev.Releases {
-				live.merge(r)
-			}
 			d := decide(live)
 			mu.Lock()
 			if !reflect.DeepEqual(d, last) {

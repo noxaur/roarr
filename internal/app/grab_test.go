@@ -138,7 +138,7 @@ func TestGrabMovieBypassesQualityProfile(t *testing.T) {
 	a := testApp(t, &Clients{Radarr: arr.NewRadarr(srv.URL, "k")})
 	g := GrabRequest{Kind: media.Movie, MovieID: 5, TmdbID: 42, Release: Release{Title: "Movie.2024.2160p.x265", DownloadURL: "http://prowlarr/1/download"}}
 
-	res, err := a.grabMovie(context.Background(), g)
+	res, err := a.Backend().GrabMovie(context.Background(), g)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,7 +170,7 @@ func TestGrabMovieReportsFailedProfileRestore(t *testing.T) {
 	srv := httptest.NewServer(f)
 	defer srv.Close()
 	a := testApp(t, &Clients{Radarr: arr.NewRadarr(srv.URL, "k")})
-	res, err := a.grabMovie(context.Background(), GrabRequest{Kind: media.Movie, MovieID: 5, Release: Release{Title: "Movie.2024.2160p.x265", DownloadURL: "http://prowlarr/1/download"}})
+	res, err := a.Backend().GrabMovie(context.Background(), GrabRequest{Kind: media.Movie, MovieID: 5, Release: Release{Title: "Movie.2024.2160p.x265", DownloadURL: "http://prowlarr/1/download"}})
 	if err != nil || !res.OK || f.profile != 99 {
 		t.Fatalf("res=%+v err=%v profile=%d", res, err, f.profile)
 	}
@@ -190,7 +190,7 @@ func TestGrabMovieSkipsAllChecks(t *testing.T) {
 	srv := httptest.NewServer(f)
 	defer srv.Close()
 	a := testApp(t, &Clients{Radarr: arr.NewRadarr(srv.URL, "k")})
-	res, err := a.grabMovie(context.Background(), GrabRequest{Kind: media.Movie, MovieID: 5, Release: Release{Title: "Movie.2024.2160p.x265", Size: 1001}})
+	res, err := a.Backend().GrabMovie(context.Background(), GrabRequest{Kind: media.Movie, MovieID: 5, Release: Release{Title: "Movie.2024.2160p.x265", Size: 1001}})
 	if err != nil || !res.OK || !strings.Contains(res.Message, "all Radarr checks skipped") {
 		t.Fatalf("res=%+v err=%v", res, err)
 	}
@@ -222,7 +222,7 @@ func TestGrabConfirmsThroughNewHistoryRow(t *testing.T) {
 		"history unreadable": {&fakeRadarr{profile: 99, historyErr: true}, true, "could not check"},
 	} {
 		srv := httptest.NewServer(tc.f)
-		res, err := testApp(t, &Clients{Radarr: arr.NewRadarr(srv.URL, "k")}).grabMovie(context.Background(), g)
+		res, err := testApp(t, &Clients{Radarr: arr.NewRadarr(srv.URL, "k")}).Backend().GrabMovie(context.Background(), g)
 		srv.Close()
 		if err != nil || res.OK != tc.ok || res.Unconfirmed != (name == "history unreadable") || !strings.Contains(res.Message, tc.want) || (name == "history unreadable" && strings.Contains(res.Message, "is downloading")) {
 			t.Errorf("%s: res=%+v err=%v, want ok=%v and %q", name, res, err, tc.ok, tc.want)
@@ -505,13 +505,13 @@ func TestAwaitEpisodesWaitsForSonarrRefresh(t *testing.T) {
 	refreshWait, refreshPoll = time.Second, time.Millisecond
 
 	calls := 0
-	d, err := await(context.Background(), func(context.Context) (*SeriesDetail, error) {
+	d, err := awaitEpisodes(context.Background(), func(context.Context) (*SeriesDetail, error) {
 		calls++
 		if calls < 3 {
 			return &SeriesDetail{}, nil // just added: no episodes yet
 		}
 		return &SeriesDetail{Seasons: []SeasonDetail{{Number: 1, Episodes: []EpisodeDetail{{ID: 7, Season: 1, Number: 1}}}}}, nil
-	}, hasEpisodes)
+	})
 	if err != nil || calls != 3 || !hasEpisodes(d) {
 		t.Fatalf("calls=%d err=%v episodes=%v", calls, err, hasEpisodes(d))
 	}
@@ -519,7 +519,7 @@ func TestAwaitEpisodesWaitsForSonarrRefresh(t *testing.T) {
 	// A show with no episodes at all gives up after refreshWait.
 	refreshWait = 20 * time.Millisecond
 	start := time.Now()
-	d, err = await(context.Background(), func(context.Context) (*SeriesDetail, error) { return &SeriesDetail{}, nil }, hasEpisodes)
+	d, err = awaitEpisodes(context.Background(), func(context.Context) (*SeriesDetail, error) { return &SeriesDetail{}, nil })
 	if err != nil || d == nil || hasEpisodes(d) || time.Since(start) < refreshWait || time.Since(start) > time.Second {
 		t.Fatalf("empty show: d=%v err=%v took=%v", d, err, time.Since(start))
 	}
@@ -679,7 +679,12 @@ func TestHybridMagnetUsesListedID(t *testing.T) {
 	link := "magnet:?xt=urn%3Abtih%3A" + deadHash + "&xt=urn:btmh:1220" + goodHash + strings.Repeat("a", 24)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case "/download":
+			http.Redirect(w, r, link, http.StatusFound)
 		case "/api/v2/torrents/add":
+			if r.FormValue("urls") != link {
+				t.Errorf("submitted magnet = %q", r.FormValue("urls"))
+			}
 			w.Write([]byte("Ok."))
 		case "/api/v2/torrents/info":
 			if h := r.FormValue("hashes"); h != deadHash+"|"+goodHash {
@@ -692,8 +697,10 @@ func TestHybridMagnetUsesListedID(t *testing.T) {
 	}))
 	defer srv.Close()
 	a := testApp(t, &Clients{QBit: qbit.New(srv.URL, "", "")})
-	if id, err := a.addToQBit(t.Context(), qbit.Add{}, Release{MagnetURL: link}); id != goodHash || err != nil {
-		t.Fatalf("id=%s err=%v", id, err)
+	for _, rel := range []Release{{MagnetURL: link}, {DownloadURL: srv.URL + "/download"}} {
+		if id, err := a.addToQBit(t.Context(), qbit.Add{}, rel); id != goodHash || err != nil {
+			t.Fatalf("release=%+v id=%s err=%v", rel, id, err)
+		}
 	}
 }
 
@@ -722,7 +729,7 @@ func TestDirectPackTracksAcceptedAddWhenListingFails(t *testing.T) {
 	defer srv.Close()
 	a := testApp(t, &Clients{Sonarr: arr.NewSonarr(srv.URL, "k"), QBit: qbit.New(srv.URL, "", "")})
 	a.Watch = newWatchFirst(a, t.TempDir())
-	res, err := a.grabEpisodes(t.Context(), GrabRequest{SeriesID: 7, Release: Release{Title: "Show.S01-S03.1080p", MagnetURL: "magnet:?xt=urn:btih:" + deadHash}})
+	res, err := a.Backend().GrabEpisodes(t.Context(), GrabRequest{SeriesID: 7, Release: Release{Title: "Show.S01-S03.1080p", MagnetURL: "magnet:?xt=urn:btih:" + deadHash}})
 	jobs := a.Watch.Jobs()
 	if err != nil || !res.OK || len(jobs) != 1 || jobs[0].Hash != deadHash || !strings.Contains(jobs[0].Message, "offline") {
 		t.Fatalf("res=%+v jobs=%+v err=%v", res, jobs, err)
