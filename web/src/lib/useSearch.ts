@@ -2,13 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import { streamSearch, type Batch, type IndexerPlan, type Release } from "./api";
 
 export interface IndexerState {
-  id: number;
   name: string;
   queries: number;
   answered: number;
-  results: number;
-  ms: number;
-  cached: boolean;
   errors: string[];
   disabled?: string;
 }
@@ -22,13 +18,10 @@ export interface SearchState {
   errored: boolean;
   retrying?: boolean;
   error?: string;
-  startedAt: number;
-  firstAt?: number;
-  doneAt?: number;
   version: number;
 }
 
-const empty = (): SearchState => ({ releases: new Map(), indexers: new Map(), done: false, errored: false, startedAt: performance.now(), version: 0 });
+const empty = (): SearchState => ({ releases: new Map(), indexers: new Map(), done: false, errored: false, version: 0 });
 
 /** How a stream ended; undefined while it is still open. */
 export type StreamEnd = "done" | "error";
@@ -36,6 +29,8 @@ export type StreamEnd = "done" | "error";
 interface Stream {
   cancel: () => void;
   end?: StreamEnd;
+  error?: string;
+  indexers: Map<number, IndexerState>;
 }
 
 /**
@@ -49,13 +44,34 @@ export function settleStreams(ends: (StreamEnd | undefined)[]): { done: boolean;
   return { done: ended && !errored, errored };
 }
 
+// Releases can be shared across scopes. Progress and failures belong only to active queries.
+export function streamProgress(streams: Iterable<Pick<Stream, "indexers" | "error">>) {
+  const indexers = new Map<number, IndexerState>();
+  let error: string | undefined;
+  for (const stream of streams) {
+    error ??= stream.error;
+    for (const [id, next] of stream.indexers) {
+      const cur = indexers.get(id);
+      if (!cur) {
+        indexers.set(id, { ...next, errors: [...next.errors] });
+        continue;
+      }
+      cur.queries += next.queries;
+      cur.answered += next.answered;
+      cur.errors.push(...next.errors);
+      if (!next.disabled) cur.disabled = undefined;
+    }
+  }
+  return { indexers, error };
+}
+
 /**
  * Streams searches for one title. Several streams (the show-wide prefetch,
  * then narrower season/episode queries as the user picks a scope) merge into
  * one result set. Changing `key` starts over; streams that disappear from
  * the list are closed, new ones are opened, unchanged ones keep running.
  */
-export function useSearch(key: string, streams: Record<string, string>[], enabled = true) {
+export function useSearch(key: string, streams: Record<string, string>[]) {
   const [attempt, setAttempt] = useState(0);
   const searchKey = JSON.stringify([key, attempt]);
   const retrying = useRef(false);
@@ -67,7 +83,7 @@ export function useSearch(key: string, streams: Record<string, string>[], enable
 
   const flush = () => {
     raf.current = 0;
-    ref.current = { ...ref.current, version: ref.current.version + 1 };
+    ref.current = { ...ref.current, ...streamProgress(active.current.values()), version: ref.current.version + 1 };
     setState(ref.current);
   };
   const schedule = () => {
@@ -78,13 +94,7 @@ export function useSearch(key: string, streams: Record<string, string>[], enable
     const { done, errored } = settleStreams([...active.current.values()].map((x) => x.end));
     s.errored = errored;
     if (done || errored) s.retrying = false;
-    if (done && !s.done) {
-      s.done = true;
-      s.doneAt = performance.now();
-    } else if (!done && s.done) {
-      s.done = false;
-      s.doneAt = undefined;
-    }
+    s.done = done;
   };
 
   const streamsKey = JSON.stringify(streams);
@@ -96,7 +106,6 @@ export function useSearch(key: string, streams: Record<string, string>[], enable
       ref.current = { ...empty(), retrying: retrying.current };
       setState(ref.current);
     }
-    if (!enabled) return;
     const want = new Map(streams.map((p) => [JSON.stringify(p), p]));
     for (const [k, st] of active.current) {
       if (!want.has(k)) {
@@ -106,16 +115,17 @@ export function useSearch(key: string, streams: Record<string, string>[], enable
     }
     for (const [k, params] of want) {
       if (active.current.has(k)) continue;
-      const st: Stream = { cancel: () => {} };
+      const st: Stream = { cancel: () => {}, indexers: new Map() };
       active.current.set(k, st);
       st.cancel = streamSearch(retrying.current ? { ...params, retry: "1" } : params, (ev) => {
+        if (active.current.get(k) !== st) return;
         const s = ref.current;
         switch (ev.type) {
           case "plan":
-            for (const p of ev.indexers ?? []) addPlan(s, p);
+            for (const p of ev.indexers ?? []) addPlan(st, p);
             break;
           case "batch":
-            if (ev.batch) applyBatch(s, ev.batch, ev.releases?.length ?? 0);
+            if (ev.batch) applyBatch(st, ev.batch);
             for (const r of ev.releases ?? []) {
               const cur = s.releases.get(r.key);
               if (!cur) s.releases.set(r.key, r);
@@ -126,10 +136,9 @@ export function useSearch(key: string, streams: Record<string, string>[], enable
                 s.releases.set(r.key, better ? { ...r, indexers } : { ...cur, indexers });
               }
             }
-            if (!s.firstAt && (ev.releases?.length ?? 0) > 0) s.firstAt = performance.now();
             break;
           case "error":
-            s.error = ev.error;
+            st.error = ev.error;
             st.end = "error";
             break;
           case "done":
@@ -144,7 +153,7 @@ export function useSearch(key: string, streams: Record<string, string>[], enable
     settle();
     schedule();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [searchKey, streamsKey, enabled]);
+  }, [searchKey, streamsKey]);
 
   useEffect(
     () => () => {
@@ -165,24 +174,21 @@ export function useSearch(key: string, streams: Record<string, string>[], enable
   return { ...state, retry };
 }
 
-function addPlan(s: SearchState, p: IndexerPlan) {
+function addPlan(s: Stream, p: IndexerPlan) {
   const cur = s.indexers.get(p.id);
   if (cur) {
     cur.queries += p.queries;
     return;
   }
-  s.indexers.set(p.id, { id: p.id, name: p.name, queries: p.queries, answered: 0, results: 0, ms: 0, cached: true, errors: [], disabled: p.disabled });
+  s.indexers.set(p.id, { name: p.name, queries: p.queries, answered: 0, errors: [], disabled: p.disabled });
 }
 
-function applyBatch(s: SearchState, b: Batch, n: number) {
+function applyBatch(s: Stream, b: Batch) {
   let cur = s.indexers.get(b.indexerId);
   if (!cur) {
-    cur = { id: b.indexerId, name: b.indexer, queries: 1, answered: 0, results: 0, ms: 0, cached: true, errors: [] };
+    cur = { name: b.indexer, queries: 1, answered: 0, errors: [] };
     s.indexers.set(b.indexerId, cur);
   }
   cur.answered++;
-  cur.results += n;
-  cur.ms = Math.max(cur.ms, b.ms);
-  cur.cached = cur.cached && b.cached;
   if (b.error) cur.errors.push(b.error);
 }

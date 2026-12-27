@@ -147,6 +147,8 @@ export function ReleaseSheet(p: ReleaseSheetProps) {
   const answered = live.filter((i) => i.answered >= i.queries).length;
   const failed = live.filter((i) => i.answered >= i.queries && i.errors.length > 0 && i.errors.length >= i.answered);
   const selected = plan.all.filter((r) => chosen.has(r.key) && !grabber.results.get(r.key)?.ok);
+  const planned = plan.picks.filter(({ release }) => !grabber.results.get(release.key)?.ok);
+  const picksToGrab = selected.length === planned.length && planned.every((p) => chosen.has(p.release.key)) ? planned : selected;
   const size = selected.reduce((n, r) => n + r.size, 0);
   const cells = p.kind === "tv" ? p.cells : undefined;
 
@@ -310,7 +312,7 @@ export function ReleaseSheet(p: ReleaseSheetProps) {
 
         <div className="flex items-center justify-end gap-4 border-t px-6 py-4">
           {plan.missing.length > 0 && state.done && <span className="meta mr-auto">{plan.missing.length === 1 ? (p.epLabel?.(plan.missing[0]) ?? "1 episode") : `${plan.missing.length} episodes`} not available yet</span>}
-          <Button size="lg" className="min-w-[240px] justify-between" disabled={selected.length === 0 || grabber.busy.size > 0} onClick={() => grabber.grabAll(selected, { watchFirst: p.watchFirst })}>
+          <Button size="lg" className="min-w-[240px] justify-between" disabled={selected.length === 0 || grabber.busy.size > 0} onClick={() => grabber.grabAll(picksToGrab, { watchFirst: p.watchFirst })}>
             <span className="flex items-center gap-2">
               {grabber.busy.size > 0 && <Spinner className="size-4" />}
               {selected.length === 0 ? "Select releases" : `Get ${selected.length === 1 ? (p.detail ?? "1 release") : `${selected.length} releases`}`}

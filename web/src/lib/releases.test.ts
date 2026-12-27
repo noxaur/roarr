@@ -1,16 +1,15 @@
 import { describe, expect, it } from "vitest";
 import type { Release } from "./api";
-import { PER_GRAB, WASTE_FACTOR } from "./plan";
-import { fitScore, grabWithRetries } from "./releases";
+import { fitScore, grabWithRetries, planFor } from "./releases";
 
 const rel = (covers: number[]) => ({ score: 100, covers }) as Release;
 
 describe("fitScore", () => {
   it("charges one grab for a release that fills exactly what is wanted", () => {
-    expect(fitScore(rel([1]), new Set([1]), "tv")).toBe(100 - PER_GRAB);
+    expect(fitScore(rel([1]), new Set([1]), "tv")).toBe(92);
   });
   it("charges the planner's waste factor for each episode nobody asked for", () => {
-    expect(fitScore(rel([1, 2, 3]), new Set([1]), "tv")).toBeCloseTo(100 - 2 * WASTE_FACTOR * 100 - PER_GRAB);
+    expect(fitScore(rel([1, 2, 3]), new Set([1]), "tv")).toBeCloseTo(22);
   });
   it("rejects a release that fills nothing", () => {
     expect(fitScore(rel([2]), new Set([1]), "tv")).toBe(-1);
@@ -21,6 +20,46 @@ describe("grabWithRetries", () => {
   const pick = (key: string, ...covers: number[]) => ({ ...rel(covers), key });
   const failed = { ok: false, retryable: true, message: "expired" };
   const success = { ok: true, message: "queued" };
+
+  it("submits the planned fills even when a pack also covers a better single", async () => {
+    const all = [{ ...pick("pack", 1, 2), score: 72 }, pick("one", 1)];
+    const { picks } = planFor(all, [1, 2], "tv");
+    const calls: unknown[] = [];
+    await grabWithRetries(picks, all, [1, 2], "tv", {}, async (r, opts) => {
+      calls.push([r.key, opts.fills]);
+      return success;
+    });
+    expect(calls).toEqual([["one", [1]], ["pack", [2]]]);
+  });
+
+  it("replans a pack that would download an uncertain single as an extra", async () => {
+    const all = [pick("one", 1), { ...pick("pack", 1, 2), score: 72 }, { ...pick("two", 2), score: 50 }];
+    const { picks } = planFor(all, [1, 2], "tv");
+    expect(picks.map((p) => p.release.key)).toEqual(["one", "pack"]);
+    const calls: string[] = [];
+    const out = await grabWithRetries(picks, all, [1, 2], "tv", {}, async (r) => {
+      calls.push(r.key);
+      return r.key === "one" ? { ...success, unconfirmed: true } : success;
+    });
+    expect(calls).toEqual(["one", "two"]);
+    expect(out.sent).toBe(1);
+    expect(out.error?.unconfirmed).toBe(true);
+  });
+
+  it("counts only new sends and checks whether an earlier grab covered these episodes", async () => {
+    const all = [pick("pack", 1, 2), pick("three", 3)];
+    const previous = new Map([["pack", { ...success, fills: [1] }]]);
+    const calls: unknown[] = [];
+    const send = (wanted: number[]) => grabWithRetries(planFor(all, wanted, "tv").picks, all, wanted, "tv", {}, async (r, opts) => {
+      calls.push([r.key, opts.fills]);
+      return success;
+    }, previous);
+    expect((await send([1, 3])).sent).toBe(1);
+    expect(calls).toEqual([["three", [3]]]);
+    calls.length = 0;
+    expect((await send([2, 3])).sent).toBe(2);
+    expect(calls).toEqual([["three", [3]], ["pack", [2]]]);
+  });
 
   it("splits a failed manual pack and keeps watch-first without forcing alternatives", async () => {
     const pack = pick("pack", 1, 2, 3);
@@ -33,6 +72,26 @@ describe("grabWithRetries", () => {
     expect(calls).toEqual([["pack", [1, 2], true, true], ["one", [1], true, false], ["two", [2], true, false]]);
     expect(out.error).toBeUndefined();
     expect(out.sent).toBe(2);
+  });
+
+  it("requires a positive score for automatic movie picks and retries, but allows manual choices", async () => {
+    const all = [-4.6, 0, 1].map((score) => ({ ...pick(String(score)), movieTmdb: 1, score }));
+    const { picks } = planFor(all, [1], "movie");
+    expect(picks.map((p) => p.release.score)).toEqual([1]);
+    expect(planFor(all.slice(0, 2), [1], "movie").missing).toEqual([1]);
+    const calls: number[] = [];
+    const out = await grabWithRetries(picks, all, [1], "movie", {}, async (r) => {
+      calls.push(r.score);
+      return failed;
+    });
+    expect(out.error).toEqual(failed);
+    expect(calls).toEqual([1]);
+    const manual = await grabWithRetries([all[0]], all, [1], "movie", {}, async (r) => {
+      calls.push(r.score);
+      return success;
+    });
+    expect(calls).toEqual([1, -4.6]);
+    expect(manual.sent).toBe(1);
   });
 
   it("tries only alternatives for the failed movie and skips rejected releases", async () => {
