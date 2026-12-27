@@ -43,8 +43,14 @@ them all and make every fan-out strategy look bad.
 
 Releases are generated deterministically for a small catalogue of real
 TVDB/TMDB ids: episodes in many qualities, season packs, multi-season and
-complete packs, and movies. `/stats` lists every request it received, which is
-how the benchmarks count upstream cost. `/speed/0` turns off all latency.
+complete packs, and movies. Cross-posts share their hash and size so roarr
+can deduplicate them. Earlier runs varied sizes by indexer. Switching to
+per-title sizes also changed the random draws for coverage and seed counts,
+so compare strategies on the same fixture.
+
+`/stats` counts search requests on arrival, with status 0 until completion.
+Resetting the log during a slow request keeps that request out of the next
+benchmark. `/speed/0` turns off all latency.
 
 Real torrents listed in `state/torrents/index.json` (created by
 `swarm/maketorrent.py`) are served by every indexer, for end-to-end download
@@ -60,6 +66,11 @@ and import tests.
   searched that season in the last `CACHE_MINUTES`; the bench warns when it
   sees cached answers. Restart the `roarr` service before a second run. The
   lab roarr must run with `AUTH_MODE=none`, its default there.
+  Between independent trials the bench waits two seconds for Prowlarr's
+  per-host rate limit. This wait is outside the timer. First and 90% use
+  only runs with results. A dash means no results arrived. Completion time,
+  result counts and requests include every run. For an even sample count,
+  medians average the middle pair.
 - `make swarm`, with the lab running: download-order strategies for season
   packs on a local throttled swarm (3 seeders, `swarm/experiment.py`). The
   first run builds the pack with ffmpeg in Docker and its torrent with
