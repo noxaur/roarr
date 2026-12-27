@@ -44,14 +44,16 @@ bench:
 
 PACK := Severance.S02.1080p.WEB-DL.DDP5.1.H.264-LABPACK
 PAYLOAD := lab/state/swarm/payload/$(PACK)
+TORRENTS := lab/state/torrents/$(PACK).torrent lab/state/torrents/index.json
 
 ## swarm: watch-first download-order experiment on the running lab (see lab/README.md)
-swarm: lab/state/torrents/$(PACK).torrent
+swarm: $(TORRENTS)
 	docker compose -f lab/docker-compose.yml --profile swarm up -d
 	python3 lab/swarm/experiment.py 2
 
-lab/state/torrents/$(PACK).torrent: | $(PAYLOAD)
+$(TORRENTS) &: | $(PAYLOAD)
 	uv run --with torf python lab/swarm/maketorrent.py
+	docker compose -f lab/docker-compose.yml restart mockindexer
 
 # Ten 11-minute episodes, long enough that Sonarr does not treat them as samples.
 $(PAYLOAD):
