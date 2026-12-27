@@ -1,5 +1,5 @@
 import { ChevronDown, Keyboard, LogOut, Search } from "lucide-react";
-import { useState, type ComponentProps } from "react";
+import type { ComponentProps } from "react";
 import { api } from "@/lib/api";
 import { speed } from "@/lib/format";
 import { Link, useRouter } from "@/lib/router";
@@ -28,8 +28,21 @@ export const isAdminPath = (p: string) => p === "/admin" || p === "/settings";
 export const isShowsPath = (p: string) => p === "/shows" || p.startsWith("/tv");
 export const isMoviesPath = (p: string) => p === "/movies" || p.startsWith("/movie/");
 
+function trackDip(icon: HTMLSpanElement | null) {
+  if (!icon) return;
+  const start = () => icon.setAttribute("data-bouncing", "");
+  const stop = () => icon.removeAttribute("data-bouncing");
+  icon.addEventListener("animationstart", start);
+  icon.addEventListener("animationend", stop);
+  icon.addEventListener("animationcancel", stop);
+  return () => {
+    icon.removeEventListener("animationstart", start);
+    icon.removeEventListener("animationend", stop);
+    icon.removeEventListener("animationcancel", stop);
+  };
+}
+
 function Item({ to, active, section, count = 0, mobile = false }: { mobile?: boolean; to: string; active: boolean; section: ComponentProps<typeof NavCub>["section"]; count?: number }) {
-  const [bouncing, setBouncing] = useState(false);
   return (
     <Link
       to={to}
@@ -41,12 +54,7 @@ function Item({ to, active, section, count = 0, mobile = false }: { mobile?: boo
     >
       {mobile && active && <i aria-hidden className="absolute inset-x-6 top-0 h-1 bg-paper" />}
       <span className={cn("grid place-items-center", mobile ? "h-9" : "h-14 w-16 rounded-xl group-aria-[current=page]:bg-sidebar-accent")}>
-        <span
-          className="nav-cub"
-          data-bouncing={bouncing || undefined}
-          onAnimationStart={() => setBouncing(true)}
-          onAnimationEnd={() => setBouncing(false)}
-        >
+        <span className="nav-cub" ref={trackDip}>
           <NavCub section={section} />
         </span>
       </span>
