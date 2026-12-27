@@ -65,10 +65,13 @@ func OpenStore(path string) (*Store, error) {
 		if s.d.Files == nil {
 			s.d.Files = map[string]*FileRecord{}
 		}
-		for path, file := range s.d.Files {
+		for name, file := range s.d.Files {
+			if file == nil {
+				return nil, errors.New(filepath.Base(path) + " contains a null file record for " + name)
+			}
 			kind, _, _ := strings.Cut(file.TitleKey, ":")
 			if _, ok := media.Parse(kind); !ok {
-				delete(s.d.Files, path)
+				delete(s.d.Files, name)
 			}
 		}
 		for key, title := range s.d.Titles {
@@ -239,8 +242,16 @@ func (s *Store) FlushUpgradeChecks() error {
 func (s *Store) RemoveTitle(key string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	old, ok := s.d.Titles[key]
+	if !ok {
+		return nil
+	}
 	delete(s.d.Titles, key)
-	return s.saveLocked()
+	if err := s.saveLocked(); err != nil {
+		s.d.Titles[key] = old
+		return err
+	}
+	return nil
 }
 
 // Record returns the record of a library path.
@@ -328,8 +339,7 @@ func (s *Store) Put(rs ...FileRecord) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, r := range rs {
-		cp := r
-		s.d.Files[r.Path] = &cp
+		s.d.Files[r.Path] = &r
 	}
 	return s.saveLocked()
 }
@@ -358,15 +368,21 @@ func (s *Store) replaceVideo(rec FileRecord, old []string) error {
 	return nil
 }
 
-// Forget drops the records of library paths that were removed.
+// Forget drops ownership before deletion. A failed save leaves all records intact.
 func (s *Store) Forget(paths ...string) error {
 	if len(paths) == 0 {
 		return nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	previous := s.d.Files
+	s.d.Files = maps.Clone(previous)
 	for _, p := range paths {
 		delete(s.d.Files, p)
 	}
-	return s.saveLocked()
+	if err := s.saveLocked(); err != nil {
+		s.d.Files = previous
+		return err
+	}
+	return nil
 }

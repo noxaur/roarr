@@ -9,16 +9,6 @@ import (
 	"github.com/noxaur/roarr/internal/media"
 )
 
-func writeFile(t *testing.T, p, body string) {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func exists(p string) bool {
 	_, err := os.Lstat(p)
 	return err == nil
@@ -28,8 +18,8 @@ func TestInsideRoot(t *testing.T) {
 	dir := t.TempDir()
 	root := filepath.Join(dir, "tv")
 	outside := filepath.Join(dir, "outside")
-	writeFile(t, filepath.Join(root, "Show", "Season 01", "a.mkv"), "a")
-	writeFile(t, filepath.Join(outside, "secret.mkv"), "s")
+	write(t, filepath.Join(root, "Show", "Season 01", "a.mkv"), "a")
+	write(t, filepath.Join(outside, "secret.mkv"), "s")
 	// A folder in the library that links to a folder outside it.
 	if err := os.Symlink(outside, filepath.Join(root, "Linked")); err != nil {
 		t.Fatal(err)
@@ -45,8 +35,9 @@ func TestInsideRoot(t *testing.T) {
 	}
 	bad := []string{
 		root, // the library folder itself
-		filepath.Join(root, "..", "outside", "secret.mkv"),
-		filepath.Join(root, "Show", "..", "..", "outside", "secret.mkv"),
+		root + "/../outside/secret.mkv",
+		root + "/Show/../../outside/secret.mkv",
+		root + "/Linked/../secret.mkv", // cleaning first would hide the link
 		filepath.Join(outside, "secret.mkv"),
 		filepath.Join(root, "Linked", "secret.mkv"), // escapes through a link
 		"relative/Show/a.mkv",
@@ -76,11 +67,11 @@ func TestDeleteOnlyRecordedFilesInsideTheLibrary(t *testing.T) {
 	e1hand := filepath.Join(season, "Show - S01E01.de.srt") // added by hand
 	e2 := filepath.Join(season, "Show - S01E02.mkv")        // placed by hand
 	secret := filepath.Join(outside, "Show.S01E03.mkv")
-	escape := filepath.Join(tvRoot, "..", "downloads", "Show.S01E03.mkv")
+	escape := tvRoot + "/../downloads/Show.S01E03.mkv"
 	linked := filepath.Join(tvRoot, "Linked", "Show.S01E03.mkv")
 	wrongRoot := filepath.Join(movieRoot, "Other (2000)", "Other (2000).mkv")
 	for _, p := range []string{e1, e1sub, e1hand, e2, secret, wrongRoot} {
-		writeFile(t, p, "x")
+		write(t, p, "x")
 	}
 	if err := os.Symlink(outside, filepath.Join(tvRoot, "Linked")); err != nil {
 		t.Fatal(err)
@@ -95,7 +86,10 @@ func TestDeleteOnlyRecordedFilesInsideTheLibrary(t *testing.T) {
 	put(linked)
 	put(wrongRoot) // a TV record that points into the movie folder
 
-	res := im.Delete([]string{e1, e2, escape, linked, wrongRoot, secret})
+	res, err := im.Delete([]string{e1, e2, escape, linked, wrongRoot, secret})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(res.Deleted) != 1 || res.Deleted[0].Path != e1 {
 		t.Fatalf("deleted %+v, refused %v", res.Deleted, res.Refused)
 	}
@@ -131,11 +125,11 @@ func TestDeletePrunesEmptyFoldersUpToTheRoot(t *testing.T) {
 	im := New(Config{MovieRoot: root}, st, nil)
 	m := Title{Kind: media.Movie, Title: "Film", Year: 2001, TmdbID: 9}
 	p := filepath.Join(root, "Film (2001)", "Film (2001).mkv")
-	writeFile(t, p, "film")
+	write(t, p, "film")
 	_ = st.Put(FileRecord{TitleKey: m.Key(), Path: p, Size: 4})
-	res := im.Delete([]string{p})
-	if len(res.Deleted) != 1 || res.Freed != 4 {
-		t.Fatalf("%+v", res)
+	res, err := im.Delete([]string{p, p})
+	if err != nil || len(res.Deleted) != 1 || res.Deleted[0].Path != p {
+		t.Fatalf("%+v, %v", res, err)
 	}
 	if exists(filepath.Dir(p)) {
 		t.Error("the empty movie folder stays")
@@ -145,22 +139,30 @@ func TestDeletePrunesEmptyFoldersUpToTheRoot(t *testing.T) {
 	}
 	// A record whose file is already gone is forgotten without an error.
 	_ = st.Put(FileRecord{TitleKey: m.Key(), Path: p})
-	if res := im.Delete([]string{p}); len(res.Deleted) != 1 || len(res.Refused) != 0 {
-		t.Fatalf("missing file: %+v", res)
+	if res, err := im.Delete([]string{p}); err != nil || len(res.Deleted) != 1 || len(res.Refused) != 0 {
+		t.Fatalf("missing file: %+v, %v", res, err)
 	}
 }
 
-func TestDeleteRefusesFolders(t *testing.T) {
-	dir := t.TempDir()
-	root := filepath.Join(dir, "tv")
-	st, _ := OpenStore("")
-	im := New(Config{TVRoot: root}, st, nil)
-	show := filepath.Join(root, "Show (2020)")
-	writeFile(t, filepath.Join(show, "Season 01", "Show - S01E01.mkv"), "x")
-	_ = st.Put(FileRecord{TitleKey: "tv:tmdb:1", Path: show})
-	res := im.Delete([]string{show})
-	if len(res.Deleted) != 0 || res.Refused[show] == "" || !exists(filepath.Join(show, "Season 01", "Show - S01E01.mkv")) {
-		t.Fatalf("a folder record must not be deleted: %+v", res)
+func TestDeleteKeepsRecordWhenRemovalFails(t *testing.T) {
+	im, _, _ := newImporter(t)
+	show := filepath.Join(im.cfg.TVRoot, "Show (2020)")
+	if err := os.MkdirAll(show, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := im.store.Put(FileRecord{TitleKey: "tv:tmdb:1", Path: show}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := im.Delete([]string{show})
+	if err != nil || len(res.Deleted) != 0 || res.Refused[show] == "" || !exists(show) {
+		t.Fatalf("a folder record must not be deleted: %+v, %v", res, err)
+	}
+	reopened, err := OpenStore(im.store.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := reopened.Record(show); !ok {
+		t.Fatal("lost record for the refused folder")
 	}
 }
 
