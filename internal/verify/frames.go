@@ -6,12 +6,10 @@ import (
 	"image/color"
 	"math"
 	"math/rand/v2"
-	"sort"
 )
 
 // FrameStats describes one sampled frame in luminance terms (0-255).
 type FrameStats struct {
-	At      float64   `json:"at"`      // seconds into the file
 	Mean    float64   `json:"mean"`    // average brightness
 	Std     float64   `json:"std"`     // brightness spread
 	Entropy float64   `json:"entropy"` // histogram entropy, bits (0-8)
@@ -113,9 +111,6 @@ func (s FrameStats) Flat() bool {
 	return s.Std < flatStd || s.Entropy < flatEntropy || s.Edges < flatEdges
 }
 
-// Real reports a frame that looks like picture content.
-func (s FrameStats) Real() bool { return !s.Black() && !s.Flat() }
-
 // Diff is the mean absolute difference between two frames' block grids.
 func Diff(a, b FrameStats) float64 {
 	if len(a.Grid) != len(b.Grid) || len(a.Grid) == 0 {
@@ -192,6 +187,5 @@ func SampleTimes(duration float64, n int, rng *rand.Rand) []float64 {
 	for i := range out {
 		out[i] = lo + slice*(float64(i)+rng.Float64())
 	}
-	sort.Float64s(out)
 	return out
 }

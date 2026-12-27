@@ -65,17 +65,17 @@ func slate() image.Image {
 }
 
 func TestFrameStats(t *testing.T) {
-	if s := Stats(solid(0)); !s.Black() || s.Real() {
+	if s := Stats(solid(0)); !s.Black() {
 		t.Fatalf("black frame: %+v", s)
 	}
-	if s := Stats(solid(128)); !s.Flat() || s.Real() {
+	if s := Stats(solid(128)); !s.Flat() {
 		t.Fatalf("grey frame: %+v", s)
 	}
 	if s := Stats(slate()); !s.Flat() || s.Entropy > 2.5 {
 		t.Fatalf("slate should be flat (low entropy): mean=%.1f std=%.1f entropy=%.2f", s.Mean, s.Std, s.Entropy)
 	}
 	s := Stats(scene(3))
-	if !s.Real() {
+	if s.Black() || s.Flat() {
 		t.Fatalf("scene should be real: mean=%.1f std=%.1f entropy=%.2f edges=%.2f", s.Mean, s.Std, s.Entropy, s.Edges)
 	}
 	if d := Diff(Stats(scene(1)), Stats(scene(5))); d < staticDiff {
@@ -255,7 +255,7 @@ func (f *fakeRunner) Output(ctx context.Context, name string, args ...string) ([
 	if name == "ffprobe" {
 		return f.probe, nil
 	}
-	if containsStr(args, "srt") {
+	if slices.Contains(args, "srt") {
 		return []byte(f.srt), nil
 	}
 	f.frames++

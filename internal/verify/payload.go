@@ -48,10 +48,10 @@ func IsExtra(name string) bool {
 }
 
 // CheckPayload judges the file list of a download and returns the video
-// files worth probing (no samples or trailers), best first.
+// files worth probing (no samples or trailers).
 func CheckPayload(files []File) (Check, []File) {
-	var videos, extras []File
-	var danger, archives, discs []string
+	var videos []File
+	var danger, archives, discs, extras []string
 	for _, f := range files {
 		name := strings.TrimSuffix(f.Name, ".!qB")
 		ext := strings.ToLower(path.Ext(name))
@@ -62,7 +62,7 @@ func CheckPayload(files []File) (Check, []File) {
 			danger = append(danger, path.Base(name))
 		case videoExts[ext]:
 			if IsExtra(name) {
-				extras = append(extras, f)
+				extras = append(extras, path.Base(f.Name))
 			} else {
 				videos = append(videos, f)
 			}
@@ -77,7 +77,7 @@ func CheckPayload(files []File) (Check, []File) {
 	case len(danger) > 0:
 		c.Level, c.Reason = Fail, "contains executable files ("+list(danger)+"); real releases never do"
 	case len(videos) == 0 && len(extras) > 0:
-		c.Level, c.Reason = Fail, "only a sample or trailer, no full video ("+list(names(extras))+")"
+		c.Level, c.Reason = Fail, "only a sample or trailer, no full video ("+list(extras)+")"
 	case len(videos) == 0 && len(archives) > 0:
 		c.Level, c.Reason = Fail, "only archives, no video file ("+list(archives)+")"
 	case len(videos) == 0 && len(discs) > 0:
@@ -142,14 +142,6 @@ func PickPrimary(videos []File, kind media.Kind) (File, bool) {
 		return vs[i].Name < vs[j].Name
 	})
 	return vs[0], true
-}
-
-func names(fs []File) []string {
-	out := make([]string, len(fs))
-	for i, f := range fs {
-		out[i] = path.Base(f.Name)
-	}
-	return out
 }
 
 func list(xs []string) string {

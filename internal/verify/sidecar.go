@@ -2,6 +2,7 @@ package verify
 
 import (
 	"path"
+	"slices"
 	"strings"
 )
 
@@ -53,9 +54,7 @@ func FindSidecars(files []File, primary File, videos int) Sidecars {
 			switch {
 			case named:
 				rest, ok = suffix, true
-			case hasComponent(dir, pBase):
-				rest, ok = base, true
-			case videos == 1:
+			case videos == 1 || slices.Contains(strings.Split(dir, "/"), pBase):
 				rest, ok = base, true
 			}
 		}
@@ -102,15 +101,6 @@ func inSubDir(dir, root string) bool {
 	}
 	for _, d := range strings.Split(dir, "/") {
 		if subDirs[d] {
-			return true
-		}
-	}
-	return false
-}
-
-func hasComponent(dir, name string) bool {
-	for _, d := range strings.Split(dir, "/") {
-		if d == name {
 			return true
 		}
 	}

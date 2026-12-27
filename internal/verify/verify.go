@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -37,9 +38,7 @@ type Verifier struct {
 	Tools  Tools
 	Run    Runner
 	Frames int // frames to sample; default 7
-	// SubWindow limits how much of a file is read to count subtitle cues.
-	SubWindow time.Duration
-	Rand      *rand.Rand
+	Rand   *rand.Rand
 }
 
 // New returns a verifier using the real ffprobe/ffmpeg.
@@ -52,13 +51,6 @@ func (v *Verifier) frames() int {
 		return v.Frames
 	}
 	return 7
-}
-
-func (v *Verifier) subWindow() float64 {
-	if v.SubWindow > 0 {
-		return v.SubWindow.Seconds()
-	}
-	return 2400
 }
 
 func (v *Verifier) rng() *rand.Rand {
@@ -149,7 +141,7 @@ func (v *Verifier) Verify(ctx context.Context, t Target) (vd Verdict) {
 		if len(cl.Subs) > 0 || !cl.AnySubs {
 			langs = append(langs, cl.Subs...)
 			for _, l := range t.Subtitles {
-				if c := NormLang(l); c != "" && !containsStr(langs, c) {
+				if c := NormLang(l); c != "" && !slices.Contains(langs, c) {
 					langs = append(langs, c)
 				}
 			}
@@ -204,12 +196,12 @@ func mergeClaims(a, b Claims) Claims {
 	a.MultiSubs = a.MultiSubs || b.MultiSubs
 	a.HardSubbed = a.HardSubbed || b.HardSubbed
 	for _, l := range b.Audio {
-		if !containsStr(a.Audio, l) {
+		if !slices.Contains(a.Audio, l) {
 			a.Audio = append(a.Audio, l)
 		}
 	}
 	for _, l := range b.Subs {
-		if !containsStr(a.Subs, l) {
+		if !slices.Contains(a.Subs, l) {
 			a.Subs = append(a.Subs, l)
 		}
 	}
@@ -287,7 +279,6 @@ func toolSkipReason(ctx context.Context, err error) string {
 	return ""
 }
 
-// picture samples frames and judges them.
 func (v *Verifier) picture(ctx context.Context, file string, stream int, dur float64) Check {
 	var frames []FrameStats
 	failed := 0
@@ -325,16 +316,14 @@ func (v *Verifier) frame(ctx context.Context, file string, stream int, at float6
 	if err != nil {
 		return FrameStats{}, fmt.Errorf("frame at %.0fs: %w", at, err)
 	}
-	st := Stats(img)
-	st.At = at
-	return st, nil
+	return Stats(img), nil
 }
 
 // countSubs fills in cue/packet counts for subtitle streams that carry no
-// count in their tags, reading at most SubWindow of the file. Only tracks
+// count in their tags, reading up to 40 minutes. Only tracks
 // in langs, or untagged, are read; empty langs reads every track.
 func (v *Verifier) countSubs(ctx context.Context, file string, p *Probe, langs []string, dur float64) {
-	window := v.subWindow()
+	const window = 2400 // seconds
 	whole := dur > 0 && window >= dur*0.9
 	counted := 0
 	for i := range p.Streams {
@@ -342,7 +331,7 @@ func (v *Verifier) countSubs(ctx context.Context, file string, p *Probe, langs [
 		if s.CodecType != "subtitle" || s.Frames() >= 0 || counted >= 8 {
 			continue
 		}
-		if len(langs) > 0 && s.Lang() != "" && !containsStr(langs, s.Lang()) {
+		if len(langs) > 0 && s.Lang() != "" && !slices.Contains(langs, s.Lang()) {
 			continue
 		}
 		counted++
