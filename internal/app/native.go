@@ -151,7 +151,6 @@ func (f NativeFile) pendingSubs() []int {
 	return out
 }
 
-// waitingForSubs reports whether an imported video still expects subtitles.
 func (f NativeFile) waitingForSubs() bool {
 	return f.Imported && f.Dest != "" && f.SubAttempts < maxSubAttempts && len(f.pendingSubs()) > 0
 }
@@ -178,7 +177,6 @@ func newNative(a *App, dir string) *Native {
 	return n
 }
 
-// Name implements Backend.
 func (n *Native) Name() string { return "native" }
 
 // Store returns the library store (titles and imported files).
@@ -246,7 +244,6 @@ func (n *Native) hasMovie(tmdbID int) bool {
 	return false
 }
 
-// GrabEpisodes implements Backend.
 func (n *Native) GrabEpisodes(ctx context.Context, g GrabRequest) (GrabResult, error) {
 	if n.app.Settings.Get().Import.TVRoot == "" {
 		return GrabResult{}, fmt.Errorf("native import needs a TV library folder: set TV_ROOT")
@@ -254,7 +251,6 @@ func (n *Native) GrabEpisodes(ctx context.Context, g GrabRequest) (GrabResult, e
 	return n.grab(ctx, g)
 }
 
-// GrabMovie implements Backend.
 func (n *Native) GrabMovie(ctx context.Context, g GrabRequest) (GrabResult, error) {
 	if n.app.Settings.Get().Import.MovieRoot == "" {
 		return GrabResult{}, fmt.Errorf("native import needs a movie library folder: set MOVIES_ROOT")
@@ -273,9 +269,6 @@ func (n *Native) grab(ctx context.Context, g GrabRequest) (GrabResult, error) {
 	tg, err := a.nativeTarget(ctx, g)
 	if err != nil {
 		return GrabResult{}, err
-	}
-	if tg.Title.Poster == "" {
-		tg.Title.Poster = tg.Poster
 	}
 	st := a.Settings.Get()
 	watch := st.Behaviour.WatchFirst
@@ -305,7 +298,7 @@ func (n *Native) grab(ctx context.Context, g GrabRequest) (GrabResult, error) {
 		monitorEpisodes(t, ids, true)
 	})
 	saveErr := n.Track(NativeJob{Hash: hash, AlternateID: alternateID(err), Message: warning, Release: g.Release.Title, Kind: tg.Title.Kind, TitleKey: tg.Title.Key(), TitleName: tg.Title.Title,
-		Href: tg.Href, Poster: tg.Poster, ArrID: tg.ArrID, Wanted: tg.Wanted, Watch: watch, AddedPaused: watch, Indexer: g.Release.Indexer})
+		Href: tg.Href, Poster: tg.Title.Poster, ArrID: tg.ArrID, Wanted: tg.Wanted, Watch: watch, AddedPaused: watch, Indexer: g.Release.Indexer})
 	n.forgetShows()
 	res := GrabResult{OK: true, Via: "roarr", Hash: hash, WatchFirst: watch, Message: msg}
 	libID := tg.ArrID
@@ -601,7 +594,7 @@ func (n *Native) advance(ctx context.Context, c *Clients, j *NativeJob) {
 			return
 		}
 	}
-	n.syncProgress(j, files)
+	byIdx := n.syncProgress(j, files)
 	if j.Watch {
 		if err := n.prioritise(qctx, c, j); err != nil {
 			n.clientError(j, err)
@@ -621,7 +614,7 @@ func (n *Native) advance(ctx context.Context, c *Clients, j *NativeJob) {
 	if len(j.Archives) > 0 && !j.Unpacked && t.Progress >= 1 && j.State != "failed" {
 		n.unpack(ctx, j, t)
 	}
-	n.importReady(ctx, j, t, files)
+	n.importReady(ctx, j, t, byIdx)
 
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -780,17 +773,13 @@ func (n *Native) plan(ctx context.Context, c *Clients, j *NativeJob, files []qbi
 			skipIdx = append(skipIdx, f.Index)
 		}
 	}
-	if len(skipIdx) > 0 {
-		if err := c.QBit.SetFilePriority(ctx, j.Hash, skipIdx, qbit.PrioSkip); err != nil {
-			n.clientError(j, err)
-			return
-		}
+	if err := c.QBit.SetFilePriority(ctx, j.Hash, skipIdx, qbit.PrioSkip); err != nil {
+		n.clientError(j, err)
+		return
 	}
-	if len(subs) > 0 {
-		if err := c.QBit.SetFilePriority(ctx, j.Hash, subs, qbit.PrioMax); err != nil {
-			n.clientError(j, err)
-			return
-		}
+	if err := c.QBit.SetFilePriority(ctx, j.Hash, subs, qbit.PrioMax); err != nil {
+		n.clientError(j, err)
+		return
 	}
 	if j.Watch && len(archives) == 0 {
 		if err := c.QBit.SetSequential(ctx, j.Hash, watchSequential); err != nil {
@@ -804,9 +793,6 @@ func (n *Native) plan(ctx context.Context, c *Clients, j *NativeJob, files []qbi
 		return
 	}
 	j.Files, j.Skipped, j.Planned, j.Message = nf, skips, true, ""
-	if j.Files == nil {
-		j.Files = []NativeFile{}
-	}
 	switch {
 	case len(archives) > 0:
 		j.Archives, j.Watch = archives, false
@@ -832,7 +818,7 @@ func (n *Native) placements(j *NativeJob, title importer.Title, src []importer.S
 	} else {
 		ps, skips = importer.PlanTV(src, j.Release, title)
 	}
-	var nf []NativeFile
+	nf := make([]NativeFile, 0, len(ps))
 	var unrequested []int
 	episodes := map[int][]int{}
 	for i, p := range ps {
@@ -926,9 +912,6 @@ func (n *Native) unpack(ctx context.Context, j *NativeJob, t qbit.Torrent) bool 
 	}
 	j.Unpacked, j.UnpackDirs, j.Files, j.Skipped, j.Message = true, dirs, nf, append(j.Skipped, skips...), ""
 	dirs = nil
-	if j.Files == nil {
-		j.Files = []NativeFile{}
-	}
 	if len(nf) == 0 {
 		j.State, j.Message, j.Bad = "failed", "nothing in the archives matches "+title.Title, true
 	}
@@ -955,20 +938,15 @@ func removeUnpacked(dirs []string) {
 // wanted reports whether the user asked for any episode of p.
 func (n *Native) wanted(j *NativeJob, p importer.Placement) bool {
 	for _, w := range j.Wanted {
-		if w[0] != p.Season {
-			continue
-		}
-		for _, e := range p.Episodes {
-			if w[1] == e {
-				return true
-			}
+		if w[0] == p.Season && slices.Contains(p.Episodes, w[1]) {
+			return true
 		}
 	}
 	return false
 }
 
-func (n *Native) syncProgress(j *NativeJob, files []qbit.File) {
-	byIdx := map[int]qbit.File{}
+func (n *Native) syncProgress(j *NativeJob, files []qbit.File) map[int]qbit.File {
+	byIdx := make(map[int]qbit.File, len(files))
 	for _, f := range files {
 		byIdx[f.Index] = f
 	}
@@ -979,6 +957,7 @@ func (n *Native) syncProgress(j *NativeJob, files []qbit.File) {
 			j.Files[i].Progress, j.Files[i].Priority = f.Progress, f.Priority
 		}
 	}
+	return byIdx
 }
 
 // prioritise applies the watch-first rolling window (see watch.go).
@@ -1024,14 +1003,10 @@ func fileExists(p string) bool {
 
 // importReady imports every finished, not yet imported file, and places
 // subtitles that finished after their video.
-func (n *Native) importReady(ctx context.Context, j *NativeJob, t qbit.Torrent, files []qbit.File) {
+func (n *Native) importReady(ctx context.Context, j *NativeJob, t qbit.Torrent, byIdx map[int]qbit.File) {
 	title, ok := n.store.Title(j.TitleKey)
 	if !ok {
 		return
-	}
-	progress := map[int]float64{-1: 1} // -1: unpacked from an archive
-	for _, f := range files {
-		progress[f.Index] = f.Progress
 	}
 	n.mu.Lock()
 	var ready, subsDue []int
@@ -1051,7 +1026,7 @@ func (n *Native) importReady(ctx context.Context, j *NativeJob, t qbit.Torrent, 
 	finishedSubs := func(f NativeFile) []importer.SubtitleRef {
 		var out []importer.SubtitleRef
 		for _, k := range f.pendingSubs() {
-			if k < len(f.SubIndexes) && progress[f.SubIndexes[k]] < 1 {
+			if k < len(f.SubIndexes) && f.SubIndexes[k] != -1 && byIdx[f.SubIndexes[k]].Progress < 1 {
 				continue
 			}
 			s := f.Placement.Subtitles[k]
@@ -1162,7 +1137,7 @@ func (n *Native) importReady(ctx context.Context, j *NativeJob, t qbit.Torrent, 
 		}
 	}
 	if changed > 0 {
-		n.refresh(j, title)
+		n.refreshTitle(title, j.ArrID, false)
 		n.forgetShows()
 	}
 }
@@ -1177,12 +1152,6 @@ func (n *Native) forgetShows() {
 			delete(n.app.details, k)
 		}
 	}
-}
-
-// refresh asks Jellyfin (and Sonarr/Radarr, when they know the title) to
-// pick up new files of a job.
-func (n *Native) refresh(j *NativeJob, t importer.Title) {
-	n.refreshTitle(t, j.ArrID, false)
 }
 
 // refreshTitle asks Jellyfin (and Sonarr/Radarr, for an arrID) to rescan a
@@ -1242,8 +1211,6 @@ func (n *Native) refreshTitle(t importer.Title, arrID int, full bool) {
 	}()
 }
 
-// activity renders unfinished native jobs as activity rows. Failed jobs
-// stay until removed, so the reason is visible.
 func (n *Native) activity() []ActivityItem {
 	var out []ActivityItem
 	for _, j := range n.jobSnapshot(true) {

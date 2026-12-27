@@ -59,6 +59,12 @@ func TestUpgradeChecksSavedBeforeSearch(t *testing.T) {
 	if searches.Load() != 1 {
 		t.Fatalf("got %d searches, want one upgrade", searches.Load())
 	}
+	for _, m := range a.Native.Store().Titles() {
+		if !a.Native.claimSearch(m.Key()) {
+			t.Fatalf("upgrade check left %s busy", m.Title)
+		}
+		a.Native.releaseSearch(m.Key())
+	}
 
 	before, err := os.Stat(path)
 	if err != nil {
@@ -98,5 +104,33 @@ func TestUpgradeChecksFlushOnCancel(t *testing.T) {
 	titles := disk.Titles()
 	if len(titles) != 2 || titles[0].UpgradeAt == "" || titles[1].UpgradeAt != "" {
 		t.Fatalf("want only the completed check saved: %+v", titles)
+	}
+}
+
+func TestUpgradeIntervalStartsWhenSearchClaimsAnEligibleTitle(t *testing.T) {
+	a, fq, show := replaceApp(t)
+	n := a.Native
+	pause := missingPause
+	missingPause = 0
+	defer func() { missingPause = pause }()
+	p := filepath.Join(n.Importer().TitleFolder(show), "Season 01", "Show - S01E01.mkv")
+	writeLib(t, p)
+	if err := n.Store().Put(importer.FileRecord{TitleKey: show.Key(), Season: 1, Episodes: []int{1}, Path: p, Release: "Show.S01E01.720p.HDTV-OLD"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := n.Store().UpdateTitle(show.Key(), func(x *importer.Title) { x.Monitor = []int{10001} }); err != nil {
+		t.Fatal(err)
+	}
+	if !n.claimSearch(show.Key()) {
+		t.Fatal("could not reserve show")
+	}
+	n.searchAllMissing(t.Context())
+	n.releaseSearch(show.Key())
+	if got, ok := newNative(a, a.DataDir).Store().Title(show.Key()); !ok || got.UpgradeAt != "" || fq.has(deadHash) {
+		t.Fatalf("busy title, stamped %q", got.UpgradeAt)
+	}
+	n.searchAllMissing(t.Context())
+	if got, _ := n.Store().Title(show.Key()); got.UpgradeAt == "" || !fq.has(deadHash) {
+		t.Fatalf("upgrade did not run after release: %+v", got)
 	}
 }

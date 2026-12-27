@@ -79,11 +79,9 @@ func (n *Native) titleByID(kind media.Kind, id int) (importer.Title, error) {
 	return importer.Title{}, fmt.Errorf("%s %d is not in roarr's library: %w", kind, id, ErrNotFound)
 }
 
-func today() string { return time.Now().Format(time.DateOnly) }
-
 // aired reports whether an air date is today or earlier. An unknown date
 // counts as not aired.
-func aired(date string) bool { return date != "" && date <= today() }
+func aired(date string) bool { return date != "" && date <= importer.Today() }
 
 // episodeMonitored applies the monitoring rules of a title to one episode.
 func episodeMonitored(t importer.Title, season, number int, airDate string) bool {
@@ -371,7 +369,6 @@ func (a *App) nativeSeriesMeta(ctx context.Context, t importer.Title, fresh bool
 	return t, &tv
 }
 
-// nativeSeriesDetail is the show page of a native library show.
 func (a *App) nativeSeriesDetail(ctx context.Context, id int, fresh bool) (*SeriesDetail, error) {
 	n := a.Native
 	t, err := n.titleByID(media.TV, id)
@@ -480,24 +477,34 @@ func (a *App) refreshShowMeta(ctx context.Context, t importer.Title, tv *seerr.T
 	return t
 }
 
-// nativeMovieDetail is the movie page of a native library movie.
+func (a *App) nativeMovieMeta(ctx context.Context, t importer.Title, fresh bool) *seerr.Movie {
+	c := a.C()
+	if c.Seerr == nil || t.TmdbID == 0 {
+		return nil
+	}
+	m, err := c.Seerr.Movie(ctx, t.TmdbID)
+	if err != nil {
+		slog.Warn("native library: TMDB lookup failed; using stored metadata", "title", t.Title, "err", err)
+		return nil
+	}
+	poster := seerr.Poster(m.PosterPath, "w342")
+	if (fresh || t.Poster == "") && poster != "" && poster != t.Poster {
+		if _, err := a.Native.store.UpdateTitle(t.Key(), func(x *importer.Title) { x.Poster = poster }); err != nil {
+			slog.Warn("native library: could not save library.json", "err", err)
+		}
+	}
+	return &m
+}
+
 func (a *App) nativeMovieDetail(ctx context.Context, id int, withCollection bool) (*MovieDetail, error) {
 	n := a.Native
 	t, err := n.titleByID(media.Movie, id)
 	if err != nil {
 		return nil, err
 	}
-	c := a.C()
 	d := &MovieDetail{}
-	if c.Seerr != nil && t.TmdbID != 0 {
-		if m, err := c.Seerr.Movie(ctx, t.TmdbID); err == nil {
-			d = a.movieFromSeerr(ctx, m, withCollection)
-			if t.Poster == "" && d.Poster != "" {
-				_, _ = n.store.UpdateTitle(t.Key(), func(x *importer.Title) { x.Poster = d.Poster })
-			}
-		} else {
-			slog.Warn("native library: TMDB lookup failed; using stored metadata", "title", t.Title, "err", err)
-		}
+	if m := a.nativeMovieMeta(ctx, t, false); m != nil {
+		d = a.movieFromSeerr(ctx, *m, withCollection)
 	}
 	it, f := movieLibraryItem(t, n.Importer().OnDisk(t))
 	if it.Poster == "" {
@@ -516,7 +523,6 @@ func (a *App) nativeMovieDetail(ctx context.Context, id int, withCollection bool
 // ---------------------------------------------------------------------------
 // Management actions
 
-// nativeEpisodes applies an episode action to a native library show.
 func (a *App) nativeEpisodes(ctx context.Context, id int, act EpisodeAction) (ActionResult, error) {
 	n := a.Native
 	t, err := n.titleByID(media.TV, id)
@@ -527,7 +533,7 @@ func (a *App) nativeEpisodes(ctx context.Context, id int, act EpisodeAction) (Ac
 	if len(ids) == 0 {
 		return ActionResult{}, errors.New("no episodes given")
 	}
-	defer a.touchedNative(media.TV, id)
+	defer a.touched(ctx, media.TV, id)
 	want := set(ids)
 	switch act.Action {
 	case "delete":
@@ -570,11 +576,7 @@ func (a *App) nativeEpisodes(ctx context.Context, id int, act EpisodeAction) (Ac
 		if _, err := n.store.UpdateTitle(t.Key(), func(x *importer.Title) { monitorEpisodes(x, ids, on) }); err != nil {
 			return ActionResult{}, err
 		}
-		verb := "Monitoring"
-		if !on {
-			verb = "Stopped monitoring"
-		}
-		return ActionResult{OK: true, Count: len(ids), Message: fmt.Sprintf("%s %s", verb, plural(len(ids), "episode"))}, nil
+		return monitoringResult(on, len(ids)), nil
 	case "search":
 		req := AutoRequest{Kind: media.TV, SeriesID: id, TvdbID: t.TvdbID, TmdbID: t.TMDB(), EpisodeIDs: ids}
 		if !n.startSearch(t.Key(), func(ctx context.Context) { a.logAuto(ctx, t, req) }) {
@@ -598,7 +600,7 @@ func (a *App) nativePatch(kind media.Kind, id int, p TitlePatch) error {
 	if p.Monitored == nil {
 		return nil
 	}
-	defer a.touchedNative(kind, id)
+	defer a.touched(context.Background(), kind, id)
 	on := *p.Monitored
 	if p.Season == nil || kind == media.Movie {
 		_, err = n.store.UpdateTitle(t.Key(), func(x *importer.Title) { x.Unmonitored = !on })
@@ -641,16 +643,16 @@ func (a *App) nativeCommand(ctx context.Context, kind media.Kind, id int, name s
 	if err != nil {
 		return ActionResult{}, err
 	}
-	defer a.touchedNative(kind, id)
+	defer a.touched(ctx, kind, id)
 	switch name {
 	case "refresh":
 		if kind == media.TV {
-			if _, err := a.nativeSeriesDetail(ctx, id, true); err != nil {
-				return ActionResult{}, err
-			}
+			t, _ = a.nativeSeriesMeta(ctx, t, true)
+		} else {
+			a.nativeMovieMeta(ctx, t, true)
 		}
 		n.refreshTitle(t, 0, false)
-		return ActionResult{OK: true, Message: "Metadata reloaded; Jellyfin is rescanning " + t.Title}, nil
+		return ActionResult{OK: true, Message: "Refresh started."}, nil
 	case "search":
 		return a.SearchMissing(ctx, t, true)
 	}
@@ -664,7 +666,7 @@ func (a *App) nativeDeleteMovieFile(ctx context.Context, id int, removeTorrent, 
 	if err != nil {
 		return ActionResult{}, err
 	}
-	defer a.touchedNative(media.Movie, id)
+	defer a.touched(ctx, media.Movie, id)
 	var paths []string
 	notOurs := 0
 	for _, f := range n.Importer().OnDisk(t) {
@@ -739,7 +741,7 @@ func (a *App) nativeRemoveTitle(ctx context.Context, kind media.Kind, id int, de
 	slog.Info("native library: title removed", "title", t.Title, "deleteFiles", deleteFiles, "removeTorrent", removeTorrent)
 	n.forgetShows()
 	n.refreshTitle(t, 0, deleteFiles)
-	a.touchedNative(kind, id)
+	a.touched(ctx, kind, id)
 	if a.Library != nil {
 		a.Library.Load(ctx)
 	}
@@ -767,7 +769,6 @@ func (n *Native) deleteFiles(ctx context.Context, t importer.Title, paths []stri
 		for _, why := range res.Refused {
 			return ActionResult{}, errors.New("nothing deleted: " + why)
 		}
-		return ActionResult{OK: true, Message: "Nothing to delete."}, nil
 	}
 	slog.Info("native library: files deleted", "title", t.Title, "files", len(res.Deleted), "subtitles", len(res.Subtitles))
 	msg := plural(len(res.Deleted), "file") + " deleted"
@@ -926,17 +927,6 @@ func (n *Native) removeTorrents(ctx context.Context, deleted []importer.FileReco
 	return removed, kept, err
 }
 
-// touchedNative forgets the cached page of a native title and reloads the
-// library list soon.
-func (a *App) touchedNative(kind media.Kind, id int) {
-	a.detailMu.Lock()
-	delete(a.details, fmt.Sprintf("%s:%d", kind, id))
-	a.detailMu.Unlock()
-	if a.Library != nil {
-		a.Library.Refresh(context.Background())
-	}
-}
-
 // ---------------------------------------------------------------------------
 // Missing search
 
@@ -1072,14 +1062,13 @@ func (n *Native) searchAllMissing(ctx context.Context) {
 		if t.Unmonitored || NativeID(t) == 0 || !a.nativeLib(t.Kind) {
 			continue
 		}
+		key := t.Key()
 		run := func(req AutoRequest) {
 			flush()
 			tctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-			defer cancel()
-			if n.claimSearch(t.Key()) {
-				a.logAuto(tctx, t, req)
-				n.releaseSearch(t.Key())
-			}
+			a.logAuto(tctx, t, req)
+			cancel()
+			n.releaseSearch(key)
 			select {
 			case <-ctx.Done():
 			case <-time.After(missingPause):
@@ -1090,7 +1079,7 @@ func (n *Native) searchAllMissing(ctx context.Context) {
 		cancel()
 		if err != nil {
 			slog.Warn("missing search", "title", t.Title, "err", err)
-		} else if count > 0 {
+		} else if count > 0 && n.claimSearch(key) {
 			run(req)
 		}
 		if ctx.Err() != nil {
@@ -1099,13 +1088,17 @@ func (n *Native) searchAllMissing(ctx context.Context) {
 		if at, err := time.Parse(time.RFC3339, t.UpgradeAt); err == nil && time.Since(at) < upgradeEvery {
 			continue
 		}
-		cur, ok := n.store.BeginUpgradeCheck(t.Key(), t.UpgradeAt)
-		if !ok {
+		// A busy title must not lose its weekly check.
+		if !n.claimSearch(key) {
 			continue
 		}
-		if req, count := a.upgradeRequest(cur); count > 0 {
-			run(req)
+		if cur, ok := n.store.BeginUpgradeCheck(key, t.UpgradeAt); ok {
+			if req, count := a.upgradeRequest(cur); count > 0 {
+				run(req)
+				continue
+			}
 		}
+		n.releaseSearch(key)
 	}
 	flush()
 	if ctx.Err() == nil {
@@ -1175,7 +1168,6 @@ func (a *App) upgradeRequest(t importer.Title) (AutoRequest, int) {
 // search covers it. The schedule is in memory; after a restart every
 // recent episode is searched once more.
 func (n *Native) airLoop(ctx context.Context) {
-	start := time.Now()
 	last := map[string]time.Time{}
 	var metaAt time.Time
 	t := time.NewTicker(airTick)
@@ -1186,7 +1178,7 @@ func (n *Native) airLoop(ctx context.Context) {
 			return
 		case <-t.C:
 		}
-		if !n.app.Settings.Get().Import.Native() || !n.app.nativeLib(media.TV) || time.Since(start) < 2*time.Minute {
+		if !n.app.nativeLib(media.TV) {
 			continue
 		}
 		if time.Since(metaAt) > metaMaxAge {
@@ -1199,7 +1191,7 @@ func (n *Native) airLoop(ctx context.Context) {
 
 // airTick is how often airLoop looks for new episodes; it searches only
 // when airedSearchEvery says so.
-var airTick = 15 * time.Minute
+const airTick = 15 * time.Minute
 
 // airedSearchEvery is how often a show is searched for an episode that
 // aired days ago and is missing; 0 means not any more.

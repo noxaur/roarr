@@ -88,11 +88,7 @@ func (a *App) SeriesEpisodes(ctx context.Context, seriesID int, act EpisodeActio
 				_ = c.Sonarr.EnsureSeasonsMonitored(ctx, seriesID, keys(seasons))
 			}
 		}
-		verb := "Monitoring"
-		if !on {
-			verb = "Stopped monitoring"
-		}
-		return ActionResult{OK: true, Count: len(ids), Message: fmt.Sprintf("%s %s", verb, plural(len(ids), "episode"))}, nil
+		return monitoringResult(on, len(ids)), nil
 	case "search":
 		if err := c.Sonarr.SearchEpisodes(ctx, ids); err != nil {
 			return ActionResult{}, err
@@ -100,6 +96,14 @@ func (a *App) SeriesEpisodes(ctx context.Context, seriesID int, act EpisodeActio
 		return ActionResult{OK: true, Count: len(ids), Message: "Sonarr is searching for " + plural(len(ids), "episode")}, nil
 	}
 	return ActionResult{}, fmt.Errorf("unknown action %q", act.Action)
+}
+
+func monitoringResult(on bool, count int) ActionResult {
+	verb := "Monitoring"
+	if !on {
+		verb = "Stopped monitoring"
+	}
+	return ActionResult{OK: true, Count: count, Message: verb + " " + plural(count, "episode")}
 }
 
 // TitlePatch changes title-level settings. Nil fields stay as they are.
@@ -278,7 +282,9 @@ func (a *App) touched(ctx context.Context, kind media.Kind, id int) {
 	a.detailMu.Lock()
 	delete(a.details, fmt.Sprintf("%s:%d", kind, id))
 	a.detailMu.Unlock()
-	a.Library.Refresh(ctx)
+	if a.Library != nil {
+		a.Library.Refresh(ctx)
+	}
 }
 
 func positive(ids []int) []int {
