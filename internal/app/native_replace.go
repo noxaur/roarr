@@ -76,6 +76,11 @@ func (n *Native) replaceClaimed(ctx context.Context, j *NativeJob, reason string
 		n.mu.Lock()
 		j.replacing = false
 		n.mu.Unlock()
+		// A lookup during replacement omits this job from the queue,
+		// even if we end up keeping it.
+		if job.Kind == media.TV {
+			n.forgetShows()
+		}
 	}()
 	if reason == "" {
 		reason = job.Message
@@ -91,11 +96,26 @@ func (n *Native) replaceClaimed(ctx context.Context, j *NativeJob, reason string
 	if c.QBit == nil {
 		return AutoResult{}, fmt.Errorf("qbittorrent %w", ErrNotConfigured)
 	}
+	title, found := n.store.Title(job.TitleKey)
+	manual := !discard && !job.Bad
+	var search func() (AutoResult, error)
+	var err error
+	if manual {
+		if !found {
+			return AutoResult{}, errors.New("the download's title is no longer tracked")
+		}
+		search, err = n.app.prepareReplacement(ctx, job, title, manual)
+		if err != nil {
+			return AutoResult{}, err
+		}
+		if search == nil {
+			return AutoResult{}, errors.New("nothing is missing, so the download was kept")
+		}
+	}
 	if err := c.QBit.Delete(ctx, hash, true); err != nil {
 		return AutoResult{}, fmt.Errorf("could not remove the failed torrent: %w", err)
 	}
 	n.blocklist.Add(Blocked{Release: job.Release, Hash: hash, Indexer: job.Indexer, Kind: job.Kind, TitleKey: job.TitleKey, Title: job.TitleName, Reason: reason})
-	title, _ := n.store.Title(job.TitleKey)
 	if discard {
 		var paths []string
 		for _, f := range n.store.Files(job.TitleKey) {
@@ -109,14 +129,18 @@ func (n *Native) replaceClaimed(ctx context.Context, j *NativeJob, reason string
 			}
 		}
 	}
-	req, err := n.app.replaceRequest(ctx, job, title)
+	if !manual {
+		// A failed release must leave the queue even if lookup fails.
+		// Discarded files also have to be gone before checking for gaps.
+		search, err = n.app.prepareReplacement(ctx, job, title, manual)
+	}
 	var res AutoResult
 	switch {
 	case err != nil:
-	case req.Kind == "":
+	case search == nil:
 		res.Message = "Nothing is missing."
 	default:
-		res, err = n.app.Auto(ctx, req)
+		res, err = search()
 	}
 	var got []string
 	for _, g := range res.Grabs {
@@ -130,7 +154,7 @@ func (n *Native) replaceClaimed(ctx context.Context, j *NativeJob, reason string
 		outcome = "Blocklisted. No replacement: " + err.Error()
 	case len(got) > 0:
 		state, outcome = "replaced", "Blocklisted and replaced by "+strings.Join(got, ", ")
-	case req.Kind == "":
+	case search == nil:
 		state, outcome = "replaced", "Blocklisted. Nothing is missing any more."
 	default:
 		outcome = "Blocklisted. " + res.Message
@@ -150,19 +174,26 @@ func (n *Native) replaceClaimed(ctx context.Context, j *NativeJob, reason string
 	j.State, j.Replacement = state, outcome
 	n.mu.Unlock()
 	n.save()
-	n.forgetShows()
 	slog.Info("native: replaced a failed download", "release", job.Release, "reason", reason, "result", outcome)
 	return res, err
 }
 
-// replaceRequest is the auto-grab request for what a failed job was meant
-// to fill and the library still misses. An empty Kind means nothing.
-func (a *App) replaceRequest(ctx context.Context, j NativeJob, t importer.Title) (AutoRequest, error) {
+// Resolve the original selection once, but search only after blocklisting
+// the old release. A nil search means every target is on disk or queued.
+func (a *App) prepareReplacement(ctx context.Context, j NativeJob, t importer.Title, manual bool) (func() (AutoResult, error), error) {
 	if j.Kind == media.Movie {
 		if t.TmdbID == 0 {
-			return AutoRequest{}, errors.New("the movie has no TMDB id")
+			return nil, errors.New("the movie has no TMDB id")
 		}
-		return AutoRequest{Kind: media.Movie, MovieTmdb: []int{t.TmdbID}}, nil
+		req := AutoRequest{Kind: media.Movie, MovieTmdb: []int{t.TmdbID}}
+		movies, err := a.autoMovieTargets(ctx, req)
+		if err != nil || len(movies) == 0 {
+			return nil, err
+		}
+		if movies[0].TmdbID != t.TmdbID {
+			return nil, errors.New("the download belongs to a different movie")
+		}
+		return func() (AutoResult, error) { return a.autoMovies(ctx, req, movies) }, nil
 	}
 	want := map[[2]int]bool{}
 	for _, w := range j.Wanted {
@@ -179,23 +210,46 @@ func (a *App) replaceRequest(ctx context.Context, j NativeJob, t importer.Title)
 	if a.nativeLib(media.TV) {
 		id = NativeID(t)
 	}
-	if id == 0 || len(want) == 0 {
-		return AutoRequest{}, errors.New("roarr does not know which episodes the download was for")
+	if len(want) == 0 || id == 0 && t.TvdbID == 0 && t.TMDB() == 0 {
+		return nil, errors.New("roarr does not know which episodes the download was for")
 	}
-	d, err := a.Series(ctx, id, true)
+	var d *SeriesDetail
+	var err error
+	if id != 0 {
+		d, err = a.Series(ctx, id, true)
+	} else {
+		// The preview cache can still show this download as queued.
+		a.Native.forgetShows()
+		d, err = a.SeriesByTvdb(ctx, t.TvdbID, t.TMDB())
+	}
 	if err != nil {
-		return AutoRequest{}, err
+		return nil, err
+	}
+	if d.queueErr != nil {
+		return nil, errQueueUnknown
+	}
+	if t.TvdbID != 0 && d.TvdbID != 0 && t.TvdbID != d.TvdbID || t.TMDB() != 0 && d.TmdbID != 0 && t.TMDB() != d.TmdbID {
+		return nil, errors.New("the download belongs to a different show")
 	}
 	var ids []int
+	requested := len(want)
 	for _, s := range d.Seasons {
 		for _, e := range s.Episodes {
-			if want[[2]int{e.Season, e.Number}] && !e.HasFile && !e.Queued {
+			pair := [2]int{e.Season, e.Number}
+			if !want[pair] {
+				continue
+			}
+			delete(want, pair)
+			if !e.HasFile && !e.Queued {
 				ids = append(ids, e.ID)
 			}
 		}
 	}
-	if len(ids) == 0 {
-		return AutoRequest{}, nil
+	if len(want) == requested || manual && len(want) != 0 {
+		return nil, errors.New("the requested episodes could not be found")
 	}
-	return AutoRequest{Kind: media.TV, SeriesID: id, TvdbID: d.TvdbID, TmdbID: d.TmdbID, EpisodeIDs: ids}, nil
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	return func() (AutoResult, error) { return a.autoEpisodes(ctx, AutoRequest{Kind: media.TV}, d, ids) }, nil
 }

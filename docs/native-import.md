@@ -146,6 +146,10 @@ gone, Jellyfin scans the whole library.
 
 ### Missing search
 
+- **Get missing** on the library shelf sends `missingOnly` to `POST /api/auto`
+  for shows. It uses the monitored gaps counted on the shelf, including
+  monitored specials, and skips individual episodes already in the queue.
+  An explicit episode pick can still include an unmonitored episode.
 - **Manual:** **Search** on a title (`POST /api/{kind}/{id}/command/search`)
   searches for its missing items. A movie is searched also when it is not
   monitored. **Search** for selected episodes
@@ -596,7 +600,7 @@ Rules for a hook:
 |---|---|
 | `POST /api/grab` | The same request. In native mode the result has `"via": "roarr"`. |
 | `GET /api/live` (activity message) | Adds rows with `"source": "roarr"` and `id` `roarr:<hash>`. TV rows have a `watch` object for each episode, in the same format as watch-first jobs. |
-| `POST /api/activity/{hash}/replace` | Reuses the native job’s selection and keeps imported files. A fresh series-wide search could pick unrelated missing episodes. |
+| `POST /api/activity/{hash}/replace` | Looks up the native job’s original movie or episodes before a manual retry. An incomplete lookup leaves the download intact. A successful lookup lets roarr remove and blocklist the release before searching for a replacement. Imported files stay. |
 | `DELETE /api/activity/roarr:<hash>` | Removes the torrent and its data from qBittorrent and forgets the job. Library files stay, because they are hardlinks or copies. |
 | `GET /api/imports` | Shows the native settings, all jobs with the placement and errors of each file, the tracked titles, the imported files, the blocklist and the takeover progress. `?title=tv:tmdb:1399` shows the files of one title. |
 | `GET /api/imports?summary=1` | Admin polls every four seconds. To avoid sending the library each time, this returns `fileCount`, the 12 newest job summaries, the mode, standalone flag, blocklist and takeover progress. |
