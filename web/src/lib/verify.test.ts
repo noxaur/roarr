@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ActivityItem, VerifyCheck, VerifyRecord } from "./api";
-import { byHash, forActivity, forEpisode, forMovie, headline, isBlocking, isFlagged, orphans, outcome, problems } from "./verify";
+import { byHash, forActivity, forEpisode, forMovie, headline, isBlocking, isFlagged, orphans, outcome, problems, tag } from "./verify";
 
 const rec = (over: Partial<VerifyRecord>): VerifyRecord => ({
   hash: "aa",
@@ -42,7 +42,39 @@ describe("outcome", () => {
     expect(isBlocking(r)).toBe(true);
     expect(headline(r)).toBe("no release left");
   });
+  it("keeps exhausted replacements visible even when the request succeeded", () => {
+    const result = { missing: [22], grabs: null, waitedMs: 2, message: "No suitable release found for this selection." };
+    const r = rec({ rejected: true, regrab: { at: "", auto: true, message: "", result } });
+    expect(outcome(r)).toBe("regrabFailed");
+    expect(orphans([r], [])).toEqual([r]);
+    expect(headline(r)).toBe(result.message);
+  });
+  it("distinguishes an uncertain push from a successful no-op", () => {
+    const result = { grabs: null, waitedMs: 0, message: "Nothing is missing." };
+    const regrab = { at: "", auto: false, message: result.message, result };
+    expect(outcome(rec({ rejected: true, regrab }))).toBe("ok");
+    const grabs = [{ release: "Show", fills: 1, result: { ok: true, unconfirmed: true, message: "lost" } }];
+    const r = rec({ rejected: true, regrab: { ...regrab, result: { ...result, grabs, message: "Grabbed 1 release" } } });
+    expect(isBlocking(r)).toBe(true);
+    expect(isFlagged(r)).toBe(true);
+    expect(tag(r)).toBe("Replacement unconfirmed");
+    expect(headline(r)).toContain("Check your download client");
+    expect(outcome({ ...r, rejected: false, dismissed: true })).toBe("ok");
+  });
+  it("counts a confirmed retry only when it fills the last gap", () => {
+    const grabs = [
+      { release: "First", fills: 1, result: { ok: false, retryable: true, message: "rejected" } },
+      { release: "Second", fills: 1, result: { ok: true, message: "sent" } },
+    ];
+    const result = { grabs, waitedMs: 1, message: "Grabbed 1 release" };
+    const regrab = { at: "", auto: false, message: result.message, result };
+    const r = rec({ rejected: true, regrab });
+    expect(outcome(r)).toBe("regrabbed");
+    expect(isFlagged(r)).toBe(false);
+    expect(isBlocking({ ...r, regrab: { ...regrab, result: { ...result, missing: [2] } } })).toBe(true);
+  });
   it("waits while not judged; pass and skip need nothing", () => {
+    expect(outcome(rec({ rejected: true, verdict: verdict("fail") }))).toBe("checking");
     expect(outcome(rec({ state: "checking" }))).toBe("checking");
     expect(outcome(rec({ state: "done" }))).toBe("checking");
     expect(outcome(rec({ verdict: verdict("pass") }))).toBe("ok");

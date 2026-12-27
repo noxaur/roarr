@@ -11,7 +11,7 @@ import { useRouter } from "@/lib/router";
 import { usePointerSelect } from "@/lib/select";
 import { useKeeper, useStore } from "@/lib/store";
 import { baseName, jobTag, useConverting } from "@/lib/transcode";
-import { forEpisode, isBlocking, isFlagged } from "@/lib/verify";
+import { forEpisode, isBlocking, isFlagged, tag } from "@/lib/verify";
 import { useSearch } from "@/lib/useSearch";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -289,8 +289,8 @@ function SeriesView({ d, reload, prefs }: { d: SeriesDetail; reload: () => void;
       } else {
         const res = await autoGet({ kind: "tv", seriesId: d.inLibrary ? d.id : 0, tvdbId: d.tvdbId, tmdbId: d.tmdbId, episodeIds: selArr }, scopeTitle, recovery);
         if (res) {
-          if (!res.missing?.length) markGot(selArr, ctaWhat);
-          afterGrab(res.grabs?.find((g) => g.result.ok)?.result.seriesId);
+          if (res.complete) markGot(selArr, ctaWhat);
+          afterGrab(res.confirmed.seriesId);
         }
       }
     } finally {
@@ -427,7 +427,7 @@ function SeriesView({ d, reload, prefs }: { d: SeriesDetail; reload: () => void;
       return;
     }
     const res = await autoGet({ kind: "tv", seriesId: d.id, episodeIds: ids }, describe(eps), recovery);
-    if (res && !res.missing?.length) clearTicks();
+    if (res?.complete) clearTicks();
     afterGrab();
   };
 
@@ -435,8 +435,8 @@ function SeriesView({ d, reload, prefs }: { d: SeriesDetail; reload: () => void;
     tickOnly(ids);
     const res = await autoGet({ kind: "tv", seriesId: lib ? d.id : 0, tvdbId: d.tvdbId, tmdbId: d.tmdbId, episodeIds: ids }, ids.length === 1 ? label(ids[0]) : plural(ids.length, "episode"), recovery);
     if (res) {
-      if (!res.missing?.length) clearTicks();
-      afterGrab(res.grabs?.find((g) => g.result.ok)?.result.seriesId);
+      if (res.complete) clearTicks();
+      afterGrab(res.confirmed.seriesId);
     }
   };
 
@@ -448,22 +448,25 @@ function SeriesView({ d, reload, prefs }: { d: SeriesDetail; reload: () => void;
   // One episode's actions, shared by its ⋯ menu and its right-click menu.
   const epMenu = (e: EpisodeDetail, C: MenuParts) => {
     const code = label(e.id);
+    const record = checks.get(e.id);
     return (
       <>
         <C.Label className="font-mono text-[11px] font-normal">
           {code}
           {e.file && <span className="mt-1 block break-all text-muted-foreground">{e.file.path}</span>}
         </C.Label>
-        {checks.has(e.id) && (
+        {record && (
           <>
-            <C.Item onSelect={() => verdict.regrab(checks.get(e.id)!)}>
+            <C.Item onSelect={() => verdict.regrab(record)}>
               <RotateCcw /> Re-grab
             </C.Item>
-            <C.Item onSelect={() => verdict.recheck(checks.get(e.id)!)}>
-              <RefreshCw /> Re-check
-            </C.Item>
-            <C.Item onSelect={() => verdict.keep(checks.get(e.id)!)}>
-              <ShieldCheck /> Keep anyway
+            {!record.rejected && (
+              <C.Item onSelect={() => verdict.recheck(record)}>
+                <RefreshCw /> Re-check
+              </C.Item>
+            )}
+            <C.Item onSelect={() => verdict.keep(record)}>
+              <ShieldCheck /> {record.rejected ? "Dismiss" : "Keep anyway"}
             </C.Item>
             <C.Sep />
           </>
@@ -736,7 +739,7 @@ function SeriesView({ d, reload, prefs }: { d: SeriesDetail; reload: () => void;
                             data-sel={e.aired ? String(e.id) : undefined}
                             disabled={!e.aired}
                             aria-pressed={on}
-                            aria-label={`${code} ${e.title}: ${st === "have" ? "on disk" : st === "live" ? "downloading" : st === "miss" ? "missing" : "not aired"}${failed ? ", fails check" : ""}`}
+                            aria-label={`${code} ${e.title}: ${st === "have" ? "on disk" : st === "live" ? "downloading" : st === "miss" ? "missing" : "not aired"}${failed ? `, ${tag(rec)}` : ""}`}
                             title={`${code} ${e.title}${e.file ? `\n${[e.file.quality, e.file.codec, bytes(e.file.size)].filter(Boolean).join(" ")}` : ""}`}
                             onClick={(ev) => {
                               if (pointer.swallowClick()) return;

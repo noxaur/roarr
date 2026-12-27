@@ -700,6 +700,12 @@ async function handle(req, res) {
       publishFeed(verifyMessage());
       return json(res, r);
     }
+    if (m[3] === "regrab") {
+      r.rejected = true;
+      r.dismissed = false;
+      delete r.regrab;
+      publishFeed(verifyMessage());
+    }
     setTimeout(() => {
       if (m[3] === "recheck") {
         if (r.verdict) r.verdict.at = new Date().toISOString();
@@ -707,14 +713,16 @@ async function handle(req, res) {
         publishFeed(verifyMessage());
         return json(res, r);
       }
-      r.rejected = true;
-      r.dismissed = false;
-      if (r.hash === "d00e0011") {
-        r.regrab = { at: new Date().toISOString(), auto: false, message: "", error: "no release left that passes your rules" };
+      const result = r.kind === "tv"
+        ? autoResult(r)
+        : autoResult({ kind: "movie", movies: [movieDetails.find((x) => x.id === r.movieId)?.tmdbId], upgrade: true });
+      const at = new Date().toISOString();
+      if (r.hash === "d00e0011" || !result) {
+        r.regrab = { at, auto: false, message: "", error: result ? "no release left that passes your rules" : "title no longer in library" };
         publishFeed(verifyMessage());
         return json(res, { error: r.regrab.error }, 424);
       }
-      r.regrab = { at: new Date().toISOString(), auto: false, message: "Grabbed 1 release for 1 episode.", note: "Deleted 1 imported file(s)." };
+      r.regrab = { at, auto: false, message: result.message, result };
       publishFeed(verifyMessage());
       json(res, r);
     }, 900);

@@ -7,7 +7,7 @@ import { Link, useRouter } from "@/lib/router";
 import { downloadGroups, downloadMessages, retryRequest, statusText } from "@/lib/activity";
 import { useStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
-import { headline, hrefOf, isBlocking, isFlagged } from "@/lib/verify";
+import { headline, hrefOf, isBlocking, isFlagged, tag } from "@/lib/verify";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { useConfirm } from "@/components/Confirm";
@@ -117,7 +117,7 @@ function Row({ a, rec, attention, onRemove, onRetry }: { a: ActivityItem; rec?: 
   // generic stuck-download ones.
   const failed = !!rec && isBlocking(rec);
   const label = [a.title, a.subtitle].filter(Boolean).join(" ");
-  const status = failed ? (rec.rejected ? "Replacement failed" : "Failed check") : statusText(a.status);
+  const status = failed ? tag(rec) : statusText(a.status);
   const title = a.href ? (
     <Link to={a.href} title={a.release} className="rounded-[2px] outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/60">
       {a.title}
@@ -229,7 +229,7 @@ function CheckRow({ r }: { r: VerifyRecord }) {
             )}
           </span>
           <span className="text-[12px] text-bad" title={headline(r)}>
-            {r.rejected ? "Replacement failed" : "Failed check"}
+            {tag(r)}
           </span>
         </div>
         <VerdictChecks r={r} className="mt-2" />
