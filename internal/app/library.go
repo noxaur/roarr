@@ -5,7 +5,9 @@ import (
 	"crypto/sha1"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"log/slog"
+	"maps"
 	"reflect"
 	"sort"
 	"strconv"
@@ -16,12 +18,12 @@ import (
 	"github.com/noxaur/roarr/internal/media"
 )
 
-// LibraryItem is the compact, list-friendly view of a show or movie that is
-// already in Sonarr/Radarr. The whole library is shipped to the browser once
-// so typing in the search box filters it with zero network round-trips.
+// The browser receives the whole library so typing in the search box
+// filters it without a network round trip.
 type LibraryItem struct {
 	Key        string     `json:"key"` // "tv:12" | "movie:4"
 	Kind       media.Kind `json:"kind"`
+	Source     string     `json:"source,omitempty"`
 	ID         int        `json:"id"`
 	Title      string     `json:"title"`
 	SortTitle  string     `json:"sortTitle,omitempty"`
@@ -57,11 +59,6 @@ type Patch struct {
 	Errors map[string]string `json:"errors"`
 }
 
-type subscriber struct {
-	ch chan Patch
-}
-
-// Library caches the Sonarr + Radarr libraries in memory.
 type Library struct {
 	app *App
 
@@ -73,18 +70,18 @@ type Library struct {
 	byTmdbShow  map[int]int
 	byTmdbMovie map[int]int
 
-	etag   string
-	at     time.Time
-	errors map[string]string
-	kick   chan struct{}
-	subs   map[*subscriber]struct{}
-	last   Patch
+	etag               string
+	started, published uint64
+	errors             map[string]string
+	kick               chan struct{}
+	subs               map[chan Patch]struct{}
+	last               Patch
 }
 
 func newLibrary(a *App) *Library {
 	return &Library{
 		app: a, errors: map[string]string{},
-		kick: make(chan struct{}, 1), subs: map[*subscriber]struct{}{},
+		kick: make(chan struct{}, 1), subs: map[chan Patch]struct{}{},
 	}
 }
 
@@ -95,26 +92,18 @@ func newLibrary(a *App) *Library {
 func (l *Library) Subscribe() (LibrarySnapshot, Patch, <-chan Patch, func()) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	s := &subscriber{ch: make(chan Patch, 8)}
+	s := make(chan Patch, 8)
 	l.subs[s] = struct{}{}
 	cancel := func() {
 		l.mu.Lock()
 		defer l.mu.Unlock()
 		if _, ok := l.subs[s]; ok {
 			delete(l.subs, s)
-			close(s.ch)
+			close(s)
 		}
 	}
-	snap := LibrarySnapshot{Etag: l.etag, Items: l.items, Errors: cloneErrors(l.errors)}
-	return snap, l.last, s.ch, cancel
-}
-
-func cloneErrors(in map[string]string) map[string]string {
-	out := make(map[string]string, len(in))
-	for k, v := range in {
-		out[k] = v
-	}
-	return out
+	snap := LibrarySnapshot{Etag: l.etag, Items: l.items, Errors: maps.Clone(l.errors)}
+	return snap, l.last, s, cancel
 }
 
 // Find returns an item by key ("tv:12").
@@ -155,6 +144,45 @@ func (l *Library) findIDLocked(index map[int]int, id int) (LibraryItem, bool) {
 	return LibraryItem{}, false
 }
 
+// A tab may still show the old library. Bind actions to the displayed
+// source without including internal server addresses in the shelf.
+func (c *Clients) librarySource(k media.Kind) string {
+	if cl := c.Arr(k); cl != nil {
+		sum := sha1.Sum([]byte(cl.Base))
+		return hex.EncodeToString(sum[:8])
+	}
+	return "roarr"
+}
+
+func (l *Library) changeSources(old, next *Clients) {
+	tv := old.librarySource(media.TV) != next.librarySource(media.TV)
+	movie := old.librarySource(media.Movie) != next.librarySource(media.Movie)
+	if !tv && !movie {
+		return
+	}
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.published = l.started // discard loads still running against the old clients
+	if l.etag == "" {
+		return
+	}
+	errs := maps.Clone(l.errors)
+	if tv {
+		delete(errs, "sonarr")
+	}
+	if movie {
+		delete(errs, "radarr")
+	}
+	var kept []LibraryItem
+	for _, it := range l.items {
+		if it.Kind == media.TV && !tv || it.Kind == media.Movie && !movie {
+			kept = append(kept, it)
+		}
+	}
+	l.installLocked(kept, errs)
+}
+
 // Refresh asks the loop to reload soon (coalesced).
 func (l *Library) Refresh(ctx context.Context) {
 	select {
@@ -163,60 +191,79 @@ func (l *Library) Refresh(ctx context.Context) {
 	}
 }
 
+// Only an explicit [] means the library is empty. On a decode error
+// even a nonempty slice may contain incomplete rows.
+func requireList[T any](items []T, err error) ([]T, error) {
+	if err != nil {
+		return nil, err
+	}
+	if items == nil {
+		return nil, errors.New("expected a list from the server")
+	}
+	return items, nil
+}
+
 // Load reloads synchronously.
 func (l *Library) Load(ctx context.Context) {
+	l.mu.Lock()
+	l.started++
+	load := l.started
+	l.mu.Unlock()
+
 	c := l.app.C()
 	var (
-		wg     sync.WaitGroup
-		series []arr.Series
-		movies []arr.Movie
-		errs   = map[string]string{}
-		emu    sync.Mutex
+		wg                  sync.WaitGroup
+		series              []arr.Series
+		movies              []arr.Movie
+		seriesErr, movieErr error
 	)
-	fetch := func(service string, f func() error) {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			if err := f(); err != nil {
-				emu.Lock()
-				errs[service] = err.Error()
-				emu.Unlock()
-			}
-		}()
-	}
 	if c.Sonarr != nil {
-		fetch("sonarr", func() (err error) { series, err = c.Sonarr.AllSeries(ctx); return })
+		wg.Go(func() { series, seriesErr = requireList(c.Sonarr.AllSeries(ctx)) })
 	}
 	if c.Radarr != nil {
-		fetch("radarr", func() (err error) { movies, err = c.Radarr.Movies(ctx); return })
+		wg.Go(func() { movies, movieErr = requireList(c.Radarr.Movies(ctx)) })
 	}
 	wg.Wait()
 
+	errs := map[string]string{}
+	if seriesErr != nil {
+		errs["sonarr"] = seriesErr.Error()
+	}
+	if movieErr != nil {
+		errs["radarr"] = movieErr.Error()
+	}
+
 	items := make([]LibraryItem, 0, len(series)+len(movies))
+	tv, movie := c.librarySource(media.TV), c.librarySource(media.Movie)
 	for _, s := range series {
-		items = append(items, seriesItem(s))
+		it := seriesItem(s)
+		it.Source = tv
+		items = append(items, it)
 	}
 	for _, m := range movies {
-		items = append(items, movieItem(m))
+		it := movieItem(m)
+		it.Source = movie
+		items = append(items, it)
 	}
 	items = l.app.appendNativeItems(items)
-	l.apply(items, errs)
+	l.mu.Lock()
+	if load > l.published {
+		l.published = load
+		l.applyLocked(items, errs)
+	}
+	l.mu.Unlock()
 	for k, v := range errs {
 		slog.Warn("library refresh failed", "service", k, "err", v)
 	}
 }
 
-// apply installs a freshly loaded library and delivers the change to
+// applyLocked installs a freshly loaded library and delivers the change to
 // subscribers. The etag covers items and errors, so an error-only change is
 // a patch too.
-func (l *Library) apply(items []LibraryItem, errs map[string]string) {
-	if items == nil {
-		items = []LibraryItem{}
-	}
+func (l *Library) applyLocked(items []LibraryItem, errs map[string]string) {
 	if errs == nil {
 		errs = map[string]string{}
 	}
-	l.mu.Lock()
 	// Keep the previous side of the library when one service failed.
 	if errs["sonarr"] != "" || errs["radarr"] != "" {
 		for _, old := range l.items {
@@ -225,11 +272,16 @@ func (l *Library) apply(items []LibraryItem, errs map[string]string) {
 			}
 		}
 	}
+	l.installLocked(items, errs)
+}
+
+func (l *Library) installLocked(items []LibraryItem, errs map[string]string) {
+	if items == nil {
+		items = []LibraryItem{}
+	}
 	sort.Slice(items, func(i, j int) bool { return sortKey(items[i]) < sortKey(items[j]) })
 	etag := etagOf(items, errs)
 	if etag == l.etag {
-		l.at = time.Now()
-		l.mu.Unlock()
 		return
 	}
 	byKey := make(map[string]int, len(items))
@@ -255,9 +307,8 @@ func (l *Library) apply(items []LibraryItem, errs map[string]string) {
 			l.byTmdbMovie[it.TmdbID] = i
 		}
 	}
-	l.items, l.byKey, l.etag, l.at, l.errors = items, byKey, etag, time.Now(), errs
+	l.items, l.byKey, l.etag, l.errors = items, byKey, etag, errs
 	l.publishLocked(p)
-	l.mu.Unlock()
 }
 
 func etagOf(items []LibraryItem, errs map[string]string) string {
@@ -270,7 +321,7 @@ func etagOf(items []LibraryItem, errs map[string]string) string {
 }
 
 func (l *Library) diffLocked(items []LibraryItem, byKey map[string]int, errs map[string]string, etag string) Patch {
-	p := Patch{From: l.etag, Etag: etag, Upsert: []LibraryItem{}, Remove: []string{}, Errors: cloneErrors(errs)}
+	p := Patch{From: l.etag, Etag: etag, Upsert: []LibraryItem{}, Remove: []string{}, Errors: maps.Clone(errs)}
 	for _, it := range items {
 		if i, ok := l.byKey[it.Key]; !ok || !reflect.DeepEqual(l.items[i], it) {
 			p.Upsert = append(p.Upsert, it)
@@ -293,10 +344,10 @@ func (l *Library) publishLocked(p Patch) {
 	}
 	for s := range l.subs {
 		select {
-		case s.ch <- p:
+		case s <- p:
 		default:
 			delete(l.subs, s)
-			close(s.ch)
+			close(s)
 		}
 	}
 }

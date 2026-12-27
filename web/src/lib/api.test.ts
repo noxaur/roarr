@@ -84,3 +84,23 @@ it("requests the AV1 queue summary for polls and both actions without changing t
     ["POST", "/api/transcode/resume"],
   ]);
 });
+
+it("sends the displayed library source with management actions", async () => {
+  const f = stub(answer(200, { ok: true }));
+  const movie = { kind: "movie", id: 5, source: "previous" } as const;
+  await api.removeTitle(movie, true, true);
+  await api.deleteMovieFile(movie, { keepMonitored: true });
+  await api.episodes({ kind: "tv", id: 7, source: "other" }, "delete", [19], { removeTorrent: true });
+  expect(f.mock.calls.map(([url]) => url)).toEqual([
+    "/api/movie/5?source=previous&deleteFiles=1&removeTorrent=1",
+    "/api/movie/5/file?source=previous&keepMonitored=1",
+    "/api/tv/7/episodes",
+  ]);
+  expect(JSON.parse(String(f.mock.calls[2][1]?.body))).toEqual({ source: "other", action: "delete", episodeIds: [19], removeTorrent: true });
+  await api.patchTitle(movie, { monitored: false });
+  expect(JSON.parse(String(f.mock.calls[3][1]?.body))).toEqual({ source: "previous", monitored: false });
+  await api.titleCommand(movie, "search");
+  expect(f.mock.calls[4][0]).toBe("/api/movie/5/command/search?source=previous");
+  expect(() => api.removeTitle({ kind: "movie", id: 5 }, true)).toThrow(/refresh/);
+  expect(f).toHaveBeenCalledTimes(5);
+});

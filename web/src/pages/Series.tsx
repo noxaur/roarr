@@ -256,7 +256,7 @@ function SeriesView({ d, reload, prefs }: { d: SeriesDetail; reload: () => void;
         if (res) afterGrab();
         return;
       }
-      if (!(await run(`Deleting ${describe(have)}…`, () => api.episodes(d.id, "delete", have.map((e) => e.id), { keepMonitored: true })))) return;
+      if (!(await run(`Deleting ${describe(have)}…`, () => api.episodes(d, "delete", have.map((e) => e.id), { keepMonitored: true })))) return;
     }
     setBusy(true);
     try {
@@ -329,7 +329,7 @@ function SeriesView({ d, reload, prefs }: { d: SeriesDetail; reload: () => void;
   };
 
   const episodesDo = async (action: EpisodeAction, ids: number[], pending: string) => {
-    if (await run(pending, () => api.episodes(d.id, action, ids))) changed();
+    if (await run(pending, () => api.episodes(d, action, ids))) changed();
   };
 
   const setMonitored = (ids: number[], on: boolean) => {
@@ -343,8 +343,8 @@ function SeriesView({ d, reload, prefs }: { d: SeriesDetail; reload: () => void;
     const ok = await run(
       on ? `Monitoring season ${num}…` : `Unmonitoring season ${num}…`,
       async () => {
-        await api.patchTitle("tv", d.id, { monitored: on, season: num });
-        return api.episodes(d.id, on ? "monitor" : "unmonitor", ids);
+        await api.patchTitle(d, { monitored: on, season: num });
+        return api.episodes(d, on ? "monitor" : "unmonitor", ids);
       },
       on ? `Season ${num} monitored` : `Season ${num} unmonitored`,
     );
@@ -364,8 +364,8 @@ function SeriesView({ d, reload, prefs }: { d: SeriesDetail; reload: () => void;
     });
     if (!a) return;
     const ok = await run(`Deleting ${describe(eps)}…`, async () => {
-      const res = await api.episodes(d.id, "delete", eps.map((e) => e.id), { removeTorrent: a.checked.torrent });
-      if (a.checked.unmonitor) await api.episodes(d.id, "unmonitor", eps.map((e) => e.id));
+      const res = await api.episodes(d, "delete", eps.map((e) => e.id), { removeTorrent: a.checked.torrent });
+      if (a.checked.unmonitor) await api.episodes(d, "unmonitor", eps.map((e) => e.id));
       return res;
     });
     if (ok) {
@@ -387,7 +387,7 @@ function SeriesView({ d, reload, prefs }: { d: SeriesDetail; reload: () => void;
       danger: true,
     });
     if (!a) return;
-    if (!(await run(`Deleting ${describe(eps)}…`, () => api.episodes(d.id, "delete", eps.map((e) => e.id), { keepMonitored: true })))) return;
+    if (!(await run(`Deleting ${describe(eps)}…`, () => api.episodes(d, "delete", eps.map((e) => e.id), { keepMonitored: true })))) return;
     tickOnly(ids);
     if (a.checked.pick) {
       setSheet(true);
@@ -589,7 +589,7 @@ function SeriesView({ d, reload, prefs }: { d: SeriesDetail; reload: () => void;
             state={!d.inLibrary ? <State tone="none">Not in {app}</State> : !d.monitored ? <State tone="none">Not monitored</State> : undefined}
             actions={
               lib && (
-                <ManageMenu kind="tv" id={d.id} title={d.title} monitored={d.monitored} profileId={d.qualityProfileId} path={d.path} onChanged={changed}>
+                <ManageMenu item={d} onChanged={changed}>
                   <DropdownMenuItem disabled={have === 0} onSelect={() => deleteFiles(allEps.filter((e) => e.hasFile).map((e) => e.id))}>
                     <Trash2 /> Delete every file
                   </DropdownMenuItem>

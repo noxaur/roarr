@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Bookmark, FolderSync, Gauge, MoreHorizontal, Radar, Settings2, Trash2, X } from "lucide-react";
-import { api, type FileInfo, type Kind } from "@/lib/api";
+import { api, type FileInfo, type MovieDetail, type SeriesDetail } from "@/lib/api";
 import { errText, run } from "@/lib/actions";
 import { bytes } from "@/lib/format";
 import { useRouter } from "@/lib/router";
@@ -57,24 +57,15 @@ export function FileFacts({ file }: { file: FileInfo }) {
  * items (delete files, replace) above the removal entry.
  */
 export function ManageMenu({
-  kind,
-  id,
-  title,
-  monitored,
-  profileId,
-  path,
+  item,
   onChanged,
   children,
 }: {
-  kind: Kind;
-  id: number;
-  title: string;
-  monitored: boolean;
-  profileId?: number;
-  path?: string;
+  item: SeriesDetail | MovieDetail;
   onChanged: () => void;
   children?: ReactNode;
 }) {
+  const { kind, title, monitored, qualityProfileId: profileId, path } = item;
   const confirm = useConfirm();
   const { navigate } = useRouter();
   const { reloadLibrary } = useStore();
@@ -92,7 +83,7 @@ export function ManageMenu({
   }, [open, profiles, kind, roarr]);
 
   const patch = async (p: { monitored?: boolean; qualityProfileId?: number }, msg: string) => {
-    if (await run("Saving…", () => api.patchTitle(kind, id, p), msg)) onChanged();
+    if (await run("Saving…", () => api.patchTitle(item, p), msg)) onChanged();
   };
 
   const remove = async () => {
@@ -106,7 +97,7 @@ export function ManageMenu({
     if (!a) return;
     const ok = await run(
       `Removing ${title}…`,
-      () => api.removeTitle(kind, id, a.checked.files, a.checked.files && a.checked.torrent),
+      () => api.removeTitle(item, a.checked.files, a.checked.files && a.checked.torrent),
       a.checked.files ? `${title} and its files are gone` : `${title} removed from ${app}`,
     );
     if (ok) {
@@ -156,10 +147,10 @@ export function ManageMenu({
           </DropdownMenuSub>
         )}
         <DropdownMenuSeparator />
-        <DropdownMenuItem onSelect={() => run("Asking for a rescan…", () => api.titleCommand(kind, id, "refresh")).then((ok) => ok && setTimeout(onChanged, 2500))}>
+        <DropdownMenuItem onSelect={() => run("Asking for a rescan…", () => api.titleCommand(item, "refresh")).then((ok) => ok && setTimeout(onChanged, 2500))}>
           <FolderSync /> Rescan disk
         </DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => run(`Asking ${app}…`, () => api.titleCommand(kind, id, "search"))}>
+        <DropdownMenuItem onSelect={() => run(`Asking ${app}…`, () => api.titleCommand(item, "search"))}>
           <Radar /> {app} search
         </DropdownMenuItem>
         {children && <DropdownMenuSeparator />}

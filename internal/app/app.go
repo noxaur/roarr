@@ -67,7 +67,6 @@ func (c *Clients) rescan(ctx context.Context, k media.Kind, id int) error {
 	return nil
 }
 
-// App is the running application.
 type App struct {
 	Settings *config.Store
 	DataDir  string
@@ -101,12 +100,12 @@ type App struct {
 // New builds the app and starts background loops.
 func New(ctx context.Context, store *config.Store, dataDir string) *App {
 	a := &App{Settings: store, DataDir: dataDir, details: map[string]cachedDetail{}, Hooks: &importer.Hooks{}, langs: openTitleLanguages(dataDir)}
+	a.Library = newLibrary(a)
 	a.rebuild(store.Get())
 	store.Subscribe(func(s config.Settings) {
 		a.rebuild(s)
 		a.Library.Refresh(context.Background())
 	})
-	a.Library = newLibrary(a)
 	a.Watch = newWatchFirst(a, dataDir)
 	a.Verify = newVerification(a, dataDir)
 	a.ActivityLive = newActivityFeed(a)
@@ -148,12 +147,6 @@ func (a *App) rebuild(s config.Settings) {
 		c.Radarr = arr.NewRadarr(s.Radarr.URL, s.Radarr.APIKey)
 	}
 	searchKey := fmt.Sprint(s.Prowlarr, s.Behaviour.IndexerTimeout, s.Behaviour.CacheMinutes)
-	if s.Prowlarr.URL != "" {
-		c.Prowlarr = arr.NewProwlarr(s.Prowlarr.URL, s.Prowlarr.APIKey)
-		c.Search = search.NewEngine(c.Prowlarr)
-		c.Search.Timeout = time.Duration(s.Behaviour.IndexerTimeout) * time.Second
-		c.Search.TTL = time.Duration(s.Behaviour.CacheMinutes) * time.Minute
-	}
 	if s.Seerr.URL != "" {
 		c.Seerr = seerr.New(s.Seerr.URL, s.Seerr.APIKey)
 	}
@@ -165,16 +158,32 @@ func (a *App) rebuild(s config.Settings) {
 	}
 	a.mu.Lock()
 	old := a.clients
-	if old != nil && old.Search != nil && c.Search != nil && a.searchKey == searchKey {
-		c.Search.Close()
+	if old != nil && old.Search != nil && a.searchKey == searchKey {
 		c.Prowlarr, c.Search = old.Prowlarr, old.Search
+	} else if s.Prowlarr.URL != "" {
+		c.Prowlarr = arr.NewProwlarr(s.Prowlarr.URL, s.Prowlarr.APIKey)
+		c.Search = search.NewEngine(c.Prowlarr)
+		c.Search.Timeout = time.Duration(s.Behaviour.IndexerTimeout) * time.Second
+		c.Search.TTL = time.Duration(s.Behaviour.CacheMinutes) * time.Minute
 	}
-	a.clients, a.searchKey = c, searchKey
+	a.searchKey = searchKey
+	a.setClientsLocked(c)
 	a.mu.Unlock()
 	if old != nil && old.Search != nil && old.Search != c.Search {
 		old.Search.Close()
 	}
 	go a.discover(c, s)
+}
+
+// Service-local IDs can name different titles on a replacement server.
+func (a *App) setClientsLocked(next *Clients) {
+	if a.Library != nil && a.clients != nil {
+		a.Library.changeSources(a.clients, next)
+	}
+	a.detailMu.Lock()
+	a.clients = next
+	clear(a.details)
+	a.detailMu.Unlock()
 }
 
 // C returns the current clients.
@@ -197,7 +206,7 @@ func (a *App) discover(orig *Clients, s config.Settings) {
 			a.mu.Lock()
 			swapped := a.clients == cur
 			if swapped {
-				a.clients = next
+				a.setClientsLocked(next)
 			}
 			a.mu.Unlock()
 			if !swapped {
@@ -255,14 +264,11 @@ func discoverOnce(orig *Clients, s config.Settings) (*Clients, bool) {
 		}
 	}
 	if c.QBit == nil && s.QBit.Password != "" {
-		var srcs []*arr.Client
-		if c.Sonarr != nil {
-			srcs = append(srcs, c.Sonarr.Client)
-		}
-		if c.Radarr != nil {
-			srcs = append(srcs, c.Radarr.Client)
-		}
-		for _, src := range srcs {
+		for _, kind := range media.Kinds {
+			src := c.Arr(kind)
+			if src == nil {
+				continue
+			}
 			dcs, err := src.DownloadClients(ctx)
 			if err != nil {
 				retry = true

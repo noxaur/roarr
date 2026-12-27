@@ -356,3 +356,82 @@ func TestLiveLibraryStream(t *testing.T) {
 		t.Fatalf("large patch from %q: %d upserts, removed %v", change.From, len(change.Items), change.Remove)
 	}
 }
+
+func TestLibraryDeleteTargetsDisplayedServer(t *testing.T) {
+	var deleted, edited atomic.Int32
+	radarr := func(tmdb int) string {
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			movie := fmt.Sprintf(`{"id":5,"tmdbId":%d,"hasFile":true,"movieFile":{"id":15}}`, tmdb)
+			switch r.Method + " " + r.URL.Path {
+			case "GET /api/v3/movie":
+				fmt.Fprintf(w, "[%s]", movie)
+			case "GET /api/v3/movie/5":
+				fmt.Fprint(w, movie)
+			case "GET /api/v3/queue":
+				fmt.Fprint(w, `{"totalRecords":0,"records":[]}`)
+			case "PUT /api/v3/movie/editor", "POST /api/v3/command":
+				edited.Store(int32(tmdb))
+				fmt.Fprint(w, "{}")
+			case "DELETE /api/v3/movie/5", "DELETE /api/v3/moviefile/15":
+				deleted.Store(int32(tmdb))
+				fmt.Fprint(w, "{}")
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		t.Cleanup(s.Close)
+		return s.URL
+	}
+	old, next := radarr(101), radarr(202)
+	a, roarr := startLiveTestServer(t, func(s *config.Settings) {
+		s.AuthMode, s.Radarr.URL, s.Radarr.APIKey = "none", old, "key"
+	})
+	request := func(method, url, body string, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest(method, url, strings.NewReader(body))
+		r.Header.Set("X-Roarr", "1")
+		w := httptest.NewRecorder()
+		roarr.Config.Handler.ServeHTTP(w, r)
+		if w.Code != status {
+			t.Fatalf("%s %s: got %d, want %d: %s", method, url, w.Code, status, w.Body)
+		}
+		return w
+	}
+	detail := func(tmdb int) string {
+		t.Helper()
+		request("POST", "/api/library/refresh?wait=1", "", 200)
+		row, ok := a.Library.Find("movie:5")
+		var page app.MovieDetail
+		w := request("GET", "/api/movie/5", "", 200)
+		if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil {
+			t.Fatal(err)
+		}
+		if !ok || row.TmdbID != tmdb || page.TmdbID != tmdb || page.Source == "" || row.Source != page.Source {
+			t.Fatalf("want TMDB %d on shelf and page, got %+v and %+v", tmdb, row, page)
+		}
+		return page.Source
+	}
+	previous := detail(101)
+	settings := a.Settings.Get()
+	settings.Radarr.URL = next
+	b, err := json.Marshal(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request("PUT", "/api/settings", string(b), 200)
+	current := detail(202)
+	request("PATCH", "/api/movie/5", `{"monitored":false,"source":"`+previous+`"}`, 409)
+	request("POST", "/api/movie/5/command/search?source="+previous, "{}", 409)
+	if edited.Load() != 0 {
+		t.Fatalf("stale page sent an action for TMDB %d", edited.Load())
+	}
+	request("DELETE", "/api/movie/5?deleteFiles=1&source="+previous, "", 409)
+	request("DELETE", "/api/movie/5/file?source="+previous, "", 409)
+	if deleted.Load() != 0 {
+		t.Fatalf("stale page deleted TMDB %d", deleted.Load())
+	}
+	request("DELETE", "/api/movie/5?deleteFiles=1&source="+current, "", 200)
+	if deleted.Load() != 202 {
+		t.Fatalf("current page deleted TMDB %d", deleted.Load())
+	}
+}

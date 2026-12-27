@@ -51,6 +51,7 @@ const series = shows.map((s) => {
   const all = seasons.flatMap((x) => x.episodes).filter((e) => e.aired);
   return {
     key: `tv:${s.id}`,
+    source: "mock-tv",
     kind: "tv",
     id: s.id,
     title: s.title,
@@ -72,6 +73,7 @@ const series = shows.map((s) => {
 });
 const movieDetails = movies.map((m) => ({
   key: `movie:${m.id}`,
+  source: "mock-movie",
   kind: "movie",
   id: m.id,
   title: m.title,
@@ -734,6 +736,8 @@ async function handle(req, res) {
     const item = library.items.find((x) => x.key === d?.key);
     if (!item) return notFound(res, `${kind === "tv" ? "series" : "movie"} not found`);
     if (op === "GET ") return json(res, withLanguages(kind, d));
+    const source = body?.source ?? u.searchParams.get("source");
+    if (source && source !== d.source) return json(res, { error: "library server changed, reload the page and try again" }, 409);
     if (op === "DELETE ") {
       d.inLibrary = false;
       library.items = library.items.filter((x) => x !== item);

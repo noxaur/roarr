@@ -121,7 +121,7 @@ func TestQBitStorage(t *testing.T) {
 	if !os.SameFile(src, dst) || stat.Nlink != 2 || src.Size() != size || used() != base+size {
 		t.Fatal("duplicate or incomplete payload")
 	}
-	_, err = a.DeleteMovieFile(ctx, 7, false, false)
+	_, err = a.DeleteMovieFile(ctx, 7, DeleteOptions{})
 	check(err)
 	if _, err := os.Stat(rec.Path); !os.IsNotExist(err) {
 		t.Fatal("library entry remained")
@@ -142,7 +142,7 @@ func TestQBitStorage(t *testing.T) {
 		t.Fatal("reimport duplicated data")
 	}
 	t.Logf("reimport: inode=%d allocated=%d", again.Sys().(*syscall.Stat_t).Ino, used()-base)
-	_, err = a.DeleteMovieFile(ctx, 7, true, false)
+	_, err = a.DeleteMovieFile(ctx, 7, DeleteOptions{RemoveTorrent: true})
 	check(err)
 	wait(10*time.Second, "removing torrent and data", func() bool {
 		ts, err := dl.Torrents(ctx, hash)

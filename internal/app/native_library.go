@@ -278,7 +278,7 @@ func bestMovieFile(files []importer.LibraryFile) (importer.LibraryFile, bool) {
 
 func nativeItem(t importer.Title) LibraryItem {
 	id := NativeID(t)
-	return LibraryItem{Key: string(t.Kind) + ":" + strconv.Itoa(id), Kind: t.Kind, ID: id, Title: t.Title, Year: t.Year, Poster: t.Poster,
+	return LibraryItem{Source: "roarr", Key: string(t.Kind) + ":" + strconv.Itoa(id), Kind: t.Kind, ID: id, Title: t.Title, Year: t.Year, Poster: t.Poster,
 		Monitored: !t.Unmonitored, TvdbID: t.TvdbID, TmdbID: t.TMDB(), ImdbID: t.ImdbID, Aliases: t.Aliases, Anime: t.Anime}
 }
 
@@ -370,6 +370,7 @@ func (a *App) nativeSeriesMeta(ctx context.Context, t importer.Title, fresh bool
 }
 
 func (a *App) nativeSeriesDetail(ctx context.Context, id int, fresh bool) (*SeriesDetail, error) {
+	source := a.C()
 	n := a.Native
 	t, err := n.titleByID(media.TV, id)
 	if err != nil {
@@ -391,9 +392,9 @@ func (a *App) nativeSeriesDetail(ctx context.Context, id int, fresh bool) (*Seri
 	if d.Seasons == nil {
 		d.Seasons = []SeasonDetail{}
 	}
-	a.detailMu.Lock()
-	a.details["tv:"+strconv.Itoa(id)] = cachedDetail{at: time.Now(), series: d}
-	a.detailMu.Unlock()
+	if source.Sonarr == nil {
+		a.cacheDetail(source, cachedDetail{series: d}, d.Key)
+	}
 	return d, nil
 }
 

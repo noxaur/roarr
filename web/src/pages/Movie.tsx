@@ -131,7 +131,7 @@ function MovieView({ d, reload }: { d: MovieDetail; reload: () => void }) {
     reloadLibrary();
   };
   const monitor = async () => {
-    if (await run("Monitoring…", () => api.patchTitle("movie", d.id, { monitored: true }))) changed();
+    if (await run("Monitoring…", () => api.patchTitle(d, { monitored: true }))) changed();
   };
   const fileSize = d.file?.size ?? d.sizeOnDisk ?? 0;
 
@@ -146,8 +146,8 @@ function MovieView({ d, reload }: { d: MovieDetail; reload: () => void }) {
     });
     if (!a) return;
     const ok = await run(`Deleting ${d.title}…`, async () => {
-      const res = await api.deleteMovieFile(d.id, { removeTorrent: a.checked.torrent });
-      if (a.checked.unmonitor) await api.patchTitle("movie", d.id, { monitored: false });
+      const res = await api.deleteMovieFile(d, { removeTorrent: a.checked.torrent });
+      if (a.checked.unmonitor) await api.patchTitle(d, { monitored: false });
       return res;
     });
     if (ok) changed();
@@ -163,7 +163,7 @@ function MovieView({ d, reload }: { d: MovieDetail; reload: () => void }) {
       danger: true,
     });
     if (!a) return false;
-    if (!(await run(`Deleting ${d.title}…`, () => api.deleteMovieFile(d.id, { keepMonitored: true })))) return false;
+    if (!(await run(`Deleting ${d.title}…`, () => api.deleteMovieFile(d, { keepMonitored: true })))) return false;
     setScope("this");
     if (a.checked.pick) {
       setSheet(true);
@@ -264,7 +264,7 @@ function MovieView({ d, reload }: { d: MovieDetail; reload: () => void }) {
             }
             actions={
               d.inLibrary && (
-                <ManageMenu kind="movie" id={d.id} title={d.title} monitored={d.monitored} profileId={d.qualityProfileId} path={d.path} onChanged={changed}>
+                <ManageMenu item={d} onChanged={changed}>
                     <DropdownMenuItem disabled={!d.hasFile} onSelect={() => replaceNow()}>
                       <RefreshCw /> Replace
                     </DropdownMenuItem>

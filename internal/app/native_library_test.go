@@ -329,7 +329,7 @@ func TestNativeLibraryShowFlow(t *testing.T) {
 	// Removing the show stops its unfinished downloads.
 	n.Track(NativeJob{Hash: "active", Kind: media.TV, TitleKey: show.Key(), TitleName: show.Title})
 	n.Track(NativeJob{Hash: "other", Kind: media.TV, TitleKey: "tv:tmdb:99"})
-	if err := a.RemoveTitle(ctx, media.TV, 7, true, false); err != nil {
+	if err := a.RemoveTitle(ctx, media.TV, 7, DeleteOptions{DeleteFiles: true}); err != nil {
 		t.Fatal(err)
 	}
 	if got := fq.got(); !slices.Contains(got, "active:true") || slices.Contains(got, "other:true") {
@@ -478,7 +478,7 @@ func TestNativeLibraryMovieFlow(t *testing.T) {
 	}
 	missingDuringTorrentDelete := -1
 	fq.onDelete = func() { _, missingDuringTorrentDelete, _ = a.missingRequest(ctx, m, false) }
-	res, err := a.DeleteMovieFile(ctx, 9, true, false)
+	res, err := a.DeleteMovieFile(ctx, 9, DeleteOptions{RemoveTorrent: true})
 	if err != nil || res.Count != 1 || fileExists(p) {
 		t.Fatalf("delete %+v %v", res, err)
 	}
@@ -508,7 +508,7 @@ func TestNativeLibraryMovieFlow(t *testing.T) {
 	// missing search still gets the movie.
 	writeLib(t, p)
 	_ = n.Store().Put(importer.FileRecord{TitleKey: m.Key(), Path: p, Hash: "m2", Size: 5})
-	if _, err := a.DeleteMovieFile(ctx, 9, false, true); err != nil || fileExists(p) {
+	if _, err := a.DeleteMovieFile(ctx, 9, DeleteOptions{KeepMonitored: true}); err != nil || fileExists(p) {
 		t.Fatalf("replace delete: %v", err)
 	}
 	if _, count, _ := a.missingRequest(ctx, m, false); count != 1 {
@@ -1006,7 +1006,7 @@ func TestRefreshNativeMovie(t *testing.T) {
 	refresh := func() {
 		t.Helper()
 		a.details["movie:9"] = cachedDetail{}
-		res, err := a.TitleCommand(t.Context(), media.Movie, 9, "refresh")
+		res, err := a.TitleCommand(t.Context(), media.Movie, 9, "refresh", "roarr")
 		if err != nil || !res.OK || res.Message != "Refresh started." {
 			t.Errorf("refresh without Jellyfin: %+v, %v", res, err)
 		}
@@ -1036,7 +1036,7 @@ func TestSearchMissing(t *testing.T) {
 		Episodes: []importer.Episode{{Season: 1, Number: 1, AirDate: "2020-01-01"}, {Season: 1, Number: 2, AirDate: "2020-01-08"}}}
 	_ = n.Store().PutTitle(show)
 	_, _ = n.Store().UpdateTitle(show.Key(), func(x *importer.Title) { x.Monitor = []int{10002} })
-	res, err := a.TitleCommand(ctx, media.TV, 5, "search")
+	res, err := a.TitleCommand(ctx, media.TV, 5, "search", "roarr")
 	if err != nil || res.Count != 1 || !strings.Contains(res.Message, "1 missing episode") {
 		t.Fatalf("%+v %v", res, err)
 	}
@@ -1204,7 +1204,7 @@ func TestTitleDeletionKeepsSharedTorrentAndDeletesLastReferenceOnce(t *testing.T
 		title := importer.Title{Kind: media.Movie, TmdbID: id}
 		a.Native.Track(NativeJob{Kind: media.Movie, TitleKey: title.Key(), Hash: "shared"})
 		a.Native.jobs["shared"].State = "done"
-		if err := a.RemoveTitle(t.Context(), media.Movie, id, true, true); err != nil {
+		if err := a.RemoveTitle(t.Context(), media.Movie, id, DeleteOptions{DeleteFiles: true, RemoveTorrent: true}); err != nil {
 			t.Fatal(err)
 		}
 		if got := qb.got(); len(got) != id-1 {
@@ -1235,7 +1235,7 @@ func TestRetryTorrentRemovalAfterLibraryDeletion(t *testing.T) {
 	}))
 	defer srv.Close()
 	a.clients.QBit = qbit.New(srv.URL, "", "")
-	result, err := a.DeleteMovieFile(t.Context(), 7, true, false)
+	result, err := a.DeleteMovieFile(t.Context(), 7, DeleteOptions{RemoveTorrent: true})
 	if err != nil || !strings.Contains(result.Message, "offline") || fileExists(path) {
 		t.Fatalf("%+v %v", result, err)
 	}
@@ -1243,7 +1243,7 @@ func TestRetryTorrentRemovalAfterLibraryDeletion(t *testing.T) {
 	if jobs := a.Native.Jobs(); len(jobs) != 1 || !jobs[0].Cleanup {
 		t.Fatalf("lost cleanup %+v", jobs)
 	}
-	if _, err := a.DeleteMovieFile(t.Context(), 7, true, false); err != nil || requests.Load() != 2 || len(a.Native.Jobs()) != 0 {
+	if _, err := a.DeleteMovieFile(t.Context(), 7, DeleteOptions{RemoveTorrent: true}); err != nil || requests.Load() != 2 || len(a.Native.Jobs()) != 0 {
 		t.Fatalf("retry %v requests %d", err, requests.Load())
 	}
 }
@@ -1274,7 +1274,7 @@ func TestNativeDeleteNeedsDurableRecordRemoval(t *testing.T) {
 	if _, ok := st.Record(video); !ok || !fileExists(video) || !fileExists(sub) || len(fq.got()) != 0 {
 		t.Fatalf("record=%v, video=%v, subtitle=%v, torrent removals=%v", ok, fileExists(video), fileExists(sub), fq.got())
 	}
-	if err := a.RemoveTitle(t.Context(), media.TV, 7, true, false); err == nil {
+	if err := a.RemoveTitle(t.Context(), media.TV, 7, DeleteOptions{DeleteFiles: true}); err == nil {
 		t.Fatal("removing the title succeeded with an unwritable library")
 	}
 	if _, ok := st.Title(show.Key()); !ok || !fileExists(video) {

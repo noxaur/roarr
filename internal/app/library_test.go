@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -138,7 +140,15 @@ func TestLibrarySubscribePatchesChanges(t *testing.T) {
 
 	cancel()
 	cancel() // idempotent
-	l.apply([]LibraryItem{{Key: "tv:9", Kind: media.TV, ID: 9, Title: "Z"}}, nil)
+	l.apply(nil, nil)
+	select {
+	case _, ok := <-ch:
+		if ok {
+			t.Fatal("delivered a patch after cancellation")
+		}
+	default:
+		t.Fatal("subscription left open")
+	}
 }
 
 // An error-only change still moves the etag and reaches subscribers.
@@ -231,5 +241,165 @@ func TestLibraryDropsSlowSubscriber(t *testing.T) {
 	defer stop()
 	if last.From != etag || last.Etag != snap.Etag {
 		t.Fatalf("reconnect from %q to %q got %+v", etag, snap.Etag, last)
+	}
+}
+
+func TestLibraryDiscardsPartialLists(t *testing.T) {
+	a := testApp(t, &Clients{Sonarr: arr.NewSonarr("http://sonarr", "k"), Radarr: arr.NewRadarr("http://radarr", "k")})
+	l := newLibrary(a)
+	body := `[{"id":1,"title":"Good","year":2000}]`
+	upstream := handlerTransport(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, body) })
+	a.C().Sonarr.HTTP.Transport = upstream
+	a.C().Radarr.HTTP.Transport = upstream
+	l.Load(t.Context())
+	for _, invalid := range []string{`[{"id":1,"title":"Partial","year":"invalid"}]`, "", "  ", "null"} {
+		body = invalid
+		l.Load(t.Context())
+		snap, _, _, cancel := l.Subscribe()
+		cancel()
+		if len(snap.Errors) != 2 || len(snap.Items) != 2 || snap.Items[0].Title != "Good" || snap.Items[1].Title != "Good" {
+			t.Errorf("snapshot after %q: %+v", body, snap)
+		}
+	}
+}
+
+func TestLibraryEarlierLoadCannotRestoreRemovedTitle(t *testing.T) {
+	c := arr.NewSonarr("http://sonarr", "k")
+	l := newLibrary(testApp(t, &Clients{Sonarr: c}))
+	started, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	c.HTTP.Transport = handlerTransport(func(w http.ResponseWriter, _ *http.Request) {
+		if calls.Add(1) == 1 {
+			close(started)
+			<-release
+			fmt.Fprint(w, `[{"id":1,"title":"Removed"}]`)
+			return
+		}
+		fmt.Fprint(w, `[]`)
+	})
+	go func() { defer close(done); l.Load(t.Context()) }()
+	<-started
+	l.Load(t.Context())
+	close(release)
+	<-done
+	if _, ok := l.Find("tv:1"); ok {
+		t.Fatal("older response restored removed title")
+	}
+}
+
+func (l *Library) apply(items []LibraryItem, errs map[string]string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.applyLocked(items, errs)
+}
+
+func TestLibrarySwitchDropsOldDetailsAndInFlightLoads(t *testing.T) {
+	old := arr.NewRadarr("http://old", "key")
+	a := testApp(t, &Clients{Radarr: old})
+	a.Library = newLibrary(a)
+	a.Library.apply([]LibraryItem{{Kind: media.Movie, ID: 5, Key: "movie:5", TmdbID: 101}, {Kind: media.TV, ID: 3, Key: "tv:3", TvdbID: 303}}, nil)
+	var loads sync.WaitGroup
+	started, release := make(chan struct{}, 2), make(chan struct{})
+	old.HTTP.Transport = handlerTransport(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v3/movie/5":
+			fmt.Fprint(w, `{"id":5,"tmdbId":101}`)
+		case "/api/v3/movie":
+			started <- struct{}{}
+			<-release
+			fmt.Fprint(w, `[{"id":5,"tmdbId":101}]`)
+		case "/api/v3/movie/6":
+			started <- struct{}{}
+			<-release
+			fmt.Fprint(w, `{"id":6,"tmdbId":102}`)
+		case "/api/v3/queue":
+			fmt.Fprint(w, `{"totalRecords":0,"records":[]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	check := func(id, tmdb int) {
+		t.Helper()
+		d, err := a.Movie(t.Context(), id)
+		if err != nil || d.TmdbID != tmdb {
+			t.Errorf("movie %d: got %+v, %v, want TMDB %d", id, d, err, tmdb)
+		}
+	}
+	check(5, 101)
+	loads.Go(func() { check(6, 102) })
+	loads.Go(func() { a.Library.Load(t.Context()) })
+	<-started
+	<-started
+	cfg := a.Settings.Get()
+	cfg.Radarr.URL = fakeArr(t, map[string]string{
+		"/api/v3/movie/5": `{"id":5,"tmdbId":201}`,
+		"/api/v3/movie/6": `{"id":6,"tmdbId":202}`,
+		"/api/v3/queue":   `{"totalRecords":0,"records":[]}`,
+	})
+	a.rebuild(cfg)
+	close(release)
+	loads.Wait()
+	if _, ok := a.Library.FindTmdbMovie(101); ok {
+		t.Error("old movie ID available on replacement Radarr")
+	}
+	if _, ok := a.Library.FindTvdb(303); !ok {
+		t.Error("unrelated show evicted")
+	}
+	check(5, 201)
+	check(6, 202)
+	a.Library.Load(t.Context())
+	if _, ok := a.Library.Find("movie:5"); ok {
+		t.Error("failed refresh resurrected title from another server")
+	}
+}
+
+func TestLibrarySourceChangeWaitsForFirstLoad(t *testing.T) {
+	a := testApp(t, &Clients{})
+	a.Library = newLibrary(a)
+	cfg := a.Settings.Get()
+	cfg.Radarr.URL = fakeArr(t, map[string]string{"/api/v3/movie": `[{"id":5}]`})
+	a.rebuild(cfg)
+	snap, _, ch, cancel := a.Library.Subscribe()
+	defer cancel()
+	if snap.Etag != "" {
+		t.Errorf("published a library before the first load: %+v", snap)
+	}
+	a.Library.Load(t.Context())
+	select {
+	case p := <-ch:
+		if p.From != "" || len(p.Upsert) != 1 || p.Upsert[0].ID != 5 {
+			t.Fatalf("first patch: %+v", p)
+		}
+	default:
+		t.Fatal("missing first patch")
+	}
+}
+
+func TestLibrarySwitchRejectsPreviousSeries(t *testing.T) {
+	sonarr := arr.NewSonarr("http://old", "key")
+	a := testApp(t, &Clients{Sonarr: sonarr})
+	a.Library = newLibrary(a)
+	sonarr.HTTP.Transport = handlerTransport(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v3/series/3":
+			fmt.Fprint(w, `{"id":3,"tvdbId":123}`)
+		case "/api/v3/queue":
+			fmt.Fprint(w, `{"totalRecords":0,"records":[]}`)
+		default:
+			fmt.Fprint(w, "[]")
+		}
+	})
+	d, err := a.Series(t.Context(), 3, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := a.Settings.Get()
+	cfg.Sonarr.URL = fakeArr(t, map[string]string{"/api/v3/episode": "[]"})
+	a.rebuild(cfg)
+	if _, err := a.SeriesEpisodes(t.Context(), 3, EpisodeAction{Source: d.Source, Action: "delete", EpisodeIDs: []int{1}}); err != ErrLibraryChanged {
+		t.Fatalf("episode delete from old page: %v", err)
+	}
+	if err := a.RemoveTitle(t.Context(), media.TV, 3, DeleteOptions{Source: d.Source, DeleteFiles: true}); err != ErrLibraryChanged {
+		t.Fatalf("show removal from old page: %v", err)
 	}
 }
