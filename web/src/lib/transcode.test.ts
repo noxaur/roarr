@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
-import type { TranscodeJob, TranscodeStatus } from "./api";
-import { baseName, holdText, jobTag, pendingFor, savedShare, serverClock } from "./transcode";
+import { describe, expect, it, vi } from "vitest";
+import { api, type TranscodeJob, type TranscodeStatus } from "./api";
+import { baseName, holdText, jobTag, pendingFor, savedShare, serverClock, watchConversions } from "./transcode";
 
 const job = (over: Partial<TranscodeJob>): TranscodeJob => ({ id: "j", path: "/media/tv/Show/Season 01/Show - S01E01.mkv", state: "queued", percent: 0, queuedAt: "", kind: "tv", titleId: 1, ...over });
 const status = (jobs: TranscodeJob[], enabled = true): TranscodeStatus => ({
@@ -31,6 +31,23 @@ describe("transcode", () => {
     expect(pendingFor(status(st.jobs, false), "tv", 1).size).toBe(0);
     expect(pendingFor(null, "tv", 1).size).toBe(0);
   });
+  it("clears a stale badge and retries until a successful poll reports no jobs", async ({ onTestFinished }) => {
+    vi.useFakeTimers();
+    const poll = vi.spyOn(api, "transcodeFor")
+      .mockResolvedValueOnce(status([job({ state: "running", percent: 42 })]))
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce(status([job({ state: "running", percent: 73 })]))
+      .mockResolvedValue(status([]));
+    const progress: (number | undefined)[] = [];
+    const stop = watchConversions("tv", 1, (jobs) => progress.push(jobs.get("Show - S01E01.mkv")?.percent));
+    onTestFinished(() => {
+      stop();
+      poll.mockRestore();
+      vi.useRealTimers();
+    });
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(progress).toEqual([42, undefined, 73, undefined]);
+  });
   it("tags queued jobs and computes the saved share", () => {
     expect(jobTag(job({}))).toBe("AV1 queued");
     expect(savedShare(job({ srcBytes: 1000, savedBytes: 540 }))).toBeCloseTo(0.54);
@@ -43,6 +60,12 @@ describe("transcode", () => {
     expect(serverClock("2026-11-03T06:00:00Z", 3600, now)).toBe("Tue 07:00");
     expect(serverClock("2026-11-02T23:30:00Z", 0, now)).toBe("23:30");
   });
+  it("uses the offset at each end of a daylight saving change", () => {
+    const queue = { ...status([]), scheduled: true, held: true, zoneOffset: 3600 };
+    expect(holdText({ ...queue, nextChange: "2026-03-29T07:00:00+02:00", nextChangeOffset: 7200 }, new Date("2026-03-28T22:30:00Z"))).toBe("Waiting until Sun 07:00");
+    expect(holdText({ ...queue, nextChange: "2026-10-25T07:00:00Z", nextChangeOffset: 0 }, new Date("2026-10-24T23:30:00Z"))).toBe("Waiting until 07:00");
+  });
+
   it("says what holds the queue", () => {
     const now = new Date("2026-11-02T12:00:00Z");
     const st = (over: Partial<TranscodeStatus>) => ({ ...status([]), ...over });

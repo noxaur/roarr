@@ -16,10 +16,39 @@ import (
 	"time"
 
 	"github.com/noxaur/roarr/internal/arr"
+	"github.com/noxaur/roarr/internal/importer"
 	"github.com/noxaur/roarr/internal/media"
 	"github.com/noxaur/roarr/internal/transcode"
 	"github.com/noxaur/roarr/internal/verify"
 )
+
+func TestTitleTranscodesWithNativeImportsAndSonarr(t *testing.T) {
+	a, _, _ := nativeLibraryApp(t)
+	a.clients.Sonarr = arr.NewSonarr("http://sonarr.invalid", "k")
+	a.Library.apply([]LibraryItem{
+		{Key: "tv:7", Kind: media.TV, ID: 7, TvdbID: 42},
+		{Key: "tv:8", Kind: media.TV, ID: 8, TvdbID: 43},
+	}, nil)
+	show := importer.Title{Kind: media.TV, TvdbID: 42, TmdbID: 8}
+	if err := a.Native.store.PutTitle(show); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Native.store.Put(importer.FileRecord{TitleKey: show.Key(), Path: "/tv/Show/one.mkv"}); err != nil {
+		t.Fatal(err)
+	}
+	a.Transcode = transcode.New(nil, verify.Tools{}, a.DataDir)
+	a.Transcode.SetOptions(transcode.Options{Enabled: true})
+	a.Transcode.Submit(transcode.Item{Kind: media.TV, Path: "/tv/Show/one.mkv"})
+	a.Transcode.Submit(transcode.Item{Kind: media.TV, Path: "/tv/Other/one.mkv", TitleID: 8})
+	a.Transcode.Submit(transcode.Item{Kind: media.TV, Path: "/tv/Show/two.mkv", TitleID: 7})
+	st := a.TitleTranscodes(media.TV, 7)
+	if st.Counts.Queued != 3 || len(st.Jobs) != 2 || st.Jobs[0].TitleID != 7 || st.Jobs[0].Path != "/tv/Show/one.mkv" || st.Jobs[1].Path != "/tv/Show/two.mkv" {
+		t.Errorf("expected the native and Sonarr jobs for show 7: %+v", st)
+	}
+	if got := a.TitleTranscodes(media.TV, 8).Jobs; len(got) != 1 || got[0].Path != "/tv/Other/one.mkv" {
+		t.Errorf("unrelated Sonarr show with the same number as the native ID: %+v", got)
+	}
+}
 
 // historyOf serves ids (newest first) in pages like the *arr history.
 func historyOf(ids ...int) func(int) ([]arr.Import, error) {

@@ -390,6 +390,21 @@ func TestNativeImportIsQueuedForTranscode(t *testing.T) {
 	if len(jobs) != 1 || jobs[0].Path != dest || jobs[0].Kind != media.Movie || jobs[0].Title != "The Movie" {
 		t.Fatalf("transcode queue %+v, want the library file", jobs)
 	}
+	if got := a.TitleTranscodes(media.Movie, 9).Jobs; len(got) != 1 || got[0].Path != dest || got[0].TitleID != 9 {
+		t.Fatalf("native title missing its conversion: %+v", got)
+	}
+	if got := a.TitleTranscodes(media.Movie, 10).Jobs; len(got) != 0 {
+		t.Fatalf("another title received this conversion: %+v", got)
+	}
+	if id := a.Transcode.Status().Jobs[0].TitleID; id != 0 {
+		t.Errorf("native conversion acquired a Radarr rescan ID: %d", id)
+	}
+	if err := a.Native.store.Forget(dest); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.TitleTranscodes(media.Movie, 9).Jobs; len(got) != 0 {
+		t.Fatalf("removed file still converts on title page: %+v", got)
+	}
 }
 
 func TestNativeVerifyKnowsTheRuntime(t *testing.T) {

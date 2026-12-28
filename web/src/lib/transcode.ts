@@ -42,8 +42,8 @@ export const newWindow = (): ScheduleWindow => ({ days: [1, 2, 3, 4, 5, 6, 0], f
  * it is not today there. The schedule is in server time, so the browser's
  * own zone is not used.
  */
-export function serverClock(iso: string, offsetSec: number, now = new Date()): string {
-  const at = new Date(Date.parse(iso) + offsetSec * 1000);
+export function serverClock(iso: string, offsetSec: number, now = new Date(), atOffsetSec = offsetSec): string {
+  const at = new Date(Date.parse(iso) + atOffsetSec * 1000);
   const here = new Date(now.getTime() + offsetSec * 1000);
   const hm = `${pad(at.getUTCHours())}:${pad(at.getUTCMinutes())}`;
   return at.toISOString().slice(0, 10) === here.toISOString().slice(0, 10) ? hm : `${DAY_NAMES[at.getUTCDay()]} ${hm}`;
@@ -53,7 +53,7 @@ export function serverClock(iso: string, offsetSec: number, now = new Date()): s
 export function holdText(st: TranscodeStatus, now = new Date()): string {
   if (!st.enabled) return "";
   if (st.paused) return "Paused";
-  const at = st.nextChange ? serverClock(st.nextChange, st.zoneOffset ?? 0, now) : "";
+  const at = st.nextChange ? serverClock(st.nextChange, st.zoneOffset ?? 0, now, st.nextChangeOffset) : "";
   if (st.held) return at ? `Waiting until ${at}` : "Waiting for schedule";
   return st.scheduled && at ? `Running until ${at}` : "";
 }
@@ -70,24 +70,27 @@ export function savedShare(j: TranscodeJob): number {
 export function useConverting(kind: Kind, titleId: number): Map<string, TranscodeJob> {
   const [jobs, setJobs] = useState<Map<string, TranscodeJob>>(new Map());
   useEffect(() => {
-    if (!titleId) return;
-    let stop = false;
-    let t: ReturnType<typeof setTimeout> | undefined;
-    const tick = () =>
-      api
-        .transcodeFor(kind, titleId)
-        .then((st) => {
-          if (stop) return;
-          const m = pendingFor(st, kind, titleId);
-          setJobs(m);
-          if (m.size > 0) t = setTimeout(tick, 5000);
-        })
-        .catch(() => {});
-    tick();
-    return () => {
-      stop = true;
-      clearTimeout(t);
-    };
+    if (titleId) return watchConversions(kind, titleId, setJobs);
   }, [kind, titleId]);
   return jobs;
+}
+
+export function watchConversions(kind: Kind, titleId: number, update: (jobs: Map<string, TranscodeJob>) => void) {
+  let stop = false;
+  let t: ReturnType<typeof setTimeout> | undefined;
+  let active = false;
+  const tick = async () => {
+    const st = await api.transcodeFor(kind, titleId).catch(() => null);
+    if (stop) return;
+    const pending = pendingFor(st, kind, titleId);
+    update(pending);
+    // Clear stale badges on error, but keep checking a previously active queue.
+    if (st) active = pending.size > 0;
+    if (active) t = setTimeout(tick, 5000);
+  };
+  tick();
+  return () => {
+    stop = true;
+    clearTimeout(t);
+  };
 }

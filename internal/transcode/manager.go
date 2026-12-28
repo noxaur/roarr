@@ -77,9 +77,10 @@ type Status struct {
 	NextChange time.Time `json:"nextChange,omitzero"`
 	// Zone and ZoneOffset (seconds east of UTC) are the server's time zone,
 	// in which the schedule is read.
-	Zone       string `json:"zone"`
-	ZoneOffset int    `json:"zoneOffset"`
-	Counts     struct {
+	Zone             string `json:"zone"`
+	ZoneOffset       int    `json:"zoneOffset"`
+	NextChangeOffset int    `json:"nextChangeOffset"`
+	Counts           struct {
 		Queued  int `json:"queued"`
 		Running int `json:"running"`
 		Done    int `json:"done"`
@@ -332,22 +333,22 @@ func (m *Manager) submit(items []Item, history bool) (bool, error) {
 // Status returns a snapshot: running jobs, then queued, then finished
 // (newest first).
 func (m *Manager) Status() Status {
-	return m.status("", 0, false)
+	return m.status("", nil, false)
 }
 
-// StatusFor limits Jobs to one title's pending conversions when kind is set.
+// StatusFor returns pending conversions for the requested IDs. Native imports use ID zero.
 // Counts and savings still describe the whole queue.
-func (m *Manager) StatusFor(kind media.Kind, titleID int) Status {
-	return m.status(kind, titleID, false)
+func (m *Manager) StatusFor(kind media.Kind, titleIDs ...int) Status {
+	return m.status(kind, titleIDs, false)
 }
 
 // Summary keeps the whole queue's counts but only the 20 rows Admin shows.
 // Among finished jobs Admin shows failures first, then conversions, then skips.
 func (m *Manager) Summary() Status {
-	return m.status("", 0, true)
+	return m.status("", nil, true)
 }
 
-func (m *Manager) status(kind media.Kind, titleID int, summary bool) Status {
+func (m *Manager) status(kind media.Kind, titleIDs []int, summary bool) Status {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	st := Status{Enabled: m.opts.Enabled, Available: m.enc != "", Encoder: m.enc, Error: m.encErr, Concurrency: m.opts.Concurrency, BytesSaved: m.saved}
@@ -360,6 +361,7 @@ func (m *Manager) status(kind media.Kind, titleID int, summary bool) Status {
 	now := m.now()
 	st.NextChange = NextChange(m.opts.Schedule, now)
 	st.Zone, st.ZoneOffset = now.Zone()
+	_, st.NextChangeOffset = st.NextChange.Zone()
 	rank := func(s string) int {
 		switch {
 		case s == Running:
@@ -391,7 +393,7 @@ func (m *Manager) status(kind media.Kind, titleID int, summary bool) Status {
 			st.Counts.Failed++
 		}
 		pending := j.State == Queued || j.State == Running
-		if kind == "" || (pending && j.Kind == kind && j.TitleID == titleID) {
+		if kind == "" || (pending && j.Kind == kind && slices.Contains(titleIDs, j.TitleID)) {
 			jobs = append(jobs, j)
 		}
 	}

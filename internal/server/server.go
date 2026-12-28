@@ -803,7 +803,7 @@ func (s *Server) transcode(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, errors.New("valid kind and positive titleId required"))
 		return
 	}
-	writeJSON(w, 200, s.app.Transcode.StatusFor(kind, id))
+	writeJSON(w, 200, s.app.TitleTranscodes(kind, id))
 }
 
 func (s *Server) writeTranscodeStatus(w http.ResponseWriter, summary bool) {
