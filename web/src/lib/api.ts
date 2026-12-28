@@ -490,6 +490,8 @@ export interface TranscodeStatus {
   scheduled?: boolean;
   /** When the schedule next opens or closes. */
   nextChange?: string;
+  /** Seconds east of UTC at the next schedule change. */
+  nextChangeOffset?: number;
   /** The server's time zone, in which the schedule is read; offset in seconds east of UTC. */
   zone?: string;
   zoneOffset?: number;

@@ -314,6 +314,7 @@ function transcodeStatus(summary) {
     held: transcodePaused,
     scheduled,
     nextChange,
+    nextChangeOffset: scheduled ? 3600 : 0,
     zone: "CET",
     zoneOffset: 3600,
     counts,
