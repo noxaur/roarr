@@ -153,7 +153,7 @@ export function DownloadsDrawer({ open, onOpenChange }: { open: boolean; onOpenC
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent side="right" data-downloads className="w-full gap-0 p-0 sm:max-w-[400px]">
+      <SheetContent data-downloads className="w-full gap-0 p-0 sm:max-w-[400px]">
         <SheetHeader className="border-b px-4 py-4">
           <SheetTitle className="text-[14px] font-medium">Downloads</SheetTitle>
           <SheetDescription className="font-mono text-[12px]">{total ? speed(total) : "idle"}</SheetDescription>
