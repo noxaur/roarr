@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { brotliCompressSync, constants, gzipSync } from "node:zlib";
@@ -6,6 +6,7 @@ import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 
+const target = process.env.ROARR_API ?? "http://localhost:3999";
 const outDir = fileURLToPath(new URL("../internal/webui/dist", import.meta.url));
 
 // The fonts the first screen paints with. Preloading them starts the download
@@ -33,16 +34,13 @@ function preloadFonts(): Plugin {
 // roarr serves these files from the binary as they are. Compressing them once
 // at build time costs nothing per request (see server.static).
 function precompress(): Plugin {
-  const walk = (dir: string): string[] =>
-    readdirSync(dir).flatMap((n) => {
-      const p = join(dir, n);
-      return statSync(p).isDirectory() ? walk(p) : [p];
-    });
   return {
     name: "roarr-precompress",
     apply: "build",
     closeBundle() {
-      for (const f of walk(outDir)) {
+      for (const entry of readdirSync(outDir, { recursive: true, withFileTypes: true })) {
+        if (!entry.isFile()) continue;
+        const f = join(entry.parentPath, entry.name);
         if (!/\.(js|css|html|svg|json)$/.test(f)) continue;
         const raw = readFileSync(f);
         if (raw.length < 1024) continue;
@@ -72,7 +70,10 @@ export default defineConfig({
     },
   },
   server: {
-    port: 5173,
-    proxy: { "/api": { target: process.env.ROARR_API ?? "http://localhost:3999", changeOrigin: true, ws: true } },
+    proxy: {
+      // Go checks the browser's Origin against Host during the upgrade.
+      "/api/live": { target, ws: true },
+      "/api": { target, changeOrigin: true },
+    },
   },
 });
