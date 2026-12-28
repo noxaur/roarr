@@ -126,7 +126,7 @@ func TestNativeLibraryShowCounts(t *testing.T) {
 	pack := filepath.Join(dir, "Show - S01E01-E02.mkv")
 	writeLib(t, pack)
 	if err := n.Store().Put(
-		importer.FileRecord{TitleKey: show.Key(), Season: 1, Episodes: []int{1, 2}, Path: pack},
+		importer.FileRecord{TitleKey: show.Key(), Season: 1, Episodes: []int{1, 2}, Path: pack, Hash: goodHash},
 		importer.FileRecord{TitleKey: show.Key(), Season: 1, Episodes: []int{4}, Path: filepath.Join(dir, "gone.mkv"), Size: 100},
 	); err != nil {
 		t.Fatal(err)
@@ -152,6 +152,10 @@ func TestNativeLibraryShowCounts(t *testing.T) {
 	}
 	if d.Have != it.Have || d.Total != it.Total || d.SizeOnDisk != it.SizeOnDisk {
 		t.Fatalf("show detail %+v, library item %+v", d.LibraryItem, it)
+	}
+	imported, manual := episode(d, 1, 2).File, episode(d, 1, 5).File
+	if imported == nil || imported.DownloadID != goodHash || manual == nil || manual.DownloadID != "" {
+		t.Fatalf("verification link on the wrong video: %+v, %+v", imported, manual)
 	}
 	if e := episode(d, 1, 5); !e.HasFile || e.Title != "Episode 5" || !episode(d, 1, 4).Queued {
 		t.Fatalf("show episodes %+v", d.Seasons)

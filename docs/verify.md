@@ -49,6 +49,12 @@ verified when its first file is imported for the reasons in
   tracks is not judged, because the burned-in subtitles may be the wanted
   ones.
 
+A native warning stays with the files that download imported after it
+leaves the queue. A pack can supply several episodes and a later grab can
+replace just one. Title pages therefore use the download ID on each
+current file. In a Sonarr or Radarr library, both the mapped path and the
+title must match the native import record.
+
 ## Audio and subtitle languages
 
 A title has two lists: audio languages, any of which will do, and subtitle

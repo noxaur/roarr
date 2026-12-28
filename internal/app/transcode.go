@@ -75,10 +75,7 @@ func (a *App) TitleTranscodes(kind media.Kind, id int) transcode.Status {
 		if item.ID == 0 {
 			return NativeID(owner) == id
 		}
-		if item.TvdbID != 0 && owner.TvdbID != 0 {
-			return item.TvdbID == owner.TvdbID
-		}
-		return item.TmdbID != 0 && item.TmdbID == owner.TMDB()
+		return item.matchesNative(owner)
 	}
 	st := a.Transcode.StatusFor(kind, item.ID, 0)
 	pending := st.Jobs[:0]

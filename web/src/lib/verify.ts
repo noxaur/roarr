@@ -1,4 +1,5 @@
-import type { ActivityItem, VerifyCheck, VerifyRecord } from "./api";
+import { discoverHref } from "./rank";
+import type { ActivityItem, EpisodeDetail, LibraryItem, MovieDetail, VerifyCheck, VerifyRecord } from "./api";
 
 /** "ok" means no decision is needed, including skipped checks and nothing missing. */
 export type Outcome = "fail" | "warn" | "regrabFailed" | "unconfirmed" | "regrabbed" | "checking" | "ok";
@@ -78,22 +79,48 @@ export function forActivity(index: Map<string, VerifyRecord>, a: ActivityItem): 
   return a.downloadId ? index.get(lower(a.downloadId)) : undefined;
 }
 
-/**
- * The newest record that covers an episode. Records come newest first from
- * the API, but sort again so the answer does not depend on it.
- */
-export function forEpisode(records: VerifyRecord[], seriesId: number, episodeId: number): VerifyRecord | undefined {
-  return newest(records.filter((r) => r.seriesId === seriesId && r.episodeIds?.includes(episodeId)));
+type Title = Pick<LibraryItem, "id" | "source" | "tmdbId" | "tvdbId">;
+
+function sameTitle(r: VerifyRecord, title: Title) {
+  if (r.tvdbId && title.tvdbId) return r.tvdbId === title.tvdbId;
+  return !r.tmdbId || !title.tmdbId || r.tmdbId === title.tmdbId;
 }
 
-/** The newest record for a movie. */
-export function forMovie(records: VerifyRecord[], movieId: number): VerifyRecord | undefined {
-  return newest(records.filter((r) => r.kind === "movie" && r.movieId === movieId));
+// A native download can cover several files. A different download may
+// already have replaced just one of them.
+export function forEpisodes(records: VerifyRecord[], show: Title, episodes: Pick<EpisodeDetail, "id" | "file">[]) {
+  const native = new Map<string, VerifyRecord>();
+  const sonarr = new Map<number, VerifyRecord>();
+  for (const r of records) {
+    if (r.kind !== "tv" || !sameTitle(r, show)) continue;
+    if (r.source === "roarr") native.set(lower(r.hash), r);
+    else if (show.source !== "roarr" && r.seriesId === show.id) {
+      for (const id of r.episodeIds ?? []) {
+        const prev = sonarr.get(id);
+        if (!prev || Date.parse(r.added) > Date.parse(prev.added)) sonarr.set(id, r);
+      }
+    }
+  }
+  const checks = new Map<number, VerifyRecord>();
+  for (const e of episodes) {
+    const hash = e.file?.downloadId;
+    const r = hash ? native.get(lower(hash)) : sonarr.get(e.id);
+    if (r && isFlagged(r)) checks.set(e.id, r);
+  }
+  return checks;
 }
 
-function newest(rs: VerifyRecord[]): VerifyRecord | undefined {
+export function forMovie(records: VerifyRecord[], movie: Title & Pick<MovieDetail, "file">) {
+  const hash = lower(movie.file?.downloadId);
   let best: VerifyRecord | undefined;
-  for (const r of rs) if (!best || Date.parse(r.added) > Date.parse(best.added)) best = r;
+  for (const r of records) {
+    if (r.kind !== "movie" || !sameTitle(r, movie)) continue;
+    if (hash) {
+      if (r.source === "roarr" && lower(r.hash) === hash) return r;
+    } else if (movie.source !== "roarr" && r.movieId === movie.id) {
+      if (!best || Date.parse(r.added) > Date.parse(best.added)) best = r;
+    }
+  }
   return best;
 }
 
@@ -110,5 +137,6 @@ export function orphans(records: VerifyRecord[], activity: ActivityItem[]): Veri
 export function hrefOf(r: VerifyRecord): string | undefined {
   if (r.kind === "tv" && r.seriesId) return `/tv/${r.seriesId}`;
   if (r.kind === "movie" && r.movieId) return `/movie/${r.movieId}`;
+  if (r.tmdbId || (r.kind === "tv" && r.tvdbId)) return discoverHref({ ...r, inLibrary: false });
   return undefined;
 }

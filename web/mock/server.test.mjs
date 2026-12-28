@@ -302,3 +302,17 @@ test("Get missing respects episode monitoring without limiting a manual search",
   expect(gaps.grabs).toEqual([]);
   expect(manual.grabs).toMatchObject([{ fills: 1 }]);
 });
+
+test("native files retain the verification link after leaving the queue", async () => {
+  const { settings } = await api("/settings");
+  settings.import.mode = "native";
+  settings.import.standalone = true;
+  await api("/settings", settings, "PUT");
+  const { items } = await api("/verify");
+  const movie = await api("/movie/13");
+  const record = items.find((r) => r.hash === movie.file.downloadId);
+  expect(record).toMatchObject({ source: "roarr", tmdbId: movie.tmdbId });
+  expect(record.movieId).toBeUndefined();
+  expect((await api(`/movie/tmdb/${movie.tmdbId}`)).file).toEqual(movie.file);
+  expect(await api(`/verify/${record.hash}/dismiss`, {})).toEqual({ ...record, dismissed: true, rejected: false });
+});

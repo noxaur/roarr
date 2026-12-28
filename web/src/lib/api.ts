@@ -39,8 +39,8 @@ export interface EpisodeDetail {
   file?: FileInfo;
 }
 
-/** A file on disk, as Sonarr/Radarr describe it. */
 export interface FileInfo {
+  downloadId?: string;
   id: number;
   path: string;
   size: number;
@@ -431,6 +431,8 @@ export interface Verdict {
 
 /** One download followed by the verifier (app.VerifyRecord). */
 export interface VerifyRecord {
+  tmdbId?: number;
+  tvdbId?: number;
   hash: string;
   source: string;
   kind: Kind;
