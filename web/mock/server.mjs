@@ -161,12 +161,7 @@ function publish({ upsert = [], remove = [] } = {}) {
 // changed upstream here, so it publishes no patch.
 let refreshing = null;
 function nudgeLibrary(res, wait) {
-  refreshing ??= new Promise((resolve) => {
-    setTimeout(() => {
-      refreshing = null;
-      resolve();
-    }, 300);
-  });
+  refreshing ??= delay(300).finally(() => { refreshing = null; });
   if (wait) refreshing.then(() => json(res, { ok: true }));
   else json(res, { ok: true });
 }
