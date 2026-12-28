@@ -1,12 +1,21 @@
 package media
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
-// Every kind must say which indexers carry it, or no search would ever ask one.
 func TestEveryKindIsComplete(t *testing.T) {
-	for _, k := range Kinds {
-		if len(k.Categories()) == 0 {
-			t.Errorf("%s: no categories", k)
+	if !slices.Equal(Kinds, []Kind{TV, Movie}) {
+		t.Fatalf("registered kinds: %v", Kinds)
+	}
+	for name, want := range map[string]struct {
+		kind     Kind
+		category int
+	}{"tv": {TV, 5000}, "movie": {Movie, 2000}} {
+		k, ok := Parse(name)
+		if !ok || k != want.kind || !slices.Equal(k.Categories(), []int{want.category}) {
+			t.Errorf("%q: kind %q categories %v", name, k, k.Categories())
 		}
 	}
 	if _, ok := Parse("series"); ok {

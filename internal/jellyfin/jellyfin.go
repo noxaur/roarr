@@ -33,8 +33,7 @@ func New(base, apiKey string) *Client {
 
 // PublicInfo is /System/Info/Public.
 type PublicInfo struct {
-	ServerName string `json:"ServerName"`
-	Version    string `json:"Version"`
+	Version string `json:"Version"`
 }
 
 // Info pings the server.
@@ -71,12 +70,8 @@ func (c *Client) Login(ctx context.Context, username, password string) (User, er
 	return User{ID: res.User.ID, Name: res.User.Name, IsAdmin: res.User.Policy.IsAdministrator}, nil
 }
 
-// Item is a library item.
 type Item struct {
 	ID          string            `json:"Id"`
-	Name        string            `json:"Name"`
-	Type        string            `json:"Type"`
-	Path        string            `json:"Path"`
 	ProviderIDs map[string]string `json:"ProviderIds"`
 }
 
@@ -86,7 +81,7 @@ func (c *Client) FindByProvider(ctx context.Context, kind, title, provider, id s
 		"Recursive":        {"true"},
 		"IncludeItemTypes": {kind},
 		"SearchTerm":       {title},
-		"Fields":           {"ProviderIds,Path"},
+		"Fields":           {"ProviderIds"},
 		"Limit":            {"25"},
 	}
 	var res struct {
