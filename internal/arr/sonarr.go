@@ -13,10 +13,8 @@ import (
 // Sonarr is a Sonarr v4 (API v3) client.
 type Sonarr struct{ *Client }
 
-// NewSonarr returns a Sonarr client.
 func NewSonarr(base, key string) *Sonarr { return &Sonarr{newClient("sonarr", base, key, "/api/v3")} }
 
-// Series is a Sonarr series.
 type Series struct {
 	ID              int      `json:"id"`
 	Title           string   `json:"title"`
@@ -36,31 +34,22 @@ type Series struct {
 	Images          []Image  `json:"images"`
 	Genres          []string `json:"genres"`
 	AlternateTitles []struct {
-		Title        string `json:"title"`
-		SeasonNumber *int   `json:"seasonNumber"`
+		Title string `json:"title"`
 	} `json:"alternateTitles"`
 	Seasons []struct {
 		SeasonNumber int  `json:"seasonNumber"`
 		Monitored    bool `json:"monitored"`
 		Statistics   *struct {
-			EpisodeFileCount  int   `json:"episodeFileCount"`
-			EpisodeCount      int   `json:"episodeCount"`
-			TotalEpisodeCount int   `json:"totalEpisodeCount"`
-			SizeOnDisk        int64 `json:"sizeOnDisk"`
+			TotalEpisodeCount int `json:"totalEpisodeCount"`
 		} `json:"statistics"`
 	} `json:"seasons"`
 	Statistics *struct {
-		EpisodeFileCount  int   `json:"episodeFileCount"`
-		EpisodeCount      int   `json:"episodeCount"`
-		TotalEpisodeCount int   `json:"totalEpisodeCount"`
-		SizeOnDisk        int64 `json:"sizeOnDisk"`
+		EpisodeFileCount int   `json:"episodeFileCount"`
+		EpisodeCount     int   `json:"episodeCount"`
+		SizeOnDisk       int64 `json:"sizeOnDisk"`
 	} `json:"statistics"`
-	Ratings *struct {
-		Value float64 `json:"value"`
-	} `json:"ratings"`
 }
 
-// Episode is a Sonarr episode.
 type Episode struct {
 	ID                    int       `json:"id"`
 	SeriesID              int       `json:"seriesId"`
@@ -85,7 +74,6 @@ func (s *Sonarr) AllSeries(ctx context.Context) ([]Series, error) {
 	return out, err
 }
 
-// Series fetches one series.
 func (s *Sonarr) Series(ctx context.Context, id int) (Series, error) {
 	var out Series
 	err := s.get(ctx, "/series/"+strconv.Itoa(id), nil, &out)
@@ -227,12 +215,10 @@ func (s *Sonarr) MonitorSelection(ctx context.Context, seriesID int, ids []int, 
 
 // ManualImportItem is one file Sonarr can see in a download folder.
 type ManualImportItem struct {
-	ID           int             `json:"id"`
 	Path         string          `json:"path"`
 	RelativePath string          `json:"relativePath"`
 	FolderName   string          `json:"folderName"`
 	Name         string          `json:"name"`
-	Size         int64           `json:"size"`
 	Series       *Series         `json:"series"`
 	SeasonNumber *int            `json:"seasonNumber"`
 	Episodes     []Episode       `json:"episodes"`
@@ -324,7 +310,6 @@ type MediaFile struct {
 		AudioChannels     float64 `json:"audioChannels"`
 		AudioLanguages    string  `json:"audioLanguages"`
 		Subtitles         string  `json:"subtitles"`
-		RunTime           string  `json:"runTime"`
 	} `json:"mediaInfo"`
 }
 

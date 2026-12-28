@@ -54,7 +54,6 @@ func (c *Client) RecentImports(ctx context.Context, page, pageSize int) ([]Impor
 type HistoryRecord struct {
 	ID          int               `json:"id"`
 	EpisodeID   int               `json:"episodeId"`
-	MovieID     int               `json:"movieId"`
 	SourceTitle string            `json:"sourceTitle"`
 	EventType   string            `json:"eventType"` // grabbed | downloadFolderImported | seriesFolderImported | movieFolderImported | episodeFileDeleted | ...
 	Date        time.Time         `json:"date"`

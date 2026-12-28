@@ -215,7 +215,7 @@ func TestRegrabMovieNeedsSameFileID(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			f := &fakeStack{
 				movieFile: map[string]any{"id": c.fileID, "path": "/movies/M (2020)/M.mkv"},
-				history:   []arr.HistoryRecord{{MovieID: 9, EventType: "downloadFolderImported", DownloadID: badHash, Date: time.Now(), Data: map[string]string{"importedPath": "/movies/M (2020)/M.mkv", "FileId": "31"}}},
+				history:   []arr.HistoryRecord{{EventType: "downloadFolderImported", DownloadID: badHash, Date: time.Now(), Data: map[string]string{"importedPath": "/movies/M (2020)/M.mkv", "FileId": "31"}}},
 			}
 			v, cl := newRegrabApp(t, f)
 			v.update(badHash, func(rec *VerifyRecord) { rec.Source, rec.Kind, rec.SeriesID, rec.MovieID = "radarr", media.Movie, 0, 9 })

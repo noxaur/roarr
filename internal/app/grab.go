@@ -372,7 +372,7 @@ func (b arrBackend) GrabMovie(ctx context.Context, g GrabRequest) (res GrabResul
 		}
 		g.MovieID = m.ID
 		a.Library.Refresh(ctx)
-	} else if err := c.Radarr.Monitor(ctx, g.MovieID); err != nil {
+	} else if err := c.Radarr.SetMonitored(ctx, g.MovieID, true); err != nil {
 		slog.Warn("could not monitor movie", "err", err)
 	}
 	res = GrabResult{MovieID: g.MovieID}
