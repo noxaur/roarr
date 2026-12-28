@@ -376,6 +376,19 @@ func TestNativeImportHoldsBackAFake(t *testing.T) {
 	}
 }
 
+func TestNativeWarningAfterImport(t *testing.T) {
+	a, _ := nativeMovieApp(t, string(silentVideo))
+	a.Native.tick(t.Context())
+	d, err := a.Movie(t.Context(), 9)
+	if err != nil || d.File == nil || len(a.Native.activity()) != 0 {
+		t.Fatalf("expected a completed import: %+v, %v", d, err)
+	}
+	r, ok := a.Verify.Record(d.File.DownloadID)
+	if !ok || r.Verdict == nil || r.Verdict.Level != verify.Warn || r.TmdbID != d.TmdbID {
+		t.Fatalf("movie file %+v lost its warning: %+v", d.File, r)
+	}
+}
+
 func TestNativeImportIsQueuedForTranscode(t *testing.T) {
 	// No ffmpeg: the picture check is skipped, and so is the verdict.
 	a, dest := nativeMovieApp(t, `{"streams":[{"index":0,"codec_type":"video","codec_name":"h264","width":1920,"height":1080},{"index":1,"codec_type":"audio","codec_name":"aac","channels":2}],"format":{"format_name":"matroska,webm","duration":"6000"}}`)

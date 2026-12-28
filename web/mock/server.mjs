@@ -267,11 +267,20 @@ const verifyRecs = [
     regrab: { at: ago(60 * 5), auto: true, message: "", error: "no release left that passes your rules" },
   },
 ];
+const movieCheck = verifyRecs.find((r) => r.movieId === 13);
+const checkedMovie = movieDetails.find((m) => m.id === movieCheck.movieId);
+const verifyRecord = (r) => r === movieCheck && settings.settings.import.mode === "native"
+  ? { ...r, source: "roarr", movieId: undefined, tmdbId: checkedMovie.tmdbId }
+  : r;
 const findRec = (h) => verifyRecs.find((r) => r.hash === h.toLowerCase());
 
 // The activity, verify, status and requests feeds, sent whole on connect and on every change.
 const activityMessage = () => ({ type: "activity", items: activity.items, errors: activity.errors });
-const verifyMessage = () => ({ type: "verify", enabled: settings.settings.verify.enabled ?? true, items: verifyRecs });
+const verifyMessage = () => ({
+  type: "verify",
+  enabled: settings.settings.verify.enabled ?? true,
+  items: verifyRecs.map(verifyRecord),
+});
 const standaloneMode = () => settings.settings.import.mode === "native" && !!settings.settings.import.standalone;
 const appStatus = () => ({ version: "mock", importMode: settings.settings.import.mode, standalone: standaloneMode(), library: keepers(), seerrAutoFetch: settings.settings.behaviour.seerrAutoFetch || standaloneMode(), languages: LANGUAGES });
 const statusMessage = () => ({ type: "status", ...appStatus() });
@@ -628,7 +637,13 @@ const languagesOf = (kind, id) => {
     customSubtitles: pick.subtitles != null || undefined,
   };
 };
-const withLanguages = (kind, d) => ({ ...d, ...languagesOf(kind, kind === "tv" ? d.tvdbId : d.tmdbId) });
+function titleDetail(kind, d) {
+  const detail = { ...d, ...languagesOf(kind, kind === "tv" ? d.tvdbId : d.tmdbId) };
+  if (d === checkedMovie && d.file && settings.settings.import.mode === "native") {
+    detail.file = { ...d.file, downloadId: movieCheck.hash };
+  }
+  return detail;
+}
 
 // The routes of internal/server/server.go that the UI calls. Anything else is a 404.
 async function handle(req, res) {
@@ -693,14 +708,14 @@ async function handle(req, res) {
   if ((m = route.match(/^(?:GET \/api\/verify\/([^/]+)|POST \/api\/verify\/([^/]+)\/(recheck|regrab|dismiss))$/))) {
     const r = findRec(m[1] ?? m[2]);
     if (!r) return notFound(res, "download not verified");
-    if (!m[3]) return json(res, r);
+    if (!m[3]) return json(res, verifyRecord(r));
     if (m[3] === "recheck" && r.state === "pending") return json(res, { error: "the download is not ready to verify" }, 409);
     if (m[3] === "dismiss") {
       if (process.env.MOCK_DISMISS_ERROR) return json(res, { error: process.env.MOCK_DISMISS_ERROR }, 500);
       r.dismissed = true;
       r.rejected = false;
       publishFeed(verifyMessage());
-      return json(res, r);
+      return json(res, verifyRecord(r));
     }
     if (m[3] === "regrab") {
       r.rejected = true;
@@ -713,7 +728,7 @@ async function handle(req, res) {
         if (r.verdict) r.verdict.at = new Date().toISOString();
         r.state = "done";
         publishFeed(verifyMessage());
-        return json(res, r);
+        return json(res, verifyRecord(r));
       }
       const result = r.kind === "tv"
         ? autoResult(r)
@@ -726,7 +741,7 @@ async function handle(req, res) {
       }
       r.regrab = { at, auto: false, message: result.message, result };
       publishFeed(verifyMessage());
-      json(res, r);
+      json(res, verifyRecord(r));
     }, 900);
     return;
   }
@@ -777,11 +792,11 @@ async function handle(req, res) {
 
   if ((m = route.match(/^GET \/api\/tv\/tvdb\/(\d+)$/))) {
     const d = showByTvdb(+m[1]);
-    return d ? json(res, withLanguages("tv", d)) : json(res, { error: `sonarr found nothing for tvdb:${m[1]}` }, 500);
+    return d ? json(res, titleDetail("tv", d)) : json(res, { error: `sonarr found nothing for tvdb:${m[1]}` }, 500);
   }
   if ((m = route.match(/^GET \/api\/movie\/tmdb\/(\d+)$/))) {
     const d = movieByTmdb(+m[1]);
-    return d ? json(res, withLanguages("movie", d)) : notFound(res, "movie not found");
+    return d ? json(res, titleDetail("movie", d)) : notFound(res, "movie not found");
   }
   if ((m = route.match(/^PUT \/api\/languages\/(tv|movie)\/(\d+)\/(audio|subtitles)$/))) {
     const key = `${m[1]}:${m[2]}`;
@@ -797,7 +812,7 @@ async function handle(req, res) {
     const d = (kind === "tv" ? series : movieDetails).find((x) => x.id === +id);
     const item = library.items.find((x) => x.key === d?.key);
     if (!item) return notFound(res, `${kind === "tv" ? "series" : "movie"} not found`);
-    if (op === "GET ") return json(res, withLanguages(kind, d));
+    if (op === "GET ") return json(res, titleDetail(kind, d));
     const source = body?.source ?? u.searchParams.get("source");
     if (source && source !== d.source) return json(res, { error: "library server changed, reload the page and try again" }, 409);
     if (op === "DELETE ") {

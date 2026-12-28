@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -40,6 +41,7 @@ type EpisodeDetail struct {
 
 // FileInfo describes a file on disk.
 type FileInfo struct {
+	DownloadID string `json:"downloadId,omitempty"`
 	ID         int    `json:"id"`
 	Path       string `json:"path"`
 	Size       int64  `json:"size"`
@@ -173,6 +175,44 @@ func (a *App) nativeQueue(it LibraryItem) map[[2]int]bool {
 	return a.Native.queued(t.Key())
 }
 
+func (it LibraryItem) matchesNative(owner importer.Title) bool {
+	if owner.Kind != it.Kind {
+		return false
+	}
+	if it.TvdbID != 0 && owner.TvdbID != 0 {
+		return it.TvdbID == owner.TvdbID
+	}
+	return it.TmdbID != 0 && it.TmdbID == owner.TMDB()
+}
+
+// In mixed libraries the Arr file ID says nothing about who imported it.
+// Only a path owned by this title can identify the native download.
+func (a *App) linkNativeFiles(it LibraryItem, folder string, files ...*FileInfo) {
+	if a.Native == nil || len(files) == 0 || !a.Settings.Get().Import.Native() {
+		return
+	}
+	maps := a.arrPathMaps()
+	for _, f := range files {
+		p := normClientPath(f.Path)
+		if filepath.IsLocal(p) && !(len(p) > 2 && p[1:3] == ":/") {
+			p = joinClientPath(folder, p)
+		}
+		for _, m := range maps {
+			if local, ok := m.Match(p); ok {
+				p = local
+				break
+			}
+		}
+		r, ok := a.Native.store.Record(p)
+		if !ok || r.Hash == "" {
+			continue
+		}
+		if owner, ok := a.Native.store.Title(r.TitleKey); ok && it.matchesNative(owner) {
+			f.DownloadID = r.Hash
+		}
+	}
+}
+
 // Series loads a library show with episodes and queue state.
 func (a *App) Series(ctx context.Context, id int, fresh bool) (*SeriesDetail, error) {
 	key := "tv:" + strconv.Itoa(id)
@@ -240,6 +280,7 @@ func (a *App) sonarrSeries(ctx context.Context, id int, full bool) (*SeriesDetai
 	for _, sn := range s.Seasons {
 		seasonMon[sn.SeasonNumber] = sn.Monitored
 	}
+	var onDisk []*FileInfo
 	bySeason := map[int][]EpisodeDetail{}
 	for _, e := range eps {
 		ed := EpisodeDetail{ID: e.ID, Season: e.SeasonNumber, Number: e.EpisodeNumber, Absolute: e.AbsoluteEpisodeNumber, Title: e.Title,
@@ -247,12 +288,16 @@ func (a *App) sonarrSeries(ctx context.Context, id int, full bool) (*SeriesDetai
 		if e.HasFile {
 			ed.fileID = e.EpisodeFileID
 			ed.File = fileInfo(byFile[e.EpisodeFileID])
+			if ed.File != nil {
+				onDisk = append(onDisk, ed.File)
+			}
 		}
 		if !e.AirDateUTC.IsZero() {
 			ed.AirDate = e.AirDateUTC.Format("2006-01-02")
 		}
 		bySeason[e.SeasonNumber] = append(bySeason[e.SeasonNumber], ed)
 	}
+	a.linkNativeFiles(d.LibraryItem, d.Path, onDisk...)
 	for n, list := range bySeason {
 		sort.Slice(list, func(i, j int) bool { return list[i].Number < list[j].Number })
 		d.Seasons = append(d.Seasons, SeasonDetail{Number: n, Monitored: seasonMon[n], Episodes: list})
@@ -440,6 +485,9 @@ func (a *App) movie(ctx context.Context, id int, withCollection bool, batch *mov
 		return nil, errQ
 	}
 	d := movieDetail(m, true)
+	if d.File != nil {
+		a.linkNativeFiles(d.LibraryItem, d.Path, d.File)
+	}
 	d.Source = c.librarySource(media.Movie)
 	d.queueErr = errQ
 	for _, q := range queue {

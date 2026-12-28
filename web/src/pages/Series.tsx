@@ -9,7 +9,7 @@ import { useGrabber, useLivePlan } from "@/lib/releases";
 import { usePointerSelect } from "@/lib/select";
 import { useKeeper, useStore } from "@/lib/store";
 import { baseName, jobTag, useConverting } from "@/lib/transcode";
-import { forEpisode, isBlocking, isFlagged, tag } from "@/lib/verify";
+import { forEpisodes, isBlocking, tag } from "@/lib/verify";
 import { useSearch } from "@/lib/useSearch";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -94,16 +94,7 @@ function SeriesView({ d, reload, prefetch, watchFirst }: { d: SeriesDetail; relo
   const { app, roarr } = useKeeper("tv");
   const seasons = useMemo(() => d.seasons.filter((s) => s.episodes.length > 0 || d.synthetic), [d]);
   const allEps = useMemo(() => seasons.flatMap((s) => s.episodes), [seasons]);
-  // Check verdicts worth a badge, by episode id.
-  const checks = useMemo(() => {
-    const m = new Map<number, VerifyRecord>();
-    if (!d.inLibrary) return m;
-    for (const e of allEps) {
-      const r = forEpisode(verify, d.id, e.id);
-      if (r && isFlagged(r)) m.set(e.id, r);
-    }
-    return m;
-  }, [verify, allEps, d.id, d.inLibrary]);
+  const checks = useMemo(() => d.inLibrary ? forEpisodes(verify, d, allEps) : new Map<number, VerifyRecord>(), [verify, d, allEps]);
   const verdict = useVerdictActions();
   const converting = useConverting("tv", d.inLibrary ? d.id : 0);
   const byId = useMemo(() => new Map(allEps.map((e) => [e.id, e])), [allEps]);
@@ -745,6 +736,7 @@ function SeriesView({ d, reload, prefetch, watchFirst }: { d: SeriesDetail; relo
                         const { st, on } = episodeDisplay(e);
                         const code = label(e.id);
                         const live = liveOf.get(epCode(e.season, e.number));
+                        const check = checks.get(e.id);
                         return (
                           <ContextMenu key={e.id}>
                             <ContextMenuTrigger asChild disabled={!e.aired}>
@@ -755,7 +747,8 @@ function SeriesView({ d, reload, prefetch, watchFirst }: { d: SeriesDetail; relo
                                   if (e.aired) toggle(e, ev.shiftKey);
                                 }}
                                 className={cn(
-                                  "group flex h-10 cursor-pointer items-center gap-4 border-b pr-1 pl-2 select-none hover:bg-card",
+                                  "group flex h-10 cursor-pointer items-center gap-4 border-b pr-1 pl-2 select-none hover:bg-card max-[380px]:gap-2",
+                                  check && "max-sm:h-auto max-sm:py-1",
                                   on && "bg-card",
                                   !e.aired && "cursor-default",
                                 )}
@@ -764,8 +757,10 @@ function SeriesView({ d, reload, prefetch, watchFirst }: { d: SeriesDetail; relo
                                 <span className="w-8 shrink-0 font-mono text-[12px] text-muted-foreground tabular">
                                   {e.absolute && d.anime ? `#${e.absolute}` : `E${pad(e.number)}`}
                                 </span>
-                                <span className={cn("min-w-0 flex-1 truncate text-[14px]", !e.aired && "text-muted-foreground")}>{e.title}</span>
-                                {checks.has(e.id) && <VerdictBadge r={checks.get(e.id)!} />}
+                                <div className="min-w-0 flex-1 sm:contents">
+                                  <div className={cn("min-w-0 flex-1 truncate text-[14px]", !e.aired && "text-muted-foreground")}>{e.title}</div>
+                                  {check && <VerdictBadge r={check} className="max-sm:max-w-full max-sm:overflow-hidden" />}
+                                </div>
                                 {e.file && converting.get(baseName(e.file.path)) && (
                                   <Spec tone="live" className="hidden sm:inline-flex" title="Converting to AV1">
                                     {jobTag(converting.get(baseName(e.file.path))!)}

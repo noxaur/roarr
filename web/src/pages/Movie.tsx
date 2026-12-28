@@ -33,9 +33,9 @@ type Scope = "this" | "missing" | "all" | "custom";
 function MovieView({ d, reload }: { d: MovieDetail; reload: () => void }) {
   const { reloadLibrary, verify } = useStore();
   const check = useMemo(() => {
-    const r = d.inLibrary ? forMovie(verify, d.id) : undefined;
+    const r = d.inLibrary ? forMovie(verify, d) : undefined;
     return r && isFlagged(r) ? r : undefined;
-  }, [verify, d.id, d.inLibrary]);
+  }, [verify, d]);
   const converting = useConverting("movie", d.inLibrary ? d.id : 0);
   const job = d.file ? converting.get(baseName(d.file.path)) : undefined;
   const parts = d.collection?.movies ?? [];

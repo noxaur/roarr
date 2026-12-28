@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/noxaur/roarr/internal/arr"
+	"github.com/noxaur/roarr/internal/config"
 	"github.com/noxaur/roarr/internal/importer"
 	"github.com/noxaur/roarr/internal/media"
 	"github.com/noxaur/roarr/internal/qbit"
@@ -338,5 +339,47 @@ func TestReplaceCachedMixedMovie(t *testing.T) {
 	r, err := a.Native.Replace(ctx, deadHash, "rejected", false)
 	if err != nil || q.has(deadHash) || !q.has(goodHash) {
 		t.Fatalf("replacement: %+v %v", r, err)
+	}
+}
+
+func TestMixedFileWarnings(t *testing.T) {
+	a, _, _ := nativeLibraryApp(t)
+	up := fakeArr(t, map[string]string{
+		"/api/v3/series/7":    `{"id":7,"tvdbId":800,"path":"/tv/Show"}`,
+		"/api/v3/episode":     `[{"id":1,"episodeNumber":1,"seasonNumber":1,"hasFile":true,"episodeFileId":11},{"id":2,"episodeNumber":2,"seasonNumber":1,"hasFile":true,"episodeFileId":12}]`,
+		"/api/v3/episodefile": `[{"id":11,"relativePath":"Season 1/one.mkv"},{"id":12,"relativePath":"two.mkv"}]`,
+		"/api/v3/movie/5":     `{"id":5,"tmdbId":603,"hasFile":true,"path":"D:/Movies","movieFile":{"id":11,"path":"D:/Movies/Film.mkv"}}`,
+		"/api/v3/queue":       `{"totalRecords":0,"records":[]}`,
+	})
+	a.clients.Sonarr, a.clients.Radarr = arr.NewSonarr(up, "k"), arr.NewRadarr(up, "k")
+	if _, err := a.Settings.Update(func(s *config.Settings) { s.Verify.PathMap = "/tv=/local,D:/Movies=/movies" }); err != nil {
+		t.Fatal(err)
+	}
+	show := importer.Title{Kind: media.TV, TvdbID: 800}
+	movie := importer.Title{Kind: media.Movie, TmdbID: 603}
+	other := importer.Title{Kind: media.TV, TvdbID: 801}
+	for _, title := range []importer.Title{show, movie, other} {
+		if err := a.Native.store.PutTitle(title); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := a.Native.store.Put(
+		importer.FileRecord{TitleKey: show.Key(), Path: "/local/Show/Season 1/one.mkv", Hash: "pack"},
+		importer.FileRecord{TitleKey: other.Key(), Path: "/local/Show/two.mkv", Hash: "other"},
+		importer.FileRecord{TitleKey: movie.Key(), Path: "/movies/Film.mkv", Hash: "movie"},
+	); err != nil {
+		t.Fatal(err)
+	}
+	d, err := a.Series(t.Context(), 7, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, second := episode(d, 1, 1).File, episode(d, 1, 2).File
+	if first == nil || first.DownloadID != "pack" || second == nil || second.DownloadID != "" {
+		t.Fatalf("Sonarr file ownership: %+v, %+v", first, second)
+	}
+	m, err := a.Movie(t.Context(), 5)
+	if err != nil || m.File == nil || m.File.DownloadID != "movie" {
+		t.Fatalf("Radarr file ownership: %+v, %v", m, err)
 	}
 }

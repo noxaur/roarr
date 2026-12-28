@@ -157,6 +157,7 @@ func nativeFileInfo(f importer.LibraryFile) *FileInfo {
 		if f.Record.Release != "" {
 			name = f.Record.Release
 		}
+		fi.DownloadID = f.Record.Hash
 		fi.Added = f.Record.ImportedAt.Format(time.RFC3339)
 	}
 	i := release.Parse(name)
