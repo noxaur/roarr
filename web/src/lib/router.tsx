@@ -6,6 +6,7 @@ import { prefetch } from "./prefetch";
 
 interface RouterState {
   path: string;
+  hash: string;
   search: URLSearchParams;
   navigate: (to: string, opts?: { replace?: boolean }) => void;
 }
@@ -13,20 +14,19 @@ interface RouterState {
 const Ctx = createContext<RouterState | null>(null);
 
 export function Router({ children }: { children: ReactNode }) {
-  const [loc, setLoc] = useState(() => ({ path: location.pathname, search: location.search }));
+  const [loc, setLoc] = useState(() => new URL(location.href));
   useEffect(() => {
-    const on = () => setLoc({ path: location.pathname, search: location.search });
+    const on = () => setLoc(new URL(location.href));
     addEventListener("popstate", on);
     return () => removeEventListener("popstate", on);
   }, []);
   const navigate = useCallback((to: string, opts?: { replace?: boolean }) => {
     if (opts?.replace) history.replaceState(null, "", to);
     else history.pushState(null, "", to);
-    const u = new URL(to, location.origin);
-    setLoc({ path: u.pathname, search: u.search });
+    setLoc(new URL(location.href));
     if (!opts?.replace) scrollTo({ top: 0 });
   }, []);
-  return <Ctx.Provider value={{ path: loc.path, search: new URLSearchParams(loc.search), navigate }}>{children}</Ctx.Provider>;
+  return <Ctx.Provider value={{ path: loc.pathname, hash: loc.hash, search: loc.searchParams, navigate }}>{children}</Ctx.Provider>;
 }
 
 export function useRouter(): RouterState {

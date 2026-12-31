@@ -20,6 +20,7 @@ export function PosterImg({ src, title, className }: { src?: string; title: stri
     return <img src={src} alt="" loading="lazy" decoding="async" onError={() => setFailed(src)} className={cn("size-full object-cover", className)} />;
   return (
     <div
+      aria-hidden
       className={cn("@container relative flex size-full flex-col justify-end overflow-hidden p-2 pb-6 text-foreground/85", className)}
       style={{ background: `var(--spine-${(hash(title) % SPINES) + 1})` }}
     >

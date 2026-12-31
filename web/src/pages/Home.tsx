@@ -768,7 +768,12 @@ const ShelfItem = memo(function ShelfItem({ it, view, active, selected, pinned, 
         {...link}
         className={cn("group -m-2 block min-w-0 rounded-[2px] p-2 outline-none focus-visible:ring-2 focus-visible:ring-ring/60", active && "bg-card")}
       >
-        <div className={cn("relative aspect-[2/3] overflow-hidden rounded-[2px] bg-muted", selected && "ring-2 ring-white ring-offset-2 ring-offset-background")}>
+        <div className={cn(
+          "relative aspect-[2/3] overflow-hidden rounded-[2px] bg-muted",
+          // Defer only decoration. Keep offscreen titles, progress and pins in the accessibility tree.
+          !downloading && !pinned && "[content-visibility:auto]",
+          selected && "ring-2 ring-white ring-offset-2 ring-offset-background",
+        )}>
           <PosterImg src={it.poster} title={it.title} />
           <span
             data-tick
@@ -778,7 +783,7 @@ const ShelfItem = memo(function ShelfItem({ it, view, active, selected, pinned, 
               selected && "border-white bg-white text-black opacity-100",
             )}
           >
-            <Check className="size-3" strokeWidth={3} />
+            {selected && <Check className="size-3" strokeWidth={3} />}
           </span>
           {pinned && (
             <span className="absolute top-2 left-2 grid size-5 place-items-center rounded-[2px] bg-black/60 text-white" title="Pinned">
@@ -814,9 +819,9 @@ const ShelfItem = memo(function ShelfItem({ it, view, active, selected, pinned, 
           aria-hidden
           className={cn("grid size-4 shrink-0 place-items-center rounded-[2px] border border-muted-foreground/70 text-transparent", selected && "border-white bg-white text-black")}
         >
-          <Check className="size-3" strokeWidth={3} />
+          {selected && <Check className="size-3" strokeWidth={3} />}
         </span>
-        <span className="h-8 w-5 shrink-0 overflow-hidden rounded-[2px] bg-muted">
+        <span className="h-8 w-5 shrink-0 [content-visibility:auto] overflow-hidden rounded-[2px] bg-muted">
           <PosterImg src={it.poster} title={it.title} />
         </span>
         <span className="truncate text-sm font-medium">{it.title}</span>
@@ -824,7 +829,7 @@ const ShelfItem = memo(function ShelfItem({ it, view, active, selected, pinned, 
       </span>
       <span className="hidden text-[13px] text-muted-foreground sm:block">{it.kind === "tv" ? "Show" : "Movie"}</span>
       <span className="hidden font-mono text-xs text-muted-foreground sm:block">{it.year ?? ""}</span>
-      <CellStrip cells={libraryCells(it, downloading, 16)} className="hidden sm:flex" />
+      <CellStrip cells={libraryCells(it, downloading, 16)} className="hidden [content-visibility:auto] sm:flex" />
       <span className="hidden font-mono text-xs text-muted-foreground tabular sm:block">{bytes(it.sizeOnDisk ?? 0)}</span>
       <span className="flex items-center gap-2 text-[13px] text-muted-foreground">
         <Dot tone={dot} />
