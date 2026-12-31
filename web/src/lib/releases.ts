@@ -173,7 +173,13 @@ export async function grabWithRetries(
     const planned = "release" in p;
     const { release, fills } = planned ? p : manualPick(p, wanted, kind);
     const taken = planned ? settled : prior.get(release.key);
-    for (const id of fills) warning ??= uncertain.get(id);
+    for (const id of fills) {
+      const pending = uncertain.get(id);
+      if (pending) {
+        warning ??= pending;
+        outcomes.push(pending);
+      }
+    }
     const remaining = fills.filter((id) => !queued.has(id) && !taken?.has(id));
     return remaining.length ? [{ release, fills: remaining }] : [];
   });
@@ -185,8 +191,9 @@ export async function grabWithRetries(
       const covers = kind === "tv" && release.covers?.length ? release.covers : fills;
       const conflict = covers.find((id) => uncertain.has(id) || (round > 0 && blocked.has(id)));
       if (conflict !== undefined) {
+        const prior = uncertain.get(conflict);
+        if (prior) outcomes.push(prior);
         for (const id of fills) {
-          const prior = uncertain.get(conflict);
           if (prior) failed.set(id, prior);
           if (!uncertain.has(id)) retry.add(id);
         }
@@ -220,7 +227,6 @@ export async function grabWithRetries(
   }
   const failures = [...failed.values()];
   const error = warning ?? failures.find((r) => !r.retryable) ?? failures[0];
-  if (error?.unconfirmed) outcomes.push(error);
   return { sent, last, error, warnings: grabWarnings(outcomes) };
 }
 

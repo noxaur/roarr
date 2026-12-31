@@ -38,6 +38,19 @@ describe("grabWithRetries", () => {
     expect(out).toMatchObject({ sent: 1, error: unsaved, warnings: warning + " Check monitoring." });
   });
 
+  it("retains both earlier warnings when only the last manual pick is new", async () => {
+    const all = [pick("one", 1), pick("two", 2), pick("three", 3)];
+    const previous = new Map([
+      ["one", { ok: true, unconfirmed: true, message: "Check Sonarr.", fills: [1] }],
+      ["two", { ok: true, unconfirmed: true, message: "Check native.json.", fills: [2] }],
+    ]);
+    const out = await grabWithRetries(all, all, [1, 2, 3], "tv", {}, async (r) => {
+      expect(r.key).toBe("three");
+      return success;
+    }, previous);
+    expect(out).toMatchObject({ sent: 1, error: previous.get("one"), warnings: "Check Sonarr. Check native.json." });
+  });
+
   it("submits the planned fills even when a pack also covers a better single", async () => {
     const all = [{ ...pick("pack", 1, 2), score: 72 }, pick("one", 1)];
     const { picks } = planFor(all, [1, 2], "tv");
