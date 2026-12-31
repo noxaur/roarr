@@ -1,3 +1,4 @@
+import { memo, useCallback } from "react";
 import { Ban, ExternalLink, ListChecks, MoreHorizontal, RefreshCw, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { api, type ActivityItem, type VerifyRecord, type WatchJob } from "@/lib/api";
@@ -5,7 +6,7 @@ import { autoGet, errText, withPick } from "@/lib/actions";
 import { bytes, epCode, pct, speed } from "@/lib/format";
 import { Link, useRouter } from "@/lib/router";
 import { downloadGroups, downloadMessages, retryRequest, statusText } from "@/lib/activity";
-import { useStore } from "@/lib/store";
+import { useActivity, useStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
 import { headline, hrefOf, isBlocking, isFlagged, tag } from "@/lib/verify";
 import { Button } from "@/components/ui/button";
@@ -16,11 +17,12 @@ import { VerdictActions, VerdictBadge, VerdictChecks } from "@/components/Verdic
 import { useRemoveDownload } from "@/components/Downloads";
 
 export function ActivityPage() {
-  const { activity, activityErrors, library, reloadActivity, reloadLibrary, verify } = useStore();
+  const { library, reloadActivity, reloadLibrary, verify } = useStore();
+  const { activity, activityErrors } = useActivity();
   const confirm = useConfirm();
   const remove = useRemoveDownload();
 
-  const retry = async (item: ActivityItem) => {
+  const retry = useCallback(async (item: ActivityItem) => {
     const request = retryRequest(item, library);
     if (!request) {
       toast.error("Couldn’t identify the download. Pick a release manually from the menu.");
@@ -44,7 +46,7 @@ export function ActivityPage() {
     const res = await autoGet(request, item.title);
     reloadActivity();
     if (res) setTimeout(() => reloadLibrary(), 1500);
-  };
+  }, [confirm, library, reloadActivity, reloadLibrary]);
 
   const { attention, rest, done, recOf, needs } = downloadGroups(activity, verify);
 
@@ -64,7 +66,7 @@ export function ActivityPage() {
         <section>
           <SectionHead title="Action needed" className="mb-2" />
           {attention.map((a) => (
-            <Row key={a.id} a={a} rec={recOf(a)} attention onRemove={(b) => remove(a, b)} onRetry={() => retry(a)} />
+            <Row key={a.id} a={a} rec={recOf(a)} attention onRemove={remove} onRetry={retry} />
           ))}
           {done.map((r) => (
             <CheckRow key={r.hash} r={r} />
@@ -76,7 +78,7 @@ export function ActivityPage() {
         <section>
           <SectionHead title="In flight" className="mb-2" />
           {rest.map((a) => (
-            <Row key={a.id} a={a} rec={recOf(a)} onRemove={(b) => remove(a, b)} onRetry={() => retry(a)} />
+            <Row key={a.id} a={a} rec={recOf(a)} onRemove={remove} onRetry={retry} />
           ))}
         </section>
       )}
@@ -84,7 +86,15 @@ export function ActivityPage() {
   );
 }
 
-function Row({ a, rec, attention, onRemove, onRetry }: { a: ActivityItem; rec?: VerifyRecord; attention?: boolean; onRemove: (blocklist: boolean) => void; onRetry: () => void }) {
+interface RowProps {
+  a: ActivityItem;
+  rec?: VerifyRecord;
+  attention?: boolean;
+  onRemove: (item: ActivityItem, blocklist: boolean) => void;
+  onRetry: (item: ActivityItem) => void;
+}
+
+const Row = memo(function Row({ a, rec, attention, onRemove, onRetry }: RowProps) {
   const { navigate } = useRouter();
   // A failed check decides the row: its reasons and actions replace the
   // generic stuck-download ones.
@@ -117,15 +127,15 @@ function Row({ a, rec, attention, onRemove, onRetry }: { a: ActivityItem; rec?: 
           </DropdownMenuItem>
         )}
         {a.href && !attention && a.status !== "replacing" && (
-          <DropdownMenuItem onSelect={onRetry}>
+          <DropdownMenuItem onSelect={() => onRetry(a)}>
             <RefreshCw /> Blocklist and pick again
           </DropdownMenuItem>
         )}
         <DropdownMenuSeparator />
-        <DropdownMenuItem onSelect={() => onRemove(false)}>
+        <DropdownMenuItem onSelect={() => onRemove(a, false)}>
           <Trash2 /> Remove
         </DropdownMenuItem>
-        <DropdownMenuItem variant="destructive" onSelect={() => onRemove(true)}>
+        <DropdownMenuItem variant="destructive" onSelect={() => onRemove(a, true)}>
           <Ban /> Remove and blocklist
         </DropdownMenuItem>
       </DropdownMenuContent>
@@ -158,11 +168,11 @@ function Row({ a, rec, attention, onRemove, onRetry }: { a: ActivityItem; rec?: 
           {failed ? (
             <VerdictActions r={rec} />
           ) : a.href ? (
-            <Button size="sm" variant="outline" onClick={onRetry} aria-label={`Try another release for ${label}`}>
+            <Button size="sm" variant="outline" onClick={() => onRetry(a)} aria-label={`Try another release for ${label}`}>
               Try another release
             </Button>
           ) : (
-            <Button size="sm" variant="outline" onClick={() => onRemove(false)}>Remove download</Button>
+            <Button size="sm" variant="outline" onClick={() => onRemove(a, false)}>Remove download</Button>
           )}
         </div>
       ) : a.status !== "replacing" && (
@@ -183,10 +193,10 @@ function Row({ a, rec, attention, onRemove, onRetry }: { a: ActivityItem; rec?: 
       <div className="col-start-2 row-start-1 self-start md:col-start-3 md:self-center">{menu}</div>
     </div>
   );
-}
+});
 
 /** A finished download that failed its check: same row shape, verdict actions. */
-function CheckRow({ r }: { r: VerifyRecord }) {
+const CheckRow = memo(function CheckRow({ r }: { r: VerifyRecord }) {
   const href = hrefOf(r);
   return (
     <div className="flex flex-col gap-3 border-t py-4 lg:flex-row lg:items-center lg:pr-13">
@@ -210,7 +220,7 @@ function CheckRow({ r }: { r: VerifyRecord }) {
       <VerdictActions r={r} />
     </div>
   );
-}
+});
 
 function WatchStrip({ w }: { w: WatchJob }) {
   const files = w.files ?? [];

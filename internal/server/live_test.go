@@ -237,9 +237,18 @@ func TestLiveLibraryStream(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	load := make(chan struct{})
+	late := make(chan struct{})
 	var version atomic.Int32
 	const count = 400
-	sonarr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/movie") {
+			select {
+			case <-late:
+				fmt.Fprint(w, `[{"id":1,"title":"A Movie"}]`)
+			case <-ctx.Done():
+			}
+			return
+		}
 		if !strings.HasSuffix(r.URL.Path, "/series") {
 			fmt.Fprint(w, `{"records":[]}`)
 			return
@@ -264,9 +273,10 @@ func TestLiveLibraryStream(t *testing.T) {
 		}
 		json.NewEncoder(w).Encode(shows)
 	}))
-	t.Cleanup(sonarr.Close)
+	t.Cleanup(upstream.Close)
 	a, roarr := startLiveTestServer(t, func(s *config.Settings) {
-		s.Sonarr = config.Service{URL: sonarr.URL, APIKey: "key"}
+		s.Sonarr = config.Service{URL: upstream.URL, APIKey: "key"}
+		s.Radarr = config.Service{URL: upstream.URL, APIKey: "key"}
 	})
 	read := func(c *websocket.Conn, v any) {
 		t.Helper()
@@ -294,15 +304,22 @@ func TestLiveLibraryStream(t *testing.T) {
 		}
 		return c
 	}
-	stream := func(c *websocket.Conn) libraryBatch {
+	next := func(c *websocket.Conn) libraryBatch {
 		t.Helper()
-		var items []app.LibraryItem
 		for {
 			var b libraryBatch
 			read(c, &b)
 			if b.Type == "status" || b.Type == "activity" || b.Type == "verify" || b.Type == "requests" {
 				continue
 			}
+			return b
+		}
+	}
+	stream := func(c *websocket.Conn) libraryBatch {
+		t.Helper()
+		var items []app.LibraryItem
+		for {
+			b := next(c)
 			if b.Type != "batch" || b.Offset != len(items) || len(b.Items) == 0 {
 				t.Fatalf("unexpected %s at %d, got offset %d and %d titles", b.Type, len(items), b.Offset, len(b.Items))
 			}
@@ -321,12 +338,30 @@ func TestLiveLibraryStream(t *testing.T) {
 	}
 
 	// Reading the initial status proves registration before the first library load.
-	c := dial("?stream=1")
+	const preview = "?stream=1&preview=1"
+	first := dial(preview)
+	older := dial("?stream=1")
+	cached := dial(preview + "&since=older")
 	close(load)
+	early := next(first)
+	if early.Type != "preview" || len(early.Items) != 64 || early.Etag != "" || early.Errors != nil ||
+		early.Items[0].Source == "" || early.Items[0].Key != "tv:400" {
+		t.Fatalf("unexpected preview: %s, %d titles, etag %q", early.Type, len(early.Items), early.Etag)
+	}
+	first.CloseNow()
+	c := dial(preview)
+	if !reflect.DeepEqual(next(c), early) {
+		t.Fatal("reconnect missed the preview while Radarr was still loading")
+	}
+	close(late)
 	cold := stream(c)
+	if !reflect.DeepEqual(stream(older), cold) || !reflect.DeepEqual(stream(cached), cold) {
+		t.Fatal("a cached or older streaming client received a different shelf")
+	}
 	var legacy librarySnapshot
 	read(dial(""), &legacy)
-	if legacy.Type != "snapshot" || len(legacy.Items) != count || legacy.Items[0].ID != 1 ||
+	if legacy.Type != "snapshot" || len(legacy.Items) != count+1 || legacy.Items[0].Key != "movie:1" ||
+		!reflect.DeepEqual(legacy.Items[count], early.Items[0]) ||
 		cold.From != "" || cold.Etag != legacy.Etag || !reflect.DeepEqual(cold.Items, legacy.Items) {
 		t.Fatal("first patch did not stream the same ordered snapshot as a legacy connection")
 	}
