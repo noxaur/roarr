@@ -32,9 +32,22 @@ func loadState(path string, v any) bool {
 	return true
 }
 
+// A failed handoff to the main file can leave a complete, newer snapshot.
+// Never load a .tmp file, which could be a partial write.
+func loadJobs[T any](path string) (jobs []*T, retry bool) {
+	if loadState(path+".pending", &jobs) {
+		return jobs, true
+	}
+	jobs = nil
+	if !loadState(path, &jobs) {
+		return nil, false
+	}
+	return jobs, false
+}
+
 // The caller holds saveMu through the rename so an older snapshot cannot
 // overtake a newer one. Allow job updates during disk I/O.
-func writeJobState[T any](path string, mu *sync.Mutex, jobs map[string]*T) error {
+func writeJobState[T any](path string, mu *sync.Mutex, jobs map[string]*T, tracking, retry bool) error {
 	mu.Lock()
 	records := make([]*T, 0, len(jobs))
 	for _, j := range jobs {
@@ -45,7 +58,23 @@ func writeJobState[T any](path string, mu *sync.Mutex, jobs map[string]*T) error
 	if err != nil {
 		return err
 	}
-	return writeState(path, b)
+	// The client may already be downloading a new job. If its first
+	// save fails, keep a recovery snapshot where possible. Promote it
+	// atomically on retry so a stale copy cannot revive a removed job.
+	pending := path + ".pending"
+	if retry {
+		if err := writeState(pending, b); err != nil {
+			return err
+		}
+		return os.Rename(pending, path)
+	}
+	err = writeState(path, b)
+	if err != nil && tracking {
+		if backupErr := writeState(pending, b); backupErr != nil {
+			return errors.Join(err, backupErr)
+		}
+	}
+	return err
 }
 
 // writeState replaces a state file atomically: a crash mid-write leaves the

@@ -89,7 +89,8 @@ type NativeJob struct {
 	Indexer     string     `json:"indexer,omitempty"`
 	// A lost add reply reserves the selection, but monitoring waits
 	// until qBittorrent lists the torrent.
-	PendingTitle *importer.Title `json:"pendingTitle,omitempty"`
+	PendingTitle    *importer.Title `json:"pendingTitle,omitempty"`
+	PendingCategory *string         `json:"pendingCategory,omitempty"`
 	// Bad marks a failure that is the release's fault (dead, fake, nothing
 	// usable in it): roarr blocklists it and grabs another. A replaced job
 	// has State "replaced" and Replacement says what came instead.
@@ -172,12 +173,11 @@ func newNative(a *App, dir string) *Native {
 		st, _ = importer.OpenStore("")
 	}
 	n.store = st
-	var jobs []*NativeJob
-	if loadState(n.path, &jobs) {
-		for _, j := range jobs {
-			if j.Kind.Valid() {
-				n.jobs[j.Hash] = j
-			}
+	jobs, retry := loadJobs[NativeJob](n.path)
+	n.saveFailed = retry
+	for _, j := range jobs {
+		if j.Kind.Valid() {
+			n.jobs[j.Hash] = j
 		}
 	}
 	return n
@@ -289,7 +289,8 @@ func (n *Native) grab(ctx context.Context, g GrabRequest) (GrabResult, error) {
 	if hash == "" {
 		return GrabResult{}, err
 	}
-	job.Hash, job.AlternateID = hash, alternateID(err)
+	job.Hash = hash
+	job.AlternateID, job.PendingCategory = pendingDetails(err)
 	res := GrabResult{OK: true, Via: "roarr", Hash: hash, WatchFirst: watch, Message: "qBittorrent accepted the torrent."}
 	if err != nil {
 		job.Message = err.Error()
@@ -299,7 +300,7 @@ func (n *Native) grab(ctx context.Context, g GrabRequest) (GrabResult, error) {
 	if errors.Is(err, qbit.ErrAddUnconfirmed) {
 		job.PendingTitle = &tg.Title
 		res.OK = false
-	} else if err := n.monitorGrab(tg.Title, job.Wanted); err != nil {
+	} else if err := n.monitorGrab(tg.Title, job.Wanted); err != nil || !n.store.Persistent() {
 		res.Unconfirmed = true
 		res.warn("roarr could not save library.json. Restarting now could lose the title or its monitoring settings.")
 	}
@@ -347,7 +348,7 @@ func (n *Native) Track(j NativeJob) error {
 	n.mu.Lock()
 	n.jobs[j.Hash] = &j
 	n.mu.Unlock()
-	err := n.save()
+	err := n.saveJobs(true)
 	select {
 	case n.kick <- struct{}{}:
 	default:
@@ -430,9 +431,13 @@ func (n *Native) Remove(hash string) {
 }
 
 func (n *Native) save() error {
+	return n.saveJobs(false)
+}
+
+func (n *Native) saveJobs(tracking bool) error {
 	n.saveMu.Lock()
 	defer n.saveMu.Unlock()
-	err := writeJobState(n.path, &n.mu, n.jobs)
+	err := writeJobState(n.path, &n.mu, n.jobs, tracking, n.saveFailed)
 	n.mu.Lock()
 	firstFailure := err != nil && !n.saveFailed
 	n.saveFailed = err != nil
@@ -566,6 +571,11 @@ func (n *Native) advance(ctx context.Context, c *Clients, j *NativeJob) {
 		return
 	}
 	if j.PendingTitle != nil {
+		if j.PendingCategory != nil && ts[0].Category != *j.PendingCategory {
+			n.fail(j, "Cannot confirm this add. The torrent belongs to another qBittorrent category.")
+			n.forgetShows()
+			return
+		}
 		n.mu.Lock()
 		retired := n.retiredLocked(j)
 		n.mu.Unlock()
@@ -576,7 +586,7 @@ func (n *Native) advance(ctx context.Context, c *Clients, j *NativeJob) {
 			n.clientError(j, fmt.Errorf("could not save library.json: %w", err))
 			return
 		}
-		n.set(j, func() { j.PendingTitle = nil })
+		n.set(j, func() { j.PendingTitle, j.PendingCategory = nil, nil })
 		n.forgetShows()
 		n.app.Library.Refresh(ctx)
 	}

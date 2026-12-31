@@ -6,6 +6,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -301,7 +303,7 @@ func TestAutoTracksLateTorrentInsteadOfGrabbingTwice(t *testing.T) {
 }
 
 func TestAutoRecoversLostAddBeforePickingAnotherHash(t *testing.T) {
-	for _, mode := range []string{"cancelled", "gateway", "late listing", "never accepted"} {
+	for _, mode := range []string{"cancelled", "gateway", "late listing", "never accepted", "failed save"} {
 		t.Run(mode, func(t *testing.T) {
 			dir := t.TempDir()
 			ctx, cancel := context.WithCancel(t.Context())
@@ -335,6 +337,11 @@ func TestAutoRecoversLostAddBeforePickingAnotherHash(t *testing.T) {
 				q.ServeHTTP(w, r)
 			})
 			a := nativeTestApp(t, dir, client)
+			if mode == "failed save" {
+				if err := os.Mkdir(a.Native.path, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
 			show := importer.Title{Kind: media.TV, Title: "Show", TmdbID: 5, Episodes: []importer.Episode{{Season: 1, Number: 1, AirDate: "2020-01-01"}}}
 			if err := a.Native.Store().PutTitle(show); err != nil {
 				t.Fatal(err)
@@ -347,7 +354,7 @@ func TestAutoRecoversLostAddBeforePickingAnotherHash(t *testing.T) {
 			if err != nil || q.has(deadHash) != accepted || len(result.Grabs) != 1 || len(result.Missing) != 0 {
 				t.Fatalf("first auto: %+v %v", result, err)
 			}
-			if gr := result.Grabs[0].Result; gr.Retryable || gr.OK != confirmed || gr.Unconfirmed == confirmed {
+			if gr := result.Grabs[0].Result; gr.Retryable || gr.OK != confirmed || gr.Unconfirmed != (!confirmed || mode == "failed save") {
 				t.Fatalf("first result: %+v", gr)
 			}
 			a = nativeTestApp(t, dir, client)
@@ -357,6 +364,16 @@ func TestAutoRecoversLostAddBeforePickingAnotherHash(t *testing.T) {
 			next, err := a.Auto(t.Context(), req)
 			if err != nil || len(next.Grabs) != 0 || adds.Load() != 1 || q.has(goodHash) || monitored() != confirmed {
 				t.Fatalf("after reload: %+v %v, jobs %+v, adds %d", next, err, n.Jobs(), adds.Load())
+			}
+			if mode == "failed save" {
+				if err := os.Remove(n.path); err != nil {
+					t.Fatal(err)
+				}
+				n.tick(t.Context())
+				n.Remove(deadHash)
+				if jobs := newNative(a, a.DataDir).Jobs(); len(jobs) != 0 {
+					t.Fatalf("removed job came back after recovery: %+v", jobs)
+				}
 			}
 			if confirmed {
 				return
@@ -382,6 +399,37 @@ func TestAutoRecoversLostAddBeforePickingAnotherHash(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestAutoUsesSavedWatchJobWhileSonarrQueueIsEmpty(t *testing.T) {
+	q := &swarmQBit{torrents: map[string]qbit.Torrent{}, state: "metaDL"}
+	var adds atomic.Int32
+	a := sonarrPackApp(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v3/downloadclient", "/api/v3/episodefile":
+			w.Write([]byte("[]"))
+		case "/api/v3/queue":
+			w.Write([]byte(`{"totalRecords":0,"records":[]}`))
+		case "/api/v2/torrents/add":
+			adds.Add(1)
+			q.ServeHTTP(httptest.NewRecorder(), r)
+			http.Error(w, "lost response", http.StatusGatewayTimeout)
+		default:
+			q.ServeHTTP(w, r)
+		}
+	})
+	pack := arr.SearchResult{Title: "Show.S01-S02.1080p.WEB-DL-A", IndexerID: 1, Protocol: "torrent", Seeders: ptr(50), Size: 6 << 30, MagnetURL: "magnet:?xt=urn:btih:" + deadHash}
+	setSearchResults(t, a, pack)
+	req := AutoRequest{Kind: media.TV, SeriesID: 7, EpisodeIDs: []int{70, 72}}
+	if res, err := a.Auto(t.Context(), req); err != nil || len(res.Grabs) != 1 || !q.has(deadHash) || !res.Grabs[0].Result.WatchFirst {
+		t.Fatalf("first auto: %+v %v", res, err)
+	}
+	a.Watch = newWatchFirst(a, filepath.Dir(a.Watch.path))
+	pack.Title, pack.MagnetURL = "Show.S01-S02.1080p.WEB-DL-B", "magnet:?xt=urn:btih:"+goodHash
+	setSearchResults(t, a, pack)
+	if res, err := a.Auto(t.Context(), req); err != nil || len(res.Grabs) != 0 || adds.Load() != 1 || q.has(goodHash) {
+		t.Fatalf("second auto: %+v %v, jobs %+v", res, err, a.Watch.Jobs())
 	}
 }
 

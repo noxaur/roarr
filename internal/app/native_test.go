@@ -903,13 +903,27 @@ func TestNativeMonitorsOnlyAcceptedWatchGrabs(t *testing.T) {
 }
 
 func TestNativeReportsFailedLibrarySave(t *testing.T) {
-	a, q, show := replaceApp(t)
-	if err := os.Mkdir(filepath.Join(a.DataDir, "library.json.tmp"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	res, err := a.Auto(t.Context(), AutoRequest{Kind: media.TV, SeriesID: NativeID(show), EpisodeIDs: []int{10001}})
-	if err != nil || !q.has(deadHash) || len(res.Grabs) != 1 || !res.Grabs[0].Result.Unconfirmed || !strings.Contains(res.Message, "library.json") || strings.Contains(res.Message, "Grabbed") {
-		t.Fatalf("library save failure: %+v %v", res, err)
+	for _, mode := range []string{"write error", "memory only"} {
+		t.Run(mode, func(t *testing.T) {
+			a, q, show := replaceApp(t)
+			path := filepath.Join(a.DataDir, "library.json")
+			if mode == "memory only" {
+				if err := os.WriteFile(path, []byte("invalid"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				a = nativeTestApp(t, filepath.Dir(a.DataDir), q)
+				if err := a.Native.Store().PutTitle(show); err != nil {
+					t.Fatal(err)
+				}
+				setSearchResults(t, a, arr.SearchResult{Title: "Show.S01E01.1080p.WEB-DL-A", IndexerID: 1, Protocol: "torrent", Seeders: ptr(50), Size: 2 << 30, MagnetURL: "magnet:?xt=urn:btih:" + deadHash})
+			} else if err := os.Mkdir(path+".tmp", 0700); err != nil {
+				t.Fatal(err)
+			}
+			res, err := a.Auto(t.Context(), AutoRequest{Kind: media.TV, SeriesID: NativeID(show), EpisodeIDs: []int{10001}})
+			if err != nil || !q.has(deadHash) || len(res.Grabs) != 1 || !res.Grabs[0].Result.Unconfirmed || !strings.Contains(res.Message, "library.json") || strings.Contains(res.Message, "Grabbed") {
+				t.Fatalf("library save failure: %+v %v", res, err)
+			}
+		})
 	}
 }
 

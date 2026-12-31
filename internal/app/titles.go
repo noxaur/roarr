@@ -269,6 +269,9 @@ func (a *App) sonarrSeries(ctx context.Context, id int, full bool) (*SeriesDetai
 			queued[q.EpisodeID] = true
 		}
 	}
+	if full && a.Watch != nil {
+		a.Watch.markQueued(id, s.TvdbID, queued)
+	}
 	byFile := map[int]*arr.MediaFile{}
 	for i := range files {
 		byFile[files[i].ID] = &files[i]

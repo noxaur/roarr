@@ -235,7 +235,7 @@ func TestGrabConfirmsThroughNewHistoryRow(t *testing.T) {
 func TestSonarrAutoRetriesRefusalsOnly(t *testing.T) {
 	defer func(w, p time.Duration) { grabConfirmWait, grabConfirmPoll = w, p }(grabConfirmWait, grabConfirmPoll)
 	grabConfirmWait, grabConfirmPoll = 50*time.Millisecond, time.Millisecond
-	for _, mode := range []string{"late", "unavailable", "wrong hash", "lost reply", "eventually confirmed", "refused"} {
+	for _, mode := range []string{"late", "unavailable", "wrong hash", "hybrid", "lost reply", "eventually confirmed", "refused"} {
 		t.Run(mode, func(t *testing.T) {
 			var pushes, polls atomic.Int32
 			a := sonarrPackApp(t, func(w http.ResponseWriter, r *http.Request) {
@@ -258,7 +258,7 @@ func TestSonarrAutoRetriesRefusalsOnly(t *testing.T) {
 						http.Error(w, "history unavailable", 503)
 					case pushes.Load() == 2:
 						fmt.Fprint(w, `{"records":[{"id":8,"sourceTitle":"Show.S01E01-B"}]}`)
-					case pushes.Load() == 1 && mode == "wrong hash":
+					case pushes.Load() == 1 && (mode == "wrong hash" || mode == "hybrid"):
 						fmt.Fprintf(w, `{"records":[{"id":7,"sourceTitle":"Show.S01E01-A","downloadId":"%s"}]}`, goodHash)
 					case pushes.Load() == 1 && mode == "eventually confirmed" && polls.Add(1) > 1:
 						fmt.Fprint(w, `{"records":[{"id":7,"sourceTitle":"Show.S01E01-A"}]}`)
@@ -270,6 +270,9 @@ func TestSonarrAutoRetriesRefusalsOnly(t *testing.T) {
 				}
 			})
 			rels := []Release{{Key: "A", Title: "Show.S01E01-A", InfoHash: deadHash, Score: 100, Covers: []int{70}}, {Key: "B", Title: "Show.S01E01-B", Score: 90, Covers: []int{70}}}
+			if mode == "hybrid" {
+				rels[0].MagnetURL = "magnet:?xt=urn:btih:" + deadHash + "&xt=urn:btmh:1220" + goodHash + strings.Repeat("a", 24)
+			}
 			result := newSession().grabPlan(t.Context(), media.TV, []int{70}, rels, 0, func(r Release, ids []int) (GrabResult, error) {
 				return a.Grab(t.Context(), GrabRequest{Kind: media.TV, SeriesID: 7, EpisodeIDs: ids, Release: r})
 			})
@@ -277,7 +280,10 @@ func TestSonarrAutoRetriesRefusalsOnly(t *testing.T) {
 			if mode == "refused" {
 				wantPushes++
 			}
-			pending := mode != "refused" && mode != "eventually confirmed"
+			pending := mode != "refused" && mode != "eventually confirmed" && mode != "hybrid"
+			if mode == "hybrid" && result.Grabs[0].Result.Hash != goodHash {
+				t.Errorf("did not track Sonarr's chosen hybrid ID: %+v", result)
+			}
 			if len(result.Missing) != 0 || len(result.Grabs) != wantPushes || int(pushes.Load()) != wantPushes ||
 				result.Grabs[0].Result.Retryable != (mode == "refused") || result.Grabs[0].Result.Unconfirmed != pending ||
 				strings.Contains(result.Message, "Grabbed 1") == pending {
@@ -683,9 +689,11 @@ func TestNativeGrabQBitConflictAndMissingTorrent(t *testing.T) {
 		{"lost list after acceptance", 200, "", true, false, true},
 		{"unknown submission", 502, "", false, false, true},
 		{"preexisting torrent", 504, `[{"hash":"` + deadHash + `","category":"other"}]`, false, false, true},
+		{"failed preflight", 504, `[{"hash":"` + deadHash + `","category":"other"}]`, false, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a, _, show := replaceApp(t)
+			var lists atomic.Int32
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/api/v2/torrents/add":
@@ -694,7 +702,7 @@ func TestNativeGrabQBitConflictAndMissingTorrent(t *testing.T) {
 						w.Write([]byte("Ok."))
 					}
 				case "/api/v2/torrents/info":
-					if tc.list == "" {
+					if tc.list == "" || tc.name == "failed preflight" && lists.Add(1) == 1 {
 						http.Error(w, "offline", 500)
 						return
 					}
@@ -709,7 +717,7 @@ func TestNativeGrabQBitConflictAndMissingTorrent(t *testing.T) {
 					t.Fatalf("untracked add: %+v", jobs)
 				}
 			}
-			if tc.name == "preexisting torrent" && len(a.Native.Jobs()) != 0 {
+			if (tc.name == "preexisting torrent" || tc.name == "failed preflight") && len(a.Native.Jobs()) != 0 {
 				t.Fatal("took ownership of an existing torrent after a lost response")
 			}
 			if res.OK != tc.ok || res.Retryable != tc.retry || res.Unconfirmed != tc.unconfirmed || (err != nil) != (!tc.ok && !tc.retry && !tc.unconfirmed) {
@@ -948,7 +956,7 @@ func TestWatchFirstResumesLateMultiSeasonPack(t *testing.T) {
 			}
 			w.Write([]byte("Ok."))
 		case "/api/v2/torrents/info":
-			if lists.Add(1) == 1 {
+			if lists.Add(1) <= 2 {
 				w.Write([]byte("[]"))
 				return
 			}

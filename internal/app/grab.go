@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -318,6 +319,7 @@ func (b arrBackend) GrabEpisodes(ctx context.Context, g GrabRequest) (res GrabRe
 	}
 
 	var warning, alternate string
+	var pendingCategory *string
 	var track bool
 	if g.Force {
 		track = watch && isPack && g.Release.Protocol != "usenet"
@@ -329,7 +331,7 @@ func (b arrBackend) GrabEpisodes(ctx context.Context, g GrabRequest) (res GrabRe
 		res.Message = "Sent straight to qBittorrent."
 		if err != nil {
 			warning = err.Error()
-			alternate = alternateID(err)
+			alternate, pendingCategory = pendingDetails(err)
 			res.Message = warning + "."
 			res.Unconfirmed, res.OK = true, !errors.Is(err, qbit.ErrAddUnconfirmed)
 		}
@@ -355,7 +357,7 @@ func (b arrBackend) GrabEpisodes(ctx context.Context, g GrabRequest) (res GrabRe
 		track = watch && isPack && a.canUseQBit(c.Sonarr.Client, g.Release.Protocol)
 	}
 	if track {
-		saveErr := a.Watch.Track(WatchJob{Hash: res.Hash, AlternateID: alternate, Message: warning, Title: g.Release.Title, Kind: media.TV, SeriesID: d.ID, TvdbID: d.TvdbID, SeriesTitle: d.Title, Wanted: wanted, Covers: covers, AddedPaused: g.Force})
+		saveErr := a.Watch.Track(WatchJob{Hash: res.Hash, AlternateID: alternate, PendingCategory: pendingCategory, Message: warning, Title: g.Release.Title, Kind: media.TV, SeriesID: d.ID, TvdbID: d.TvdbID, SeriesTitle: d.Title, Wanted: wanted, Covers: covers, AddedPaused: g.Force})
 		res.WatchFirst = true
 		if saveErr != nil {
 			res.Unconfirmed = true
@@ -449,7 +451,7 @@ type arrPush struct {
 // fails, try the same release from the app's own search cache.
 func (a *App) pushGrab(ctx context.Context, p arrPush, r *Release, res GrabResult) (out GrabResult, err error) {
 	a.pushTarget(ctx, p.cl, p.app, *r, &p.push)
-	grabbed := confirmGrab(ctx, p.cl, r.Title, r.InfoHash)
+	grabbed := confirmGrab(ctx, p.cl, r)
 	decisions, err := p.cl.Push(ctx, p.push)
 	if err != nil {
 		return GrabResult{}, submissionError(err)
@@ -645,7 +647,14 @@ var (
 // newer one for title. An approved push only means the decision engine liked
 // it; the event appears once the download client actually accepted it. An
 // absent or unreadable event cannot prove refusal.
-func confirmGrab(ctx context.Context, c *arr.Client, title, hash string) func() error {
+func confirmGrab(ctx context.Context, c *arr.Client, release *Release) func() error {
+	ids := magnetIDs(release.MagnetURL)
+	if len(ids) == 0 {
+		ids = magnetIDs(release.DownloadURL)
+	}
+	if release.InfoHash != "" {
+		ids = append(ids, strings.ToLower(release.InfoHash))
+	}
 	last := 0
 	rows, err := c.Grabs(ctx, 1)
 	if len(rows) > 0 {
@@ -659,10 +668,18 @@ func confirmGrab(ctx context.Context, c *arr.Client, title, hash string) func() 
 		for {
 			rows, err = c.Grabs(ctx, 25)
 			for _, r := range rows {
-				if err == nil && r.ID > last && strings.EqualFold(r.SourceTitle, title) &&
-					(hash == "" || r.DownloadID == "" || strings.EqualFold(hash, r.DownloadID)) {
-					return nil
+				if err != nil || r.ID <= last || !strings.EqualFold(r.SourceTitle, release.Title) {
+					continue
 				}
+				// For hybrids follow the ID the client actually chose.
+				if len(ids) > 0 && r.DownloadID != "" {
+					id := strings.ToLower(r.DownloadID)
+					if !slices.Contains(ids, id) {
+						continue
+					}
+					release.InfoHash = id
+				}
+				return nil
 			}
 			if !time.Now().Before(deadline) {
 				if err == nil {
@@ -806,18 +823,18 @@ func (a *App) directAdd(ctx context.Context, src *arr.Client, catField string, r
 }
 
 // Older clients can accept a hybrid without telling us which ID they use.
-type pendingHybrid struct {
+// A failed preflight also leaves the job needing a category check.
+type pendingTorrent struct {
 	error
 	alternate string
+	category  *string
 }
 
-func (e pendingHybrid) Unwrap() error { return e.error }
-func alternateID(err error) string {
-	var pending pendingHybrid
-	if errors.As(err, &pending) {
-		return pending.alternate
-	}
-	return ""
+func (e pendingTorrent) Unwrap() error { return e.error }
+func pendingDetails(err error) (string, *string) {
+	var pending pendingTorrent
+	errors.As(err, &pending)
+	return pending.alternate, pending.category
 }
 
 // addToQBit fetches the release (or uses its magnet) and adds it to
@@ -865,23 +882,22 @@ func (a *App) addToQBit(ctx context.Context, add qbit.Add, r Release, native *Na
 	slog.Info("adding torrent to qbittorrent", "category", category, "hashes", ids, "paused", paused, "file", len(add.Torrent) > 0)
 	// A duplicate can be accepted or recategorized. qBittorrent's
 	// second-resolution timestamps cannot establish ownership.
-	fresh, existed := false, false
-	if native != nil {
-		existing, err := c.QBit.Torrents(ctx, ids...)
-		existed = len(existing) > 0
-		fresh = err == nil && !existed
-	}
+	existing, preflightErr := c.QBit.Torrents(ctx, ids...)
 	pending := func(err error) (string, error) {
+		p := pendingTorrent{error: err}
 		if len(ids) > 1 {
-			err = pendingHybrid{err, ids[1]}
+			p.alternate = ids[1]
 		}
-		return ids[0], err
+		if preflightErr != nil && errors.Is(err, qbit.ErrAddUnconfirmed) {
+			p.category = &category
+		}
+		return ids[0], p
 	}
 	id, err := c.QBit.AddWithID(ctx, add)
 	if errors.Is(err, qbit.ErrAddUnconfirmed) {
 		// The original deadline may have expired while the client added
 		// the torrent. Check the submitted IDs without repeating the POST.
-		if existed {
+		if len(existing) > 0 {
 			return "", err
 		}
 		check, cancel := context.WithTimeout(context.WithoutCancel(ctx), 6*time.Second)
@@ -889,6 +905,9 @@ func (a *App) addToQBit(ctx context.Context, add qbit.Add, r Release, native *Na
 		ts, _ := c.QBit.Torrents(check, ids...)
 		if len(ts) == 0 {
 			return pending(err)
+		}
+		if preflightErr != nil && ts[0].Category != category {
+			return "", err
 		}
 		return strings.ToLower(ts[0].Hash), nil
 	}
@@ -920,7 +939,7 @@ func (a *App) addToQBit(ctx context.Context, add qbit.Add, r Release, native *Na
 		}
 		return hash, nil
 	}
-	if fresh {
+	if native != nil && preflightErr == nil && len(existing) == 0 {
 		native.SeedCategory = category
 	}
 	// Adding is asynchronous for magnets and links; make sure it landed.

@@ -32,26 +32,27 @@ import (
 
 // WatchJob is one pack being downloaded watch-first.
 type WatchJob struct {
-	Hash        string      `json:"hash"`
-	AlternateID string      `json:"alternateId,omitempty"`
-	Title       string      `json:"title"`
-	Kind        media.Kind  `json:"kind"`
-	SeriesID    int         `json:"seriesId"`
-	TvdbID      int         `json:"tvdbId"`
-	SeriesTitle string      `json:"seriesTitle"`
-	Wanted      []int       `json:"wanted"`
-	Covers      []int       `json:"covers"`
-	Created     time.Time   `json:"created"`
-	Started     bool        `json:"started"`               // priorities applied
-	AddedPaused bool        `json:"addedPaused,omitempty"` // roarr added it stopped; resume once planned
-	Resumed     bool        `json:"resumed,omitempty"`
-	State       string      `json:"state"` // waiting | downloading | done | failed
-	Message     string      `json:"message,omitempty"`
-	Files       []WatchFile `json:"files"`
-	Progress    float64     `json:"progress"`
-	Speed       int64       `json:"speed"`
-	FirstReady  time.Time   `json:"firstReady,omitempty"` // when episode 1 became watchable
-	CompletedAt time.Time   `json:"completedAt,omitempty"`
+	Hash            string      `json:"hash"`
+	AlternateID     string      `json:"alternateId,omitempty"`
+	PendingCategory *string     `json:"pendingCategory,omitempty"`
+	Title           string      `json:"title"`
+	Kind            media.Kind  `json:"kind"`
+	SeriesID        int         `json:"seriesId"`
+	TvdbID          int         `json:"tvdbId"`
+	SeriesTitle     string      `json:"seriesTitle"`
+	Wanted          []int       `json:"wanted"`
+	Covers          []int       `json:"covers"`
+	Created         time.Time   `json:"created"`
+	Started         bool        `json:"started"`               // priorities applied
+	AddedPaused     bool        `json:"addedPaused,omitempty"` // roarr added it stopped; resume once planned
+	Resumed         bool        `json:"resumed,omitempty"`
+	State           string      `json:"state"` // waiting | downloading | done | failed
+	Message         string      `json:"message,omitempty"`
+	Files           []WatchFile `json:"files"`
+	Progress        float64     `json:"progress"`
+	Speed           int64       `json:"speed"`
+	FirstReady      time.Time   `json:"firstReady,omitempty"` // when episode 1 became watchable
+	CompletedAt     time.Time   `json:"completedAt,omitempty"`
 
 	PreviousFiles map[int]int `json:"previousFiles,omitempty"` // wanted episode to original Sonarr file ID, zero if missing
 	// File index to failure message if Sonarr's episode list cannot confirm
@@ -96,11 +97,10 @@ const (
 
 func newWatchFirst(a *App, dir string) *WatchFirst {
 	w := &WatchFirst{app: a, path: filepath.Join(dir, "watch.json"), jobs: map[string]*WatchJob{}, kick: make(chan struct{}, 1), jfAt: map[int]time.Time{}, jfPending: map[int]bool{}}
-	var jobs []*WatchJob
-	if loadState(w.path, &jobs) {
-		for _, j := range jobs {
-			w.jobs[jobKey(j)] = j
-		}
+	jobs, retry := loadJobs[WatchJob](w.path)
+	w.saveFailed = retry
+	for _, j := range jobs {
+		w.jobs[jobKey(j)] = j
 	}
 	return w
 }
@@ -123,12 +123,34 @@ func (w *WatchFirst) Track(j WatchJob) error {
 	w.mu.Lock()
 	w.jobs[jobKey(&j)] = &j
 	w.mu.Unlock()
-	err := w.save()
+	err := w.saveJobs(true)
 	select {
 	case w.kick <- struct{}{}:
 	default:
 	}
 	return err
+}
+
+// A directly added pack may never appear in Sonarr's queue. Reserve
+// the requested episodes and any others actually selected in the pack.
+func (w *WatchFirst) markQueued(seriesID, tvdbID int, queued map[int]bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for _, j := range w.jobs {
+		if j.SeriesID != seriesID || j.TvdbID != 0 && tvdbID != 0 && j.TvdbID != tvdbID || j.State == "done" || j.State == "failed" {
+			continue
+		}
+		for _, id := range j.Wanted {
+			queued[id] = true
+		}
+		for _, f := range j.Files {
+			if !f.Skipped && !f.Imported {
+				for _, id := range f.EpisodeIDs {
+					queued[id] = true
+				}
+			}
+		}
+	}
 }
 
 // Jobs returns a snapshot of all jobs.
@@ -156,9 +178,13 @@ func (w *WatchFirst) Remove(key string) {
 }
 
 func (w *WatchFirst) save() error {
+	return w.saveJobs(false)
+}
+
+func (w *WatchFirst) saveJobs(tracking bool) error {
 	w.saveMu.Lock()
 	defer w.saveMu.Unlock()
-	err := writeJobState(w.path, &w.mu, w.jobs)
+	err := writeJobState(w.path, &w.mu, w.jobs, tracking, w.saveFailed)
 	w.mu.Lock()
 	firstFailure := err != nil && !w.saveFailed
 	w.saveFailed = err != nil
@@ -277,6 +303,15 @@ func (w *WatchFirst) step(ctx context.Context, c *Clients, j *WatchJob, queue *w
 		return w.timeout(j, time.Now(), startTimeout, "torrent never appeared in qBittorrent")
 	}
 	t := ts[0]
+	if j.PendingCategory != nil {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if t.Category != *j.PendingCategory {
+			j.State, j.Message = "failed", "Cannot confirm this add. The torrent belongs to another qBittorrent category."
+		}
+		j.PendingCategory = nil
+		return true
+	}
 	if j.AlternateID != "" {
 		w.mu.Lock()
 		if w.jobs[hash] != j {
