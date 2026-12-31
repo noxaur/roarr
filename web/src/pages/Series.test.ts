@@ -53,7 +53,7 @@ it("keeps a planned show and replaces only the selection as seasons change", () 
   const show = { inLibrary: true, id: 42 };
   const early = { prefetch: true, requested: false };
   const [base] = seriesStreams(show, [], [], early);
-  const active = new Map([[JSON.stringify(base), { indexers: new Map() }]]);
+  const active = new Map([[JSON.stringify(base), { params: base, indexers: new Map() }]]);
   const third = seriesStreams(show, [31, 32, 33, 34], [3], early);
   const fifth = seriesStreams(show, [51, 52, 53, 54], [5], early);
   expect(searchStreams(third, active)).toEqual(third);
@@ -61,7 +61,7 @@ it("keeps a planned show and replaces only the selection as seasons change", () 
   active.get(JSON.stringify(base))!.indexers.set(1, {});
   const following = searchStreams(third, active);
   expect(following).toEqual([base, { ...base, show: "open", seasons: "3" }]);
-  active.set(JSON.stringify(following[1]), { indexers: new Map() });
+  active.set(JSON.stringify(following[1]), { params: following[1], indexers: new Map() });
   expect(searchStreams(fifth, active)).toEqual([base, { ...base, show: "open", seasons: "5" }]);
   expect(searchStreams(seriesStreams(show, [51], [5], early), active)).toEqual([
     base, { ...base, show: "open", episodes: "51", seasons: "5" },
@@ -70,15 +70,28 @@ it("keeps a planned show and replaces only the selection as seasons change", () 
   expect(searchStreams([], active)).toEqual([]);
 });
 
+it("keeps an initially focused show and never counts its exact episodes twice", () => {
+  const show = { kind: "tv", id: "42", show: "1" };
+  const base = { ...show, episodes: "11", seasons: "1" };
+  const indexers = new Map([[1, { name: "ix", queries: 5, answered: 2, errors: [] }]]);
+  const active = new Map([[JSON.stringify(base), { params: base, indexers }]]);
+  expect(searchStreams([{ ...show, seasons: "3" }], active)).toEqual([base, { ...show, show: "open", seasons: "3" }]);
+  expect(searchStreams([{ ...base, episodes: "11,12" }], active)).toEqual([base, { ...base, show: "open", episodes: "12" }]);
+  expect(searchStreams([show], active)).toEqual([base]);
+  expect(searchStreams([base], active)).toEqual([base]);
+  const other = { ...show, id: "43", seasons: "3" };
+  expect(searchStreams([other], active)).toEqual([other]);
+});
+
 it("reuses a completed show for regular seasons but still requests specials and exact episodes", () => {
   const base = { kind: "tv", id: "42", show: "1" };
   const indexers = new Map([[1, { name: "ix", queries: 3, answered: 3, errors: [] }]]);
-  const active = new Map([[JSON.stringify(base), { indexers, end: "done" as const }]]);
+  const active = new Map([[JSON.stringify(base), { params: base, indexers, end: "done" as const }]]);
   const season = { ...base, seasons: "2" };
   expect(searchStreams([season], active)).toEqual([base]);
   expect(searchStreams([{ ...base, seasons: "0" }], active)).toHaveLength(2);
   expect(searchStreams([{ ...season, episodes: "7" }], active)).toHaveLength(2);
-  expect(searchStreams([season], new Map([[JSON.stringify(base), { indexers, end: "error" }]]))).toEqual([season]);
+  expect(searchStreams([season], new Map([[JSON.stringify(base), { params: base, indexers, end: "error" }]]))).toEqual([season]);
   expect(searchStreams([season], new Map())).toEqual([season]);
 });
 

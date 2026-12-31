@@ -81,7 +81,7 @@ Opening separate streams lets the show take the first slot before the
 indexer knows about the selection. Exact episodes outrank their season
 fallback because a previously queued season would win a tie by age.
 
-When a show-only stream already has a plan, a later selection joins its
+Once a show stream has a plan, a later selection joins its
 pending seasons with a cancellable priority boost (`show=open`). The show
 keeps delivering those batches and counting them once. Restarting it
 would replay every completed batch. Exact episodes and specials still

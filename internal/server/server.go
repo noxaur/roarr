@@ -680,10 +680,8 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 			tmdb, _ := strconv.Atoi(q.Get("tmdb"))
 			t.Series, err = s.app.SeriesByTvdb(ctx, tvdb, tmdb)
 		}
-		sc = app.Scope{
-			Show: q.Get("show") == "1", FollowShow: q.Get("show") == "open",
-			Seasons: ints(q.Get("seasons")), Episodes: ints(q.Get("episodes")),
-		}
+		sc = app.Scope{Show: q.Get("show") == "1", Seasons: ints(q.Get("seasons")), Episodes: ints(q.Get("episodes"))}
+		sc.FollowShow = q.Get("show") == "open"
 	default:
 		err = fmt.Errorf("unknown kind %q", q.Get("kind"))
 	}
