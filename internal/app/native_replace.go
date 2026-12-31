@@ -240,9 +240,15 @@ func (a *App) prepareReplacement(ctx context.Context, j NativeJob, t importer.Ti
 				continue
 			}
 			delete(want, pair)
-			if !e.HasFile && !e.Queued {
-				ids = append(ids, e.ID)
+			if e.HasFile || e.Queued {
+				continue
 			}
+			// A stall can trigger replacement in the same poll as an import,
+			// before Sonarr has rescanned the library.
+			if j.ArrID != 0 && a.Native.store.HasEpisode(j.TitleKey, e.Season, e.Number) {
+				continue
+			}
+			ids = append(ids, e.ID)
 		}
 	}
 	if len(want) == requested || manual && len(want) != 0 {

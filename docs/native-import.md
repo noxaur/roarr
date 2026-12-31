@@ -290,6 +290,12 @@ failure that needs a decision counts toward the Downloads badge.
 | Fake | Verification fails (see [Hook points](#hook-points)). The download stops at once; the rest of a pack is not downloaded. |
 | Nothing usable | Nothing in the torrent or its archives matches the title. |
 
+qBittorrent deletes the whole pack, including the only copy of a video
+waiting for library space. Stall replacement therefore waits until each
+finished video has been imported or skipped. The stall timer keeps running
+for the remaining gaps. A replacement also checks local file records
+because Sonarr may still be waiting to rescan the new imports.
+
 Failures that are not the release's fault (the file cannot be placed, the
 torrent was removed by hand) fail the row without a replacement. Timeouts
 count from the time roarr runs at the earliest, so a download does not

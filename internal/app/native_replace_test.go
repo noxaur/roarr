@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -180,6 +183,148 @@ func TestStalledDownloadIsReplaced(t *testing.T) {
 	n2 := newNative(a, a.DataDir)
 	if _, ok := n2.blocklist.Match("show s01e01 1080p web dl dead", deadHash); !ok {
 		t.Fatal("blocklist not saved")
+	}
+}
+
+func TestStalledPackWaitsForLibrarySpace(t *testing.T) {
+	t.Run("native", func(t *testing.T) { testStalledPack(t, false) })
+	t.Run("before Sonarr rescan", func(t *testing.T) { testStalledPack(t, true) })
+}
+
+func testStalledPack(t *testing.T, sonarr bool) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	fq := &swarmQBit{
+		torrents: map[string]qbit.Torrent{deadHash: {Hash: deadHash, State: "stalledDL", SavePath: "/downloads", Progress: 0.7}},
+		files: map[string][]qbit.File{deadHash: {
+			{Index: 0, Name: "Show.S01E01.mkv", Size: 5, Progress: 1},
+			{Index: 1, Name: "Show.S01E02.mkv", Size: 5, Progress: 1},
+			{Index: 2, Name: "Show.S01E03.mkv", Size: 5, Progress: 0.1},
+		}},
+	}
+	a := nativeTestApp(t, dir, fq)
+	var arrID int
+	if sonarr {
+		arrID = 7
+		a.clients.Sonarr = arr.NewSonarr(fakeArr(t, map[string]string{
+			"/api/v3/series/7": `{"id":7,"tmdbId":7,"title":"Show"}`,
+			"/api/v3/episode": `[{"id":10001,"seasonNumber":1,"episodeNumber":1,"hasFile":true},
+				{"id":10002,"seasonNumber":1,"episodeNumber":2},{"id":10003,"seasonNumber":1,"episodeNumber":3}]`,
+			"/api/v3/episodefile": "[]",
+			"/api/v3/queue":       `{"totalRecords":0,"records":[]}`,
+			"/api/v3/command":     "{}",
+		}), "k")
+	}
+	pr := httptest.NewServer(releasesProwlarr{results: []arr.SearchResult{}})
+	defer pr.Close()
+	a.clients.Prowlarr = arr.NewProwlarr(pr.URL, "k")
+	a.clients.Search = search.NewEngine(a.clients.Prowlarr)
+	defer a.clients.Search.Close()
+	show := importer.Title{Kind: media.TV, Title: "Show", TmdbID: 7, Episodes: []importer.Episode{
+		{Season: 1, Number: 1, AirDate: "2020-01-01"},
+		{Season: 1, Number: 2, AirDate: "2020-01-02"},
+		{Season: 1, Number: 3, AirDate: "2020-01-03"},
+	}}
+	n := a.Native
+	if err := n.Store().PutTitle(show); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range fq.files[deadHash][:2] {
+		writeLib(t, filepath.Join(dir, "downloads", f.Name))
+	}
+	attempts := 0
+	a.Hooks.BeforeImport(func(_ context.Context, c importer.Candidate) error {
+		if c.Episodes[0] == 2 {
+			attempts++
+			switch attempts {
+			case 1:
+				return syscall.ENOSPC
+			case 2:
+				return syscall.EDQUOT
+			}
+		}
+		return nil
+	})
+	// The latest file counters can reveal a finished episode on the same
+	// poll that would otherwise declare the whole pack stalled.
+	n.started = time.Now().Add(-2 * stallAfter)
+	if err := n.Track(NativeJob{Hash: deadHash, Kind: media.TV, TitleKey: show.Key(), ArrID: arrID,
+		Progress: fq.torrents[deadHash].Progress, ProgressAt: n.started,
+		Release: "Show.S01.WEB-DL", Wanted: [][2]int{{1, 1}, {1, 2}, {1, 3}}}); err != nil {
+		t.Fatal(err)
+	}
+	n.tick(ctx)
+	if j := n.Jobs()[0]; j.final() || len(j.Files) != 3 || !j.Files[0].Imported || len(n.bad) > 0 {
+		t.Fatalf("stalled before importing the finished files: %+v", j)
+	}
+	first := n.Jobs()[0].Files[0].Dest
+	info, err := os.Stat(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for want := 1; want <= 2; want++ {
+		retry := n.Jobs()[0].Files[1].SpaceRetry
+		n = newNative(a, a.DataDir)
+		a.Native = n
+		n.started = time.Now().Add(-2 * stallAfter)
+		n.jobs[deadHash].ProgressAt = n.started
+		n.tick(ctx)
+		j := n.Jobs()[0]
+		if j.State != "importing" || j.Bad || len(n.bad) != 0 || !strings.Contains(j.Message, "space") {
+			t.Fatalf("lost pending import after %d attempts: %+v", attempts, j)
+		}
+		if !retry.After(time.Now()) || !j.Files[1].SpaceRetry.Equal(retry) || j.Files[1].Attempts != 0 || attempts != want {
+			t.Fatalf("retry changed before its deadline: attempts=%d file=%+v", attempts, j.Files[1])
+		}
+		n.jobs[deadHash].Files[1].SpaceRetry = time.Now().Add(-time.Second)
+		n.tick(ctx)
+	}
+	if len(n.bad) != 1 || attempts != 3 || !n.Store().HasEpisode(show.Key(), 1, 2) {
+		t.Fatalf("stall did not wait for import: %+v", n.Jobs())
+	}
+	res, err := n.replaceClaimed(ctx, <-n.bad, "", false)
+	if err != nil || !slices.Equal(res.Missing, []int{10003}) || !slices.Equal(fq.deleted, []string{deadHash + ":true"}) {
+		t.Fatalf("replacement: %+v, %v, deleted %v", res, err, fq.deleted)
+	}
+	n = newNative(a, a.DataDir)
+	j := n.Jobs()[0]
+	if !j.Files[1].SpaceRetry.IsZero() || j.Replacement == "" || len(n.blocklist.List()) != 1 {
+		t.Fatalf("replacement not saved: %+v", j)
+	}
+	for _, f := range j.Files[:2] {
+		rec, ok := n.Store().Record(f.Dest)
+		if !f.Imported || !ok || rec.Hash != deadHash || !fileExists(f.Dest) {
+			t.Fatalf("lost imported file: %+v, %+v", f, rec)
+		}
+	}
+	if after, err := os.Stat(first); err != nil || !os.SameFile(info, after) {
+		t.Fatal("replaced the first episode")
+	}
+}
+
+func TestSavedStallKeepsPendingImportUntilExplicitRemoval(t *testing.T) {
+	a, fq, _ := nativeLibraryApp(t)
+	a.Watch = newWatchFirst(a, a.DataDir)
+	n := a.Native
+	retry := time.Now().Add(time.Minute)
+	if err := n.Track(NativeJob{Hash: deadHash, Kind: media.TV, QState: "stalledDL", Planned: true,
+		Files: []NativeFile{{Progress: 1, SpaceRetry: retry}, {Index: 1, Progress: 0.1}}}); err != nil {
+		t.Fatal(err)
+	}
+	// A pre-fix snapshot between the stall check and the replacement worker.
+	n.failRelease(n.jobs[deadHash], "no data arrived for 1h0m0s: nobody seeds this release")
+	if err := n.save(); err != nil {
+		t.Fatal(err)
+	}
+	a.Native = newNative(a, a.DataDir)
+	if j := a.Native.Jobs()[0]; j.final() || j.Bad || !j.Files[0].SpaceRetry.Equal(retry) {
+		t.Fatalf("pending import still marked for deletion: %+v", j)
+	}
+	if err := a.RemoveActivity(t.Context(), "roarr:"+deadHash, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := fq.got(); !slices.Equal(got, []string{deadHash + ":true"}) || len(newNative(a, a.DataDir).Jobs()) != 0 {
+		t.Fatalf("explicit removal failed: %v", got)
 	}
 }
 
