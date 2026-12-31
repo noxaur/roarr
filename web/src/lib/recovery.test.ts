@@ -37,5 +37,6 @@ describe("Get recovery", () => {
     grabFailure({ ok: false, retryable: true, message: "expired" }, review).action.onClick();
     expect(review).toHaveBeenCalledOnce();
     expect(grabFailure({ ok: false, message: "response lost" }, review).action.label).toBe("Downloads");
+    expect(grabFailure({ ok: false, message: "declined", rejections: ["Episode is not wanted"] }, review).action.label).toBe("Review");
   });
 });

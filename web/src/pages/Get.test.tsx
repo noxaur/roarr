@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { act } from "react";
 import { createRoot } from "react-dom/client";
+import { toast } from "sonner";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ConfirmProvider } from "@/components/Confirm";
 import { api, type AutoResult, type MovieDetail, type Release, type SeriesDetail } from "@/lib/api";
@@ -170,6 +171,22 @@ it.each([1, 2])("does not price or confirm an uncertain submission with %i pick(
   expect(get().disabled).toBe(true);
   await click(get());
   expect(api.grab).toHaveBeenCalledTimes(count);
+});
+
+it("retains the restart warning when both jobs in the release sheet could not be saved", async () => {
+  const warning = "Restarting now could lose this job.";
+  const warn = vi.spyOn(toast, "warning");
+  const sent = vi.spyOn(toast, "success");
+  vi.mocked(api.grab).mockResolvedValue({ ok: true, unconfirmed: true, message: warning, warning });
+  await render(true, [single, { ...single, key: "other", covers: [4] }]);
+  await click(button("aside button[data-variant=outline][data-size=default]"));
+  await click(button("[role=dialog] button[data-size=lg]"));
+  expect(api.grab).toHaveBeenCalledTimes(2);
+  expect(sent).not.toHaveBeenCalled();
+  expect(warn).toHaveBeenCalledWith(expect.stringMatching(/^Check the download queue/), expect.objectContaining({
+    action: expect.objectContaining({ label: "Downloads" }), description: warning,
+  }));
+  expect(get().textContent).toBe("Check Downloads to confirm");
 });
 
 it("excludes collection members downloading or still in Radarr's queue with a warning", async () => {

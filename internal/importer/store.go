@@ -163,17 +163,19 @@ func (s *Store) PutTitle(t Title) error {
 
 // PutGrabbedTitle applies the grab's monitoring choices after merging the
 // title. A failed save gets one retry and never stops the download.
-func (s *Store) PutGrabbedTitle(t Title, monitor func(*Title)) {
+func (s *Store) PutGrabbedTitle(t Title, monitor func(*Title)) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.putTitleLocked(t, false, monitor)
+	var err error
 	for range 2 {
-		err := s.saveLocked()
+		err = s.saveLocked()
 		if err == nil {
-			return
+			return nil
 		}
 		slog.Warn("native import: could not save library.json", "err", err)
 	}
+	return err
 }
 
 func (s *Store) putTitleLocked(t Title, takeover bool, update func(*Title)) {

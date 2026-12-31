@@ -176,9 +176,26 @@ func TestAddResponses(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(tc.code); io.WriteString(w, tc.body) }))
 		err := New(srv.URL, "", "").AddTorrent(t.Context(), Add{Torrent: []byte("torrent")})
 		srv.Close()
+		if errors.Is(err, ErrAddUnconfirmed) != (!tc.ok && !tc.rejected) {
+			t.Errorf("status %d body %s: unexpected add certainty: %v", tc.code, tc.body, err)
+		}
 		if (err == nil) != tc.ok || errors.Is(err, ErrRejected) != tc.rejected || (err != nil && strings.Contains(err.Error(), "private magnet")) {
 			t.Errorf("status %d body %s: %v", tc.code, tc.body, err)
 		}
+	}
+}
+
+func TestFailedLoginIsNotAnUnconfirmedAdd(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v2/auth/login" {
+			t.Errorf("unexpected request %s", r.URL)
+		}
+		http.Error(w, "offline", http.StatusGatewayTimeout)
+	}))
+	defer srv.Close()
+	err := New(srv.URL, "user", "pass").AddTorrent(t.Context(), Add{Torrent: []byte("torrent")})
+	if err == nil || errors.Is(err, ErrAddUnconfirmed) || errors.Is(err, ErrRejected) {
+		t.Fatalf("login failure: %v", err)
 	}
 }
 
