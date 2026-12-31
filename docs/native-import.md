@@ -126,9 +126,13 @@ Safety rules:
   added) stay.
 - Folders that are empty after the delete are removed, up to the library
   folder. The library folder itself stays.
-- `removeTorrent` removes a torrent only when no other library file came
-  from it and it is not downloading. If qBittorrent refuses cleanup after
-  library deletion, a failed job retains the hash for an explicit retry.
+- `removeTorrent` keeps a torrent if any other library file still uses it.
+  Cleanup checks only matching paths and treats only a definite absence
+  as missing. Active jobs protect both possible IDs of a hybrid torrent.
+  A failed pack is still in use while a finished video awaits import or
+  a stall awaits a progress check.
+  If qBittorrent refuses cleanup after library deletion, a failed job
+  retains the hash for an explicit retry.
 - A file that holds more than one episode (`S01E01-E02`) is deleted when
   you delete one of its episodes.
 - There is no recycle bin. A deleted file is gone.
@@ -244,6 +248,11 @@ qBittorrent 5.2 or looks for both the v1 hash and the first 20 bytes of the
 v2 hash on older servers. An accepted hybrid keeps both IDs across restarts
 until the first successful lookup. A magnet without a usable ID is refused before
 submission because roarr could lose track of a stopped download.
+
+An indexer's download link can expire while another copy of the same
+torrent is still available. A direct grab can try eligible cross-post
+links until it resolves the selected hash. Retries stop before submission
+because a lost reply can mean qBittorrent already accepted the torrent.
 
 Both import modes retry watch-first setup before starting a stopped pack.
 A stopped magnet with an empty file list has to start first to fetch metadata.
