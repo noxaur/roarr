@@ -130,61 +130,6 @@ func BenchmarkSearchCached(b *testing.B) {
 	}
 }
 
-// Keep the search warm and vary only the verification history. Every
-// twentieth download is blocked, and none match the 100 search results.
-func BenchmarkSearchVerification(b *testing.B) {
-	rows := make([]arr.SearchResult, 100)
-	for i := range rows {
-		rows[i] = arr.SearchResult{
-			Title: fmt.Sprintf("The.Expanse.S02E%02d.1080p.AMZN.WEB-DL.ENG.DDP5.1.ENGLISH.SUBS.H264-GRP%d", i%10+1, i/10),
-			Size:  1 << 30, Indexer: "one", IndexerID: 1, Seeders: ptr(50), Protocol: "torrent",
-			InfoHash: fmt.Sprintf("%040x", i+1), DownloadURL: "http://example.invalid/download",
-		}
-	}
-	for _, tc := range []struct {
-		name    string
-		history int
-		rebuild bool
-	}{
-		{"empty", 0, false},
-		{"one", 1, false},
-		{"warm5000", 5000, false},
-		{"rebuild5000", 5000, true},
-	} {
-		b.Run(tc.name, func(b *testing.B) {
-			a := searchApp(b, rows)
-			v := &Verification{recs: make(map[string]*VerifyRecord, tc.history)}
-			a.Verify = v
-			for i := range tc.history {
-				hash := fmt.Sprintf("%040x", i+1_000_000)
-				v.recs[hash] = &VerifyRecord{
-					Hash: hash, Release: fmt.Sprintf("History.S01E%02d.1080p.AMZN.WEB-DL.H264-GRP%d", i%20+1, i/20),
-					State: "done", Verdict: &verify.Verdict{Level: verify.Pass}, Rejected: i%20 == 0,
-				}
-			}
-			target := Target{Kind: media.TV, Series: testShow()}
-			run := func() {
-				total := 0
-				_, err := a.Search(b.Context(), target, Scope{Seasons: []int{2}}, func(ev SearchEvent) {
-					total += len(ev.Releases)
-				})
-				if err != nil || total != len(rows) {
-					b.Fatalf("got %d releases, err %v", total, err)
-				}
-			}
-			run()
-			changed := fmt.Sprintf("%040x", 1_000_000)
-			b.ReportAllocs()
-			for b.Loop() {
-				if tc.rebuild {
-					v.update(changed, func(r *VerifyRecord) { r.Rejected = !r.Rejected })
-				}
-				run()
-			}
-		})
-	}
-}
-
 func setSearchResults(t *testing.T, a *App, results ...arr.SearchResult) {
 	t.Helper()
 	if a.clients.Search != nil {
@@ -302,5 +247,60 @@ func TestNativeSearchChecksBothHybridIDs(t *testing.T) {
 	}
 	if hits := s.All(); len(hits) != 1 || !hits[0].Rejected || !slices.Contains(hits[0].Reasons, "blocklisted: fake") || !slices.Contains(hits[0].Reasons, "thrown away after download") {
 		t.Fatalf("blocked hybrid: %+v", hits)
+	}
+}
+
+// Keep the search warm and vary only the verification history. Every
+// twentieth download is blocked, and none match the 100 search results.
+func BenchmarkSearchVerification(b *testing.B) {
+	rows := make([]arr.SearchResult, 100)
+	for i := range rows {
+		rows[i] = arr.SearchResult{
+			Title: fmt.Sprintf("The.Expanse.S02E%02d.1080p.AMZN.WEB-DL.ENG.DDP5.1.ENGLISH.SUBS.H264-GRP%d", i%10+1, i/10),
+			Size:  1 << 30, Indexer: "one", IndexerID: 1, Seeders: ptr(50), Protocol: "torrent",
+			InfoHash: fmt.Sprintf("%040x", i+1), DownloadURL: "http://example.invalid/download",
+		}
+	}
+	for _, tc := range []struct {
+		name    string
+		history int
+		rebuild bool
+	}{
+		{"empty", 0, false},
+		{"one", 1, false},
+		{"warm5000", 5000, false},
+		{"rebuild5000", 5000, true},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			a := searchApp(b, rows)
+			v := &Verification{recs: make(map[string]*VerifyRecord, tc.history)}
+			a.Verify = v
+			for i := range tc.history {
+				hash := fmt.Sprintf("%040x", i+1_000_000)
+				v.recs[hash] = &VerifyRecord{
+					Hash: hash, Release: fmt.Sprintf("History.S01E%02d.1080p.AMZN.WEB-DL.H264-GRP%d", i%20+1, i/20),
+					State: "done", Verdict: &verify.Verdict{Level: verify.Pass}, Rejected: i%20 == 0,
+				}
+			}
+			target := Target{Kind: media.TV, Series: testShow()}
+			run := func() {
+				total := 0
+				_, err := a.Search(b.Context(), target, Scope{Seasons: []int{2}}, func(ev SearchEvent) {
+					total += len(ev.Releases)
+				})
+				if err != nil || total != len(rows) {
+					b.Fatalf("got %d releases, err %v", total, err)
+				}
+			}
+			run()
+			changed := fmt.Sprintf("%040x", 1_000_000)
+			b.ReportAllocs()
+			for b.Loop() {
+				if tc.rebuild {
+					v.update(changed, func(r *VerifyRecord) { r.Rejected = !r.Rejected })
+				}
+				run()
+			}
+		})
 	}
 }
