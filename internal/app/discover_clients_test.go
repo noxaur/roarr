@@ -67,6 +67,28 @@ func TestDiscoverPublishesLibraryBeforeQBit(t *testing.T) {
 	}
 }
 
+func TestDiscoverNoLinkedLibrary(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		c := &Clients{Prowlarr: arr.NewProwlarr("http://prowlarr", "k")}
+		c.Prowlarr.HTTP.Transport = handlerTransport(func(w http.ResponseWriter, _ *http.Request) {
+			fmt.Fprint(w, "[]")
+		})
+		a := testApp(t, c)
+		a.Library = newLibrary(a)
+		go a.Library.loop(ctx)
+		synctest.Wait()
+		a.discover(c, config.Settings{})
+		synctest.Wait()
+		snap, _, _, stop := a.Library.Subscribe()
+		defer stop()
+		if snap.Etag == "" || len(snap.Items) != 0 {
+			t.Fatalf("expected an empty library after discovery, got %+v", snap)
+		}
+	})
+}
+
 func TestDiscoverStopsWhenSettingsChangeDuringProwlarrLookup(t *testing.T) {
 	c := &Clients{Prowlarr: arr.NewProwlarr("http://prowlarr", "k"), Sonarr: arr.NewSonarr("http://sonarr", "k")}
 	a := testApp(t, c)
