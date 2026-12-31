@@ -194,32 +194,17 @@ func (a *App) C() *Clients {
 }
 
 // discover fills gaps from what other services already know: Sonarr/Radarr
-// URLs from Prowlarr's app links, and the qBittorrent host from Sonarr's
+// URLs from Prowlarr's app links, and the qBittorrent host from either app's
 // download client settings (the password must still come from config).
 // In a compose stack roarr often starts before the others are listening, so
 // failed lookups are retried for a few minutes.
-func (a *App) discover(orig *Clients, s config.Settings) {
-	cur := orig
+func (a *App) discover(cur *Clients, s config.Settings) {
 	for attempt, wait := 0, 3*time.Second; ; attempt++ {
-		next, retry := discoverOnce(cur, s)
-		if next != cur {
-			a.mu.Lock()
-			swapped := a.clients == cur
-			if swapped {
-				a.setClientsLocked(next)
-			}
-			a.mu.Unlock()
-			if !swapped {
-				return // settings changed meanwhile; a newer discover runs
-			}
-			cur = next
-			if a.Library != nil {
-				a.Library.Refresh(context.Background())
-			}
-		}
+		next, retry := discoverInStages(cur, s, a.publishDiscovered)
 		if !retry || attempt >= 8 {
 			return
 		}
+		cur = next
 		time.Sleep(wait)
 		if a.C() != cur {
 			return
@@ -228,20 +213,35 @@ func (a *App) discover(orig *Clients, s config.Settings) {
 	}
 }
 
-// discoverOnce returns c, or a copy with discovered clients filled in, and
-// whether a lookup failed in a way worth retrying.
-func discoverOnce(orig *Clients, s config.Settings) (*Clients, bool) {
+func (a *App) publishDiscovered(cur, next *Clients) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.clients != cur {
+		return false // settings changed meanwhile; a newer discover runs
+	}
+	a.setClientsLocked(next)
+	if a.Library != nil && (cur.Sonarr != next.Sonarr || cur.Radarr != next.Radarr) {
+		a.Library.Refresh(context.Background())
+	}
+	return true
+}
+
+// Takeover can look up sources without changing the running clients.
+func discoverOnce(c *Clients, s config.Settings) (*Clients, bool) {
+	return discoverInStages(c, s, nil)
+}
+
+func discoverInStages(c *Clients, s config.Settings, publish func(cur, next *Clients) bool) (*Clients, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	cp := *orig
-	c := &cp
-	changed, retry := false, false
+	retry := false
 	if c.Prowlarr != nil && (c.Sonarr == nil || c.Radarr == nil) && !s.Import.OwnsLibrary() {
 		apps, err := c.Prowlarr.Applications(ctx)
 		if err != nil {
 			retry = true
 			slog.Debug("discovery: prowlarr applications", "err", err)
 		}
+		next := *c
 		for _, p := range apps {
 			base, key := p.FieldString("baseUrl"), p.FieldString("apiKey")
 			if base == "" || key == "" || strings.Trim(key, "*") == "" {
@@ -249,18 +249,23 @@ func discoverOnce(orig *Clients, s config.Settings) (*Clients, bool) {
 			}
 			switch p.Implementation {
 			case "Sonarr":
-				if c.Sonarr == nil {
-					c.Sonarr = arr.NewSonarr(config.NormalizeURL(base), key)
-					changed = true
+				if next.Sonarr == nil {
+					next.Sonarr = arr.NewSonarr(config.NormalizeURL(base), key)
 					slog.Info("discovered Sonarr via Prowlarr", "url", base)
 				}
 			case "Radarr":
-				if c.Radarr == nil {
-					c.Radarr = arr.NewRadarr(config.NormalizeURL(base), key)
-					changed = true
+				if next.Radarr == nil {
+					next.Radarr = arr.NewRadarr(config.NormalizeURL(base), key)
 					slog.Info("discovered Radarr via Prowlarr", "url", base)
 				}
 			}
+		}
+		// The library can load even if the download client lookup times out.
+		if next != *c {
+			if publish != nil && !publish(c, &next) {
+				return c, false
+			}
+			c = &next
 		}
 	}
 	if c.QBit == nil && s.QBit.Password != "" {
@@ -289,18 +294,15 @@ func discoverOnce(orig *Clients, s config.Settings) (*Clients, bool) {
 				if user == "" {
 					user = d.FieldString("username")
 				}
-				c.QBit = qbit.New(base, user, s.QBit.Password)
-				changed = true
+				next := *c
+				next.QBit = qbit.New(base, user, s.QBit.Password)
 				slog.Info("discovered qBittorrent via "+src.Service, "url", base)
-				break
-			}
-			if c.QBit != nil {
-				break
+				if publish != nil && !publish(c, &next) {
+					return c, false
+				}
+				return &next, retry
 			}
 		}
-	}
-	if !changed {
-		return orig, retry
 	}
 	return c, retry
 }
