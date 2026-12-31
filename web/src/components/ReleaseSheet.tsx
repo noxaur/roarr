@@ -3,13 +3,14 @@ import { ArrowDown, ArrowUp, Check, CircleHelp, ExternalLink } from "lucide-reac
 import type { GrabResult, Release } from "@/lib/api";
 import { age, bytes, epCode, plural } from "@/lib/format";
 import { codecName, langCode, langsOf, resName } from "@/lib/langs";
-import { fitScore, isPack, sheetSelection, type Grabber, type Kind, type LivePlan } from "@/lib/releases";
+import { fitScore, isPack, manualPick, sheetSelection, type Grabber, type Kind, type LivePlan } from "@/lib/releases";
 import { useRouter } from "@/lib/router";
 import type { SearchState } from "@/lib/useSearch";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
+import { useGetPress } from "./Title";
 import { CellStrip, Notice, Spec, Spinner, type Tone } from "./kit";
 
 type SortKey = "best" | "res" | "size" | "seeders" | "age";
@@ -42,6 +43,7 @@ export interface ReleaseSheetProps {
   plan: LivePlan;
   wanted: number[];
   grabber: Grabber;
+  confirmReplacements: (ids: number[]) => Promise<boolean>;
   watchFirst?: boolean;
   epLabel?: (id: number) => string;
   movieLabel?: (tmdb: number) => string;
@@ -65,6 +67,8 @@ function Covers({ r, cells }: { r: Release; cells: { id: number; tone: Tone }[] 
  */
 export function ReleaseSheet(p: ReleaseSheetProps) {
   const { state, plan, grabber } = p;
+  const [submitting, setSubmitting] = useState(false);
+  const busy = submitting || grabber.busy.size > 0;
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 }>({ key: "best", dir: -1 });
   const [res, setRes] = useState<Set<number>>(new Set());
   const [audio, setAudio] = useState<AudioFilter>("any");
@@ -153,8 +157,27 @@ export function ReleaseSheet(p: ReleaseSheetProps) {
   const missing = plan.missing;
   const missingLabel = p.kind === "movie" ? p.movieLabel : p.epLabel;
   const unit = p.kind === "movie" ? "movie" : "episode";
-  const size = selected.reduce((n, r) => n + r.size, 0);
   const cells = p.kind === "tv" ? p.cells : undefined;
+
+  const submit = async (releases: typeof picksToGrab, force = false) => {
+    const ids = new Set(releases.flatMap((r) => "release" in r ? r.fills : manualPick(r, p.wanted, p.kind).fills));
+    setSubmitting(true);
+    try {
+      if (await p.confirmReplacements([...ids])) await grabber.grabAll(releases, { watchFirst: p.watchFirst, force });
+    } finally {
+      setSubmitting(false);
+    }
+  };
+  const { action, handlers } = useGetPress({
+    hidden,
+    run: () => {
+      if (!hidden) return submit(picksToGrab);
+      clearFilters();
+      if (selected.some((r) => r.rejected)) setShowRejected(true);
+    },
+    count: selected.length,
+    size: selected.reduce((n, r) => n + r.size, 0),
+  });
 
   const toggleSort = (key: SortKey) =>
     setSort((s) => (s.key === key ? { key, dir: s.dir === 1 ? -1 : 1 } : { key, dir: key === "age" ? 1 : -1 }));
@@ -302,6 +325,7 @@ export function ReleaseSheet(p: ReleaseSheetProps) {
               chosen={chosen.has(r.key)}
               onChoose={choose}
               busy={grabber.busy.has(r.key)}
+              onForce={busy ? undefined : () => submit([r], true)}
               result={grabber.results.get(r.key)}
             />
           ))}
@@ -315,25 +339,25 @@ export function ReleaseSheet(p: ReleaseSheetProps) {
         </div>
 
         <div className="flex flex-wrap items-center justify-end gap-4 border-t px-6 py-4">
-          {missing.length > 0 && state.done && (
+          {manual && (
+            <p className="mr-auto text-[13px] text-muted-foreground">Closing keeps your picks here. Get on the title page chooses automatically.</p>
+          )}
+          {!manual && missing.length > 0 && state.done && (
             <span className="meta mr-auto">
               {missing.length === 1 ? (missingLabel?.(missing[0]) ?? `1 ${unit}`) : `${missing.length} ${unit}s`} not available yet
             </span>
           )}
-          {hidden > 0 ? (
-            <Button size="lg" onClick={() => {
-              clearFilters();
-              if (selected.some((r) => r.rejected)) setShowRejected(true);
-            }}>
-              Show {plural(hidden, "hidden pick")}
+          {action.hidden > 0 ? (
+            <Button size="lg" {...handlers}>
+              Show {plural(action.hidden, "hidden pick")}
             </Button>
           ) : (
-            <Button size="lg" className="min-w-[240px] justify-between" disabled={selected.length === 0 || grabber.busy.size > 0} onClick={() => grabber.grabAll(picksToGrab, { watchFirst: p.watchFirst })}>
+            <Button size="lg" className="min-w-[240px] justify-between" disabled={action.count === 0 || busy} {...handlers}>
               <span className="flex items-center gap-2">
-                {grabber.busy.size > 0 && <Spinner className="size-4" />}
-                {selected.length === 0 ? "Select releases" : `Get ${plural(selected.length, "release")}`}
+                {busy && <Spinner className="size-4" />}
+                {action.count === 0 ? "Select releases" : `Get ${plural(action.count, "release")}`}
               </span>
-              {size > 0 && <span className="font-mono text-[12px] tabular">{bytes(size)}</span>}
+              {!busy && action.size > 0 && <span className="font-mono text-[12px] tabular">{bytes(action.size)}</span>}
             </Button>
           )}
         </div>
@@ -467,6 +491,7 @@ const Row = memo(function Row({
   chosen,
   onChoose,
   busy,
+  onForce,
   result,
 }: {
   r: Release;
@@ -481,6 +506,7 @@ const Row = memo(function Row({
   chosen: boolean;
   onChoose: (key: string, on: boolean) => void;
   busy: boolean;
+  onForce?: () => void;
   result?: GrabResult;
 }) {
   const onToggle = () => onExpand(open ? null : r.key);
@@ -621,7 +647,7 @@ const Row = memo(function Row({
             {result.rejections?.length ? `: ${result.rejections.join(", ")}` : ""}
           </span>
           {result.canForce && (
-            <Button variant="outline" size="sm" className="text-destructive" disabled={busy} onClick={() => p.grabber.grab(r, { watchFirst: p.watchFirst, force: true })}>
+            <Button variant="outline" size="sm" className="text-destructive" disabled={!onForce} onClick={onForce}>
               Download anyway
             </Button>
           )}

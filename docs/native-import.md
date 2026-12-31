@@ -282,10 +282,12 @@ When a download fails because of the release, roarr replaces it. The
 release goes on the blocklist (`/config/blocklist.json`), the torrent and
 its data leave qBittorrent, and the planner picks again for the episodes
 (or the movie) that are still missing. The new download shows in the
-activity feed; the replaced one leaves it. When nothing else is found, the
-failed row stays with the reason. A stalled torrent and a replacement in
-progress stay in flight because roarr is still handling them. Only a
-failure that needs a decision counts toward the Downloads badge.
+activity feed. A partial replacement leaves a failed row with the missing
+episodes. Retrying checks the library and other downloads again so it
+can search just the remaining episodes. A stalled torrent
+and a replacement in progress stay in flight because roarr is still
+handling them. Only a failure that needs a decision counts toward the
+Downloads badge.
 
 | Failure | When |
 |---|---|
@@ -531,6 +533,20 @@ scan finds the title. Setting that status through Seerr's media API could
 mark a whole show complete after importing just one season.
 
 ## Finished downloads
+
+An assignment reserves episodes until the torrent or its archives reveal
+the actual files. After that, only pending videos count as queued. A pack
+can omit an episode, or the importer can skip an overlapping video to
+protect a sibling. Once imports finish, each assigned episode must be
+on disk. A queued file can still be skipped. A failure with assigned
+episodes keeps its retry action past the seven-day history window, since
+the download itself can take a week.
+
+qBittorrent can report every file finished before its torrent progress
+catches up. Episodes become playable immediately, but roarr keeps polling
+until the client confirms completion. An unfinished deselected file allows
+the import to finish without claiming that the torrent reached 100%.
+The minute poll records completion if qBittorrent reports it later.
 
 A download hardlink costs no extra space until the library replaces or
 deletes its copy. Native imports therefore keep a cleanup record until
