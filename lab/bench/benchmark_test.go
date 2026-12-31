@@ -200,3 +200,41 @@ func TestFanoutCountsBatchesAndFailures(t *testing.T) {
 		}
 	}
 }
+
+func TestSeasonSearchAndInterruptedRepeat(t *testing.T) {
+	calls := 0
+	fakeLab(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.RequestURI() {
+		case "/stats/reset", "/stats":
+			fmt.Fprint(w, "[]")
+		case "/api/v3/series":
+			fmt.Fprint(w, `[{"id":37,"tvdbId":280619}]`)
+		case "/api/v3/episode?seriesId=37":
+			fmt.Fprint(w, `[{"id":8,"seasonNumber":2,"episodeNumber":2},{"id":7,"seasonNumber":2,"episodeNumber":1},{"id":9,"seasonNumber":3,"episodeNumber":1}]`)
+		case "/api/search?kind=tv&id=37&seasons=2":
+			calls++
+			fmt.Fprintln(w, `data: {"type":"batch","batch":{},"releases":[{"key":"a","score":60,"covers":[7]}]}`)
+			if calls == 1 {
+				fmt.Fprintln(w, `data: {"type":"batch","batch":{},"releases":[{"key":"b","score":70,"covers":[8]}]}`)
+				fmt.Fprintln(w, `data: {"type":"done"}`)
+			}
+		default:
+			t.Errorf("unexpected request %s", r.URL)
+		}
+	})
+	path := filepath.Join(t.TempDir(), "runs.json")
+	if err := benchmark(io.Discard, "roarr-pack", 1, time.Second, 0, path); err != nil {
+		t.Fatal(err)
+	}
+	rows := readResults(t, path)
+	if len(rows) != 2 || rows[0].Strategy != "roarr-pack-cold" || rows[1].Strategy != "roarr-pack-warm" {
+		t.Fatal(rows)
+	}
+	cold, warm := rows[0], rows[1]
+	if cold.Target != "The Expanse S02" || cold.Stream.FirstFull == 0 || cold.All == 0 || cold.Failed != 0 {
+		t.Fatalf("season: %+v %+v", cold, cold.Stream)
+	}
+	if warm.Stream.FirstPick == 0 || warm.Stream.FirstFull != 0 || warm.P90 != 0 || warm.All != 0 || warm.Failed != 1 {
+		t.Fatalf("interrupted repeat: %+v %+v", warm, warm.Stream)
+	}
+}

@@ -383,3 +383,56 @@ func TestMixedFileWarnings(t *testing.T) {
 		t.Fatalf("Radarr file ownership: %+v, %v", m, err)
 	}
 }
+
+func TestSeriesTargetAndPageShareOnlyCompleteDetails(t *testing.T) {
+	var series, files, queue atomic.Int32
+	a := previewApp(t, "arr", func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v3/series/7":
+			series.Add(1)
+			fmt.Fprint(w, `{"id":7,"tvdbId":456,"title":"Show","runtime":43}`)
+		case "/api/v3/episode":
+			fmt.Fprint(w, `[{"id":42,"seasonNumber":1,"episodeNumber":1,"absoluteEpisodeNumber":7,"hasFile":true,"episodeFileId":8}]`)
+		case "/api/v3/episodefile":
+			files.Add(1)
+			fmt.Fprint(w, `[{"id":8,"relativePath":"Show.mkv"}]`)
+		case "/api/v3/queue":
+			queue.Add(1)
+			fmt.Fprint(w, `{"totalRecords":1,"records":[{"seriesId":7,"episodeId":42}]}`)
+		default:
+			t.Errorf("unexpected request %s", r.URL)
+		}
+	})
+	a.Library.apply([]LibraryItem{{Key: "tv:7", Kind: media.TV, ID: 7, TvdbID: 456}}, nil)
+	ctx := t.Context()
+	target, err := a.SeriesTarget(ctx, 0, 456, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := episode(target, 1, 1)
+	if e.ID != 42 || !e.HasFile || e.Absolute != 7 || target.Runtime != 43 || files.Load() != 0 || queue.Load() != 0 {
+		t.Fatalf("search episode %+v, runtime %d, file/queue calls %d/%d", e, target.Runtime, files.Load(), queue.Load())
+	}
+	page, err := a.Series(ctx, 7, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e = episode(page, 1, 1)
+	if !e.Queued || e.File == nil || e.File.Path != "Show.mkv" {
+		t.Fatalf("page reused incomplete metadata: %+v", e)
+	}
+	if d, err := a.SeriesTarget(ctx, 7, 0, 0); err != nil || d != page || series.Load() != 2 {
+		t.Fatalf("search did not reuse full details: %v, %d reads", err, series.Load())
+	}
+	// Complete a cold search read that missed the cache before the page loaded.
+	if _, err := a.sonarrSeries(ctx, 7, seriesSearch); err != nil {
+		t.Fatal(err)
+	}
+	if d, err := a.Series(ctx, 7, false); err != nil || d != page {
+		t.Fatalf("late search replaced a complete page: %v", err)
+	}
+	a.forget(GrabRequest{SeriesID: 7})
+	if _, err := a.SeriesTarget(ctx, 7, 0, 0); err != nil || series.Load() != 4 {
+		t.Fatalf("search after invalidation: %v, %d reads", err, series.Load())
+	}
+}

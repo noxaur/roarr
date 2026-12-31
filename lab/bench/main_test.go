@@ -85,3 +85,32 @@ func TestStreamSearchReportsFailure(t *testing.T) {
 		t.Errorf("401 answer: err = %v", err)
 	}
 }
+
+func TestStreamTimesEligibleAndCompletePlans(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		old := client
+		defer func() { client = old }()
+		client = &http.Client{Timeout: time.Second, Transport: eventStream{
+			`data: {"type":"plan"}` + "\n\n",
+			`data: {"type":"batch","batch":{"indexer":"one","ms":95},"releases":[{"key":"a","score":90,"covers":[7,8],"rejected":true},{"key":"other","score":90,"covers":[99]}]}` + "\n\n",
+			`data: {"type":"batch","batch":{},"releases":[{"key":"b","score":60,"covers":[7]}]}` + "\n\n",
+			// Another source makes the previously rejected release eligible.
+			`data: {"type":"batch","batch":{},"releases":[{"key":"a","score":90,"covers":[7,8]}]}` + "\n\n",
+			`data: {"type":"done"}` + "\n\n",
+		}}
+		a := &arrival{start: time.Now(), wanted: []int{7, 8}}
+		if _, _, err := streamSearch("http://roarr/api/search", a); err != nil {
+			t.Fatal(err)
+		}
+		var r result
+		a.summarize(&r)
+		tr := a.stream
+		tick := 100 * time.Millisecond
+		if tr.Schedule != tick || r.First != 2*tick || tr.FirstPick != 3*tick || tr.FirstFull != 4*tick || tr.done != 5*tick {
+			t.Fatalf("first=%v stream=%+v", r.First, tr)
+		}
+		if r.Count != 3 || r.P90 != 3*tick || tr.FirstIndexer != "one" || tr.FirstUpstreamMS != 95 {
+			t.Fatalf("result=%+v stream=%+v", r, tr)
+		}
+	})
+}

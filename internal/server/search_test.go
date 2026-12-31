@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -146,7 +147,7 @@ func TestSearchEncoding(t *testing.T) {
 
 func newSearchServer(t *testing.T, handler http.HandlerFunc) *httptest.Server {
 	t.Helper()
-	for _, k := range []string{"SONARR_URL", "RADARR_URL", "RADARR_API_KEY", "PROWLARR_URL", "PROWLARR_API_KEY", "SEERR_URL", "JELLYFIN_URL", "QBIT_URL", "QBIT_PASSWORD", "AUTH_MODE", "AUTH_PASSWORD", "IMPORT_MODE", "TRANSCODE"} {
+	for _, k := range []string{"SONARR_URL", "SONARR_API_KEY", "RADARR_URL", "RADARR_API_KEY", "PROWLARR_URL", "PROWLARR_API_KEY", "SEERR_URL", "JELLYFIN_URL", "QBIT_URL", "QBIT_PASSWORD", "AUTH_MODE", "AUTH_PASSWORD", "IMPORT_MODE", "TRANSCODE"} {
 		t.Setenv(k, "")
 	}
 	upstream := httptest.NewServer(handler)
@@ -158,6 +159,7 @@ func newSearchServer(t *testing.T, handler http.HandlerFunc) *httptest.Server {
 	if _, err := store.Update(func(s *config.Settings) {
 		s.Radarr = config.Service{URL: upstream.URL, APIKey: "k"}
 		s.Prowlarr = s.Radarr
+		s.Sonarr = s.Radarr
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -249,5 +251,135 @@ func TestSearchFlushesCompressedBatchBeforeSlowIndexer(t *testing.T) {
 	tail, err := io.ReadAll(stream)
 	if err != nil || !strings.Contains(string(tail), `"type":"done"`) {
 		t.Fatalf("incomplete stream %q, %v", tail, err)
+	}
+}
+
+func TestColdSeriesSearch(t *testing.T) {
+	indexers := make(chan struct{})
+	var metadata, extra, lists, queries atomic.Int32
+	roarr := newSearchServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v3/series/7":
+			metadata.Add(1)
+			io.WriteString(w, `{"id":7,"title":"The Expanse","tvdbId":280619,"runtime":45}`)
+		case "/api/v3/episode":
+			metadata.Add(1)
+			// The indexer list is independent of Sonarr's episode IDs.
+			select {
+			case <-indexers:
+			case <-r.Context().Done():
+				return
+			}
+			io.WriteString(w, `[{"id":91,"seasonNumber":2,"episodeNumber":1}]`)
+		case "/api/v3/episodefile", "/api/v3/queue":
+			extra.Add(1)
+			io.WriteString(w, `[]`)
+		case "/api/v1/indexer":
+			if lists.Add(1) == 1 {
+				close(indexers)
+			}
+			io.WriteString(w, `[{"id":1,"enable":true,"name":"fast","capabilities":{"tvSearchParams":["tvdbId"]}}]`)
+		case "/api/v1/search":
+			queries.Add(1)
+			switch q := r.URL.Query().Get("query"); q {
+			case "{TvdbId:280619}{Season:02}{Episode:01}":
+				io.WriteString(w, `[{"title":"The.Expanse.S02E01.1080p.WEB-DL.H264-GRP","tvdbId":280619,"seeders":10,"size":1073741824,"protocol":"torrent","infoHash":"abc"}]`)
+			case "{TvdbId:280619}{Season:02}":
+				io.WriteString(w, "[]")
+			default:
+				t.Errorf("unexpected query %q", q)
+			}
+		default:
+			io.WriteString(w, "[]")
+		}
+	})
+	for i := range 2 {
+		res, err := roarr.Client().Get(roarr.URL + "/api/search?kind=tv&id=7&episodes=91")
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(res.Body)
+		res.Body.Close()
+		if err != nil || !strings.Contains(string(body), `"covers":[91]`) || !strings.Contains(string(body), `"type":"done"`) || strings.Count(string(body), `"cached":true`) != 2*i {
+			t.Fatalf("search %d: %s, %v", i, body, err)
+		}
+	}
+	if metadata.Load() != 2 || extra.Load() != 0 || lists.Load() != 1 || queries.Load() != 2 {
+		t.Fatalf("metadata=%d queue/files=%d lists=%d searches=%d", metadata.Load(), extra.Load(), lists.Load(), queries.Load())
+	}
+}
+
+func TestSearchReportsColdIndexerFailureOnce(t *testing.T) {
+	var lists atomic.Int32
+	roarr := newSearchServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v3/movie/lookup":
+			io.WriteString(w, `[{"title":"The Matrix","tmdbId":603}]`)
+		case "/api/v1/indexer":
+			lists.Add(1)
+			http.Error(w, "catalog unavailable", http.StatusServiceUnavailable)
+		default:
+			io.WriteString(w, "[]")
+		}
+	})
+	res, err := roarr.Client().Get(roarr.URL + "/api/search?kind=movie&tmdb=603")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	body, err := io.ReadAll(res.Body)
+	if err != nil || !strings.Contains(string(body), "catalog unavailable") || lists.Load() != 1 {
+		t.Fatalf("%d indexer reads, response %s, %v", lists.Load(), body, err)
+	}
+}
+
+func TestSearchUsesCurrentProwlarrAfterMetadataLookup(t *testing.T) {
+	started, resume := make(chan struct{}), make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v3/movie/lookup":
+			select {
+			case <-resume:
+			case <-r.Context().Done():
+				return
+			}
+			io.WriteString(w, `[{"title":"The Matrix","tmdbId":603}]`)
+		case "/api/v1/indexer":
+			if r.Header.Get("X-Api-Key") == "old" {
+				close(started)
+				<-r.Context().Done()
+				return
+			}
+			io.WriteString(w, `[{"id":1,"name":"new","enable":true}]`)
+		default:
+			io.WriteString(w, "[]")
+		}
+	}))
+	defer upstream.Close()
+	a, roarr := startLiveTestServer(t, func(s *config.Settings) {
+		s.AuthMode = "none"
+		s.Prowlarr = config.Service{URL: upstream.URL, APIKey: "old"}
+		s.Radarr, s.Sonarr = s.Prowlarr, s.Prowlarr
+	})
+	defer a.C().Search.Close()
+	roarr.Client().Timeout = 3 * time.Second
+	res, err := roarr.Client().Get(roarr.URL + "/api/search?kind=movie&tmdb=603")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("cold indexer lookup did not start")
+	}
+	_, err = a.Settings.Update(func(s *config.Settings) { s.Prowlarr.APIKey = "new" })
+	close(resume)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(res.Body)
+	if err != nil || !strings.Contains(string(body), `"name":"new"`) || !strings.Contains(string(body), `"type":"done"`) {
+		t.Fatalf("stream after Prowlarr change: %s, %v", body, err)
 	}
 }

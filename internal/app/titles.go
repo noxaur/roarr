@@ -143,9 +143,14 @@ type CollectionMovie struct {
 }
 
 type cachedDetail struct {
-	at     time.Time
-	series *SeriesDetail
-	movie  *MovieDetail
+	searchOnly bool
+	at         time.Time
+	series     *SeriesDetail
+	movie      *MovieDetail
+}
+
+func (d cachedDetail) hasSeries(read seriesRead) bool {
+	return d.series != nil && (!d.searchOnly || read == seriesSearch) && time.Since(d.at) < 20*time.Second
 }
 
 func (a *App) cacheDetail(source *Clients, entry cachedDetail, keys ...string) {
@@ -157,6 +162,9 @@ func (a *App) cacheDetail(source *Clients, entry cachedDetail, keys ...string) {
 	}
 	entry.at = time.Now()
 	for _, key := range keys {
+		if entry.searchOnly && a.details[key].hasSeries(seriesPage) {
+			continue // A complete page finished while the search was loading.
+		}
 		a.details[key] = entry
 	}
 }
@@ -213,26 +221,49 @@ func (a *App) linkNativeFiles(it LibraryItem, folder string, files ...*FileInfo)
 	}
 }
 
+type seriesRead int
+
+const (
+	seriesPage seriesRead = iota
+	seriesRefresh
+	seriesSearch
+	seriesGrab
+)
+
 // Series loads a library show with episodes and queue state.
 func (a *App) Series(ctx context.Context, id int, fresh bool) (*SeriesDetail, error) {
-	key := "tv:" + strconv.Itoa(id)
-	if !fresh {
+	if fresh {
+		return a.series(ctx, id, seriesRefresh)
+	}
+	return a.series(ctx, id, seriesPage)
+}
+
+// SeriesTarget keeps the episode IDs and HasFile flags needed for matching
+// without waiting for Sonarr's download queue or individual file details.
+func (a *App) SeriesTarget(ctx context.Context, id, tvdbID, tmdbID int) (*SeriesDetail, error) {
+	if id > 0 {
+		return a.series(ctx, id, seriesSearch)
+	}
+	return a.seriesByTvdb(ctx, tvdbID, tmdbID, seriesSearch)
+}
+
+func (a *App) series(ctx context.Context, id int, read seriesRead) (*SeriesDetail, error) {
+	if read != seriesRefresh {
+		key := "tv:" + strconv.Itoa(id)
 		a.detailMu.Lock()
-		d, ok := a.details[key]
+		d := a.details[key]
 		a.detailMu.Unlock()
-		if ok && d.series != nil && time.Since(d.at) < 20*time.Second {
+		if d.hasSeries(read) {
 			return d.series, nil
 		}
 	}
 	if a.nativeLib(media.TV) {
-		return a.nativeSeriesDetail(ctx, id, fresh)
+		return a.nativeSeriesDetail(ctx, id, read == seriesRefresh)
 	}
-	return a.sonarrSeries(ctx, id, true)
+	return a.sonarrSeries(ctx, id, read)
 }
 
-// Grabs need fresh episode IDs and HasFile, but only full reads need file
-// metadata and the download queue.
-func (a *App) sonarrSeries(ctx context.Context, id int, full bool) (*SeriesDetail, error) {
+func (a *App) sonarrSeries(ctx context.Context, id int, read seriesRead) (*SeriesDetail, error) {
 	c := a.C()
 	if c.Sonarr == nil {
 		return nil, fmt.Errorf("sonarr %w", ErrNotConfigured)
@@ -251,7 +282,7 @@ func (a *App) sonarrSeries(ctx context.Context, id int, full bool) (*SeriesDetai
 	wg.Add(2)
 	go func() { defer wg.Done(); s, errS = c.Sonarr.Series(ctx, id) }()
 	go func() { defer wg.Done(); eps, errE = c.Sonarr.Episodes(ctx, id) }()
-	if full {
+	if read == seriesPage || read == seriesRefresh {
 		wg.Add(2)
 		go func() { defer wg.Done(); files, errF = c.Sonarr.EpisodeFiles(ctx, id) }()
 		go func() { defer wg.Done(); queue, errQ = c.Sonarr.SeriesQueue(ctx, id) }()
@@ -303,7 +334,7 @@ func (a *App) sonarrSeries(ctx context.Context, id int, full bool) (*SeriesDetai
 		d.Seasons = append(d.Seasons, SeasonDetail{Number: n, Monitored: seasonMon[n], Episodes: list})
 	}
 	sortSeasons(d.Seasons)
-	if !full {
+	if read == seriesGrab {
 		// A grab may be declined, leaving the old page cached despite newer episodes.
 		a.forget(GrabRequest{SeriesID: id})
 		return d, nil
@@ -314,7 +345,7 @@ func (a *App) sonarrSeries(ctx context.Context, id int, full bool) (*SeriesDetai
 		slog.Warn("sonarr: show loaded without its queue or files", "series", id, "queue", errQ, "files", errF)
 		return d, nil
 	}
-	a.cacheDetail(c, cachedDetail{series: d}, d.Key)
+	a.cacheDetail(c, cachedDetail{series: d, searchOnly: read == seriesSearch}, d.Key)
 	return d, nil
 }
 
@@ -332,14 +363,18 @@ func sortSeasons(ss []SeasonDetail) {
 // SeriesByTvdb returns the library show if present, else a preview built
 // from Sonarr's lookup plus TMDB episode counts from Seerr when available.
 func (a *App) SeriesByTvdb(ctx context.Context, tvdbID, tmdbID int) (*SeriesDetail, error) {
+	return a.seriesByTvdb(ctx, tvdbID, tmdbID, seriesPage)
+}
+
+func (a *App) seriesByTvdb(ctx context.Context, tvdbID, tmdbID int, read seriesRead) (*SeriesDetail, error) {
 	if it, ok := a.Library.FindTvdb(tvdbID); ok && tvdbID != 0 {
-		return a.Series(ctx, it.ID, false)
+		return a.series(ctx, it.ID, read)
 	}
 	if it, ok := a.Library.FindTmdbShow(tmdbID); ok && tmdbID != 0 {
-		return a.Series(ctx, it.ID, false)
+		return a.series(ctx, it.ID, read)
 	}
 	if id := a.nativeTitleID(media.TV, tvdbID, tmdbID); id != 0 {
-		return a.Series(ctx, id, false) // tracked, but not in the library list yet
+		return a.series(ctx, id, read) // tracked, but not in the library list yet
 	}
 	previewKey := func(tvdb int) string { return fmt.Sprintf("tvdb:%d:%d", tvdb, tmdbID) }
 	key := previewKey(tvdbID)
@@ -364,7 +399,7 @@ func (a *App) SeriesByTvdb(ctx context.Context, tvdbID, tmdbID int) (*SeriesDeta
 	}
 	if tvdbID != 0 {
 		if it, ok := a.Library.FindTvdb(tvdbID); ok {
-			return a.Series(ctx, it.ID, false)
+			return a.series(ctx, it.ID, read)
 		}
 	}
 	cachePreview := func(d *SeriesDetail) *SeriesDetail {
