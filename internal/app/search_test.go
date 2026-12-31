@@ -106,6 +106,71 @@ func TestSearchRescoresRepeatedTitles(t *testing.T) {
 	}
 }
 
+func TestSearchRechecksSubtitlePreferences(t *testing.T) {
+	const title = "The.Expanse.S02E01.1080p.WEB-DL.H264.FRENCHSUBS.SUBENGLISH-GRP"
+	a := searchApp(t, []arr.SearchResult{{Title: title, Size: 1 << 30, Indexer: "one", Seeders: ptr(50)}})
+	a.langs = openTitleLanguages("")
+	show := testShow()
+	for _, tc := range []struct {
+		need   []string
+		reject bool
+	}{
+		{nil, false},
+		{[]string{"Spanish"}, true},
+		{[]string{"German", "English"}, false},
+		{[]string{"Spanish"}, true},
+		{[]string{}, false},
+	} {
+		if err := a.SetLanguages(media.TV, show.TvdbID, "subtitles", tc.need); err != nil {
+			t.Fatal(err)
+		}
+		s, err := a.Search(t.Context(), Target{Kind: media.TV, Series: show}, Scope{Seasons: []int{2}}, func(SearchEvent) {})
+		if err != nil || s.count() != 1 {
+			t.Fatalf("search: %v, %v", s, err)
+		}
+		got := s.All()[0]
+		if got.Rejected != tc.reject || slices.Contains(got.Reasons, "French/English subtitles") != tc.reject {
+			t.Fatalf("need %v: rejected %t, reasons %v", tc.need, got.Rejected, got.Reasons)
+		}
+		if tc.need == nil && a.parsed.byTitle[title].subs != nil {
+			t.Fatal("parsed subtitle claims without a requirement")
+		}
+		if !slices.Contains(got.Info.Subtitles, "French") {
+			t.Fatalf("search result lost its own subtitle tags: %v", got.Info.Subtitles)
+		}
+		got.Info.Subtitles[0] = "changed"
+	}
+	if got := a.parsed.byTitle[title].subs; !slices.Equal(got, []string{"fra", "eng"}) {
+		t.Fatalf("cached subtitle tags: %v", got)
+	}
+}
+
+func TestTitleCacheConcurrentMovieSubtitles(t *testing.T) {
+	movies := []*MovieDetail{
+		{LibraryItem: LibraryItem{Title: "Film", Year: 2024, TmdbID: 1}},
+		{LibraryItem: LibraryItem{Title: "Film", Year: 2024, TmdbID: 2}},
+	}
+	need := map[int][]string{1: {"English"}, 2: {"French"}}
+	an := newAnnotator(Target{Kind: media.Movie, Movies: movies}, release.DefaultPrefs(), func(_ media.Kind, id int) Languages {
+		return Languages{SubtitleLanguages: need[id]}
+	})
+	an.parsed = &titleCache{}
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Go(func() {
+			m := movies[i%2]
+			for _, tag := range []string{"VOSTFR", "VOSTFR.Multi.Subs", "Untagged"} {
+				row := arr.SearchResult{Title: "Film.2024.1080p.WEB-DL.H264." + tag + "-GRP", Size: 1 << 30, Seeders: ptr(50)}
+				got := an.annotate(row, m)
+				if got.Rejected != (m.TmdbID == 1 && tag == "VOSTFR") {
+					t.Errorf("movie %d, %s: rejected %t, reasons %v", m.TmdbID, tag, got.Rejected, got.Reasons)
+				}
+			}
+		})
+	}
+	wg.Wait()
+}
+
 // Five indexers post the same releases with different swarm sizes.
 func BenchmarkSearchCached(b *testing.B) {
 	var rows []arr.SearchResult
@@ -126,6 +191,47 @@ func BenchmarkSearchCached(b *testing.B) {
 	b.ReportAllocs()
 	for b.Loop() {
 		run()
+	}
+}
+
+// Keep the indexer response warm and vary only the parsed-title cache.
+func BenchmarkSearchSubtitles(b *testing.B) {
+	var rows []arr.SearchResult
+	tags := []string{".ENG.SUBS", ".VOSTFR", ".Multi.Subs.ESub", ".SUBITA", ""}
+	for i := range 100 {
+		title := fmt.Sprintf("The.Expanse.S02E%02d.1080p.AMZN.WEB-DL.DDP5.1.H264%s-GRP%d", i%10+1, tags[i%len(tags)], i/10)
+		rows = append(rows, arr.SearchResult{Title: title, Size: 1 << 30, Indexer: "one", Seeders: ptr(50), Protocol: "torrent"})
+	}
+	for _, tc := range []struct {
+		name string
+		need []string
+	}{
+		{"off", nil},
+		{"on", []string{"English"}},
+	} {
+		for _, cache := range []string{"cold", "warm"} {
+			b.Run(tc.name+"/"+cache, func(b *testing.B) {
+				a := searchApp(b, rows)
+				if _, err := a.Settings.Update(func(s *config.Settings) { s.Prefs.SubtitleLanguages = tc.need }); err != nil {
+					b.Fatal(err)
+				}
+				target := Target{Kind: media.TV, Series: testShow()}
+				run := func() {
+					s, err := a.Search(b.Context(), target, Scope{Seasons: []int{2}}, func(SearchEvent) {})
+					if err != nil || s.count() != len(rows) {
+						b.Fatalf("expected %d releases, got %v, err %v", len(rows), s, err)
+					}
+				}
+				run()
+				b.ReportAllocs()
+				for b.Loop() {
+					if cache == "cold" {
+						a.parsed = titleCache{}
+					}
+					run()
+				}
+			})
+		}
 	}
 }
 

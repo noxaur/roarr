@@ -5,6 +5,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/noxaur/roarr/internal/release"
 )
 
 func loadProbe(t *testing.T, name string) *Probe {
@@ -44,6 +46,7 @@ func TestParseClaims(t *testing.T) {
 		{"[Erai-raws] Show - 27v2 [1080p][Multiple Subtitle]", Claims{Resolution: 1080, AnySubs: true, MultiSubs: true}},
 		{"Show.S01E01.1080p.WEB.x264-FR&Co.mkv", Claims{Resolution: 1080, Codec: "x264"}},
 		{"Show.S01E01.1080p.WEB.x264-FR&Co.m4v", Claims{Resolution: 1080, Codec: "x264"}},
+		{" Show.S01E01.1080p.WEB.x264.SUBS-FR&Co.M4V ", Claims{Resolution: 1080, Codec: "x264", AnySubs: true}},
 		{"Show.S01E01.1080p.WEB.x264-FR.mkv", Claims{Resolution: 1080, Codec: "x264"}},
 		{"Show.S01E01.1080p.WEB.x264-FR [ABCD1234].mkv", Claims{Resolution: 1080, Codec: "x264"}},
 		{"Show.S01E01.1080p.WEB.x264-FR [WEB].mkv", Claims{Resolution: 1080, Codec: "x264"}},
@@ -65,6 +68,10 @@ func TestParseClaims(t *testing.T) {
 		got := ParseClaims(c.title)
 		if !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s:\n got %+v\nwant %+v", c.title, got, c.want)
+		}
+		info := release.Parse(c.title)
+		if got := ParseClaimsWithInfo(c.title, &info); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s with parsed info:\n got %+v\nwant %+v", c.title, got, c.want)
 		}
 	}
 }
