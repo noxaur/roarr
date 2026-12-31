@@ -896,36 +896,47 @@ func (n *Native) retryCleanup(ctx context.Context, t importer.Title, want map[in
 }
 
 // removeTorrents removes the torrents the given files came from, with
-// their data, unless the torrent is still downloading or other library
-// files came from it.
+// their data, unless another library file or job still needs them.
 func (n *Native) removeTorrents(ctx context.Context, deleted []importer.FileRecord, retiringTitle string) (removed, kept int, err error) {
-	if len(deleted) == 0 {
-		return 0, 0, nil
-	}
-	c := n.app.C()
 	hashes := map[string]bool{}
 	for _, r := range deleted {
 		if r.Hash != "" {
 			hashes[strings.ToLower(r.Hash)] = true
 		}
 	}
+	if len(hashes) == 0 {
+		return 0, 0, nil
+	}
+	c := n.app.C()
 	inUse := map[string]bool{}
-	for _, r := range n.store.Files("") {
-		h := strings.ToLower(r.Hash)
-		if !hashes[h] || (retiringTitle != "" && r.TitleKey == retiringTitle) {
+	for _, r := range n.store.TorrentRefs(hashes, retiringTitle) {
+		if inUse[r.Hash] {
 			continue
 		}
 		// Only definite absence releases a reference. An inaccessible
 		// library must not turn a permission failure into data loss.
 		if _, statErr := os.Stat(r.Path); !errors.Is(statErr, os.ErrNotExist) {
-			inUse[h] = true
+			inUse[r.Hash] = true
 		}
 	}
-	for _, j := range n.Jobs() {
-		if !j.final() && (retiringTitle == "" || j.TitleKey != retiringTitle) {
+	n.mu.Lock()
+	for _, j := range n.jobs {
+		if retiringTitle != "" && j.TitleKey == retiringTitle {
+			continue
+		}
+		if !hashes[j.Hash] && !hashes[j.AlternateID] {
+			continue
+		}
+		// A failed pack can still hold the only copy of a finished
+		// episode, including one awaiting the stall worker's recheck.
+		if !j.final() || j.unresolvedStall() || j.hasPendingImport() {
 			inUse[j.Hash] = true
+			if j.AlternateID != "" {
+				inUse[j.AlternateID] = true
+			}
 		}
 	}
+	n.mu.Unlock()
 	for h := range hashes {
 		if inUse[h] {
 			kept++
