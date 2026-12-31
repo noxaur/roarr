@@ -41,16 +41,17 @@ describe.each([false, true])("independent search streams, reversed=%s", (reverse
     expect(planFor(rows, [1], "tv").missing).toEqual([1]);
   });
 
-  it("keeps the range that covers the middle episode", () => {
-    const list = { ...a, key: "show:1024:1:3", covers: [1, 3] };
-    const range = { ...b, key: "show:1024:1:2:3", covers: [1, 2, 3] };
+  it.each(["show:1024", "hash:a"])("keeps distinct coverage for %s", (prefix) => {
+    const infoHash = prefix === "hash:a" ? "a" : undefined;
+    const list = { ...a, key: prefix + ":1:3", infoHash, covers: [1, 3] };
+    const range = { ...b, key: prefix + ":1:2:3", infoHash, covers: [1, 2, 3] };
     const rows = streamed(list, range);
     expect(rows).toHaveLength(2);
     expect(planFor(rows, [1, 2, 3], "tv").picks).toEqual([{ release: range, fills: [1, 2, 3] }]);
   });
 
   it("retries a distinct hash in server order after a confirmed failure", async () => {
-    const rows = streamed(a, { ...b, key: "hash:b:1" });
+    const rows = streamed(a, { ...b, key: "hash:b:1", infoHash: "b" });
     const attempts: string[] = [];
     const { sent } = await grabWithRetries(planFor(rows, [1], "tv").picks, rows, [1], "tv", {}, async (r) => {
       attempts.push(r.indexer);

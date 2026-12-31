@@ -445,6 +445,8 @@ func TestSearchCrossPostsInEitherOrder(t *testing.T) {
 	list.MagnetURL, span.MagnetURL = "", ""
 	list.DownloadURL, span.DownloadURL = "http://indexer/list", "http://indexer/span"
 	list.Seeders = span.Seeders
+	hashedList, hashedSpan := list, span
+	hashedList.InfoHash, hashedSpan.InfoHash = goodHash, goodHash
 	seasons, series := list, span
 	seasons.Title, series.Title = "Show.S01.S03.1080p.WEB-DL", "Show.S01-S03.1080p.WEB-DL"
 	seasons.Size, series.Size = 20e9, 20e9
@@ -475,6 +477,7 @@ func TestSearchCrossPostsInEitherOrder(t *testing.T) {
 		{"explicit allowed audio", foreign, english, 1, one, "B"},
 		{"distinct hashes retry", other, live, 2, one, "AB"},
 		{"episode list and range", list, span, 2, []int{1, 2, 3}, "B"},
+		{"same hash different coverage", hashedList, hashedSpan, 2, []int{1, 2, 3}, "B"},
 		{"season list and range", seasons, series, 2, all, "B"},
 	} {
 		for _, reverse := range []bool{false, true} {

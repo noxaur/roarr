@@ -76,6 +76,21 @@ the search engine:
 The queue rules are covered by `internal/search/engine_test.go`. The
 per-episode rule lives in `internal/app`.
 
+### Cross-posts across streams
+
+Independent searches can return the same post in either order. The server
+and browser keep one row per torrent and coverage set. A list and a range
+can have the same normalized title but fill different gaps. Different
+hashes also need separate rows so a failed grab can try another swarm.
+Without a hash, matching falls back to normalized title and size in MiB
+within the same coverage set.
+
+A source needs a usable link before its seed count matters. For a known
+torrent, an explicit audio tag carries more information than an untagged
+copy. An explicit allowed track takes precedence when the tags disagree.
+The server sends this ranking with each row so a later stream can apply
+the same rules without duplicating the user's preference checks.
+
 ## 2. End-to-end through roarr
 
 Server-sent events from `/api/search`, The Expanse (6 seasons), 7 indexers:
