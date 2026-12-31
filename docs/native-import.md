@@ -267,9 +267,18 @@ qBittorrent lists the hash and tries another release when the list is
 empty. Once an add succeeds, an empty list can mean the torrent is still
 arriving. Tracking the accepted hash through the normal timeout avoids
 starting two downloads. A failed list request never proves absence.
-If roarr cannot save the job to `native.json`, the grab and Auto summary
-warn that a restart could lose it. The next poll retries the save even
-when the torrent has made no progress.
+
+A lost add reply leaves two possibilities. The client may already have
+the torrent, or the request may have failed. roarr checks the submitted
+IDs without posting again. If the result is still unknown, the native job
+reserves the selection across restarts and keeps the title metadata until
+the torrent appears. Only then does monitoring change. An empty list after
+the ten-minute appearance window frees the selection without blocklisting
+or replacing a release the client may never have received.
+
+If roarr cannot save a job, Get and Auto warn that a restart could lose
+it. They exclude the job from confirmed counts even though it stays in
+memory. The next poll retries the save even without torrent progress.
 
 Queued replacements belong to the failed job. Removing it and adding the
 same hash again leaves the new download alone.

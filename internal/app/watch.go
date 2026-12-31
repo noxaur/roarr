@@ -113,7 +113,7 @@ func jobKey(j *WatchJob) string {
 }
 
 // Track starts watching a pack.
-func (w *WatchFirst) Track(j WatchJob) {
+func (w *WatchFirst) Track(j WatchJob) error {
 	j.Hash = strings.ToLower(j.Hash)
 	j.Created = time.Now()
 	if j.Files == nil {
@@ -123,11 +123,12 @@ func (w *WatchFirst) Track(j WatchJob) {
 	w.mu.Lock()
 	w.jobs[jobKey(&j)] = &j
 	w.mu.Unlock()
-	w.save()
+	err := w.save()
 	select {
 	case w.kick <- struct{}{}:
 	default:
 	}
+	return err
 }
 
 // Jobs returns a snapshot of all jobs.
@@ -154,7 +155,7 @@ func (w *WatchFirst) Remove(key string) {
 	w.save()
 }
 
-func (w *WatchFirst) save() {
+func (w *WatchFirst) save() error {
 	w.saveMu.Lock()
 	defer w.saveMu.Unlock()
 	err := writeJobState(w.path, &w.mu, w.jobs)
@@ -165,6 +166,7 @@ func (w *WatchFirst) save() {
 	if firstFailure {
 		slog.Error("could not save watch state", "err", err)
 	}
+	return err
 }
 
 func (w *WatchFirst) loop(ctx context.Context) {

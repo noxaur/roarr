@@ -873,6 +873,10 @@ async function handle(req, res) {
     const g = await readBody(req);
     const id = g.kind === "movie" ? g.movieId : g.seriesId;
     if (id && !library.items.some((x) => x.kind === g.kind && x.id === id)) return notFound(res, "title not found");
+    if (g.release?.downloadUrl === "mock:unsaved") {
+      const warning = "roarr could not save native.json and will retry. Restarting now could lose this job.";
+      return json(res, { ok: true, via: "roarr", unconfirmed: true, warning, message: `Sent to qBittorrent. ${warning}` });
+    }
     return json(
       res,
       g.release?.downloadUrl === "mock:unconfirmed" ? { ok: true, unconfirmed: true, message: "Could not check download history." } :

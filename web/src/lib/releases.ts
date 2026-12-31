@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useState } from "react";
 import { toast } from "sonner";
 import type { GrabResult, Kind, LibraryItem, Release } from "./api";
-import { errText, grabFailure } from "./actions";
+import { errText, grabFailure, grabWarnings } from "./actions";
 import { PER_GRAB, WASTE_FACTOR, planEpisodes } from "./plan";
 import type { SearchState } from "./useSearch";
 
@@ -102,6 +102,7 @@ export async function grabWithRetries(
   const settled = new Set<number>();
   const uncertain = new Set<number>();
   const failed = new Map<number, GrabResult>();
+  const outcomes: GrabResult[] = [];
   let picks = first.map((p) => "release" in p ? p : manualPick(p, wanted, kind));
   let sent = 0;
   let last: GrabResult | undefined;
@@ -118,6 +119,7 @@ export async function grabWithRetries(
       const prior = previous?.get(release.key);
       const skipped = prior?.ok && fills.every((id) => prior.fills.includes(id));
       const result = skipped ? prior : await submit(release, { ...opts, force: round === 0 && opts.force, fills });
+      outcomes.push(result);
       const confirmed = result.ok && !result.unconfirmed;
       if (confirmed) {
         if (!skipped) {
@@ -144,7 +146,10 @@ export async function grabWithRetries(
     picks = planFor(eligible, remaining, kind).picks;
   }
   const failures = [...failed.values()];
-  return { sent, last, error: failures.find((r) => !r.retryable) ?? failures[0] };
+  // A second manual choice can have an unknown outcome even if an
+  // earlier release filled every one of its episodes.
+  const error = outcomes.find((r) => r.unconfirmed) ?? failures.find((r) => !r.retryable) ?? failures[0];
+  return { sent, last, error, warnings: grabWarnings(outcomes) };
 }
 
 export interface Grabber {
@@ -173,13 +178,13 @@ export function useGrabber(plan: LivePlan, wanted: number[], detail: LibraryItem
 
   const grabAll = useCallback(
     async (rs: PlanPick[] | Release[], opts: GrabOpts = {}) => {
-      const { sent, last, error } = await grabWithRetries(rs, plan.all, wanted, detail.kind, opts, async (r, attempt) => {
+      const { sent, last, error, warnings } = await grabWithRetries(rs, plan.all, wanted, detail.kind, opts, async (r, attempt) => {
         setBusy((s) => new Set(s).add(r.key));
         let out: GrabResult;
         try {
           out = await onGrab(r, attempt);
         } catch (e) {
-          out = { ok: false, message: errText(e) };
+          out = { ok: false, unconfirmed: true, message: errText(e) };
         } finally {
           setBusy((s) => {
             const n = new Set(s);
@@ -197,7 +202,10 @@ export function useGrabber(plan: LivePlan, wanted: number[], detail: LibraryItem
         const { message, action } = grabFailure(error, review);
         const notify = sent || error.unconfirmed ? toast.warning : toast.error;
         const title = sent ? `Sent ${sent} ${sent === 1 ? "release" : "releases"}. ${message}` : message;
-        notify(title, { action, description: error.rejections?.join(", ") || error.message, duration: 12000 });
+        const reason = error.unconfirmed ? "" : error.rejections?.join(", ") || error.message;
+        notify(title, { action, description: [reason, warnings].filter(Boolean).join(" "), duration: 12000 });
+      } else if (warnings) {
+        toast.warning(warnings, { duration: 12000 });
       } else if (last) toast.success(sent === 1 ? last.message : `Sent ${sent} releases to the download client`);
       return error ? 0 : sent;
     },

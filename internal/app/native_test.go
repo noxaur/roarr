@@ -902,6 +902,17 @@ func TestNativeMonitorsOnlyAcceptedWatchGrabs(t *testing.T) {
 	}
 }
 
+func TestNativeReportsFailedLibrarySave(t *testing.T) {
+	a, q, show := replaceApp(t)
+	if err := os.Mkdir(filepath.Join(a.DataDir, "library.json.tmp"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Auto(t.Context(), AutoRequest{Kind: media.TV, SeriesID: NativeID(show), EpisodeIDs: []int{10001}})
+	if err != nil || !q.has(deadHash) || len(res.Grabs) != 1 || !res.Grabs[0].Result.Unconfirmed || !strings.Contains(res.Message, "library.json") || strings.Contains(res.Message, "Grabbed") {
+		t.Fatalf("library save failure: %+v %v", res, err)
+	}
+}
+
 func TestNativeRetriesSavingAcceptedDownloadOnQuietTick(t *testing.T) {
 	a, fq, show := replaceApp(t)
 	n := a.Native
@@ -915,7 +926,8 @@ func TestNativeRetriesSavingAcceptedDownloadOnQuietTick(t *testing.T) {
 		t.Fatalf("expected only the first pick: %+v, %v", result, err)
 	}
 	res := result.Grabs[0].Result
-	if !res.OK || res.Retryable || res.Hash != deadHash || !strings.Contains(res.Message, "native.json") || !strings.Contains(result.Message, "native.json") {
+	if !res.OK || !res.Unconfirmed || res.Retryable || res.Hash != deadHash || !strings.Contains(res.Warning, "native.json") ||
+		!strings.Contains(result.Message, "native.json") || strings.Contains(result.Message, "Grabbed") {
 		t.Errorf("accepted grab must indicate a save failure: %+v", result)
 	}
 	n.tick(t.Context()) // still cannot save the first sighting

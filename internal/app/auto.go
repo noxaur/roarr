@@ -327,7 +327,7 @@ func (s *Session) grabPlan(ctx context.Context, kind media.Kind, wanted []int, r
 						uncertain[id], settled[id] = true, true
 					}
 				}
-				if !gr.OK {
+				if !gr.OK && !gr.Unconfirmed {
 					res.Missing = append(res.Missing, p.Fills...)
 				}
 			}
@@ -426,16 +426,18 @@ func summarize(r AutoResult) string {
 			return "No suitable release found for this selection."
 		}
 	}
-	ok := 0
+	ok, pending := 0, 0
 	reason := ""
 	var warnings []string
 	for _, g := range r.Grabs {
-		if w := g.Result.warning; w != "" && !slices.Contains(warnings, w) {
-			warnings = append(warnings, w)
-		}
-		if g.Result.OK {
+		w := g.Result.Warning
+		switch {
+		case g.Result.Unconfirmed:
+			pending++
+			w = g.Result.Message
+		case g.Result.OK:
 			ok++
-		} else if reason == "" {
+		case reason == "":
 			reason = g.Error
 			if len(g.Result.Rejections) > 0 {
 				reason = g.Result.Rejections[0]
@@ -443,16 +445,24 @@ func summarize(r AutoResult) string {
 				reason = g.Result.Message
 			}
 		}
+		if w != "" && !slices.Contains(warnings, w) {
+			warnings = append(warnings, w)
+		}
 	}
 	var msg string
-	if ok == 0 && reason != "" {
+	if ok == 0 && pending == 0 && reason != "" {
 		msg = "Nothing grabbed: " + reason
 	} else {
-		msg = fmt.Sprintf("Grabbed %d release(s) in %d attempt(s)", ok, len(r.Grabs))
-		if len(r.Missing) > 0 {
-			msg += fmt.Sprintf("; nothing suitable for %d item(s)", len(r.Missing))
+		if ok > 0 || pending == 0 {
+			msg = fmt.Sprintf("Grabbed %d release(s) in %d attempt(s). ", ok, len(r.Grabs))
 		}
-		msg += "."
+		if pending > 0 {
+			msg += fmt.Sprintf("%d unconfirmed. ", pending)
+		}
+		if len(r.Missing) > 0 {
+			msg += fmt.Sprintf("Nothing suitable for %d item(s).", len(r.Missing))
+		}
+		msg = strings.TrimSpace(msg)
 	}
 	for _, w := range warnings {
 		if !strings.Contains(msg, w) {

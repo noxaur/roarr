@@ -222,6 +222,7 @@ export interface GrabResult {
   ok: boolean;
   via?: string;
   message: string;
+  warning?: string;
   rejections?: string[];
   retryable?: boolean;
   unconfirmed?: boolean;

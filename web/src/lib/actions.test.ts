@@ -27,6 +27,19 @@ it("returns no progress for a wholly unconfirmed submission", async () => {
   expect(warning).toHaveBeenCalledWith(expect.stringMatching(/^Check the download queue/), expect.anything());
 });
 
+it("retains save warnings alongside unavailable history without completing the selection", async () => {
+  const message = "Restarting now could lose this job.";
+  const unsaved = { ...confirmed, result: { ok: true, unconfirmed: true, warning: message, message } };
+  vi.spyOn(api, "auto").mockResolvedValue({ grabs: [pending, unsaved, unsaved], message: "3 unconfirmed.", waitedMs: 1 });
+  const warning = vi.spyOn(toast, "warning");
+  const success = vi.spyOn(toast, "success");
+  expect(await autoGet(body, "4 episodes")).toBeNull();
+  expect(success).not.toHaveBeenCalled();
+  expect(warning).toHaveBeenCalledWith(expect.stringMatching(/^Check the download queue/), expect.objectContaining({
+    action: expect.objectContaining({ label: "Downloads" }), description: "history unavailable " + message,
+  }));
+});
+
 it("counts missing items but skips failed attempts when reporting progress", async () => {
   const retry = { release: "first", fills: 1, result: { ok: false, retryable: true, message: "rejected" } };
   vi.spyOn(api, "auto").mockResolvedValue({ grabs: [retry, confirmed, pending], missing: [4], message: "Grabbed 2 releases", waitedMs: 1 });

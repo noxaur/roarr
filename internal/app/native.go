@@ -87,6 +87,9 @@ type NativeJob struct {
 	State       string     `json:"state"` // waiting | downloading | importing | done | failed | replaced
 	Message     string     `json:"message,omitempty"`
 	Indexer     string     `json:"indexer,omitempty"`
+	// A lost add reply reserves the selection, but monitoring waits
+	// until qBittorrent lists the torrent.
+	PendingTitle *importer.Title `json:"pendingTitle,omitempty"`
 	// Bad marks a failure that is the release's fault (dead, fake, nothing
 	// usable in it): roarr blocklists it and grabs another. A replaced job
 	// has State "replaced" and Replacement says what came instead.
@@ -220,10 +223,10 @@ func (n *Native) markOnDisk(d *SeriesDetail) {
 	t := importer.Title{Kind: media.TV, TmdbID: d.TmdbID, TvdbID: d.TvdbID}
 	n.keepShowKey(&t)
 	key := t.Key()
-	if _, ok := n.store.Title(key); !ok {
+	queued := n.queued(key)
+	if _, ok := n.store.Title(key); !ok && len(queued) == 0 {
 		return
 	}
-	queued := n.queued(key)
 	for si := range d.Seasons {
 		for ei := range d.Seasons[si].Episodes {
 			e := &d.Seasons[si].Episodes[ei]
@@ -280,34 +283,40 @@ func (n *Native) grab(ctx context.Context, g GrabRequest) (GrabResult, error) {
 	}
 	info := release.Parse(g.Release.Title)
 	watch = watch && g.Kind == media.TV && info.IsPack()
-	var hash, warning string
-	msg := "Sent to qBittorrent; roarr imports it into the library when it finishes."
 	job := NativeJob{Release: g.Release.Title, Kind: tg.Title.Kind, TitleKey: tg.Title.Key(), TitleName: tg.Title.Title,
 		Href: tg.Href, Poster: tg.Title.Poster, ArrID: tg.ArrID, Wanted: tg.Wanted, Watch: watch, AddedPaused: watch, Indexer: g.Release.Indexer}
-	if hash, err = a.addToQBit(ctx, qbit.Add{Category: st.Import.Category, SavePath: st.Import.SavePath, Paused: watch}, g.Release, &job); err != nil {
-		if hash == "" {
-			return GrabResult{}, err
+	hash, err := a.addToQBit(ctx, qbit.Add{Category: st.Import.Category, SavePath: st.Import.SavePath, Paused: watch}, g.Release, &job)
+	if hash == "" {
+		return GrabResult{}, err
+	}
+	job.Hash, job.AlternateID = hash, alternateID(err)
+	res := GrabResult{OK: true, Via: "roarr", Hash: hash, WatchFirst: watch, Message: "qBittorrent accepted the torrent."}
+	if err != nil {
+		job.Message = err.Error()
+		res.Unconfirmed = true
+		res.Message = job.Message + ". roarr is tracking it."
+	}
+	if errors.Is(err, qbit.ErrAddUnconfirmed) {
+		job.PendingTitle = &tg.Title
+		res.OK = false
+	} else if err := n.monitorGrab(tg.Title, job.Wanted); err != nil {
+		res.Unconfirmed = true
+		res.warn("roarr could not save library.json. Restarting now could lose the title or its monitoring settings.")
+	}
+	if err := n.Track(job); err != nil {
+		res.Unconfirmed = true
+		res.warn("roarr could not save native.json and will retry. Restarting now could lose this job.")
+	}
+	if !res.Unconfirmed {
+		if watch {
+			res.Message = "Sent to qBittorrent. Episodes are imported one by one, in order, as they finish."
+		} else {
+			res.Message = "Sent to qBittorrent. roarr will import it when it finishes."
 		}
-		// The add succeeded. Track the hash through the normal
-		// appearance timeout instead of starting a second download.
-		warning = err.Error()
-		msg = warning + ". roarr is tracking it."
 	}
-	// What you get is monitored, as in Sonarr/Radarr: the title, and the
-	// episodes you asked for.
-	ids := make([]int, 0, len(tg.Wanted))
-	for _, w := range tg.Wanted {
-		ids = append(ids, importer.EpisodeID(w[0], w[1]))
-	}
-	n.store.PutGrabbedTitle(tg.Title, func(t *importer.Title) {
-		monitorEpisodes(t, ids, true)
-	})
-	job.Hash, job.AlternateID, job.Message = hash, alternateID(err), warning
-	saveErr := n.Track(job)
 	n.forgetShows()
-	res := GrabResult{OK: true, Via: "roarr", Hash: hash, WatchFirst: watch, Message: msg}
 	libID := tg.ArrID
-	if a.nativeLib(tg.Title.Kind) {
+	if res.OK && a.nativeLib(tg.Title.Kind) {
 		libID = NativeID(tg.Title) // the title is in roarr's library now
 	}
 	if g.Kind == media.Movie {
@@ -315,13 +324,17 @@ func (n *Native) grab(ctx context.Context, g GrabRequest) (GrabResult, error) {
 	} else {
 		res.SeriesID = libID
 	}
-	if watch && err == nil {
-		res.Message = "Sent to qBittorrent; episodes are imported one by one, in order, as they finish."
-	}
-	if saveErr != nil {
-		res.warn("roarr could not save native.json and will retry. Restarting now could lose this job.")
-	}
 	return res, nil
+}
+
+func (n *Native) monitorGrab(title importer.Title, wanted [][2]int) error {
+	ids := make([]int, 0, len(wanted))
+	for _, w := range wanted {
+		ids = append(ids, importer.EpisodeID(w[0], w[1]))
+	}
+	return n.store.PutGrabbedTitle(title, func(t *importer.Title) {
+		monitorEpisodes(t, ids, true)
+	})
 }
 
 // Track starts following a torrent.
@@ -543,9 +556,29 @@ func (n *Native) advance(ctx context.Context, c *Clients, j *NativeJob) {
 		if j.Seen {
 			n.fail(j, "the torrent was removed from qBittorrent before everything was imported")
 		} else if n.since(j.Created) >= 10*time.Minute {
-			n.failRelease(j, "the torrent never appeared in qBittorrent")
+			if j.PendingTitle != nil {
+				n.fail(j, "qBittorrent never confirmed the add. You can try again.")
+				n.forgetShows()
+			} else {
+				n.failRelease(j, "the torrent never appeared in qBittorrent")
+			}
 		}
 		return
+	}
+	if j.PendingTitle != nil {
+		n.mu.Lock()
+		retired := n.retiredLocked(j)
+		n.mu.Unlock()
+		if retired {
+			return
+		}
+		if err := n.monitorGrab(*j.PendingTitle, j.Wanted); err != nil {
+			n.clientError(j, fmt.Errorf("could not save library.json: %w", err))
+			return
+		}
+		n.set(j, func() { j.PendingTitle = nil })
+		n.forgetShows()
+		n.app.Library.Refresh(ctx)
 	}
 	t := ts[0]
 	n.set(j, func() {
