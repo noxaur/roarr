@@ -160,6 +160,13 @@ not in Sonarr/Radarr yet can be browsed and searched, and are added
 (unmonitored, no automatic search) the moment you grab something. Movies can
 be fetched straight from the search list with <kbd>⌘↵</kbd>.
 
+If Seerr takes longer than 350 ms and both Sonarr and Radarr are connected,
+roarr also asks them. Their results can appear first if both lookups succeed
+and at least one finds a title. If one lookup fails, roarr waits for Seerr
+and keeps any matches if Seerr also fails or times out. These fallback
+results interleave shows and movies without Seerr's ranking, ratings or
+request status.
+
 **See what indexers have, fast.** roarr talks to Prowlarr one indexer at a
 time *in parallel* and streams each answer to the page as it arrives. A slow
 or dead indexer never blocks the others. Every release is parsed and scored
