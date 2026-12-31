@@ -310,8 +310,8 @@ func positive(ids []int) []int {
 	return out
 }
 
-func set(ids []int) map[int]bool {
-	m := make(map[int]bool, len(ids))
+func set[T comparable](ids []T) map[T]bool {
+	m := make(map[T]bool, len(ids))
 	for _, id := range ids {
 		m[id] = true
 	}
