@@ -616,6 +616,10 @@ server.on("upgrade", (req, socket) => {
   socket.on("error", forget);
   if (socket.streamLibrary) wsSend(socket, statusMessage());
   const since = u.searchParams.get("since");
+  if (socket.streamLibrary && !since && u.searchParams.get("preview") === "1") {
+    const items = library.items.filter((item) => item.kind === "tv").slice(0, 4);
+    if (items.length) wsSend(socket, { type: "preview", items });
+  }
   if (since && since === etag) wsSend(socket, { type: "current", etag });
   else if (since && since === lastPatch?.from) wsSend(socket, lastPatch);
   else wsSend(socket, { type: "snapshot", etag, items: library.items, errors: library.errors });

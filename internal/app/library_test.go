@@ -413,7 +413,7 @@ func TestLibraryEtagCoversErrors(t *testing.T) {
 	_, last, next, stop := l.Subscribe()
 	defer stop()
 	l.apply(snap.Items, nil)
-	if !reflect.DeepEqual(last, p) {
+	if !reflect.DeepEqual(last, p.Patch) {
 		t.Fatalf("reconnect got %+v, want error patch %+v", last, p)
 	}
 	if recovery := <-next; recovery.From != last.Etag || recovery.Etag != snap.Etag || !reflect.DeepEqual(recovery.Errors, map[string]string{}) {
@@ -602,6 +602,47 @@ func TestLibrarySourceChangeWaitsForFirstLoad(t *testing.T) {
 	default:
 		t.Fatal("missing first patch")
 	}
+}
+
+func TestLibraryColdPreviewFollowsSourceChanges(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := &Clients{Sonarr: arr.NewSonarr("http://sonarr", "k"), Radarr: arr.NewRadarr("http://radarr", "k")}
+		l := newLibrary(testApp(t, c))
+		release := make(chan struct{})
+		c.Sonarr.HTTP.Transport = handlerTransport(func(w http.ResponseWriter, _ *http.Request) {
+			<-release
+			fmt.Fprint(w, `[{"id":1}]`)
+		})
+		c.Radarr.HTTP.Transport = handlerTransport(func(w http.ResponseWriter, _ *http.Request) {
+			fmt.Fprint(w, `[{"id":5,"tmdbId":42}]`)
+		})
+		go l.Load(t.Context())
+		synctest.Wait()
+
+		snap, last, updates, cancel := l.Subscribe()
+		defer cancel()
+		if snap.Etag != "" || len(snap.Items) != 0 || last.Etag != "" || len(updates) != 1 {
+			t.Fatal("expected only a preview before Sonarr answered")
+		}
+		preview := (<-updates).Preview
+		if len(preview) != 1 || preview[0].Key != "movie:5" || preview[0].Source != c.librarySource(media.Movie) {
+			t.Fatalf("wrong Radarr preview: %+v", preview)
+		}
+		if _, ok := l.FindTmdbMovie(42); ok {
+			t.Fatal("preview reached the authoritative index")
+		}
+		l.changeSources(c, &Clients{Sonarr: c.Sonarr, Radarr: arr.NewRadarr("http://new", "k")})
+		if len(updates) != 1 || !reflect.DeepEqual((<-updates).Preview, []LibraryItem{}) {
+			t.Fatal("stale preview was not withdrawn")
+		}
+		close(release)
+		synctest.Wait()
+		snap, _, late, stop := l.Subscribe()
+		defer stop()
+		if snap.Etag != "" || len(updates) != 0 || len(late) != 0 {
+			t.Fatal("the old load published after a source change")
+		}
+	})
 }
 
 func TestLibrarySwitchRejectsPreviousSeries(t *testing.T) {
