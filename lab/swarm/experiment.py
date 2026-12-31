@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Watch-first experiment: how should a season pack be downloaded so the
-first episode is watchable as early as possible, without slowing the pack?
+"""Compare season pack download order in qBittorrent alone.
 
 Three throttled seeders (lab compose profile "swarm") seed a 10-episode pack.
-The lab qBittorrent downloads it once per strategy; per-file completion
-times are recorded. Stdlib only.
+Times run from the start request to each file reaching 100% in qBittorrent.
+This does not exercise roarr, import, verification or playback. Stdlib only.
 
   docker compose -f lab/docker-compose.yml --profile swarm up -d
   python3 lab/swarm/experiment.py [repetitions]
@@ -25,7 +24,8 @@ from statistics import median
 LEECH = "http://localhost:8080"
 SEEDS = ["http://localhost:8091", "http://localhost:8092", "http://localhost:8093"]
 SEED_UP = 2_000_000  # bytes/s per seeder -> ~6 MB/s swarm
-TORRENT = Path(__file__).resolve().parents[1] / "state" / "torrents" / "Severance.S02.1080p.WEB-DL.DDP5.1.H.264-LABPACK.torrent"
+PACK = Path(__file__).with_name("pack.txt").read_text().strip()
+TORRENT = Path(__file__).resolve().parents[1] / "state" / "torrents" / (PACK + ".torrent")
 SAVE_PATH = "/data/downloads/exp"
 RESULTS = Path("/tmp/swarm-results.json")
 
@@ -199,8 +199,8 @@ def main():
             per = run(q, torrent, info_hash, s)
             results[s].append(per)
             print(f"{s:14s} rep{r} E01={per[0]:6.1f}s  E02={per[1]:6.1f}s  all={max(per):6.1f}s  mean-wait={sum(per)/len(per):6.1f}s", flush=True)
-    print("\nmedian over reps")
-    print(f"{'strategy':14s} {'E01 ready':>10s} {'E02 ready':>10s} {'mean wait':>10s} {'all done':>10s}")
+    print("\nMedian seconds from qBittorrent start to file completion")
+    print(f"{'strategy':14s} {'E01 100%':>10s} {'E02 100%':>10s} {'mean wait':>10s} {'all 100%':>10s}")
     summary = {}
     for s in strategies:
         e1 = median(p[0] for p in results[s])

@@ -11,7 +11,7 @@ Get ─► Prowlarr link ─► qBittorrent (category QBIT_CATEGORY)
                                │
           roarr native loop ◄──┘ every 2 s
           1. plan: map torrent files to episodes / main movie file
-             skip samples, extras, episodes already in the library
+             skip samples, extras and files outside the assignment
           2. watch-first packs: sequential, rolling file priority
           3. per finished file: before-import hooks
              ─► hardlink | copy | move into TV_ROOT / MOVIES_ROOT
@@ -126,9 +126,13 @@ Safety rules:
   added) stay.
 - Folders that are empty after the delete are removed, up to the library
   folder. The library folder itself stays.
-- `removeTorrent` removes a torrent only when no other library file came
-  from it and it is not downloading. If qBittorrent refuses cleanup after
-  library deletion, a failed job retains the hash for an explicit retry.
+- `removeTorrent` keeps a torrent if any other library file still uses it.
+  Cleanup checks only matching paths and treats only a definite absence
+  as missing. Active jobs protect both possible IDs of a hybrid torrent.
+  A failed pack is still in use while a finished video awaits import or
+  a stall awaits a progress check.
+  If qBittorrent refuses cleanup after library deletion, a failed job
+  retains the hash for an explicit retry.
 - A file that holds more than one episode (`S01E01-E02`) is deleted when
   you delete one of its episodes.
 - There is no recycle bin. A deleted file is gone.
@@ -245,11 +249,25 @@ v2 hash on older servers. An accepted hybrid keeps both IDs across restarts
 until the first successful lookup. A magnet without a usable ID is refused before
 submission because roarr could lose track of a stopped download.
 
+An indexer's download link can expire while another copy of the same
+torrent is still available. A direct grab can try eligible cross-post
+links until it resolves the selected hash. Retries stop before submission
+because a lost reply can mean qBittorrent already accepted the torrent.
+
 Both import modes retry watch-first setup before starting a stopped pack.
 A stopped magnet with an empty file list has to start first to fetch metadata.
 Client and storage errors stay on the job while polling continues. A failed
 delete stops replacement before library files are removed or another grab
 starts.
+
+Native and watch-first jobs select a video if it contains an assigned
+episode, including a requested replacement. A multi-episode video is
+indivisible. Only grabs without assignments take every missing episode.
+Checking the library alone would select a queued single again as a pack
+extra. Conversely, a pack title cannot prove that an unassigned episode
+will arrive, so it cannot satisfy a failed single. When qBittorrent reuses
+an active native torrent, its job keeps the earlier assignments and import
+progress while enabling the additional files.
 
 qBittorrent reports a full disk as `error` and does not resume just because
 space returns. Its torrent list provides no more specific cause. Once a
@@ -267,9 +285,23 @@ qBittorrent lists the hash and tries another release when the list is
 empty. Once an add succeeds, an empty list can mean the torrent is still
 arriving. Tracking the accepted hash through the normal timeout avoids
 starting two downloads. A failed list request never proves absence.
-If roarr cannot save the job to `native.json`, the grab and Auto summary
-warn that a restart could lose it. The next poll retries the save even
-when the torrent has made no progress.
+
+A lost add reply leaves two possibilities. The client may already have
+the torrent, or the request may have failed. roarr checks the submitted
+IDs without posting again. If the result is still unknown, the native job
+reserves the selection across restarts and keeps the title metadata until
+the torrent appears. Only then does monitoring change. A torrent already
+listed before the add cannot confirm it. If that first lookup failed,
+roarr also checks the category before taking over the download. An empty
+list after the ten-minute appearance window frees the selection without
+blocklisting or replacing a release the client may never have received.
+
+If roarr cannot save a job, Get and Auto warn that a restart could lose
+it. They exclude the job from confirmed counts even though it stays in
+memory. A blocked job file can leave its directory writable, so roarr
+tries to keep a complete recovery snapshot beside it as `.pending`.
+The next poll retries the save even without torrent progress. Promoting
+the snapshot by rename prevents stale jobs from returning on restart.
 
 Queued replacements belong to the failed job. Removing it and adding the
 same hash again leaves the new download alone.

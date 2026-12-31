@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/url"
 	"path"
 	"path/filepath"
@@ -53,6 +54,8 @@ type WatchJob struct {
 	FirstReady  time.Time   `json:"firstReady,omitempty"` // when episode 1 became watchable
 	CompletedAt time.Time   `json:"completedAt,omitempty"`
 
+	PendingCategory *string `json:"pendingCategory,omitempty"`
+
 	PreviousFiles map[int]int `json:"previousFiles,omitempty"` // wanted episode to original Sonarr file ID, zero if missing
 	// File index to failure message if Sonarr's episode list cannot confirm
 	// the command. An empty message allows retrying a failed submission.
@@ -69,7 +72,7 @@ type WatchFile struct {
 	Size       int64   `json:"size"`
 	Progress   float64 `json:"progress"`
 	Priority   int     `json:"priority"`
-	Skipped    bool    `json:"skipped,omitempty"` // already in library, not downloaded
+	Skipped    bool    `json:"skipped,omitempty"`
 	Imported   bool    `json:"imported,omitempty"`
 	ImportedAt string  `json:"importedAt,omitempty"`
 	Error      string  `json:"error,omitempty"`
@@ -96,11 +99,10 @@ const (
 
 func newWatchFirst(a *App, dir string) *WatchFirst {
 	w := &WatchFirst{app: a, path: filepath.Join(dir, "watch.json"), jobs: map[string]*WatchJob{}, kick: make(chan struct{}, 1), jfAt: map[int]time.Time{}, jfPending: map[int]bool{}}
-	var jobs []*WatchJob
-	if loadState(w.path, &jobs) {
-		for _, j := range jobs {
-			w.jobs[jobKey(j)] = j
-		}
+	jobs, retry := loadJobs[WatchJob](w.path)
+	w.saveFailed = retry
+	for _, j := range jobs {
+		w.jobs[jobKey(j)] = j
 	}
 	return w
 }
@@ -112,8 +114,38 @@ func jobKey(j *WatchJob) string {
 	return "title:" + j.Title
 }
 
+// Both backends can be given the same active torrent for more episodes.
+func mergeAssignments[T comparable](previous, added []T) []T {
+	wanted := slices.Clone(previous)
+	for _, ep := range added {
+		if !slices.Contains(wanted, ep) {
+			wanted = append(wanted, ep)
+		}
+	}
+	return wanted
+}
+
+func (w *WatchFirst) addQueued(seriesID int, queued map[int]bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for _, job := range w.jobs {
+		if job.SeriesID != seriesID || job.State == "done" || job.State == "failed" {
+			continue
+		}
+		pending := set(job.Wanted)
+		for _, f := range job.Files {
+			if f.Imported {
+				for _, id := range f.EpisodeIDs {
+					delete(pending, id)
+				}
+			}
+		}
+		maps.Copy(queued, pending)
+	}
+}
+
 // Track starts watching a pack.
-func (w *WatchFirst) Track(j WatchJob) {
+func (w *WatchFirst) Track(j WatchJob) error {
 	j.Hash = strings.ToLower(j.Hash)
 	j.Created = time.Now()
 	if j.Files == nil {
@@ -121,13 +153,25 @@ func (w *WatchFirst) Track(j WatchJob) {
 	}
 	j.State = "waiting"
 	w.mu.Lock()
-	w.jobs[jobKey(&j)] = &j
+	key := jobKey(&j)
+	if old := w.jobs[key]; old != nil && old.State != "done" && old.State != "failed" && old.SeriesID == j.SeriesID && len(j.Wanted) > 0 {
+		wanted := mergeAssignments(old.Wanted, j.Wanted)
+		if len(wanted) == len(old.Wanted) {
+			w.mu.Unlock()
+			return w.save()
+		}
+		j = *old
+		j.Wanted, j.Files = wanted, slices.Clone(old.Files)
+		j.Started, j.CompletedAt = false, time.Time{}
+	}
+	w.jobs[key] = &j
 	w.mu.Unlock()
-	w.save()
+	err := w.saveJobs(true)
 	select {
 	case w.kick <- struct{}{}:
 	default:
 	}
+	return err
 }
 
 // Jobs returns a snapshot of all jobs.
@@ -154,10 +198,14 @@ func (w *WatchFirst) Remove(key string) {
 	w.save()
 }
 
-func (w *WatchFirst) save() {
+func (w *WatchFirst) save() error {
+	return w.saveJobs(false)
+}
+
+func (w *WatchFirst) saveJobs(tracking bool) error {
 	w.saveMu.Lock()
 	defer w.saveMu.Unlock()
-	err := writeJobState(w.path, &w.mu, w.jobs)
+	err := writeJobState(w.path, &w.mu, w.jobs, tracking, w.saveFailed)
 	w.mu.Lock()
 	firstFailure := err != nil && !w.saveFailed
 	w.saveFailed = err != nil
@@ -165,6 +213,7 @@ func (w *WatchFirst) save() {
 	if firstFailure {
 		slog.Error("could not save watch state", "err", err)
 	}
+	return err
 }
 
 func (w *WatchFirst) loop(ctx context.Context) {
@@ -275,6 +324,15 @@ func (w *WatchFirst) step(ctx context.Context, c *Clients, j *WatchJob, queue *w
 		return w.timeout(j, time.Now(), startTimeout, "torrent never appeared in qBittorrent")
 	}
 	t := ts[0]
+	if j.PendingCategory != nil {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if t.Category != *j.PendingCategory {
+			j.State, j.Message = "failed", "Cannot confirm this add. The torrent belongs to another qBittorrent category."
+		}
+		j.PendingCategory = nil
+		return true
+	}
 	if j.AlternateID != "" {
 		w.mu.Lock()
 		if w.jobs[hash] != j {
@@ -505,7 +563,7 @@ func (w *WatchFirst) setMsg(j *WatchJob, msg string) bool {
 
 // plan maps torrent files to episodes and decides which to skip.
 func (w *WatchFirst) plan(ctx context.Context, c *Clients, j *WatchJob, files []qbit.File) error {
-	d, err := w.app.sonarrSeries(ctx, j.SeriesID, false)
+	d, err := w.app.sonarrSeries(ctx, j.SeriesID, seriesGrab)
 	if err != nil {
 		return fmt.Errorf("cannot read the series from Sonarr yet: %w", err)
 	}
@@ -520,11 +578,25 @@ func (w *WatchFirst) plan(ctx context.Context, c *Clients, j *WatchJob, files []
 			}
 		}
 		w.mu.Lock()
+		maps.Copy(previous, j.PreviousFiles)
 		j.PreviousFiles = previous
 		w.mu.Unlock()
 	}
 	if j.Started {
 		return nil // Resumed an older plan without its original file IDs.
+	}
+	if len(j.Files) > 0 {
+		// The active pack already has a file map. Preserve import progress
+		// while putting newly assigned files into the priority window.
+		w.mu.Lock()
+		for i := range j.Files {
+			f := &j.Files[i]
+			if f.Skipped && slices.ContainsFunc(f.EpisodeIDs, func(id int) bool { return wanted[id] }) {
+				f.Skipped = false
+			}
+		}
+		w.mu.Unlock()
+		return nil
 	}
 	show := showForMatching(d)
 	packInfo := release.Parse(j.Title)
@@ -550,10 +622,13 @@ func (w *WatchFirst) plan(ctx context.Context, c *Clients, j *WatchJob, files []
 					file.Episode = e.Number
 				}
 				file.EpisodeIDs = append(file.EpisodeIDs, e.ID)
-				need = need || wanted[e.ID] || !e.HasFile
+				need = need || wanted[e.ID] || len(wanted) == 0 && !e.HasFile
 			}
 		}
 		if len(file.EpisodeIDs) == 0 {
+			if len(wanted) > 0 {
+				skip = append(skip, f.Index)
+			}
 			continue // names no episode Sonarr lists
 		}
 		if !need {

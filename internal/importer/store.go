@@ -163,17 +163,19 @@ func (s *Store) PutTitle(t Title) error {
 
 // PutGrabbedTitle applies the grab's monitoring choices after merging the
 // title. A failed save gets one retry and never stops the download.
-func (s *Store) PutGrabbedTitle(t Title, monitor func(*Title)) {
+func (s *Store) PutGrabbedTitle(t Title, monitor func(*Title)) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.putTitleLocked(t, false, monitor)
+	var err error
 	for range 2 {
-		err := s.saveLocked()
+		err = s.saveLocked()
 		if err == nil {
-			return
+			return nil
 		}
 		slog.Warn("native import: could not save library.json", "err", err)
 	}
+	return err
 }
 
 func (s *Store) putTitleLocked(t Title, takeover bool, update func(*Title)) {
@@ -473,4 +475,26 @@ func (s *Store) Forget(paths ...string) error {
 		s.indexFile(p, previous[p])
 	}
 	return nil
+}
+
+type TorrentRef struct {
+	Hash string
+	Path string
+}
+
+// TorrentRefs snapshots matching paths so cleanup can check the filesystem
+// without holding the store lock. Hashes are lowercase.
+func (s *Store) TorrentRefs(hashes map[string]bool, excludeTitle string) []TorrentRef {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var refs []TorrentRef
+	for _, f := range s.d.Files {
+		if f.Hash == "" || (excludeTitle != "" && f.TitleKey == excludeTitle) {
+			continue
+		}
+		if h := strings.ToLower(f.Hash); hashes[h] {
+			refs = append(refs, TorrentRef{Hash: h, Path: f.Path})
+		}
+	}
+	return refs
 }

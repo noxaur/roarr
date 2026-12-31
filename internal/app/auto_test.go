@@ -6,8 +6,11 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -299,6 +302,149 @@ func TestAutoTracksLateTorrentInsteadOfGrabbingTwice(t *testing.T) {
 	}
 }
 
+func TestAutoRecoversLostAddBeforePickingAnotherHash(t *testing.T) {
+	for _, mode := range []string{"cancelled", "gateway", "late listing", "never accepted", "failed save"} {
+		t.Run(mode, func(t *testing.T) {
+			dir := t.TempDir()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var adds atomic.Int32
+			var offline atomic.Bool
+			accepted := mode != "never accepted"
+			confirmed := accepted && mode != "late listing"
+			q := &swarmQBit{torrents: map[string]qbit.Torrent{}, files: map[string][]qbit.File{deadHash: {}}, state: "metaDL"}
+			client := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v2/torrents/add":
+					if adds.Add(1) == 1 {
+						if accepted {
+							q.ServeHTTP(httptest.NewRecorder(), r)
+						}
+						if mode == "cancelled" {
+							cancel()
+							<-r.Context().Done()
+						}
+						offline.Store(mode == "late listing")
+						http.Error(w, "lost response", http.StatusGatewayTimeout)
+						return
+					}
+				case "/api/v2/torrents/info":
+					if offline.Load() {
+						http.Error(w, "offline", http.StatusServiceUnavailable)
+						return
+					}
+				}
+				q.ServeHTTP(w, r)
+			})
+			a := nativeTestApp(t, dir, client)
+			if mode == "failed save" {
+				if err := os.Mkdir(a.Native.path, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			show := importer.Title{Kind: media.TV, Title: "Show", TmdbID: 5, Episodes: []importer.Episode{{Season: 1, Number: 1, AirDate: "2020-01-01"}}}
+			if err := a.Native.Store().PutTitle(show); err != nil {
+				t.Fatal(err)
+			}
+			first := arr.SearchResult{Title: "Show.S01E01.1080p.WEB-DL-A", IndexerID: 1, Protocol: "torrent", Seeders: ptr(50), Size: 2 << 30, MagnetURL: "magnet:?xt=urn:btih:" + deadHash}
+			other := arr.SearchResult{Title: "Show.S01E01.720p.WEB-DL-B", IndexerID: 1, Protocol: "torrent", Seeders: ptr(10), Size: 1 << 30, MagnetURL: "magnet:?xt=urn:btih:" + goodHash}
+			setSearchResults(t, a, first, other)
+			req := AutoRequest{Kind: media.TV, SeriesID: NativeID(show), EpisodeIDs: []int{10001}}
+			result, err := a.Auto(ctx, req)
+			if err != nil || q.has(deadHash) != accepted || len(result.Grabs) != 1 || len(result.Missing) != 0 {
+				t.Fatalf("first auto: %+v %v", result, err)
+			}
+			if gr := result.Grabs[0].Result; gr.Retryable || gr.OK != confirmed || gr.Unconfirmed != (!confirmed || mode == "failed save") {
+				t.Fatalf("first result: %+v", gr)
+			}
+			a = nativeTestApp(t, dir, client)
+			setSearchResults(t, a, other)
+			n := a.Native
+			monitored := func() bool { return len(n.stillMonitored(media.TV, req.SeriesID, req.EpisodeIDs)) > 0 }
+			next, err := a.Auto(t.Context(), req)
+			if err != nil || len(next.Grabs) != 0 || adds.Load() != 1 || q.has(goodHash) || monitored() != confirmed {
+				t.Fatalf("after reload: %+v %v, jobs %+v, adds %d", next, err, n.Jobs(), adds.Load())
+			}
+			if mode == "failed save" {
+				if err := os.Remove(n.path); err != nil {
+					t.Fatal(err)
+				}
+				n.tick(t.Context())
+				n.Remove(deadHash)
+				if jobs := newNative(a, a.DataDir).Jobs(); len(jobs) != 0 {
+					t.Fatalf("removed job came back after recovery: %+v", jobs)
+				}
+			}
+			if confirmed {
+				return
+			}
+			n.started = time.Now().Add(-11 * time.Minute)
+			n.jobs[deadHash].Created = n.started
+			n.tick(t.Context())
+			if accepted {
+				if n.jobs[deadHash].final() {
+					t.Fatal("failed lookup treated as absence")
+				}
+				offline.Store(false)
+				n.tick(t.Context())
+			}
+			n = newNative(a, a.DataDir)
+			if j := n.jobs[deadHash]; j.Seen != accepted || j.final() == accepted || j.Bad || monitored() != accepted {
+				t.Fatalf("after lookup: %+v", j)
+			}
+			if !accepted {
+				a.Native = n
+				if next, err := a.Auto(t.Context(), req); err != nil || !q.has(goodHash) || adds.Load() != 2 || len(a.Blocklist().List()) != 0 {
+					t.Fatalf("could not retry unaccepted add: %+v %v", next, err)
+				}
+			}
+		})
+	}
+}
+
+func TestAutoUsesSavedWatchJobWhileSonarrQueueIsEmpty(t *testing.T) {
+	q := &swarmQBit{torrents: map[string]qbit.Torrent{}, state: "metaDL"}
+	var adds atomic.Int32
+	a := sonarrPackApp(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v3/downloadclient", "/api/v3/episodefile":
+			w.Write([]byte("[]"))
+		case "/api/v3/queue":
+			w.Write([]byte(`{"totalRecords":0,"records":[]}`))
+		case "/api/v2/torrents/add":
+			adds.Add(1)
+			q.ServeHTTP(httptest.NewRecorder(), r)
+			http.Error(w, "lost response", http.StatusGatewayTimeout)
+		default:
+			q.ServeHTTP(w, r)
+		}
+	})
+	pack := arr.SearchResult{Title: "Show.S01-S02.1080p.WEB-DL-A", IndexerID: 1, Protocol: "torrent", Seeders: ptr(50), Size: 6 << 30, MagnetURL: "magnet:?xt=urn:btih:" + deadHash}
+	setSearchResults(t, a, pack)
+	req := AutoRequest{Kind: media.TV, SeriesID: 7, EpisodeIDs: []int{70, 72}}
+	if res, err := a.Auto(t.Context(), req); err != nil || len(res.Grabs) != 1 || !q.has(deadHash) || !res.Grabs[0].Result.WatchFirst {
+		t.Fatalf("first auto: %+v %v", res, err)
+	}
+	a.Watch = newWatchFirst(a, filepath.Dir(a.Watch.path))
+	pack.Title, pack.MagnetURL = "Show.S01-S02.1080p.WEB-DL-B", "magnet:?xt=urn:btih:"+goodHash
+	setSearchResults(t, a, pack)
+	if res, err := a.Auto(t.Context(), req); err != nil || len(res.Grabs) != 0 || adds.Load() != 1 || q.has(goodHash) {
+		t.Fatalf("second auto: %+v %v, jobs %+v", res, err, a.Watch.Jobs())
+	}
+}
+
+func TestAutoSummaryCountsOnlyConfirmedGrabs(t *testing.T) {
+	unknown := AutoGrab{Result: GrabResult{OK: true, Unconfirmed: true, Message: "Check Sonarr Activity."}}
+	grabs := []AutoGrab{unknown}
+	if msg := summarize(AutoResult{Grabs: grabs}); strings.Contains(msg, "Grabbed") || !strings.Contains(strings.ToLower(msg), "unconfirmed") || !strings.Contains(msg, "Sonarr Activity") {
+		t.Errorf("only unconfirmed: %s", msg)
+	}
+	grabs = append(grabs, AutoGrab{Result: GrabResult{OK: true}}, unknown)
+	if msg := summarize(AutoResult{Grabs: grabs}); !strings.Contains(msg, "Grabbed 1") || !strings.Contains(msg, "2 unconfirmed") || strings.Count(msg, "Sonarr Activity") != 1 {
+		t.Errorf("mixed: %s", msg)
+	}
+}
+
 func TestAutoNoPick(t *testing.T) {
 	s := Session{indexerErrors: map[int]bool{4: true, 8: true}}
 	for _, tc := range []struct {
@@ -379,11 +525,20 @@ func TestAutoSkipsNamedQueuedEpisodesWithoutExpandingSelection(t *testing.T) {
 	if err != nil || res.Message != "Nothing is missing." || len(a.Native.Jobs()) != 1 {
 		t.Fatalf("queued episode: %+v %v", res, err)
 	}
-	setSearchResults(t, a, arr.SearchResult{Title: "Show.S01E02.720p.WEB-DL-GRP", IndexerID: 1, Protocol: "torrent", Seeders: ptr(10), Size: 1 << 30, MagnetURL: "magnet:?xt=urn:btih:" + goodHash})
+	setSearchResults(t, a, arr.SearchResult{Title: "Show.S01.720p.WEB-DL-GRP", IndexerID: 1, Protocol: "torrent", Seeders: ptr(10), Size: 1 << 30, MagnetURL: "magnet:?xt=urn:btih:" + goodHash})
+	q.files[goodHash] = []qbit.File{
+		{Index: 0, Name: "Show.S01E01.mkv", Priority: 1},
+		{Index: 1, Name: "Show.S01E02.mkv", Priority: 1},
+	}
 	req.EpisodeIDs = []int{10001, 10002}
 	res, err = a.Auto(t.Context(), req)
 	if err != nil || len(res.Grabs) != 1 || len(res.Missing) != 0 || !q.has(goodHash) {
 		t.Fatalf("remaining unmonitored selection: %+v %v", res, err)
+	}
+	a.Native.tick(t.Context())
+	job := a.Native.jobs[goodHash]
+	if !reflect.DeepEqual(job.Wanted, [][2]int{{1, 2}}) || len(job.Files) != 2 || !job.Files[0].Skipped || job.Files[1].Skipped {
+		t.Fatalf("pack picked up queued episode: %+v", job)
 	}
 }
 
@@ -478,5 +633,137 @@ func TestGetMissingSkipsQueuedEpisodesAndIncludesMonitoredSpecials(t *testing.T)
 	res, err := a.Auto(t.Context(), req)
 	if err != nil || len(res.Grabs) != 1 || res.Grabs[0].Fills != 1 || len(res.Missing) != 0 || !q.has(goodHash) {
 		t.Fatalf("special: %+v, %v", res, err)
+	}
+}
+
+func TestGrabPlanPackAssignments(t *testing.T) {
+	one := Release{Key: "one", Score: 100, Covers: []int{1}}
+	pack := Release{Key: "pack", Score: 80, Covers: []int{1, 2}}
+	for _, tc := range []struct {
+		name    string
+		wanted  []int
+		rels    []Release
+		refused string
+		want    []release.Pick
+		missing []int
+	}{
+		{
+			"split fallback", []int{1, 2, 3}, []Release{
+				one,
+				{Key: "bad", Score: 90, Covers: []int{2, 3}},
+				{Key: "two", Score: 75, Covers: []int{2}},
+				{Key: "overlap", Score: 60, Covers: []int{2, 3}},
+				{Key: "three", Score: 40, Covers: []int{3}},
+			}, "bad",
+			[]release.Pick{{Key: "one", Fills: []int{1}}, {Key: "bad", Fills: []int{2, 3}}, {Key: "two", Fills: []int{2}}, {Key: "three", Fills: []int{3}}}, nil,
+		},
+		{
+			"shared unrequested episode", []int{1, 3}, []Release{
+				pack,
+				{Key: "bad", Score: 60, Covers: []int{3}},
+				{Key: "overlap", Score: 75, Covers: []int{2, 3}},
+				{Key: "three", Score: 40, Covers: []int{3}},
+			}, "bad",
+			[]release.Pick{{Key: "bad", Fills: []int{3}}, {Key: "pack", Fills: []int{1}}, {Key: "three", Fills: []int{3}}}, nil,
+		},
+		{
+			"unassigned episode needs a replacement", []int{1, 2}, []Release{
+				one, pack, {Key: "other", Score: 55, Covers: []int{1}},
+			}, "one",
+			[]release.Pick{{Key: "one", Fills: []int{1}}, {Key: "pack", Fills: []int{2}}, {Key: "other", Fills: []int{1}}}, nil,
+		},
+		{
+			"unassigned episode still missing", []int{1, 2}, []Release{one, pack}, "one",
+			[]release.Pick{{Key: "one", Fills: []int{1}}, {Key: "pack", Fills: []int{2}}}, []int{1},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got []release.Pick
+			res := newSession().grabPlan(t.Context(), media.TV, tc.wanted, tc.rels, 0, func(r Release, ids []int) (GrabResult, error) {
+				got = append(got, release.Pick{Key: r.Key, Fills: ids})
+				return GrabResult{OK: r.Key != tc.refused, Retryable: r.Key == tc.refused}, nil
+			})
+			if !reflect.DeepEqual(got, tc.want) || !slices.Equal(res.Missing, tc.missing) {
+				t.Fatalf("submitted %+v, missing %v", got, res.Missing)
+			}
+		})
+	}
+}
+
+func TestGrabPlanSkippedPackDoesNotUseLastAttempt(t *testing.T) {
+	rels := []Release{
+		{Key: "first", Score: 100, Covers: []int{2, 3}},
+		{Key: "second", Score: 99, Covers: []int{2, 3}},
+		{Key: "third", Score: 98, Covers: []int{2, 3}},
+		{Key: "two", Score: 75, Covers: []int{2}},
+		{Key: "overlap", Score: 60, Covers: []int{2, 3}},
+		{Key: "three", Score: 40, Covers: []int{3}},
+	}
+	var calls []string
+	res := newSession().grabPlan(t.Context(), media.TV, []int{2, 3}, rels, 0, func(r Release, ids []int) (GrabResult, error) {
+		calls = append(calls, r.Key)
+		return GrabResult{OK: len(calls) > 3, Retryable: len(calls) <= 3}, nil
+	})
+	if !slices.Equal(calls, []string{"first", "second", "third", "two", "three"}) || len(res.Missing) != 0 {
+		t.Fatalf("submitted %v, missing %v", calls, res.Missing)
+	}
+}
+
+func TestAutoSkipsActiveReplacementAndDirectWatchAssignments(t *testing.T) {
+	a, _, show := replaceApp(t)
+	writeLib(t, filepath.Join(a.Native.Importer().TitleFolder(show), "Season 01", "Show.S01E01.mkv"))
+	a.Native.Track(NativeJob{Hash: "active", TitleKey: show.Key(), Kind: media.TV, Wanted: [][2]int{{1, 1}}})
+	d, err := a.Series(t.Context(), NativeID(show), true)
+	if err != nil || !episode(d, 1, 1).HasFile || !episode(d, 1, 1).Queued {
+		t.Fatalf("replacement not queued: %+v %v", d, err)
+	}
+	sonarr := sonarrPackApp(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v3/queue":
+			w.Write([]byte(`{"totalRecords":0,"records":[]}`))
+		case "/api/v3/episodefile":
+			w.Write([]byte("[]"))
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	sonarr.Watch.Track(WatchJob{Hash: goodHash, SeriesID: 7, Wanted: []int{70}, Covers: []int{70, 71}})
+	d, err = sonarr.Series(t.Context(), 7, true)
+	if err != nil || !episode(d, 1, 1).Queued || episode(d, 1, 2).Queued {
+		t.Fatalf("wrong watch assignments: %+v %v", d, err)
+	}
+	for app, req := range map[*App]AutoRequest{
+		a:      {Kind: media.TV, SeriesID: NativeID(show), EpisodeIDs: []int{10001}},
+		sonarr: {Kind: media.TV, SeriesID: 7, EpisodeIDs: []int{70}},
+	} {
+		res, err := app.Auto(t.Context(), req)
+		if err != nil || res.Message != "Nothing is missing." || len(res.Grabs) != 0 {
+			t.Fatalf("repeated auto: %+v, %v", res, err)
+		}
+	}
+}
+
+func TestQueuedAssignmentsExpirePerImportedEpisode(t *testing.T) {
+	a, _, show := replaceApp(t)
+	j := &NativeJob{TitleKey: show.Key(), Kind: media.TV, Wanted: [][2]int{{1, 1}, {1, 2}},
+		Files: []NativeFile{
+			{Imported: true, Placement: importer.Placement{Season: 1, Episodes: []int{1}}},
+			{Placement: importer.Placement{Season: 1, Episodes: []int{2}}},
+		}}
+	a.Native.jobs["pack"] = j
+	if got := a.Native.queued(show.Key()); !reflect.DeepEqual(got, map[[2]int]bool{{1, 2}: true}) {
+		t.Errorf("queued native assignments: %v", got)
+	}
+	a.Native.jobs["replacement"] = &NativeJob{TitleKey: show.Key(), Kind: media.TV, Wanted: [][2]int{{1, 1}}}
+	if got := a.Native.queued(show.Key()); !got[[2]int{1, 1}] {
+		t.Errorf("missing active replacement: %v", got)
+	}
+	watch := &WatchFirst{jobs: map[string]*WatchJob{
+		goodHash: {SeriesID: 7, Wanted: []int{70, 71}, Files: []WatchFile{{EpisodeIDs: []int{70}, Imported: true}}},
+	}}
+	queued := map[int]bool{}
+	watch.addQueued(7, queued)
+	if !reflect.DeepEqual(queued, map[int]bool{71: true}) {
+		t.Errorf("queued watch assignments: %v", queued)
 	}
 }

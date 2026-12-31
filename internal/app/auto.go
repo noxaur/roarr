@@ -159,6 +159,14 @@ func (a *App) autoEpisodes(ctx context.Context, r AutoRequest, d *SeriesDetail, 
 	if err != nil {
 		return AutoResult{}, err
 	}
+	var queued []int
+	for _, season := range d.Seasons {
+		for _, e := range season.Episodes {
+			if e.Queued {
+				queued = append(queued, e.ID)
+			}
+		}
+	}
 	return sess.grabPlan(ctx, r.Kind, wanted, a.cutoff(r, sess.All()), waited, func(rel Release, ids []int) (GrabResult, error) {
 		if r.Monitored {
 			ids = a.Native.stillMonitored(media.TV, d.ID, ids)
@@ -177,7 +185,7 @@ func (a *App) autoEpisodes(ctx context.Context, r AutoRequest, d *SeriesDetail, 
 			}
 		}
 		return gr, err
-	}), nil
+	}, queued...), nil
 }
 
 // A library movie needs two parallel Radarr requests. Count both against
@@ -277,14 +285,18 @@ func (a *App) autoMovies(ctx context.Context, r AutoRequest, movies []*MovieDeta
 var errUnmonitored = errors.New("selection is no longer monitored")
 
 // Replan only failed items. A pack may split into singles or vice versa.
-func (s *Session) grabPlan(ctx context.Context, kind media.Kind, wanted []int, rels []Release, waited int, grab func(Release, []int) (GrabResult, error)) AutoResult {
+func (s *Session) grabPlan(ctx context.Context, kind media.Kind, wanted []int, rels []Release, waited int, grab func(Release, []int) (GrabResult, error), queued ...int) AutoResult {
 	res := AutoResult{Waited: waited}
 	byKey := make(map[string]int, len(rels))
 	for i, rel := range rels {
 		byKey[rel.Key] = i
 	}
-	settled := make(map[int]bool)
-	for round := 0; round < 4 && len(wanted) > 0; round++ {
+	requested := set(wanted)
+	blocked := set(queued)
+	// A skipped overlap costs no attempt. Count actual submissions per
+	// target so a split can still use its last safe alternative.
+	attempts := make(map[int]int)
+	for round := 0; len(wanted) > 0; round++ {
 		var plan release.Plan
 		if kind == media.Movie {
 			best := pickMovies(len(wanted), rels).best
@@ -297,9 +309,11 @@ func (s *Session) grabPlan(ctx context.Context, kind media.Kind, wanted []int, r
 			}
 		} else {
 			opts := options(rels)
-			for i, opt := range opts {
-				if slices.ContainsFunc(opt.Covers, func(id int) bool { return settled[id] }) {
-					opts[i].Rejected = true
+			if round > 0 {
+				for i, opt := range opts {
+					if slices.ContainsFunc(opt.Covers, func(id int) bool { return blocked[id] }) {
+						opts[i].Rejected = true
+					}
 				}
 			}
 			plan = release.PlanEpisodes(wanted, opts)
@@ -313,9 +327,9 @@ func (s *Session) grabPlan(ctx context.Context, kind media.Kind, wanted []int, r
 				res.Missing = append(res.Missing, p.Fills...)
 				continue
 			}
-			// Picks have disjoint fills, but a pack can still download
-			// episodes from a pick whose submission we couldn't confirm.
-			if len(uncertain) > 0 && slices.ContainsFunc(rels[i].Covers, func(id int) bool { return uncertain[id] }) {
+			// Keep the initial assignments, but recheck alternatives as
+			// each submission settles, including within a split retry.
+			if slices.ContainsFunc(rels[i].Covers, func(id int) bool { return uncertain[id] || round > 0 && blocked[id] }) {
 				wanted = append(wanted, p.Fills...)
 				continue
 			}
@@ -330,25 +344,33 @@ func (s *Session) grabPlan(ctx context.Context, kind media.Kind, wanted []int, r
 			}
 			res.Grabs = append(res.Grabs, ag)
 			if gr.Retryable {
-				wanted = append(wanted, p.Fills...)
-			} else {
-				// A replacement pack also downloads its extras. Keep it
-				// away from successful and uncertain submissions.
 				for _, id := range p.Fills {
-					settled[id] = true
-				}
-				if err != nil || gr.Unconfirmed {
-					for _, id := range rels[i].Covers {
-						uncertain[id], settled[id] = true, true
+					attempts[id]++
+					if attempts[id] < 4 {
+						wanted = append(wanted, id)
+					} else {
+						res.Missing = append(res.Missing, id)
 					}
 				}
-				if !gr.OK {
+			} else {
+				for _, id := range p.Fills {
+					blocked[id] = true
+				}
+				for _, id := range rels[i].Covers {
+					if err != nil || gr.Unconfirmed {
+						uncertain[id], blocked[id] = true, true
+					} else if gr.OK && !requested[id] {
+						// Avoid sharing extras between packs. A requested
+						// episode only counts if it was actually assigned.
+						blocked[id] = true
+					}
+				}
+				if !gr.OK && !gr.Unconfirmed {
 					res.Missing = append(res.Missing, p.Fills...)
 				}
 			}
 		}
 	}
-	res.Missing = append(res.Missing, wanted...)
 	if len(res.Missing) > 0 {
 		s.mu.Lock()
 		res.IndexerErrors = len(s.indexerErrors)
@@ -441,16 +463,18 @@ func summarize(r AutoResult) string {
 			return "No suitable release found for this selection."
 		}
 	}
-	ok := 0
+	ok, pending := 0, 0
 	reason := ""
 	var warnings []string
 	for _, g := range r.Grabs {
-		if w := g.Result.warning; w != "" && !slices.Contains(warnings, w) {
-			warnings = append(warnings, w)
-		}
-		if g.Result.OK {
+		w := g.Result.Warning
+		switch {
+		case g.Result.Unconfirmed:
+			pending++
+			w = g.Result.Message
+		case g.Result.OK:
 			ok++
-		} else if reason == "" {
+		case reason == "":
 			reason = g.Error
 			if len(g.Result.Rejections) > 0 {
 				reason = g.Result.Rejections[0]
@@ -458,16 +482,24 @@ func summarize(r AutoResult) string {
 				reason = g.Result.Message
 			}
 		}
+		if w != "" && !slices.Contains(warnings, w) {
+			warnings = append(warnings, w)
+		}
 	}
 	var msg string
-	if ok == 0 && reason != "" {
+	if ok == 0 && pending == 0 && reason != "" {
 		msg = "Nothing grabbed: " + reason
 	} else {
-		msg = fmt.Sprintf("Grabbed %d release(s) in %d attempt(s)", ok, len(r.Grabs))
-		if len(r.Missing) > 0 {
-			msg += fmt.Sprintf("; nothing suitable for %d item(s)", len(r.Missing))
+		if ok > 0 || pending == 0 {
+			msg = fmt.Sprintf("Grabbed %d release(s) in %d attempt(s). ", ok, len(r.Grabs))
 		}
-		msg += "."
+		if pending > 0 {
+			msg += fmt.Sprintf("%d unconfirmed. ", pending)
+		}
+		if len(r.Missing) > 0 {
+			msg += fmt.Sprintf("Nothing suitable for %d item(s).", len(r.Missing))
+		}
+		msg = strings.TrimSpace(msg)
 	}
 	for _, w := range warnings {
 		if !strings.Contains(msg, w) {

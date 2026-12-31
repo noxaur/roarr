@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { act } from "react";
 import { createRoot } from "react-dom/client";
+import { toast } from "sonner";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ConfirmProvider } from "@/components/Confirm";
 import { api, type AutoResult, type MovieDetail, type Release, type SeriesDetail } from "@/lib/api";
@@ -172,6 +173,22 @@ it.each([1, 2])("does not price or confirm an uncertain submission with %i pick(
   expect(api.grab).toHaveBeenCalledTimes(count);
 });
 
+it("retains the restart warning when both jobs in the release sheet could not be saved", async () => {
+  const warning = "Restarting now could lose this job.";
+  const warn = vi.spyOn(toast, "warning");
+  const sent = vi.spyOn(toast, "success");
+  vi.mocked(api.grab).mockResolvedValue({ ok: true, unconfirmed: true, message: warning, warning });
+  await render(true, [single, { ...single, key: "other", covers: [4] }]);
+  await click(button("aside button[data-variant=outline][data-size=default]"));
+  await click(button("[role=dialog] button[data-size=lg]"));
+  expect(api.grab).toHaveBeenCalledTimes(2);
+  expect(sent).not.toHaveBeenCalled();
+  expect(warn).toHaveBeenCalledWith(expect.stringMatching(/^Check the download queue/), expect.objectContaining({
+    action: expect.objectContaining({ label: "Downloads" }), description: warning,
+  }));
+  expect(get().textContent).toBe("Check Downloads to confirm");
+});
+
 it("excludes collection members downloading or still in Radarr's queue with a warning", async () => {
   const part = { title: "Sequel", tmdbId: 33, libraryId: 3, inLibrary: true, hasFile: false };
   vi.mocked(api.movie).mockResolvedValue({ ...movie, collection: {
@@ -198,4 +215,34 @@ it("keeps a review press on the visible release when a filtered pick arrives", a
   await render(true, [hd, uhd, { ...uhd, key: "new", score: 110 }], true);
   await click(footer);
   expect(api.grab).toHaveBeenCalledWith(expect.objectContaining({ release: hd }));
+});
+
+it("keeps an accepted substitute when a new release leads the next selection", async () => {
+  const first = { ...single, key: "first", covers: [4], score: 93 };
+  const fallback = { ...first, key: "fallback", score: 72 };
+  await render(true, [single, first, fallback]);
+  vi.mocked(api.grab).mockResolvedValueOnce(success).mockResolvedValueOnce({ ok: false, message: "expired", retryable: true });
+  await click(get());
+  await click(button("button[data-sel='3']"));
+  await render(true, [single, first, fallback, { ...first, key: "new", score: 110 }]);
+  expect(get().disabled).toBe(true);
+  await click(get());
+  expect(vi.mocked(api.grab).mock.calls.map(([body]) => [body.release.key, body.episodeIds])).toEqual([
+    ["single", [3]], ["first", [4]], ["fallback", [4]],
+  ]);
+});
+
+it("keeps the first assignment out of the last row's sheet retry", async () => {
+  const refused = { ...single, key: "refused", covers: [4], score: 93 };
+  const pack = { ...single, key: "pack", covers: [3, 4], score: 70 };
+  await render(true, [single, refused, pack]);
+  vi.mocked(api.grab).mockResolvedValueOnce(success).mockResolvedValue({ ok: false, message: "expired", retryable: true });
+  await click(get());
+  await click(button("aside button[data-variant=outline][data-size=default]"));
+  const footer = button("[role=dialog] button[data-size=lg]");
+  expect(footer.textContent).toContain("Get 1 release");
+  await click(footer);
+  expect(vi.mocked(api.grab).mock.calls.map(([body]) => [body.release.key, body.episodeIds])).toEqual([
+    ["single", [3]], ["refused", [4]], ["refused", [4]],
+  ]);
 });

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -40,12 +41,13 @@ type GrabRequest struct {
 	WatchFirst *bool `json:"watchFirst,omitempty"`
 }
 
-// GrabResult reports what happened.
+// OK records an acknowledgement. Only OK && !Unconfirmed counts as
+// success: either the handoff or the persistence of the job can be in doubt.
 type GrabResult struct {
-	warning     string   // also shown in the Auto summary
 	OK          bool     `json:"ok"`
 	Via         string   `json:"via,omitempty"` // sonarr | radarr | qbittorrent
 	Message     string   `json:"message"`
+	Warning     string   `json:"warning,omitempty"`
 	Rejections  []string `json:"rejections,omitempty"`
 	Retryable   bool     `json:"retryable,omitempty"`
 	Unconfirmed bool     `json:"unconfirmed,omitempty"`
@@ -57,7 +59,7 @@ type GrabResult struct {
 }
 
 func (r *GrabResult) warn(msg string) {
-	r.warning = strings.TrimSpace(r.warning + " " + msg)
+	r.Warning = strings.TrimSpace(r.Warning + " " + msg)
 	r.Message += " " + msg
 }
 
@@ -66,12 +68,20 @@ func (r *GrabResult) warn(msg string) {
 type releaseError struct{ error }
 type uncertainGrab struct{ error }
 
-func submissionError(err error) error {
+func rejectedRelease(err error) bool {
 	var he *httpx.Error
-	if errors.As(err, &he) && (he.Status == http.StatusBadRequest || he.Status == http.StatusUnprocessableEntity) {
+	return errors.As(err, &he) && (he.Status == http.StatusBadRequest || he.Status == http.StatusUnprocessableEntity)
+}
+
+func submissionError(err error) error {
+	if rejectedRelease(err) {
 		return releaseError{err}
 	}
-	return err
+	var he *httpx.Error
+	if err == nil || errors.As(err, &he) && he.Status >= 400 && he.Status < 500 && he.Status != http.StatusRequestTimeout {
+		return err
+	}
+	return uncertainGrab{err}
 }
 
 // Grab downloads a release through the configured Backend. With the arr
@@ -91,22 +101,28 @@ func (a *App) Grab(ctx context.Context, g GrabRequest) (GrabResult, error) {
 		err = fmt.Errorf("%w %q", ErrUnknownKind, g.Kind)
 	}
 	var bad releaseError
+	var uncertain uncertainGrab
 	switch {
 	case errors.As(err, &bad), errors.Is(err, qbit.ErrRejected):
-		res.Message, res.Retryable = err.Error(), true
+		res.Message, res.Retryable = strings.TrimSpace(err.Error()+" "+res.Warning), true
 		err = nil
-	case err == nil && !res.OK:
+	case errors.As(err, &uncertain), errors.Is(err, qbit.ErrAddUnconfirmed):
+		res.Message, res.Unconfirmed = strings.TrimSpace(err.Error()+" "+res.Warning), true
+		err = nil
+	case err == nil && !res.OK && !res.Unconfirmed:
 		res.Retryable = !episodeLevel(res.Rejections)
 	}
 	switch {
 	case err != nil:
 		slog.Warn("grab failed", "kind", g.Kind, "title", g.Release.Title, "backend", b.Name(), "force", g.Force, "err", err)
+	case res.Unconfirmed:
+		slog.Warn("grab unconfirmed", "kind", g.Kind, "title", g.Release.Title, "via", res.Via, "hash", res.Hash, "message", res.Message)
 	case !res.OK:
 		slog.Warn("grab declined", "kind", g.Kind, "title", g.Release.Title, "message", res.Message, "rejections", res.Rejections)
 	default:
 		slog.Info("grab ok", "kind", g.Kind, "title", g.Release.Title, "via", res.Via, "hash", res.Hash, "message", res.Message)
 	}
-	if err == nil && res.OK {
+	if err == nil && (res.OK || res.Unconfirmed && res.Hash != "") {
 		a.Library.Refresh(ctx)
 		// A grab that added the title knows its id only from the result.
 		if res.SeriesID != 0 {
@@ -161,9 +177,9 @@ func (a *App) ensureSeries(ctx context.Context, g *GrabRequest) (*SeriesDetail, 
 		// Matching the release before that sees no episodes, so a pack
 		// would get no watch-first job and nothing would track it.
 		id := g.SeriesID
-		return awaitEpisodes(ctx, func(ctx context.Context) (*SeriesDetail, error) { return a.sonarrSeries(ctx, id, false) })
+		return awaitEpisodes(ctx, func(ctx context.Context) (*SeriesDetail, error) { return a.sonarrSeries(ctx, id, seriesGrab) })
 	}
-	return a.sonarrSeries(ctx, g.SeriesID, false)
+	return a.sonarrSeries(ctx, g.SeriesID, seriesGrab)
 }
 
 // How long a grab waits for an *arr app to fill in a title it just added.
@@ -303,6 +319,7 @@ func (b arrBackend) GrabEpisodes(ctx context.Context, g GrabRequest) (res GrabRe
 	}
 
 	var warning, alternate string
+	var pendingCategory *string
 	var track bool
 	if g.Force {
 		track = watch && isPack && g.Release.Protocol != "usenet"
@@ -314,8 +331,9 @@ func (b arrBackend) GrabEpisodes(ctx context.Context, g GrabRequest) (res GrabRe
 		res.Message = "Sent straight to qBittorrent."
 		if err != nil {
 			warning = err.Error()
-			alternate = alternateID(err)
+			alternate, pendingCategory = pendingDetails(err)
 			res.Message = warning + "."
+			res.Unconfirmed, res.OK = true, !errors.Is(err, qbit.ErrAddUnconfirmed)
 		}
 		if !track && !hasClient {
 			res.warn("Sonarr has no enabled qBittorrent client. The download may need a manual import.")
@@ -339,9 +357,15 @@ func (b arrBackend) GrabEpisodes(ctx context.Context, g GrabRequest) (res GrabRe
 		track = watch && isPack && a.canUseQBit(c.Sonarr.Client, g.Release.Protocol)
 	}
 	if track {
-		a.Watch.Track(WatchJob{Hash: res.Hash, AlternateID: alternate, Message: warning, Title: g.Release.Title, Kind: media.TV, SeriesID: d.ID, TvdbID: d.TvdbID, SeriesTitle: d.Title, Wanted: wanted, Covers: covers, AddedPaused: g.Force})
+		saveErr := a.Watch.Track(WatchJob{Hash: res.Hash, AlternateID: alternate, PendingCategory: pendingCategory, Message: warning, Title: g.Release.Title, Kind: media.TV, SeriesID: d.ID, TvdbID: d.TvdbID, SeriesTitle: d.Title, Wanted: wanted, Covers: covers, AddedPaused: g.Force})
 		res.WatchFirst = true
-		res.Message += " Episodes will be imported one by one as they finish."
+		if saveErr != nil {
+			res.Unconfirmed = true
+			res.warn("roarr could not save watch.json and will retry. Restarting now could lose this job.")
+		}
+		if !res.Unconfirmed {
+			res.Message += " Episodes will be imported one by one as they finish."
+		}
 	}
 	if monitorErr != nil {
 		res.warn("Check monitoring in Sonarr. " + monitorErr.Error())
@@ -386,6 +410,7 @@ func (b arrBackend) GrabMovie(ctx context.Context, g GrabRequest) (res GrabResul
 		res.OK, res.Via, res.Hash, res.Message = true, "qbittorrent", hash, "Sent straight to qBittorrent."
 		if err != nil {
 			res.Message = err.Error()
+			res.Unconfirmed, res.OK = true, !errors.Is(err, qbit.ErrAddUnconfirmed)
 		}
 		if !hasClient {
 			res.warn("Radarr has no enabled qBittorrent client. The download may need a manual import.")
@@ -426,7 +451,7 @@ type arrPush struct {
 // fails, try the same release from the app's own search cache.
 func (a *App) pushGrab(ctx context.Context, p arrPush, r *Release, res GrabResult) (out GrabResult, err error) {
 	a.pushTarget(ctx, p.cl, p.app, *r, &p.push)
-	grabbed := confirmGrab(ctx, p.cl, r.Title)
+	grabbed := confirmGrab(ctx, p.cl, r)
 	decisions, err := p.cl.Push(ctx, p.push)
 	if err != nil {
 		return GrabResult{}, submissionError(err)
@@ -465,17 +490,13 @@ func (a *App) pushGrab(ctx context.Context, p arrPush, r *Release, res GrabResul
 	}
 	var unknown error
 	if !forced {
-		ok, err := grabbed()
-		if err == nil && !ok {
-			return a.declined(res, p.app+" accepted the release but its download client did not take it (see "+p.app+" → System → Logs)", nil, r, p.cl), nil
-		}
-		unknown = err
+		unknown = grabbed()
 	}
 	res.OK, res.Via, res.Hash = true, strings.ToLower(p.app), strings.ToLower(r.InfoHash)
 	switch {
 	case unknown != nil:
 		res.Unconfirmed = true
-		res.Message = fmt.Sprintf("%s accepted the release, but roarr could not check that its download client took it (%v). Look in %s → Activity.", p.app, unknown, p.app)
+		res.Message = fmt.Sprintf("%s approved the release, but roarr could not check that its download client took it (%v). Look in %s → Activity.", p.app, unknown, p.app)
 	case forced:
 		res.Message = p.app + " is downloading it (all " + p.app + " checks skipped)."
 	case bypassed:
@@ -551,7 +572,7 @@ func (a *App) grabAnyway(ctx context.Context, c *arr.Client, q url.Values, extra
 	}
 	slog.Info("grabbing release past the decision engine", "service", c.Service, "title", hit.Title, "rejections", hit.Rejections)
 	if err := c.GrabCached(ctx, hit, extra); err != nil {
-		if _, rejected := submissionError(err).(releaseError); !rejected {
+		if !rejectedRelease(err) {
 			return uncertainGrab{err}
 		}
 		return err
@@ -625,31 +646,50 @@ var (
 // event (ids grow with time). The func it returns then waits briefly for a
 // newer one for title. An approved push only means the decision engine liked
 // it; the event appears once the download client actually accepted it. An
-// error means history could not be read, which says nothing either way.
-func confirmGrab(ctx context.Context, c *arr.Client, title string) func() (bool, error) {
+// absent or unreadable event cannot prove refusal.
+func confirmGrab(ctx context.Context, c *arr.Client, release *Release) func() error {
+	ids := magnetIDs(release.MagnetURL)
+	if len(ids) == 0 {
+		ids = magnetIDs(release.DownloadURL)
+	}
+	if release.InfoHash != "" {
+		ids = append(ids, strings.ToLower(release.InfoHash))
+	}
 	last := 0
 	rows, err := c.Grabs(ctx, 1)
 	if len(rows) > 0 {
 		last = rows[0].ID
 	}
-	return func() (bool, error) {
+	return func() error {
 		if err != nil {
-			return false, err
+			return err
 		}
 		deadline := time.Now().Add(grabConfirmWait)
 		for {
 			rows, err = c.Grabs(ctx, 25)
 			for _, r := range rows {
-				if r.ID > last && strings.EqualFold(r.SourceTitle, title) {
-					return true, nil
+				if err != nil || r.ID <= last || !strings.EqualFold(r.SourceTitle, release.Title) {
+					continue
 				}
+				// For hybrids follow the ID the client actually chose.
+				if len(ids) > 0 && r.DownloadID != "" {
+					id := strings.ToLower(r.DownloadID)
+					if !slices.Contains(ids, id) {
+						continue
+					}
+					release.InfoHash = id
+				}
+				return nil
 			}
 			if !time.Now().Before(deadline) {
-				return false, err
+				if err == nil {
+					return errors.New("no new grab in history yet")
+				}
+				return err
 			}
 			select {
 			case <-ctx.Done():
-				return false, ctx.Err()
+				return ctx.Err()
 			case <-time.After(grabConfirmPoll):
 			}
 		}
@@ -783,74 +823,129 @@ func (a *App) directAdd(ctx context.Context, src *arr.Client, catField string, r
 }
 
 // Older clients can accept a hybrid without telling us which ID they use.
-type pendingHybrid struct {
+// A failed preflight also leaves the job needing a category check.
+type pendingTorrent struct {
 	error
 	alternate string
+	category  *string
 }
 
-func (e pendingHybrid) Unwrap() error { return e.error }
-func alternateID(err error) string {
-	var pending pendingHybrid
-	if errors.As(err, &pending) {
-		return pending.alternate
+func (e pendingTorrent) Unwrap() error { return e.error }
+func pendingDetails(err error) (string, *string) {
+	var pending pendingTorrent
+	errors.As(err, &pending)
+	return pending.alternate, pending.category
+}
+
+// Only resolution is safe to retry across sources. Once submitted, an
+// uncertain response must never cause a second add.
+func (r *Release) resolveTorrent(ctx context.Context, add *qbit.Add) ([]string, error) {
+	links := []string{r.downloadLink()}
+	if r.DownloadURL != "" && r.MagnetURL != "" {
+		links = append(links, r.MagnetURL)
 	}
-	return ""
+	if r.InfoHash != "" {
+		links = append(links, r.AlternateLinks...)
+	}
+	var last error
+	for _, link := range links {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if link == "" {
+			last = errors.New("this release has no download link")
+			continue
+		}
+		magnet := link
+		var body []byte
+		if scheme, _, _ := strings.Cut(link, ":"); !strings.EqualFold(scheme, "magnet") {
+			var err error
+			body, magnet, err = fetchTorrent(ctx, link)
+			if err != nil {
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				last = err
+				continue
+			}
+		}
+		var ids []string
+		if magnet != "" {
+			ids = magnetIDs(magnet)
+			if len(ids) == 0 {
+				last = errors.New("cannot track a magnet without a valid BitTorrent info hash")
+				continue
+			}
+		} else {
+			var err error
+			ids, err = torrent.IDs(body)
+			if err != nil {
+				last = fmt.Errorf("the download link did not return a torrent file (%v)", err)
+				continue
+			}
+		}
+		if len(r.InfoHash) == 40 && !slices.Contains(ids, strings.ToLower(r.InfoHash)) {
+			last = errors.New("download and indexer hashes disagree")
+			continue
+		}
+		add.URL, add.Torrent = magnet, body
+		return ids, nil
+	}
+	return nil, releaseError{last}
 }
 
 // addToQBit fetches the release (or uses its magnet) and adds it to
 // qBittorrent with add's category, save path and paused state. It returns
-// a hash alongside an error only when the add succeeded but listing it
-// failed, so native import and watch-first can keep tracking it.
+// a hash alongside an error when native import or watch-first should keep
+// looking for an acknowledged or possibly accepted add.
 func (a *App) addToQBit(ctx context.Context, add qbit.Add, r Release, native *NativeJob) (string, error) {
 	c := a.C()
 	if c.QBit == nil {
 		return "", fmt.Errorf("qbittorrent %w (set QBIT_URL / QBIT_PASSWORD)", ErrNotConfigured)
 	}
 	category, paused := add.Category, add.Paused
-	var ids []string
-	link := r.downloadLink()
-	if link == "" {
-		return "", releaseError{errors.New("this release has no download link")}
-	}
-	if scheme, _, _ := strings.Cut(link, ":"); strings.EqualFold(scheme, "magnet") {
-		add.URL = link
-	} else {
-		body, magnet, err := fetchTorrent(ctx, link)
-		if err != nil {
-			if ctx.Err() != nil {
-				return "", ctx.Err()
-			}
-			return "", releaseError{err}
-		}
-		if magnet != "" {
-			add.URL = magnet
-		} else {
-			h, err := torrent.IDs(body)
-			if err != nil {
-				// An indexer error page or a login redirect, not a torrent.
-				return "", releaseError{fmt.Errorf("the download link did not return a torrent file (%v)", err)}
-			}
-			add.Torrent, ids = body, h
-		}
-	}
-	if add.URL != "" {
-		ids = magnetIDs(add.URL)
-	}
-	if len(ids) == 0 {
-		return "", releaseError{errors.New("cannot track a magnet without a valid BitTorrent info hash")}
+	ids, err := r.resolveTorrent(ctx, &add)
+	if err != nil {
+		return "", err
 	}
 	slog.Info("adding torrent to qbittorrent", "category", category, "hashes", ids, "paused", paused, "file", len(add.Torrent) > 0)
 	// A duplicate can be accepted or recategorized. qBittorrent's
 	// second-resolution timestamps cannot establish ownership.
-	fresh := false
-	if native != nil {
-		existing, err := c.QBit.Torrents(ctx, ids...)
-		fresh = err == nil && len(existing) == 0
+	existing, preflightErr := c.QBit.Torrents(ctx, ids...)
+	pending := func(err error) (string, error) {
+		p := pendingTorrent{error: err}
+		if len(ids) > 1 {
+			p.alternate = ids[1]
+		}
+		if preflightErr != nil && errors.Is(err, qbit.ErrAddUnconfirmed) {
+			p.category = &category
+		}
+		return ids[0], p
 	}
 	id, err := c.QBit.AddWithID(ctx, add)
+	if errors.Is(err, qbit.ErrAddUnconfirmed) {
+		// The original deadline may have expired while the client added
+		// the torrent. Check the submitted IDs without repeating the POST.
+		if len(existing) > 0 {
+			return "", err
+		}
+		check, cancel := context.WithTimeout(context.WithoutCancel(ctx), 6*time.Second)
+		defer cancel()
+		ts, _ := c.QBit.Torrents(check, ids...)
+		if len(ts) == 0 {
+			return pending(err)
+		}
+		if preflightErr != nil && ts[0].Category != category {
+			return "", err
+		}
+		return strings.ToLower(ts[0].Hash), nil
+	}
 	if err != nil {
+		if rejectedRelease(err) {
+			return "", releaseError{err}
+		}
 		if !errors.Is(err, qbit.ErrRejected) {
-			return "", submissionError(err)
+			return "", err
 		}
 		// Already in qBittorrent (an earlier grab): reuse it.
 		ts, terr := c.QBit.Torrents(ctx, ids...)
@@ -873,18 +968,12 @@ func (a *App) addToQBit(ctx context.Context, add qbit.Add, r Release, native *Na
 		}
 		return hash, nil
 	}
-	if fresh {
+	if native != nil && preflightErr == nil && len(existing) == 0 {
 		native.SeedCategory = category
 	}
 	// Adding is asynchronous for magnets and links; make sure it landed.
 	if id != "" {
 		ids = []string{id}
-	}
-	pending := func(err error) (string, error) {
-		if len(ids) > 1 {
-			err = pendingHybrid{err, ids[1]}
-		}
-		return ids[0], err
 	}
 	deadline := time.Now().Add(qbitListWait)
 	for {

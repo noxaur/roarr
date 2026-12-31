@@ -1,5 +1,5 @@
 """Create the lab pack torrent and the index mockindexer serves it from."""
-import json, os, sys
+import json, os
 from torf import Torrent
 
 root = os.path.join(os.path.dirname(__file__), "..", "state")
@@ -9,7 +9,10 @@ os.makedirs(out, exist_ok=True)
 index = {}
 for name in sorted(os.listdir(payload)):
     path = os.path.join(payload, name)
-    if not os.path.isdir(path):
+    # Old labs may still hold the 320x180 pack mislabeled as 1080p.
+    if name == "Severance.S02.1080p.WEB-DL.DDP5.1.H.264-LABPACK":
+        continue
+    if not os.path.isdir(path) or name.endswith(".tmp"):
         continue
     t = Torrent(path=path, trackers=["http://seed1:9000/announce"], piece_size=256 * 1024, private=False)
     t.generate()

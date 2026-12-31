@@ -179,8 +179,11 @@ func (n *Native) replaceClaimed(ctx context.Context, j *NativeJob, reason string
 		res, err = search()
 	}
 	var got []string
+	unconfirmed := false
 	for _, g := range res.Grabs {
-		if g.Result.OK {
+		if g.Result.Unconfirmed {
+			unconfirmed = true
+		} else if g.Result.OK {
 			got = append(got, g.Release)
 		}
 	}
@@ -188,7 +191,7 @@ func (n *Native) replaceClaimed(ctx context.Context, j *NativeJob, reason string
 	switch {
 	case err != nil:
 		outcome = "Blocklisted. No replacement: " + err.Error()
-	case len(got) > 0 && len(res.Missing) == 0:
+	case len(got) > 0 && len(res.Missing) == 0 && !unconfirmed:
 		state, outcome = "replaced", "Blocklisted and replaced by "+strings.Join(got, ", ")
 	case len(got) > 0:
 		outcome = "Blocklisted. Partial replacement by " + strings.Join(got, ", ") + ". " + res.Message
@@ -199,7 +202,7 @@ func (n *Native) replaceClaimed(ctx context.Context, j *NativeJob, reason string
 	}
 	if r, ok := n.app.Verify.Record(hash); ok && r.Failed() && !discard {
 		var failure string
-		if state == "failed" {
+		if state == "failed" && !unconfirmed {
 			failure = outcome
 		}
 		n.app.Verify.update(hash, func(rec *VerifyRecord) {

@@ -50,14 +50,15 @@ export function seriesStreams(
   // Get can run on the server without opening any browser streams.
   if (!prefetch && !requested) return [];
   const target: Record<string, string> = d.inLibrary ? { id: String(d.id) } : { tvdb: String(d.tvdbId ?? 0), tmdb: String(d.tmdbId ?? 0) };
-  const streams: Record<string, string>[] = [];
-  if (prefetch || ids.length > 3) streams.push({ kind: "tv", ...target, show: "1" });
-  if (ids.length > 0 && ids.length <= 3) {
+  // One plan lets each indexer see the selection before it starts any prefetch.
+  const plan: Record<string, string> = { kind: "tv", ...target };
+  if (prefetch || ids.length > 3) plan.show = "1";
+  if (ids.length <= 3) {
     const episodes = ids.filter((id) => id > 0);
-    if (episodes.length) streams.push({ kind: "tv", ...target, episodes: episodes.join(",") });
-    if (!prefetch && seasons.length) streams.push({ kind: "tv", ...target, seasons: seasons.join(",") });
+    if (episodes.length) plan.episodes = episodes.join(",");
   }
-  return streams;
+  if (seasons.length && (ids.length <= 3 || seasons.length === 1)) plan.seasons = seasons.join(",");
+  return plan.show || plan.episodes || plan.seasons ? [plan] : [];
 }
 
 function epState(e: EpisodeDetail): "have" | "live" | "miss" | "unaired" {

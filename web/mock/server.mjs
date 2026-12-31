@@ -466,6 +466,7 @@ function torrentRelease(title, size, seeders, ageHours, indexer, info) {
     indexerId: indexers.find((x) => x.name === indexer).id,
     indexers: [indexer],
     protocol: "torrent",
+    downloadUrl: "https://example.invalid/download",
     match: true,
   };
 }
@@ -537,6 +538,7 @@ function releasesFor(s, ids = [], seasonNumbers = []) {
       covers: covered.map((e) => e.id),
       score: Math.round(score * 10) / 10,
       rejected: reasons.length > 0,
+      mergeRank: reasons.length ? 0 : 2,
       reasons: reasons.length ? reasons : undefined,
       notes,
     };
@@ -565,6 +567,7 @@ function movieReleases(m) {
       movieTmdb: m.tmdbId,
       score,
       rejected: score === 0,
+      mergeRank: score === 0 ? 0 : 2,
       reasons: score === 0 ? ["French audio"] : undefined,
       notes: ["+40 1080p", "+17 WEB-DL"],
     };
@@ -640,6 +643,10 @@ server.on("upgrade", (req, socket) => {
   socket.on("error", forget);
   if (socket.streamLibrary) wsSend(socket, statusMessage());
   const since = u.searchParams.get("since");
+  if (socket.streamLibrary && !since && u.searchParams.get("preview") === "1") {
+    const items = library.items.filter((item) => item.kind === "tv").slice(0, 4);
+    if (items.length) wsSend(socket, { type: "preview", items });
+  }
   if (since && since === etag) wsSend(socket, { type: "current", etag });
   else if (since && since === lastPatch?.from) wsSend(socket, lastPatch);
   else wsSend(socket, { type: "snapshot", etag, items: library.items, errors: library.errors });
@@ -926,6 +933,10 @@ async function handle(req, res) {
     const g = await readBody(req);
     const id = g.kind === "movie" ? g.movieId : g.seriesId;
     if (id && !library.items.some((x) => x.kind === g.kind && x.id === id)) return notFound(res, "title not found");
+    if (g.release?.downloadUrl === "mock:unsaved") {
+      const warning = "roarr could not save native.json and will retry. Restarting now could lose this job.";
+      return json(res, { ok: true, via: "roarr", unconfirmed: true, warning, message: `Sent to qBittorrent. ${warning}` });
+    }
     return json(
       res,
       g.release?.downloadUrl === "mock:unconfirmed" ? { ok: true, unconfirmed: true, message: "Could not check download history." } :
@@ -962,7 +973,20 @@ async function handle(req, res) {
     } else {
       const s = showFor(+q.get("id"), +q.get("tvdb"));
       if (!s) return fail("series not found");
-      all = releasesFor(s, ints(q.get("episodes")), ints(q.get("seasons")));
+      const episodes = ints(q.get("episodes"));
+      const seasons = (q.get("seasons") || "").split(",").filter(Boolean).map(Number);
+      if (q.get("show") === "open" && !episodes.length && !seasons.includes(0)) {
+        send({ type: "plan" });
+        send({ type: "done" });
+        return res.end();
+      }
+      if (q.get("show") === "1") {
+        const aired = s.seasons.flatMap((season) => season.episodes.filter((e) => e.aired).map((e) => e.id));
+        all = releasesFor(s, aired, seasons);
+      } else {
+        all = releasesFor(s, episodes, seasons);
+        if (q.get("show") === "open") all = all.filter((r) => r.kind === "episode" || r.info.seasons.includes(0));
+      }
     }
     send({ type: "plan", indexers });
     let failed = false;

@@ -1,5 +1,7 @@
 import io
 import json
+import os
+import subprocess
 import tempfile
 import unittest
 import urllib.error
@@ -20,6 +22,15 @@ class SwarmTest(unittest.TestCase):
         self.download = {"hash": self.entry["hash"], "name": self.pack.stem, "save_path": experiment.SAVE_PATH}
         self.enterContext(patch.object(experiment, "TORRENT", self.pack))
         self.enterContext(patch("time.sleep"))
+
+    def test_make_detects_a_stale_payload(self):
+        payload = self.pack.parent / self.pack.stem
+        payload.mkdir()
+        root = Path(__file__).resolve().parents[1]
+        check = ["make", "-q", f"PAYLOAD={payload}", str(payload)]
+        self.assertEqual(subprocess.run(check, cwd=root).returncode, 0)
+        os.utime(payload, (1, 1))
+        self.assertEqual(subprocess.run(check, cwd=root).returncode, 1)
 
     def test_only_deletes_selected_pack(self):
         other = {"file": "Another.Movie.torrent", "hash": "a" * 40}

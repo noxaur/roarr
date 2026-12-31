@@ -27,6 +27,7 @@ const empty = (): SearchState => ({ releases: new Map(), indexers: new Map(), do
 export type StreamEnd = "done" | "error";
 
 interface Stream {
+  params: Record<string, string>;
   cancel: () => void;
   end?: StreamEnd;
   error?: string;
@@ -65,6 +66,38 @@ export function streamProgress(streams: Iterable<Pick<Stream, "indexers" | "erro
   return { indexers, error };
 }
 
+// Each stream sends its best source so far. Use the same tie breakers
+// as Session.merge, keeping the winning row's link, score and coverage together.
+export function mergeRelease(releases: Map<string, Release>, next: Release) {
+  const cur = releases.get(next.key);
+  if (!cur) {
+    releases.set(next.key, next);
+    return;
+  }
+  const order = next.mergeRank - cur.mergeRank || next.seeders - cur.seeders ||
+    next.score - cur.score || cur.indexerId - next.indexerId;
+  const better = order > 0 || (order === 0 && next.guid <= cur.guid);
+  const winner = better ? next : cur;
+  const other = better ? cur : next;
+  const indexers = Array.from(new Set([...cur.indexers, ...next.indexers]));
+  const merged = { ...winner, indexers };
+  if (winner.infoHash && !winner.rejected && !other.rejected && winner.score > 0 && other.score > 0) {
+    const links = new Set(winner.alternateLinks);
+    for (const link of [other.downloadUrl, other.magnetUrl, ...(other.alternateLinks ?? [])]) {
+      if (link && link !== winner.downloadUrl && link !== winner.magnetUrl) links.add(link);
+    }
+    if (links.size) merged.alternateLinks = [...links];
+  }
+  releases.set(next.key, merged);
+}
+
+// The planner breaks ties by input order. Match Session.All once the
+// streams finish, without sorting every incoming batch.
+export function finalReleases(releases: Map<string, Release>) {
+  return new Map([...releases].sort(([ka, a], [kb, b]) =>
+    Number(a.rejected) - Number(b.rejected) || b.score - a.score || (ka < kb ? -1 : ka > kb ? 1 : 0)));
+}
+
 /**
  * Streams searches for one title. Several streams (the show-wide prefetch,
  * then narrower season/episode queries as the user picks a scope) merge into
@@ -94,6 +127,7 @@ export function useSearch(key: string, streams: Record<string, string>[]) {
     const { done, errored } = settleStreams([...active.current.values()].map((x) => x.end));
     s.errored = errored;
     if (done || errored) s.retrying = false;
+    if (done && !s.done) s.releases = finalReleases(s.releases);
     s.done = done;
   };
 
@@ -106,7 +140,7 @@ export function useSearch(key: string, streams: Record<string, string>[]) {
       ref.current = { ...empty(), retrying: retrying.current };
       setState(ref.current);
     }
-    const want = new Map(streams.map((p) => [JSON.stringify(p), p]));
+    const want = new Map(searchStreams(streams, active.current).map((p) => [JSON.stringify(p), p]));
     for (const [k, st] of active.current) {
       if (!want.has(k)) {
         st.cancel();
@@ -115,7 +149,7 @@ export function useSearch(key: string, streams: Record<string, string>[]) {
     }
     for (const [k, params] of want) {
       if (active.current.has(k)) continue;
-      const st: Stream = { cancel: () => {}, indexers: new Map() };
+      const st: Stream = { params, cancel: () => {}, indexers: new Map() };
       active.current.set(k, st);
       st.cancel = streamSearch(retrying.current ? { ...params, retry: "1" } : params, (ev) => {
         if (active.current.get(k) !== st) return;
@@ -126,16 +160,7 @@ export function useSearch(key: string, streams: Record<string, string>[]) {
             break;
           case "batch":
             if (ev.batch) applyBatch(st, ev.batch);
-            for (const r of ev.releases ?? []) {
-              const cur = s.releases.get(r.key);
-              if (!cur) s.releases.set(r.key, r);
-              else {
-                const indexers = Array.from(new Set([...cur.indexers, ...r.indexers]));
-                // As the server merges: never a rejected copy over a usable one, else the healthiest swarm.
-                const better = cur.rejected !== r.rejected ? !r.rejected : r.seeders >= cur.seeders;
-                s.releases.set(r.key, better ? { ...r, indexers } : { ...cur, indexers });
-              }
-            }
+            for (const r of ev.releases ?? []) mergeRelease(s.releases, r);
             break;
           case "error":
             st.error = ev.error;
@@ -191,4 +216,31 @@ function applyBatch(s: Stream, b: Batch) {
   }
   cur.answered++;
   if (b.error) cur.errors.push(b.error);
+}
+
+// Keep the original show delivering its batches. Changing the selection only
+// replaces the priority boost and any additional exact queries.
+export function searchStreams(streams: Record<string, string>[], active: ReadonlyMap<string, Pick<Stream, "params" | "end" | "indexers">>) {
+  return streams.flatMap((params) => {
+    if (params.show !== "1") return [params];
+    const base = [...active.values()].find(({ params: p }) =>
+      p.show === "1" && p.id === params.id && p.tvdb === params.tvdb && p.tmdb === params.tmdb);
+    if (!base?.indexers.size || base.end === "error") return [params];
+
+    const show = base.params;
+    if (show.episodes === params.episodes && show.seasons === params.seasons) return [show];
+    const { episodes, seasons, ...target } = params;
+    const original = show.episodes?.split(",");
+    const extra = episodes?.split(",").filter((id) => !original?.includes(id));
+    const focus = seasons?.split(",").filter((s) => {
+      if (s === "0") return !show.seasons?.split(",").includes(s);
+      return base.end !== "done" || extra?.length;
+    });
+    if (!extra?.length && !focus?.length) return [show];
+
+    const follow: Record<string, string> = { ...target, show: "open" };
+    if (extra?.length) follow.episodes = extra.join(",");
+    if (focus?.length) follow.seasons = focus.join(",");
+    return [show, follow];
+  });
 }

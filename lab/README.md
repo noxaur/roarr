@@ -67,21 +67,55 @@ and import tests.
   sees cached answers. Restart the `roarr` service before a second run. The
   lab roarr must run with `AUTH_MODE=none`, its default there.
   Between independent trials the bench waits two seconds for Prowlarr's
-  per-host rate limit. This wait is outside the timer. First and 90% use
-  only runs with results. A dash means no results arrived. Completion time,
-  result counts and requests include every run. For an even sample count,
-  medians average the middle pair.
-- `make swarm`, with the lab running: download-order strategies for season
-  packs on a local throttled swarm (3 seeders, `swarm/experiment.py`). The
-  first run builds the pack with ffmpeg in Docker and its torrent with
-  `swarm/maketorrent.py`, which needs `uv`. If either the torrent or its index
-  is missing, Make rebuilds both and restarts the mock indexer. The experiment
-  deletes its own pack under `/data/downloads/exp` between runs. It stops if
-  the same torrent is already downloading elsewhere. In `/tmp/swarm-results.json`,
-  stalled trials have `null` timings.
+  per-host rate limit. This wait is outside the timer. A dash means the
+  milestone was never observed. Interrupted streams have no completion or
+  90% time. Medians use observed samples and average the middle pair for
+  an even count.
+- To isolate the first search, restart roarr and Prowlarr, wait for both
+  services, then run `go run ./lab/bench -s roarr -n 1 -json /tmp/episode.json`.
+  Repeat the restart with `-s roarr-pack` for a whole season. These searches
+  share a season query. Restart only roarr to measure with Prowlarr still
+  warm. Check the cached batch and mock request counts on each pair.
+  `schedule` is the indexer list event, `first` the first release even if
+  rejected, `pick` the first eligible choice and `full` the first plan
+  covering every requested episode. These are arrival times from HTTP
+  start. The bench replays the production planner after the stream, replacing
+  each cross-post by key. The JSON also gives the first source and its
+  server-reported query duration in milliseconds (`FirstUpstreamMS`, zero
+  on cache hits). That interval includes Prowlarr and response decoding.
+  It excludes the time spent waiting in roarr's indexer queue.
+- With the lab running, `make swarm` compares download order on three
+  throttled seeders. `swarm/experiment.py` sets priorities directly in
+  qBittorrent, starts the timer just before the start request and polls
+  every 250 ms until each file reports 100%. It deletes its own download
+  under `/data/downloads/exp` between runs and refuses to delete the same
+  torrent elsewhere. Stalls have `null` timings in `/tmp/swarm-results.json`.
+
+### Season pack
+
+The first swarm run builds ten 55-minute 720p H.264/AAC episodes (about
+850 MB total) with FFmpeg in Docker. The moving test pattern flips halfway
+through so samples from the two halves always differ. The duration matches
+the catalogue. The actual file sizes also pass default scoring when a
+preview assumes 45 minutes. If the torrent or index is missing, Make
+rebuilds both with `uv` and restarts the mock indexer.
+The old mislabeled 1080p pack stays on disk but is
+omitted from the new index. If the generator changes under an existing
+pack, Make stops before overwriting files that may still be seeding.
+
+The swarm timer measures file completion only. The standard Compose stack
+uses Sonarr and Radarr. To measure native playback separately, use
+`IMPORT_MODE=native`, shared download and library paths, and a metadata
+source for the series. Limit the feed to the seeded release so Auto cannot
+pick a catalogue entry without a payload. Time from **Get** and record
+qBittorrent file completion, verified import, Jellyfin listing and successful
+audio/video decode through Jellyfin separately.
 
 Run `python3 -B -m unittest discover -s lab` from the repository root to
-check the setup and swarm scripts without starting containers.
+check the setup and swarm scripts without starting containers. With local
+FFmpeg (libx264) and ffprobe, `go test -tags swarm -count=1 ./lab/swarm`
+generates a fresh pack in a temporary directory, scores it with roarr's
+defaults and runs the media verifier on every episode.
 
 Results: [../docs/experiments.md](../docs/experiments.md).
 

@@ -87,6 +87,10 @@ type NativeJob struct {
 	State       string     `json:"state"` // waiting | downloading | importing | done | failed | replaced
 	Message     string     `json:"message,omitempty"`
 	Indexer     string     `json:"indexer,omitempty"`
+	// A lost add reply reserves the selection, but monitoring waits
+	// until qBittorrent lists the torrent.
+	PendingTitle    *importer.Title `json:"pendingTitle,omitempty"`
+	PendingCategory *string         `json:"pendingCategory,omitempty"`
 	// Bad marks a failure that is the release's fault (dead, fake, nothing
 	// usable in it): roarr blocklists it and grabs another. A replaced job
 	// has State "replaced" and Replacement says what came instead.
@@ -169,17 +173,16 @@ func newNative(a *App, dir string) *Native {
 		st, _ = importer.OpenStore("")
 	}
 	n.store = st
-	var jobs []*NativeJob
-	if loadState(n.path, &jobs) {
-		for _, j := range jobs {
-			if j.Kind.Valid() {
-				// Older versions saved this stall before trying the import.
-				// Only reopen unresolved stalls, never a verification failure.
-				if j.unresolvedStall() && (!j.Planned || j.hasPendingImport()) {
-					j.State, j.Bad, j.Message = "importing", false, ""
-				}
-				n.jobs[j.Hash] = j
+	jobs, retry := loadJobs[NativeJob](n.path)
+	n.saveFailed = retry
+	for _, j := range jobs {
+		if j.Kind.Valid() {
+			// Older versions saved this stall before trying the import.
+			// Only reopen unresolved stalls, never a verification failure.
+			if j.unresolvedStall() && (!j.Planned || j.hasPendingImport()) {
+				j.State, j.Bad, j.Message = "importing", false, ""
 			}
+			n.jobs[j.Hash] = j
 		}
 	}
 	return n
@@ -225,10 +228,10 @@ func (n *Native) markOnDisk(d *SeriesDetail) {
 	t := importer.Title{Kind: media.TV, TmdbID: d.TmdbID, TvdbID: d.TvdbID}
 	n.keepShowKey(&t)
 	key := t.Key()
-	if _, ok := n.store.Title(key); !ok {
+	queued := n.queued(key)
+	if _, ok := n.store.Title(key); !ok && len(queued) == 0 {
 		return
 	}
-	queued := n.queued(key)
 	for si := range d.Seasons {
 		for ei := range d.Seasons[si].Episodes {
 			e := &d.Seasons[si].Episodes[ei]
@@ -236,7 +239,7 @@ func (n *Native) markOnDisk(d *SeriesDetail) {
 				e.HasFile = true
 				d.Have++
 			}
-			if !e.HasFile && queued[[2]int{e.Season, e.Number}] {
+			if queued[[2]int{e.Season, e.Number}] {
 				e.Queued = true
 			}
 		}
@@ -284,35 +287,44 @@ func (n *Native) grab(ctx context.Context, g GrabRequest) (GrabResult, error) {
 		watch = *g.WatchFirst
 	}
 	info := release.Parse(g.Release.Title)
-	watch = watch && g.Kind == media.TV && info.IsPack()
-	var hash, warning string
-	msg := "Sent to qBittorrent; roarr imports it into the library when it finishes."
+	pack := g.Kind == media.TV && info.IsPack()
+	watch = watch && pack
+	paused := watch || pack && len(tg.Wanted) > 0
 	job := NativeJob{Release: g.Release.Title, Kind: tg.Title.Kind, TitleKey: tg.Title.Key(), TitleName: tg.Title.Title,
-		Href: tg.Href, Poster: tg.Title.Poster, ArrID: tg.ArrID, Wanted: tg.Wanted, Watch: watch, AddedPaused: watch, Indexer: g.Release.Indexer}
-	if hash, err = a.addToQBit(ctx, qbit.Add{Category: st.Import.Category, SavePath: st.Import.SavePath, Paused: watch}, g.Release, &job); err != nil {
-		if hash == "" {
-			return GrabResult{}, err
+		Href: tg.Href, Poster: tg.Title.Poster, ArrID: tg.ArrID, Wanted: tg.Wanted, Watch: watch, AddedPaused: paused, Indexer: g.Release.Indexer}
+	hash, err := a.addToQBit(ctx, qbit.Add{Category: st.Import.Category, SavePath: st.Import.SavePath, Paused: paused}, g.Release, &job)
+	if hash == "" {
+		return GrabResult{}, err
+	}
+	job.Hash = hash
+	job.AlternateID, job.PendingCategory = pendingDetails(err)
+	res := GrabResult{OK: true, Via: "roarr", Hash: hash, WatchFirst: watch, Message: "qBittorrent accepted the torrent."}
+	if err != nil {
+		job.Message = err.Error()
+		res.Unconfirmed = true
+		res.Message = job.Message + ". roarr is tracking it."
+	}
+	if errors.Is(err, qbit.ErrAddUnconfirmed) {
+		job.PendingTitle = &tg.Title
+		res.OK = false
+	} else if err := n.monitorGrab(tg.Title, job.Wanted); err != nil || !n.store.Persistent() {
+		res.Unconfirmed = true
+		res.warn("roarr could not save library.json. Restarting now could lose the title or its monitoring settings.")
+	}
+	if err := n.Track(job); err != nil {
+		res.Unconfirmed = true
+		res.warn("roarr could not save native.json and will retry. Restarting now could lose this job.")
+	}
+	if !res.Unconfirmed {
+		if watch {
+			res.Message = "Sent to qBittorrent. Episodes are imported one by one, in order, as they finish."
+		} else {
+			res.Message = "Sent to qBittorrent. roarr will import it when it finishes."
 		}
-		// The add succeeded. Track the hash through the normal
-		// appearance timeout instead of starting a second download.
-		warning = err.Error()
-		msg = warning + ". roarr is tracking it."
 	}
-	// What you get is monitored, as in Sonarr/Radarr: the title, and the
-	// episodes you asked for.
-	ids := make([]int, 0, len(tg.Wanted))
-	for _, w := range tg.Wanted {
-		ids = append(ids, importer.EpisodeID(w[0], w[1]))
-	}
-	n.store.PutGrabbedTitle(tg.Title, func(t *importer.Title) {
-		monitorEpisodes(t, ids, true)
-	})
-	job.Hash, job.AlternateID, job.Message = hash, alternateID(err), warning
-	saveErr := n.Track(job)
 	n.forgetShows()
-	res := GrabResult{OK: true, Via: "roarr", Hash: hash, WatchFirst: watch, Message: msg}
 	libID := tg.ArrID
-	if a.nativeLib(tg.Title.Kind) {
+	if res.OK && a.nativeLib(tg.Title.Kind) {
 		libID = NativeID(tg.Title) // the title is in roarr's library now
 	}
 	if g.Kind == media.Movie {
@@ -320,13 +332,17 @@ func (n *Native) grab(ctx context.Context, g GrabRequest) (GrabResult, error) {
 	} else {
 		res.SeriesID = libID
 	}
-	if watch && err == nil {
-		res.Message = "Sent to qBittorrent; episodes are imported one by one, in order, as they finish."
-	}
-	if saveErr != nil {
-		res.warn("roarr could not save native.json and will retry. Restarting now could lose this job.")
-	}
 	return res, nil
+}
+
+func (n *Native) monitorGrab(title importer.Title, wanted [][2]int) error {
+	ids := make([]int, 0, len(wanted))
+	for _, w := range wanted {
+		ids = append(ids, importer.EpisodeID(w[0], w[1]))
+	}
+	return n.store.PutGrabbedTitle(title, func(t *importer.Title) {
+		monitorEpisodes(t, ids, true)
+	})
 }
 
 // Track starts following a torrent.
@@ -337,9 +353,47 @@ func (n *Native) Track(j NativeJob) error {
 		j.Files = []NativeFile{}
 	}
 	n.mu.Lock()
+	// qBittorrent can return an active pack for a second assignment.
+	// Keep its imports and re-enable any newly requested files on the next poll.
+	old := n.jobs[j.Hash]
+	if old == nil && len(j.Wanted) > 0 {
+		// A pending hybrid may be listed under its alternate ID by the
+		// time the next add resolves. Keep a single job before rekeying.
+		if j.AlternateID != "" {
+			old = n.jobs[j.AlternateID]
+		}
+		if old == nil {
+			for _, active := range n.jobs {
+				if active.AlternateID == j.Hash {
+					old = active
+					break
+				}
+			}
+		}
+	}
+	if old != nil && !old.final() && !old.replacing && old.TitleKey == j.TitleKey && len(j.Wanted) > 0 {
+		wanted := mergeAssignments(old.Wanted, j.Wanted)
+		if len(wanted) == len(old.Wanted) {
+			n.mu.Unlock()
+			return n.save()
+		}
+		added := set(j.Wanted)
+		j = *old
+		j.Wanted, j.Files = wanted, slices.Clone(old.Files)
+		j.CompletedAt = time.Time{}
+		for i := range j.Files {
+			f := &j.Files[i]
+			if f.Skipped && assigned(f.Placement, added) {
+				f.Skipped, f.Note = false, ""
+			}
+		}
+		if len(j.Archives) == 0 {
+			j.Planned = false
+		}
+	}
 	n.jobs[j.Hash] = &j
 	n.mu.Unlock()
-	err := n.save()
+	err := n.saveJobs(true)
 	select {
 	case n.kick <- struct{}{}:
 	default:
@@ -422,9 +476,13 @@ func (n *Native) Remove(hash string) {
 }
 
 func (n *Native) save() error {
+	return n.saveJobs(false)
+}
+
+func (n *Native) saveJobs(tracking bool) error {
 	n.saveMu.Lock()
 	defer n.saveMu.Unlock()
-	err := writeJobState(n.path, &n.mu, n.jobs)
+	err := writeJobState(n.path, &n.mu, n.jobs, tracking, n.saveFailed)
 	n.mu.Lock()
 	firstFailure := err != nil && !n.saveFailed
 	n.saveFailed = err != nil
@@ -550,9 +608,34 @@ func (n *Native) advance(ctx context.Context, c *Clients, j *NativeJob) {
 		if j.Seen {
 			n.fail(j, "the torrent was removed from qBittorrent before everything was imported")
 		} else if n.since(j.Created) >= 10*time.Minute {
-			n.failRelease(j, "the torrent never appeared in qBittorrent")
+			if j.PendingTitle != nil {
+				n.fail(j, "qBittorrent never confirmed the add. You can try again.")
+				n.forgetShows()
+			} else {
+				n.failRelease(j, "the torrent never appeared in qBittorrent")
+			}
 		}
 		return
+	}
+	if j.PendingTitle != nil {
+		if j.PendingCategory != nil && ts[0].Category != *j.PendingCategory {
+			n.fail(j, "Cannot confirm this add. The torrent belongs to another qBittorrent category.")
+			n.forgetShows()
+			return
+		}
+		n.mu.Lock()
+		retired := n.retiredLocked(j)
+		n.mu.Unlock()
+		if retired {
+			return
+		}
+		if err := n.monitorGrab(*j.PendingTitle, j.Wanted); err != nil {
+			n.clientError(j, fmt.Errorf("could not save library.json: %w", err))
+			return
+		}
+		n.set(j, func() { j.PendingTitle, j.PendingCategory = nil, nil })
+		n.forgetShows()
+		n.app.Library.Refresh(ctx)
 	}
 	t := ts[0]
 	n.set(j, func() {
@@ -834,7 +917,10 @@ func (n *Native) plan(ctx context.Context, c *Clients, j *NativeJob, files []qbi
 		src = append(src, importer.SourceFile{Rel: rel, Size: f.Size})
 		index[rel] = f.Index
 	}
-	nf, skips := n.placements(j, title, src, index)
+	nf, skips := j.Files, j.Skipped
+	if len(nf) == 0 {
+		nf, skips = n.placements(j, title, src, index)
+	}
 	keep := map[int]bool{}
 	var subs []int
 	for _, f := range nf {
@@ -862,13 +948,19 @@ func (n *Native) plan(ctx context.Context, c *Clients, j *NativeJob, files []qbi
 			})
 		}
 	}
-	var skipIdx []int
+	var skipIdx, enable []int
 	for _, f := range files {
 		if !keep[f.Index] {
 			skipIdx = append(skipIdx, f.Index)
+		} else if !j.Watch && len(j.Wanted) > 0 && f.Priority == qbit.PrioSkip && f.Progress < 1 && importer.Classify(f.Name) == importer.ClassVideo {
+			enable = append(enable, f.Index)
 		}
 	}
 	if err := c.QBit.SetFilePriority(ctx, j.Hash, skipIdx, qbit.PrioSkip); err != nil {
+		n.clientError(j, err)
+		return
+	}
+	if err := c.QBit.SetFilePriority(ctx, j.Hash, enable, qbit.PrioNormal); err != nil {
 		n.clientError(j, err)
 		return
 	}
@@ -896,6 +988,15 @@ func (n *Native) plan(ctx context.Context, c *Clients, j *NativeJob, files []qbi
 	}
 }
 
+func assigned(p importer.Placement, wanted map[[2]int]bool) bool {
+	for _, e := range p.Episodes {
+		if wanted[[2]int{p.Season, e}] {
+			return true
+		}
+	}
+	return false
+}
+
 // placements plans source files against a title. index gives the
 // torrent file index of a path; files missing from it (unpacked from an
 // archive) get index -1.
@@ -909,11 +1010,12 @@ func (n *Native) placements(j *NativeJob, title importer.Title, src []importer.S
 	var ps []importer.Placement
 	var skips []importer.Skip
 	var protected map[[2]int]bool
+	wanted := set(j.Wanted)
 	im := n.Importer()
 	if j.Kind == media.Movie {
 		ps, skips = importer.PlanMovie(src, j.Release, title)
 	} else {
-		ps, skips, protected = importer.PlanTVSelection(src, j.Release, title, im, set(j.Wanted))
+		ps, skips, protected = importer.PlanTVSelection(src, j.Release, title, im, wanted)
 	}
 	nf := make([]NativeFile, 0, len(ps))
 	for _, p := range ps {
@@ -921,18 +1023,18 @@ func (n *Native) placements(j *NativeJob, title importer.Title, src []importer.S
 		for _, s := range p.Subtitles {
 			f.SubIndexes = append(f.SubIndexes, idx(s.File.Rel))
 		}
-		needed := j.Kind == media.Movie
-		for _, e := range p.Episodes {
-			if !protected[[2]int{p.Season, e}] {
-				needed = true
-				break
-			}
+		needed := j.Kind == media.Movie || assigned(p, wanted)
+		if !needed && len(wanted) == 0 {
+			needed = slices.ContainsFunc(p.Episodes, func(e int) bool { return !protected[[2]int{p.Season, e}] })
 		}
 		if !needed && j.Created.Before(n.started) {
 			needed = im.Replaying(importer.Request{Title: title, Placement: p, Hash: j.Hash, Release: j.Release})
 		}
 		if !needed {
-			f.Skipped, f.Note = true, "already in the library"
+			f.Skipped, f.Note = true, "outside the selection"
+			if len(wanted) == 0 {
+				f.Note = "already in the library"
+			}
 		}
 		nf = append(nf, f)
 	}

@@ -179,8 +179,10 @@ export interface Release {
   guid: string;
   downloadUrl?: string;
   magnetUrl?: string;
+  alternateLinks?: string[];
   infoUrl?: string;
   infoHash?: string;
+  mergeRank: number;
   info: ReleaseInfo;
   kind: string;
   covers?: number[];
@@ -222,6 +224,7 @@ export interface GrabResult {
   ok: boolean;
   via?: string;
   message: string;
+  warning?: string;
   rejections?: string[];
   retryable?: boolean;
   unconfirmed?: boolean;

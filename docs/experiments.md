@@ -73,8 +73,34 @@ the search engine:
 - **Per-episode queries only for 1–3 episodes.** For more, the season query
   already returns them.
 
+The browser sends the initial selection and show coverage in one request.
+Opening separate streams lets the show take the first slot before the
+indexer knows about the selection. Exact episodes outrank their season
+fallback because a previously queued season would win a tie by age.
+
+Once a show stream has a plan, a later selection joins its
+pending seasons with a cancellable priority boost (`show=open`). The show
+keeps delivering those batches and counting them once. Restarting it
+would replay every completed batch. Exact episodes and specials still
+need their own results because show prefetch skips those queries.
+
 The queue rules are covered by `internal/search/engine_test.go`. The
 per-episode rule lives in `internal/app`.
+
+### Cross-posts across streams
+
+Independent searches can return the same post in either order. The server
+and browser keep one row per torrent and coverage set. A list and a range
+can have the same normalized title but fill different gaps. Different
+hashes also need separate rows so a failed grab can try another swarm.
+Without a hash, matching falls back to normalized title and size in MiB
+within the same coverage set.
+
+A source needs a usable link before its seed count matters. For a known
+torrent, an explicit audio tag carries more information than an untagged
+copy. An explicit allowed track takes precedence when the tags disagree.
+The server sends this ranking with each row so a later stream can apply
+the same rules without duplicating the user's preference checks.
 
 ## 2. End-to-end through roarr
 
@@ -110,14 +136,16 @@ These timings shaped how long roarr waits.
 ## 3. Watch-first: the download order for a season pack
 
 **Setup.**
-- The pack: 10 synthetic 11-minute episodes, 30 MB each, made with ffmpeg.
-  They are long enough that Sonarr does not treat them as samples.
+- These measurements used the original ten 11-minute episodes, 30 MB each.
+  The current [lab pack](../lab/README.md#season-pack) is larger, so its
+  absolute timings are not comparable.
 - Three qBittorrent seeders capped at 2 MB/s each, with qBittorrent's
   embedded tracker.
-- The lab qBittorrent downloads the pack once per strategy
-  (`lab/swarm/experiment.py`), polling per-file progress every 250 ms.
+- `lab/swarm/experiment.py` controlled qBittorrent directly. Times start
+  at the start request and end at the first 250 ms poll showing each file
+  complete. They exclude Get, verification, import and playback.
 
-| strategy | episode 1 ready | episode 2 ready | mean wait per episode | whole pack |
+| strategy | file 1 complete | file 2 complete | mean wait per file | all files complete |
 |---|---|---|---|---|
 | qBittorrent default (rarest first) | 104.6 s | 100.7 s | 101.4 s | 104.6 s |
 | sequential | 47.9 / 61.5 s | 36.0 / 61.5 s | 83.5 / 76.0 s | 132.7 / 102.7 s |
@@ -147,8 +175,10 @@ read these as ranges.
 
 ### End to end (roarr → qBittorrent → Sonarr → Jellyfin)
 
-The same pack grabbed through roarr ("download anyway", because Sonarr
-refused it as too small), with watch-first:
+In a separate watch-first run, roarr sent the original pack to Sonarr
+with "download anyway" because Sonarr refused it as too small. This run
+tracked library visibility. It did not exercise native import or decode a
+Jellyfin stream.
 
 ```
   6.1s  E01 99%                             sonarr: ··········
@@ -171,8 +201,9 @@ seeder held them. roarr imports whatever completes, in any order.
 - **An approved `/release/push` is not a grab.** Sonarr approved a release
   and then failed to hand it to qBittorrent (a magnet without trackers). It
   only logged that failure. roarr waits for a new "grabbed"
-  history event before it says the download started. When history cannot
-  be read, it says the grab could not be checked.
+  history event before it says the download started. A late or unavailable
+  history entry leaves the grab unconfirmed. Retrying on silence could
+  start a second download while the first one is still being recorded.
 - **Sonarr declines multi-season and complete-series packs on push**
   ("Multi-season releases are not supported"). With qBittorrent configured,
   roarr adds those straight to qBittorrent in Sonarr's category and imports

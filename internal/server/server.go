@@ -561,6 +561,7 @@ func ints(s string) []int {
 // search streams results as Server-Sent Events.
 //
 //	/api/search?kind=tv&id=12&show=1&seasons=1,2&episodes=101,102
+//	/api/search?kind=tv&id=12&show=open&seasons=3
 //	/api/search?kind=tv&tvdb=371980&tmdb=95396&show=1
 //	/api/search?kind=movie&tmdb=603,604,605
 func (s *Server) search(w http.ResponseWriter, r *http.Request) {
@@ -649,6 +650,20 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 	var sc app.Scope
 	var err error
 	t.Kind, _ = media.Parse(q.Get("kind"))
+	// The indexer list is independent of title metadata. A failed title
+	// lookup can return immediately without waiting on Prowlarr.
+	var clients *app.Clients
+	var indexers chan error
+	if t.Kind != "" {
+		clients = s.app.C()
+		if clients.Search != nil {
+			indexers = make(chan error, 1)
+			go func() {
+				_, _, err := clients.Search.Indexers(ctx)
+				indexers <- err
+			}()
+		}
+	}
 	switch t.Kind {
 	case media.Movie:
 		ids := ints(q.Get("tmdb"))
@@ -673,15 +688,21 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 		}
 	case media.TV:
 		if id, _ := strconv.Atoi(q.Get("id")); id > 0 {
-			t.Series, err = s.app.Series(ctx, id, false)
+			t.Series, err = s.app.SeriesTarget(ctx, id, 0, 0)
 		} else {
 			tvdb, _ := strconv.Atoi(q.Get("tvdb"))
 			tmdb, _ := strconv.Atoi(q.Get("tmdb"))
-			t.Series, err = s.app.SeriesByTvdb(ctx, tvdb, tmdb)
+			t.Series, err = s.app.SeriesTarget(ctx, 0, tvdb, tmdb)
 		}
 		sc = app.Scope{Show: q.Get("show") == "1", Seasons: ints(q.Get("seasons")), Episodes: ints(q.Get("episodes"))}
+		sc.FollowShow = q.Get("show") == "open"
 	default:
 		err = fmt.Errorf("unknown kind %q", q.Get("kind"))
+	}
+	if err == nil && indexers != nil {
+		if lookupErr := <-indexers; lookupErr != nil && s.app.C().Search == clients.Search {
+			err = lookupErr
+		}
 	}
 	if err == nil {
 		sc.RetryErrors = q.Get("retry") == "1"

@@ -92,6 +92,13 @@ download folder on an API error could judge a partial download and trigger
 a replacement. A successful lookup that finds no torrent still allows the
 folder check for other clients.
 
+Search indexes blocked downloads by hash and release name. Rebuilding
+once per verification revision keeps repeated searches fast and lets a
+recheck or dismissal take effect even on cached results. A matching hash
+identifies a download more precisely than a shared name, so its reason
+wins. If only the name matches, search shows the first blocked download
+in the history's newest-first order.
+
 ## A check that could not run is not a pass
 
 Each check, and the verdict, is `pass`, `warn`, `fail` or `skip`. `skip`

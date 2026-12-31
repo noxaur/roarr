@@ -85,10 +85,26 @@ func TestAnnotateKeepsOnlyRealMagnets(t *testing.T) {
 }
 
 func TestReleaseKeyMergesCrossPosts(t *testing.T) {
-	a := Release{Title: "Show.S01E01.1080p.WEB.H264-GRP", Size: 1_500_000_000, InfoHash: "aa"}
-	b := Release{Title: "Show S01E01 1080p WEB H264-GRP", Size: 1_500_000_100, InfoHash: "bb"}
+	a := Release{Title: "Show.S01E01.1080p.WEB.H264-GRP", Size: 1_500_000_000, Covers: []int{1}}
+	b := Release{Title: "Show S01E01 1080p WEB H264-GRP", Size: 1_500_000_100, Covers: []int{1}}
 	if releaseKey(a) != releaseKey(b) {
 		t.Fatalf("%s != %s", releaseKey(a), releaseKey(b))
+	}
+	a.InfoHash, b.InfoHash = goodHash, deadHash
+	if releaseKey(a) == releaseKey(b) {
+		t.Fatal("different torrents collapsed into one retry candidate")
+	}
+	b.InfoHash, b.Title, b.Size = goodHash, "Renamed", b.Size+1<<20
+	if releaseKey(a) != releaseKey(b) {
+		t.Fatal("a renamed torrent lost its other indexer")
+	}
+	b.Covers = []int{1, 2}
+	if releaseKey(a) == releaseKey(b) {
+		t.Fatal("the same hash hid a different coverage set")
+	}
+	a.Covers, b.Covers, a.MovieID, b.MovieID = nil, nil, 1, 2
+	if releaseKey(a) == releaseKey(b) {
+		t.Fatal("one movie hid another in a collection")
 	}
 }
 

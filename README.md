@@ -160,6 +160,13 @@ not in Sonarr/Radarr yet can be browsed and searched, and are added
 (unmonitored, no automatic search) the moment you grab something. Movies can
 be fetched straight from the search list with <kbd>⌘↵</kbd>.
 
+If Seerr takes longer than 350 ms and both Sonarr and Radarr are connected,
+roarr also asks them. Their results can appear first if both lookups succeed
+and at least one finds a title. If one lookup fails, roarr waits for Seerr
+and keeps any matches if Seerr also fails or times out. These fallback
+results interleave shows and movies without Seerr's ranking, ratings or
+request status.
+
 **See what indexers have, fast.** roarr talks to Prowlarr one indexer at a
 time *in parallel* and streams each answer to the page as it arrives. A slow
 or dead indexer never blocks the others. Every release is parsed and scored
@@ -183,7 +190,7 @@ list, re-ranked for your selection so a 60-episode pack drops below the
 single episode you asked for.
 
 If a link fails or a client refuses a release, roarr automatically tries
-the next best match for just the missing items, up to four rounds in all.
+the next best match for just the missing items, up to four attempts per item.
 A manual pick goes first. Its alternatives follow your usual preferences.
 A lost response after submission stops retries because the download may
 already be running. Failed attempts are skipped for this request only.
@@ -191,7 +198,7 @@ already be running. Failed attempts are skipped for this request only.
 **Watch-first packs.** When a pack goes to qBittorrent, roarr:
 1. Downloads its files in episode order: a rolling priority window plus
    sequential pieces.
-2. Skips episodes you already have.
+2. Skips files outside your selection and keeps requested replacements.
 3. Imports each finished episode into Sonarr right away, by copy/hardlink so
    the torrent keeps seeding.
 4. Has Jellyfin refresh that show.
