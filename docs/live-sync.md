@@ -131,12 +131,18 @@ snapshot, so a guessed value can never be saved under a real etag.
 
 ## Refresh
 
-Sonarr and Radarr can still be starting when roarr first loads the shelf.
-Waiting for the next 90 s refresh would leave those titles missing. Each
-source that failed the first load gets up to six retries, starting after
-1 s and doubling the delay each time. A successful list, even an empty one,
-ends retries for that source. This keeps healthy servers and native files
-out of the retry path. The first periodic refresh ends startup recovery.
+When only Prowlarr can supply the library addresses, the first load waits
+for its application lookup. Publishing an empty library sooner would clear
+a cached shelf. Configured and native libraries can load immediately.
+Download client discovery never gates the library.
+
+Each source can still be starting on its first request, even if the other
+has already loaded. Waiting for the 90 s refresh would leave titles missing.
+Startup failures share six retries with delays doubling from 1 s to 32 s.
+A successful list, even an empty one, ends retries for that source. This
+keeps healthy servers and native files out of the retry path. Discovery
+finishing during recovery adds no extra refresh. The first periodic refresh
+ends startup recovery.
 
 `POST /api/library/refresh` kicks the coalesced reload and answers at once.
 `?wait=1` reloads synchronously and answers after the patch has been queued to

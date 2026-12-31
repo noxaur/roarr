@@ -97,12 +97,68 @@ func TestLibraryColdRecovery(t *testing.T) {
 	})
 }
 
+func TestLibraryColdDiscovery(t *testing.T) {
+	for _, configuredTV := range []bool{false, true} {
+		t.Run(fmt.Sprintf("configuredTV=%t", configuredTV), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				cur := &Clients{Prowlarr: arr.NewProwlarr("http://prowlarr", "k")}
+				sonarr := arr.NewSonarr("http://sonarr", "k")
+				radarr := arr.NewRadarr("http://radarr", "k")
+				if configuredTV {
+					cur.Sonarr = sonarr
+				}
+				var series, movies int
+				sonarr.HTTP.Transport = handlerTransport(func(w http.ResponseWriter, _ *http.Request) {
+					series++
+					fmt.Fprint(w, `[{"id":1,"title":"Show"}]`)
+				})
+				radarr.HTTP.Transport = handlerTransport(func(w http.ResponseWriter, _ *http.Request) {
+					movies++
+					if movies == 1 {
+						http.Error(w, "starting", http.StatusServiceUnavailable)
+						return
+					}
+					fmt.Fprint(w, `[{"id":2,"title":"Movie"}]`)
+				})
+				a := testApp(t, cur)
+				a.Library = newLibrary(a)
+				go a.Library.loop(ctx)
+				synctest.Wait()
+				before, _, _, stop := a.Library.Subscribe()
+				stop()
+				if configuredTV != (len(before.Items) > 0) || !configuredTV && before.Etag != "" {
+					t.Errorf("before discovery: %+v", before)
+				}
+				a.publishDiscovered(cur, &Clients{Prowlarr: cur.Prowlarr, Sonarr: sonarr, Radarr: radarr})
+				time.Sleep(300 * time.Millisecond)
+				synctest.Wait()
+				requests := series
+				time.Sleep(time.Second)
+				synctest.Wait()
+				after, _, _, stop := a.Library.Subscribe()
+				stop()
+				if series != requests || movies != 2 || len(after.Items) != 2 || len(after.Errors) != 0 {
+					t.Fatalf("after discovery: Sonarr calls %d → %d, Radarr calls %d, snapshot %+v", requests, series, movies, after)
+				}
+			})
+		})
+	}
+}
+
 func TestLibraryColdBackoff(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		sonarr := arr.NewSonarr("http://sonarr", "k")
-		l := newLibrary(testApp(t, &Clients{Sonarr: sonarr}))
+		radarr := arr.NewRadarr("http://radarr", "k")
+		l := newLibrary(testApp(t, &Clients{Sonarr: sonarr, Radarr: radarr}))
+		movies := 0
+		radarr.HTTP.Transport = handlerTransport(func(w http.ResponseWriter, _ *http.Request) {
+			movies++
+			fmt.Fprint(w, `[]`)
+		})
 		start := time.Now()
 		var calls []int
 		sonarr.HTTP.Transport = handlerTransport(func(w http.ResponseWriter, _ *http.Request) {
@@ -110,8 +166,13 @@ func TestLibraryColdBackoff(t *testing.T) {
 			http.Error(w, "starting", 503)
 		})
 		go l.loop(ctx)
-		time.Sleep(181 * time.Second)
+		time.Sleep(500 * time.Millisecond)
+		l.retryFailedLoad() // Download client discovery finished after the failure.
+		time.Sleep(180 * time.Second)
 		synctest.Wait()
+		if movies != 3 {
+			t.Errorf("healthy Radarr got %d calls, want initial load and two periodic refreshes", movies)
+		}
 		want := []int{0, 1, 3, 7, 15, 31, 63, 90, 180}
 		if !reflect.DeepEqual(calls, want) {
 			t.Fatalf("Sonarr calls at %v seconds, want %v", calls, want)

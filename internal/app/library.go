@@ -83,6 +83,7 @@ type Library struct {
 func newLibrary(a *App) *Library {
 	return &Library{
 		app: a, errors: map[string]string{},
+		coldTV: true, coldMovies: true,
 		kick: make(chan struct{}, 1), subs: map[chan Patch]struct{}{},
 	}
 }
@@ -171,9 +172,11 @@ func (l *Library) changeSources(old, next *Clients) {
 	}
 	errs := maps.Clone(l.errors)
 	if tv {
+		l.coldTV = l.coldTV && old.Sonarr == nil
 		delete(errs, "sonarr")
 	}
 	if movie {
+		l.coldMovies = l.coldMovies && old.Radarr == nil
 		delete(errs, "radarr")
 	}
 	var kept []LibraryItem
@@ -200,7 +203,18 @@ func (l *Library) retryFailedLoad() {
 	defer l.mu.Unlock()
 	if l.started > l.published {
 		l.retryOnError = l.started
-	} else if len(l.errors) > 0 {
+	} else {
+		l.retryAfterDiscoveryLocked()
+	}
+}
+
+func (l *Library) coldFailuresLocked() (bool, bool) {
+	return l.coldTV && l.errors["sonarr"] != "", l.coldMovies && l.errors["radarr"] != ""
+}
+
+func (l *Library) retryAfterDiscoveryLocked() {
+	// Startup retries already cover cold failures without querying healthy sources.
+	if tv, movies := l.coldFailuresLocked(); !tv && !movies && len(l.errors) > 0 {
 		l.Refresh(context.Background())
 	}
 }
@@ -225,11 +239,14 @@ func (l *Library) Load(ctx context.Context) {
 // load reports whether any source still hasn't answered since startup.
 func (l *Library) load(ctx context.Context, retry bool) bool {
 	l.mu.Lock()
-	loadTV, loadMovies := !retry || l.coldTV, !retry || l.coldMovies
-	// A partial retry must never supersede a full refresh in flight.
-	if retry && (l.started != l.published || !loadTV && !loadMovies) {
-		l.mu.Unlock()
-		return loadTV || loadMovies
+	loadTV, loadMovies := true, true
+	if retry {
+		loadTV, loadMovies = l.coldFailuresLocked()
+		// A partial retry must never supersede a full refresh in flight.
+		if l.started != l.published || !loadTV && !loadMovies {
+			l.mu.Unlock()
+			return loadTV || loadMovies
+		}
 	}
 	l.started++
 	load := l.started
@@ -276,6 +293,8 @@ func (l *Library) load(ctx context.Context, retry bool) bool {
 	l.mu.Lock()
 	if load > l.published {
 		l.published = load
+		l.coldTV = l.coldTV && series == nil
+		l.coldMovies = l.coldMovies && movies == nil
 		if retry {
 			// A cold source has never supplied rows. All existing rows stay.
 			next := maps.Clone(l.errors)
@@ -292,16 +311,16 @@ func (l *Library) load(ctx context.Context, retry bool) bool {
 		} else {
 			l.applyLocked(items, errs)
 		}
-		if load == l.retryOnError && len(errs) > 0 {
-			l.Refresh(ctx)
+		if load == l.retryOnError {
+			l.retryAfterDiscoveryLocked()
 		}
 	}
-	cold := l.coldTV || l.coldMovies
+	coldTV, coldMovies := l.coldFailuresLocked()
 	l.mu.Unlock()
 	for k, v := range errs {
 		slog.Warn("library refresh failed", "service", k, "err", v)
 	}
-	return cold
+	return coldTV || coldMovies
 }
 
 // applyLocked installs a freshly loaded library and delivers the change to
@@ -331,8 +350,6 @@ func (l *Library) installLocked(items []LibraryItem, errs map[string]string) {
 	if etag == l.etag {
 		return
 	}
-	l.coldTV = (l.etag == "" || l.coldTV) && errs["sonarr"] != ""
-	l.coldMovies = (l.etag == "" || l.coldMovies) && errs["radarr"] != ""
 	byKey := make(map[string]int, len(items))
 	shows := 0
 	for i := range items {
@@ -412,6 +429,14 @@ func sortKey(it LibraryItem) string {
 func (l *Library) loop(ctx context.Context) {
 	if ctx.Err() != nil {
 		return
+	}
+	// Publishing an empty snapshot before discovery would clear a cached shelf.
+	if l.app.C().waitingForLibrary(l.app.Settings.Get()) {
+		select {
+		case <-ctx.Done():
+			return
+		case <-l.kick:
+		}
 	}
 	cold := l.load(ctx, false)
 	t := time.NewTicker(90 * time.Second)
