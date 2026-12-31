@@ -30,6 +30,8 @@ type FileRecord struct {
 	Rank       int       `json:"rank"`
 	Method     string    `json:"method,omitempty"`
 	ImportedAt time.Time `json:"importedAt"`
+
+	Origin *importOrigin `json:"origin,omitempty"`
 }
 
 type storeData struct {
