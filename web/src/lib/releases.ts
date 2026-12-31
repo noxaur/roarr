@@ -89,7 +89,7 @@ export function fitScore(r: Release, wanted: Set<number>, kind: Kind): number {
 type Submit = (r: Release, opts: GrabOpts & { fills: number[] }) => Promise<GrabResult>;
 type PreviousGrab = GrabResult & { fills: number[] };
 
-function manualPick(release: Release, wanted: number[], kind: Kind): PlanPick {
+export function manualPick(release: Release, wanted: number[], kind: Kind): PlanPick {
   const fills = kind === "movie" ? [release.movieTmdb!] : (release.covers ?? []).filter((id) => wanted.includes(id));
   return { release, fills: fills.length ? fills : wanted };
 }

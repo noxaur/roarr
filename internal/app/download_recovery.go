@@ -106,7 +106,7 @@ func (n *Native) cleanFinished(ctx context.Context) {
 	var hashes []string
 	n.mu.Lock()
 	for h, j := range n.jobs {
-		if j.State == "done" && j.SeedAddedOn != 0 && !j.replacing {
+		if j.State == "done" && !j.replacing && (j.SeedAddedOn != 0 || j.Seen && j.Progress < 1) {
 			retire[h] = j
 			hashes = append(hashes, h)
 		}
@@ -126,6 +126,7 @@ func (n *Native) cleanFinished(ctx context.Context) {
 		ts = append(ts, rows...)
 	}
 	pm := pathMap("QBIT_PATH_MAP", cfg.PathMap)
+	changed := false
 	for _, t := range ts {
 		h := strings.ToLower(t.Hash)
 		j := retire[h]
@@ -135,14 +136,21 @@ func (n *Native) cleanFinished(ctx context.Context) {
 			delete(retire, h)
 			continue
 		}
-		same := t.AddedOn == j.SeedAddedOn && t.Category != "" && t.Category == j.SeedCategory
-		n.mu.Unlock()
-		if !same {
+		owned := j.SeedAddedOn != 0
+		if owned && (t.AddedOn != j.SeedAddedOn || t.Category == "" || t.Category != j.SeedCategory) {
+			n.mu.Unlock()
 			continue
 		}
+		// A selective import can finish before the client reports 100%.
+		if j.Seen && j.Progress < 1 && t.Progress >= 1 {
+			j.QState, j.Progress, j.Speed, j.Size = t.State, t.Progress, t.DLSpeed, t.Size
+			j.CompletedAt = time.Now()
+			changed = true
+		}
+		n.mu.Unlock()
 		// Deletion is asynchronous. Keep polling until the torrent is gone.
 		delete(retire, h)
-		if t.Progress < 1 || (t.State != "stoppedUP" && t.State != "pausedUP") {
+		if !owned || t.Progress < 1 || (t.State != "stoppedUP" && t.State != "pausedUP") {
 			continue
 		}
 		if !separateDownloads(pm.Map(t.SavePath), cfg.MovieRoot, cfg.TVRoot) {
@@ -158,9 +166,14 @@ func (n *Native) cleanFinished(ctx context.Context) {
 	if len(retire) > 0 {
 		n.mu.Lock()
 		for _, j := range retire {
-			j.SeedAddedOn = 0
+			if j.SeedAddedOn != 0 {
+				j.SeedAddedOn = 0
+				changed = true
+			}
 		}
 		n.mu.Unlock()
+	}
+	if changed {
 		n.save()
 	}
 }

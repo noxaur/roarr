@@ -3,7 +3,7 @@ import { discoverHref } from "./rank";
 import { api, type GrabResult } from "./api";
 
 export type AutoBody = Parameters<typeof api.auto>[0] & { replaceNative?: { hash: string; href: string } };
-type AutoProgress = { complete: boolean; confirmed: GrabResult };
+type AutoProgress = { complete: boolean; sent: number; confirmed: GrabResult };
 
 export const withPick = (href: string) => `${href}${href.includes("?") ? "&" : "?"}pick=1`;
 
@@ -24,15 +24,18 @@ export async function autoGet(body: AutoBody, what: string, recovery?: { review:
     const unconfirmed = grabs.filter((g) => g.result.unconfirmed);
     const missing = res.missing?.length ?? 0;
     const sent = ok.reduce((n, g) => n + g.fills, 0);
-    const progress = ok.length ? { complete: !missing && !unconfirmed.length, confirmed: ok[0].result } : null;
+    // Auto can skip queued or owned targets without listing them as missing.
+    const requested = body.episodeIds ?? body.movies;
+    const pending = unconfirmed.reduce((n, g) => n + g.fills, 0);
+    const total = Math.max(sent + pending + missing, requested ? new Set(requested).size : 0);
+    const progress = ok.length ? { complete: sent === total && !unconfirmed.length, sent, confirmed: ok[0].result } : null;
     if (unconfirmed.length) {
       const { message, action } = checkDownloads;
-      const pending = unconfirmed.reduce((n, g) => n + g.fills, 0);
-      const title = sent ? `Sent ${sent} of ${sent + pending + missing} for ${what}. ${message}` : message;
+      const title = sent ? `Sent ${sent} of ${total} for ${what}. ${message}` : message;
       toast.warning(title, { id, action, description: unconfirmed[0].result.message, duration: 12000 });
       return progress;
     }
-    if (ok.length && !missing) {
+    if (progress?.complete) {
       toast.success(res.message, { id });
     } else if (!grabs.length && !missing) {
       toast.info(res.message, { id });
@@ -50,13 +53,13 @@ export async function autoGet(body: AutoBody, what: string, recovery?: { review:
       const failure = grabs.find((g) => !g.result.ok && !g.result.retryable) ?? (!ok.length ? grabs.find((g) => !g.result.ok) : undefined);
       const next = failure && grabFailure(failure.result, review);
       const notify = ok.length ? toast.warning : toast.error;
-      notify(sent ? `Sent ${sent} of ${sent + missing} for ${what}` : next?.message ?? res.message, {
+      notify(sent ? `Sent ${sent} of ${total} for ${what}` : next?.message ?? res.message, {
         id,
         duration: 12000,
         action: next?.action ?? action,
         description: (
           <div>
-            {sent ? next?.message ?? "No suitable release for the rest." : what}
+            {sent ? next?.message ?? (missing ? "No suitable release for the rest." : "The rest may already be on disk or in the queue.") : what}
             {!next && !action && <p>Try again when new releases are available.</p>}
             {grabs.length > 0 && (
               <details className="mt-1 max-h-40 overflow-auto">
