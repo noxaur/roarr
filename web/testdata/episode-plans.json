@@ -1,6 +1,6 @@
 [
   {
-    "name": "avoids a wasteful pack and keeps the first equally good single",
+    "name": "avoids a wasteful pack and breaks an equal single tie by key",
     "wanted": [3, 3],
     "options": [
       { "key": "pack", "score": 80, "rejected": false, "covers": [1, 2, 3, 4, 5] },
@@ -31,7 +31,7 @@
     }
   },
   {
-    "name": "rescores the same pack twice before it loses by a tenth of a point",
+    "name": "takes a higher value pack over three singles",
     "wanted": [1, 2, 3],
     "options": [
       { "key": "pack", "score": 80, "rejected": false, "covers": [1, 2, 3, 9] },
@@ -40,15 +40,11 @@
       { "key": "third", "score": 52.1, "rejected": false, "covers": [3] }
     ],
     "expected": {
-      "picks": [
-        { "key": "first", "fills": [1], "extras": 0 },
-        { "key": "second", "fills": [2], "extras": 0 },
-        { "key": "third", "fills": [3], "extras": 0 }
-      ]
+      "picks": [{ "key": "pack", "fills": [1, 2, 3], "extras": 1 }]
     }
   },
   {
-    "name": "keeps input order on ties, skips used keys and stops at zero",
+    "name": "skips used keys, preserves repeated covers and stops at zero",
     "wanted": [10, 3, 1, 1, 2, 4, 5],
     "options": [
       { "key": "same", "score": 100, "rejected": false, "covers": [1] },
@@ -87,7 +83,211 @@
   {
     "name": "picks nothing for an empty selection",
     "wanted": [],
-    "options": [{ "key": "pack", "score": 95, "rejected": false, "covers": [1, 2] }],
+    "options": [
+      { "key": "pack", "score": 95, "rejected": false, "covers": [1, 2] }
+    ],
     "expected": {}
+  },
+  {
+    "name": "takes the season before a double can strand episode 8",
+    "wanted": [4, 5, 7, 8],
+    "options": [
+      { "key": "r00013", "score": 43.2, "rejected": false, "covers": [7] },
+      { "key": "r00009", "score": 64.4, "rejected": false, "covers": [4, 5] },
+      { "key": "r00000", "score": 70.5, "rejected": false, "covers": [1, 2, 3, 4, 5, 6, 7, 8] }
+    ],
+    "expected": {
+      "picks": [{ "key": "r00000", "fills": [4, 5, 7, 8], "extras": 4 }]
+    }
+  },
+  {
+    "name": "skips the double when the season alone earns more for the same three fills",
+    "wanted": [11, 15, 14],
+    "options": [
+      { "key": "r00014", "score": 64.9, "rejected": false, "covers": [13, 14] },
+      { "key": "r00008", "score": 74.2, "rejected": false, "covers": [9, 10, 11, 12, 13, 14, 15, 16] }
+    ],
+    "expected": {
+      "picks": [{ "key": "r00008", "fills": [11, 14, 15], "extras": 5 }]
+    }
+  },
+  {
+    "name": "replaces eight singles with a season that beats their combined value",
+    "wanted": [1, 2, 3, 4, 5, 6, 7, 8],
+    "options": [
+      { "key": "r00025", "score": 78.8, "rejected": false, "covers": [4] },
+      { "key": "r00039", "score": 78.3, "rejected": false, "covers": [7] },
+      { "key": "r00046", "score": 77.4, "rejected": false, "covers": [8] },
+      { "key": "r00008", "score": 75.6, "rejected": false, "covers": [2] },
+      { "key": "r00000", "score": 71.8, "rejected": false, "covers": [1, 2, 3, 4, 5, 6, 7, 8] },
+      { "key": "r00014", "score": 78.1, "rejected": false, "covers": [3] },
+      { "key": "r00033", "score": 78.4, "rejected": false, "covers": [6] },
+      { "key": "r00027", "score": 78.8, "rejected": false, "covers": [5] },
+      { "key": "r00003", "score": 81.1, "rejected": false, "covers": [1] }
+    ],
+    "expected": {
+      "picks": [{ "key": "r00000", "fills": [1, 2, 3, 4, 5, 6, 7, 8], "extras": 0 }]
+    }
+  },
+  {
+    "name": "keeps the pack profitable for negative episode IDs",
+    "wanted": [-10009, -10008, -10007],
+    "options": [
+      { "key": "2", "score": 80, "rejected": false, "covers": [-10008, -10009, -10007, 1, 2, 3, 4, 5] },
+      { "key": "3", "score": 40, "rejected": false, "covers": [-10009] }
+    ],
+    "expected": {
+      "picks": [{ "key": "2", "fills": [-10008, -10009, -10007], "extras": 5 }]
+    }
+  },
+  {
+    "name": "breaks an exact decimal rate tie by fill count",
+    "wanted": [1, 2],
+    "options": [
+      { "key": "pack", "score": 60.4, "rejected": false, "covers": [1, 2] },
+      { "key": "single", "score": 64.4, "rejected": false, "covers": [1] }
+    ],
+    "expected": {
+      "picks": [{ "key": "pack", "fills": [1, 2], "extras": 0 }]
+    }
+  },
+  {
+    "name": "rejects zero net value at a fractional score",
+    "wanted": [1, 2, 3],
+    "options": [
+      { "key": "pack", "score": 6.4, "rejected": false, "covers": [1, 2, 3, 4, 5, 6, 7, 8] }
+    ],
+    "expected": {
+      "missing": [1, 2, 3]
+    }
+  },
+  {
+    "name": "chooses the same pack in arrival and Auto order",
+    "wanted": [1, 2, 3],
+    "options": [
+      { "key": "z", "score": 80, "rejected": false, "covers": [1, 2, 4, 5, 6] },
+      { "key": "a", "score": 80, "rejected": false, "covers": [2, 3, 4, 5, 6] },
+      { "key": "single", "score": 35, "rejected": false, "covers": [1] }
+    ],
+    "expected": {
+      "picks": [
+        { "key": "a", "fills": [2, 3], "extras": 3 },
+        { "key": "single", "fills": [1], "extras": 0 }
+      ]
+    }
+  },
+  {
+    "name": "keeps the stronger single when a pack would lose value",
+    "wanted": [1, 2],
+    "options": [
+      { "key": "one", "score": 80, "rejected": false, "covers": [1] },
+      { "key": "pack", "score": 70, "rejected": false, "covers": [1, 2] }
+    ],
+    "expected": {
+      "picks": [
+        { "key": "one", "fills": [1], "extras": 0 },
+        { "key": "pack", "fills": [2], "extras": 0 }
+      ]
+    }
+  },
+  {
+    "name": "uses Auto score then key even for a single wanted episode",
+    "wanted": [1],
+    "options": [
+      { "key": "a", "score": 65, "rejected": false, "covers": [1] },
+      { "key": "z", "score": 100, "rejected": false, "covers": [1, 2] }
+    ],
+    "expected": {
+      "picks": [{ "key": "z", "fills": [1], "extras": 1 }]
+    }
+  },
+  {
+    "name": "uses the same Unicode key order as Auto",
+    "wanted": [1],
+    "options": [
+      { "key": "𐐨", "score": 70, "rejected": false, "covers": [1] },
+      { "key": "한", "score": 70, "rejected": false, "covers": [1] }
+    ],
+    "expected": {
+      "picks": [{ "key": "한", "fills": [1], "extras": 0 }]
+    }
+  },
+  {
+    "name": "breaks ties deterministically on a large selection",
+    "wanted": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20],
+    "options": [
+      { "key": "z", "score": 70, "rejected": false, "covers": [1, 2] },
+      { "key": "a", "score": 70, "rejected": false, "covers": [2, 3] },
+      { "key": "single", "score": 71, "rejected": false, "covers": [1] }
+    ],
+    "expected": {
+      "picks": [
+        { "key": "a", "fills": [2, 3], "extras": 0 },
+        { "key": "single", "fills": [1], "extras": 0 }
+      ],
+      "missing": [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+    }
+  },
+  {
+    "name": "keeps a better single and assigns the rest in pack order with fixed extras",
+    "wanted": [1, 2, 3, 3],
+    "options": [
+      { "key": "pack", "score": 80, "rejected": false, "covers": [3, 1, 2, 9] },
+      { "key": "first", "score": 100, "rejected": false, "covers": [1] },
+      { "key": "second", "score": 73, "rejected": false, "covers": [2] },
+      { "key": "third", "score": 56, "rejected": false, "covers": [3] }
+    ],
+    "expected": {
+      "picks": [
+        { "key": "first", "fills": [1], "extras": 0 },
+        { "key": "pack", "fills": [3, 2], "extras": 1 }
+      ]
+    }
+  },
+  {
+    "name": "adds a reachable episode even when the complete pack would lose value",
+    "wanted": [9, 11, 8, 4, 7, 5],
+    "options": [
+      { "key": "complete", "score": 65.3, "rejected": false, "covers": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16] },
+      { "key": "single", "score": 43.2, "rejected": false, "covers": [7] },
+      { "key": "double", "score": 64.4, "rejected": false, "covers": [4, 5] },
+      { "key": "season", "score": 70.5, "rejected": false, "covers": [1, 2, 3, 4, 5, 6, 7, 8] }
+    ],
+    "expected": {
+      "picks": [{ "key": "season", "fills": [4, 5, 7, 8], "extras": 4 }],
+      "missing": [9, 11]
+    }
+  },
+  {
+    "name": "compares the two pack orders even if the first key strands a fill",
+    "wanted": [1, 2, 3],
+    "options": [
+      { "key": "a", "score": 80, "rejected": false, "covers": [1, 2, 4, 5, 6] },
+      { "key": "z", "score": 80, "rejected": false, "covers": [2, 3, 4, 5, 6] },
+      { "key": "single", "score": 35, "rejected": false, "covers": [1] }
+    ],
+    "expected": {
+      "picks": [
+        { "key": "z", "fills": [2, 3], "extras": 3 },
+        { "key": "single", "fills": [1], "extras": 0 }
+      ]
+    }
+  },
+  {
+    "name": "restores a runner-up single when a large plan consumes its leading key elsewhere",
+    "wanted": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+    "options": [
+      { "key": "shared", "score": 100, "rejected": false, "covers": [2] },
+      { "key": "shared", "score": 100, "rejected": false, "covers": [1] },
+      { "key": "backup", "score": 69, "rejected": false, "covers": [2] },
+      { "key": "rest", "score": 66, "rejected": false, "covers": [3, 4, 5, 6, 7, 8, 9, 10, 11] }
+    ],
+    "expected": {
+      "picks": [
+        { "key": "shared", "fills": [1], "extras": 0 },
+        { "key": "rest", "fills": [3, 4, 5, 6, 7, 8, 9, 10, 11], "extras": 0 },
+        { "key": "backup", "fills": [2], "extras": 0 }
+      ]
+    }
   }
 ]

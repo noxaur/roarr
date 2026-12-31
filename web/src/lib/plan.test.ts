@@ -31,6 +31,8 @@ describe("planEpisodes", () => {
   });
 
   it.each(cases)("$name", ({ wanted, options, expected }) => {
-    expect(planEpisodes(wanted, options)).toEqual({ picks: [], missing: [], ...expected });
+    const plan = { picks: [], missing: [], ...expected };
+    expect(planEpisodes(wanted, options)).toEqual(plan);
+    expect(planEpisodes([...wanted].reverse(), [...options].reverse())).toEqual(plan);
   });
 });
