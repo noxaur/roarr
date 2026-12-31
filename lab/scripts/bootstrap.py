@@ -21,7 +21,7 @@ SERIES = [("Severance", 371980, "standard"), ("The Expanse", 280619, "standard")
 MOVIES = [438631, 693134, 603, 604, 605]
 
 
-def call(svc, method, path, body=None, api="v3"):
+def call(svc, method, path, body=None, api="v3", optional=False):
     base, key = svc
     url = f"{base}/api/{api}{path}"
     data = json.dumps(body).encode() if body is not None else None
@@ -31,8 +31,10 @@ def call(svc, method, path, body=None, api="v3"):
             raw = r.read()
             return json.loads(raw) if raw else None
     except urllib.error.HTTPError as e:
-        print(f"  ! {method} {path}: {e.code} {e.read()[:400]!r}")
-        return None
+        with e:
+            print(f"  ! {method} {path}: {e.code} {e.read(400)!r}", file=sys.stderr)
+        if not optional:
+            raise
 
 
 def set_field(fields, name, value):
@@ -108,7 +110,7 @@ def library():
     for title, tvdb, kind in SERIES:
         if tvdb in have:
             continue
-        hits = call(SONARR, "GET", f"/series/lookup?term=tvdb:{tvdb}")
+        hits = call(SONARR, "GET", f"/series/lookup?term=tvdb:{tvdb}", optional=True)
         if not hits:
             print("  ! lookup failed", title)
             continue
@@ -124,7 +126,7 @@ def library():
     for tmdb in MOVIES[:3]:  # leave the rest for "add from search" flows
         if tmdb in have:
             continue
-        hit = call(RADARR, "GET", f"/movie/lookup/tmdb?tmdbId={tmdb}")
+        hit = call(RADARR, "GET", f"/movie/lookup/tmdb?tmdbId={tmdb}", optional=True)
         if not hit:
             continue
         hit.update({"qualityProfileId": profile, "rootFolderPath": "/data/media/movies", "monitored": True, "minimumAvailability": "released",
@@ -153,5 +155,5 @@ if __name__ == "__main__":
     prowlarr()
     library()
     time.sleep(5)
-    print("sonarr indexers:", [i["name"] for i in call(SONARR, "GET", "/indexer") or []])
-    print("radarr indexers:", [i["name"] for i in call(RADARR, "GET", "/indexer") or []])
+    print("sonarr indexers:", [i["name"] for i in call(SONARR, "GET", "/indexer", optional=True) or []])
+    print("radarr indexers:", [i["name"] for i in call(RADARR, "GET", "/indexer", optional=True) or []])

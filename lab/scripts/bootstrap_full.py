@@ -4,6 +4,7 @@ set up Seerr against it with Sonarr/Radarr. Prints the env lines roarr needs.
 Run after bootstrap.py with `--profile full` services up. Stdlib only."""
 import http.cookiejar
 import json
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -22,11 +23,29 @@ def req(base, method, path, body=None, headers=None, opener=None):
             raw = res.read()
             return json.loads(raw) if raw else None
     except urllib.error.HTTPError as e:
-        print(f"  ! {method} {path}: {e.code} {e.read()[:300]!r}")
-        return None
+        with e:
+            print(f"  ! {method} {path}: {e.code} {e.read(300)!r}", file=sys.stderr)
+        raise
+
+
+def wait(url, check):
+    for _ in range(90):
+        try:
+            with urllib.request.urlopen(url, timeout=3) as res:
+                ready = check(res)
+                if ready:
+                    return ready
+        except urllib.error.HTTPError as e:
+            e.close()
+        except (urllib.error.URLError, ConnectionError, TimeoutError, json.JSONDecodeError):
+            pass
+        time.sleep(2)
+    sys.exit(f"{url} never came up")
 
 
 def jellyfin():
+    # Jellyfin serves public info during startup while the wizard still returns 503.
+    wait(JF + "/health", lambda r: r.read().strip() == b"Healthy")
     info = req(JF, "GET", "/System/Info/Public")
     if not info.get("StartupWizardCompleted", info.get("startupWizardCompleted")):
         req(JF, "POST", "/Startup/Configuration", {"UICulture": "en-US", "MetadataCountryCode": "US", "PreferredMetadataLanguage": "en"})
@@ -47,15 +66,22 @@ def jellyfin():
     if not key:
         req(JF, "POST", "/Auth/Keys?app=roarr", headers=tok)
         keys = req(JF, "GET", "/Auth/Keys", headers=tok)["Items"]
-        key = next(k["AccessToken"] for k in keys if k.get("AppName") == "roarr")
+        key = next((k["AccessToken"] for k in keys if k.get("AppName") == "roarr"), None)
     return key
 
 
 def seerr():
+    settings = wait(SEERR + "/api/v1/settings/public", json.load)
     jar = http.cookiejar.CookieJar()
     op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
-    body = {"username": "admin", "password": "adminadmin", "hostname": "jellyfin", "port": 8096, "useSsl": False, "urlBase": "", "email": "admin@lab.local", "serverType": 2}
-    if req(SEERR, "POST", "/api/v1/auth/jellyfin", body, opener=op) is None:
+    body = {"username": "admin", "password": "adminadmin"}
+    if settings.get("mediaServerType") != 2:
+        body.update(hostname="jellyfin", port=8096, useSsl=False, urlBase="", email="admin@lab.local", serverType=2)
+    try:
+        req(SEERR, "POST", "/api/v1/auth/jellyfin", body, opener=op)
+    except urllib.error.HTTPError as e:
+        if e.code != 400 or "serverType" not in body:
+            raise
         body.pop("serverType")
         req(SEERR, "POST", "/api/v1/auth/jellyfin", body, opener=op)
     for kind, port, key, root in (("sonarr", 8989, "0123456789abcdef0123456789abcd01", "/data/media/tv"), ("radarr", 7878, "0123456789abcdef0123456789abcd02", "/data/media/movies")):
@@ -75,7 +101,15 @@ def seerr():
     return main.get("apiKey")
 
 
-if __name__ == "__main__":
+def main():
     jk = jellyfin()
+    if not jk:
+        sys.exit("Jellyfin did not return an API key")
     sk = seerr()
+    if not sk:
+        sys.exit("Seerr did not return an API key")
     print(f"JELLYFIN_URL=http://jellyfin:8096\nJELLYFIN_API_KEY={jk}\nSEERR_URL=http://seerr:5055\nSEERR_API_KEY={sk}")
+
+
+if __name__ == "__main__":
+    main()

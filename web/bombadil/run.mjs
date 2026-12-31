@@ -3,6 +3,7 @@ import { once } from "node:events";
 import { globSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, dirname } from "node:path";
+import { parseArgs } from "node:util";
 import { preview } from "vite";
 import { server as api } from "../mock/server.mjs";
 
@@ -29,26 +30,32 @@ const ui = await preview({
 try {
   const url = `http://127.0.0.1:${ui.httpServer.address().port}${path}`;
   const args = process.argv.slice(2);
-  if (!args.includes("--chrome-variant")) {
+  const { values } = parseArgs({
+    args,
+    strict: false,
+    options: { "chrome-variant": { type: "string" }, "time-limit": { type: "string" }, reproduce: { type: "string" } },
+  });
+  if (!values.headless) args.push("--headless");
+  const variant = values["chrome-variant"];
+  if (variant === undefined || variant === "headless-shell") {
     const cache = process.env.PLAYWRIGHT_BROWSERS_PATH || `${homedir()}/.cache/ms-playwright`;
     const shell = globSync(`${cache}/chromium_headless_shell-*/*/chrome-headless-shell`).sort().at(-1);
     if (shell) {
       process.env.PATH += delimiter + dirname(shell);
-      args.push("--chrome-variant", "headless-shell");
+      if (variant === undefined) args.push("--chrome-variant", "headless-shell");
     }
   }
-  if (!args.includes("--reproduce")) {
-    args.push("--exit-on-violation");
-    const index = args.indexOf("--time-limit");
-    const limit = index < 0 ? process.env.BOMBADIL_TIME ?? "1m" : args[index + 1];
+  if (values.reproduce === undefined) {
+    if (!values["exit-on-violation"]) args.push("--exit-on-violation");
+    const limit = values["time-limit"] ?? process.env.BOMBADIL_TIME ?? "1m";
     // Bombadil exits successfully if the run ends before a pending deadline.
-    if (suite && limit?.endsWith("s") && Number(limit.slice(0, -1)) < 7) {
+    if (suite && typeof limit === "string" && limit.endsWith("s") && Number(limit.slice(0, -1)) < 7) {
       throw new Error("Use at least 7s per scenario so the startup and search checks can expire.");
     }
-    if (index < 0) args.push("--time-limit", limit);
+    if (values["time-limit"] === undefined) args.push("--time-limit", limit);
   }
   const spec = suite ? "bombadil/suite.ts" : "bombadil/roarr.ts";
-  const child = spawn("bombadil", ["browser", "test", url, spec, "--headless", ...args], { stdio: "inherit" });
+  const child = spawn("bombadil", ["browser", "test", url, spec, ...args], { stdio: "inherit" });
   const [code] = await once(child, "exit");
   process.exitCode = code ?? 1;
 } finally {

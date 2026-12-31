@@ -84,7 +84,7 @@ saved value again.
 | `INDEXER_TIMEOUT` | `30` | Seconds before giving up on a slow indexer. |
 | `CACHE_MINUTES` | `20` | How long indexer answers are reused. |
 | `PORT` | `3847` | |
-| `VERIFY_MEDIA` | `auto` | Check finished downloads with ffprobe/ffmpeg. `auto` is on when `ffprobe` is installed (`FFPROBE_PATH`, `FFMPEG_PATH` override the lookup, for the AV1 converter too). |
+| `VERIFY_MEDIA` | `auto` | Check finished downloads with ffprobe/ffmpeg. `auto` is on when `ffprobe` is installed. `FFPROBE_PATH` and `FFMPEG_PATH` override the lookup for checks and AV1 conversion. With `VERIFY_MEDIA=true` or an explicit probe path, native imports wait for an unavailable probe to return. `false` turns checks off. |
 | `VERIFY_PATH_MAP` | — | `client=roarr` path prefixes, comma-separated, when roarr sees qBittorrent's files under another path (`/downloads=/data/downloads`). |
 
 ### AV1 converter (optional, off by default)
@@ -162,6 +162,13 @@ Open a show to choose episodes. For a movie outside your library, press
 **Get** on its card or use <kbd>⌘↵</kbd> or <kbd>Ctrl+↵</kbd> on the
 focused result. Browsing leaves your library alone until you grab a release.
 
+If Seerr takes longer than 350 ms and both Sonarr and Radarr are connected,
+roarr also asks them. Their results can appear first if both lookups succeed
+and at least one finds a title. If one lookup fails, roarr waits for Seerr
+and keeps any matches if Seerr also fails or times out. These fallback
+results interleave shows and movies without Seerr's ranking, ratings or
+request status.
+
 **See what indexers have, fast.** roarr talks to Prowlarr one indexer at a
 time *in parallel* and streams each answer to the page as it arrives. A slow
 or dead indexer never blocks the others. Every release is parsed and scored
@@ -185,7 +192,7 @@ list, re-ranked for your selection so a 60-episode pack drops below the
 single episode you asked for.
 
 If a link fails or a client refuses a release, roarr automatically tries
-the next best match for just the missing items, up to four rounds in all.
+the next best match for just the missing items, up to four attempts per item.
 A manual pick goes first. Its alternatives follow your usual preferences.
 A lost response after submission stops retries because the download may
 already be running. Failed attempts are skipped for this request only.
@@ -193,7 +200,7 @@ already be running. Failed attempts are skipped for this request only.
 **Watch-first packs.** When a pack goes to qBittorrent, roarr:
 1. Downloads its files in episode order: a rolling priority window plus
    sequential pieces.
-2. Skips episodes you already have.
+2. Skips files outside your selection and keeps requested replacements.
 3. Imports each finished episode into Sonarr right away, by copy/hardlink so
    the torrent keeps seeding.
 4. Has Jellyfin refresh that show.
@@ -270,6 +277,8 @@ With `IMPORT_MODE=native` roarr does it itself:
 
 4. Jellyfin refreshes the title. Sonarr/Radarr rescan it too, if they
    are still configured and know it.
+5. Once the import succeeds and seeding stops, roarr removes the torrent
+   and its download files automatically. Library files stay in place.
 
 Packs still download watch-first, in episode order. A better release
 replaces the old file and its subtitles. An equal or worse release is

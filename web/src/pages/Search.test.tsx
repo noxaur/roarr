@@ -1,12 +1,15 @@
+// @vitest-environment happy-dom
+import { act } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, it, vi } from "vitest";
-import type { DiscoverItem, LibraryItem } from "@/lib/api";
+import { api, type DiscoverItem, type LibraryItem } from "@/lib/api";
 import { forget, put } from "@/lib/cache";
 import { Router } from "@/lib/router";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { SearchPage, useTitleSearch } from "./Search";
 
-const shelf = { library: [] as LibraryItem[], libraryLoaded: true };
+const shelf = { library: [] as LibraryItem[], libraryLoaded: true, reloadActivity: vi.fn(), reloadLibrary: vi.fn() };
 vi.mock("@/lib/store", () => ({ useStore: () => shelf }));
 
 const local: LibraryItem = { key: "tv:7", kind: "tv", id: 7, title: "Dune", year: 2000, have: 2, total: 3, monitored: true };
@@ -32,7 +35,30 @@ function render(query: string, results?: DiscoverItem[]) {
 afterEach(() => {
   shelf.library = [];
   forget("discover:");
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+it("prevents a second Get after confirmation while the library catches up", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("location", new URL("http://localhost/search?q=Dune"));
+  put("discover:dune", { results: [movie] });
+  const auto = vi.spyOn(api, "auto").mockResolvedValue({
+    grabs: [{ release: "Dune", fills: 1, result: { ok: true, message: "sent" } }], message: "sent", waitedMs: 0,
+  });
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(<Router><TooltipProvider><Page /></TooltipProvider></Router>));
+    await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Get Dune (2021)"]')!.click());
+    await act(async () => {
+      host.querySelector("input")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true }));
+    });
+    expect(auto).toHaveBeenCalledTimes(1);
+    expect(host.textContent).toContain("Sent");
+  } finally {
+    act(() => root.unmount());
+  }
 });
 
 it("shows the rated library immediately while discovery is pending", () => {

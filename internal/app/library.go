@@ -60,6 +60,15 @@ type Patch struct {
 	Errors map[string]string `json:"errors"`
 }
 
+const LibraryFirstBatch = 64
+
+// LibraryUpdate carries either a patch or a temporary screen of titles.
+// A non-nil, empty preview withdraws the screen after a source change.
+type LibraryUpdate struct {
+	Patch
+	Preview []LibraryItem
+}
+
 type Library struct {
 	app *App
 
@@ -73,16 +82,20 @@ type Library struct {
 
 	etag               string
 	started, published uint64
+	retryOnError       uint64
 	errors             map[string]string
+	coldTV, coldMovies bool
 	kick               chan struct{}
-	subs               map[chan Patch]struct{}
+	subs               map[chan LibraryUpdate]struct{}
+	preview            []LibraryItem
 	last               Patch
 }
 
 func newLibrary(a *App) *Library {
 	return &Library{
 		app: a, errors: map[string]string{},
-		kick: make(chan struct{}, 1), subs: map[chan Patch]struct{}{},
+		coldTV: true, coldMovies: true,
+		kick: make(chan struct{}, 1), subs: map[chan LibraryUpdate]struct{}{},
 	}
 }
 
@@ -90,10 +103,13 @@ func newLibrary(a *App) *Library {
 // available) and registration under one lock, so no patch falls between them.
 // cancel may be called more than once; a subscriber that falls behind is
 // dropped (its channel closes) and must resync.
-func (l *Library) Subscribe() (LibrarySnapshot, Patch, <-chan Patch, func()) {
+func (l *Library) Subscribe() (LibrarySnapshot, Patch, <-chan LibraryUpdate, func()) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	s := make(chan Patch, 8)
+	s := make(chan LibraryUpdate, 8)
+	if l.preview != nil {
+		s <- LibraryUpdate{Preview: l.preview}
+	}
 	l.subs[s] = struct{}{}
 	cancel := func() {
 		l.mu.Lock()
@@ -166,13 +182,19 @@ func (l *Library) changeSources(old, next *Clients) {
 	defer l.mu.Unlock()
 	l.published = l.started // discard loads still running against the old clients
 	if l.etag == "" {
+		if l.preview != nil {
+			l.preview = nil
+			l.sendLocked(LibraryUpdate{Preview: []LibraryItem{}})
+		}
 		return
 	}
 	errs := maps.Clone(l.errors)
 	if tv {
+		l.coldTV = l.coldTV && old.Sonarr == nil
 		delete(errs, "sonarr")
 	}
 	if movie {
+		l.coldMovies = l.coldMovies && old.Radarr == nil
 		delete(errs, "radarr")
 	}
 	var kept []LibraryItem
@@ -192,6 +214,29 @@ func (l *Library) Refresh(ctx context.Context) {
 	}
 }
 
+// The early load can reach an app still starting up. When discovery finishes,
+// give that load one more chance, even if its response is still in flight.
+func (l *Library) retryFailedLoad() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.started > l.published {
+		l.retryOnError = l.started
+	} else {
+		l.retryAfterDiscoveryLocked()
+	}
+}
+
+func (l *Library) coldFailuresLocked() (bool, bool) {
+	return l.coldTV && l.errors["sonarr"] != "", l.coldMovies && l.errors["radarr"] != ""
+}
+
+func (l *Library) retryAfterDiscoveryLocked() {
+	// Startup retries already cover cold failures without querying healthy sources.
+	if tv, movies := l.coldFailuresLocked(); !tv && !movies && len(l.errors) > 0 {
+		l.Refresh(context.Background())
+	}
+}
+
 // Only an explicit [] means the library is empty. On a decode error
 // even a nonempty slice may contain incomplete rows.
 func requireList[T any](items []T, err error) ([]T, error) {
@@ -206,23 +251,62 @@ func requireList[T any](items []T, err error) ([]T, error) {
 
 // Load reloads synchronously.
 func (l *Library) Load(ctx context.Context) {
+	l.load(ctx, false)
+}
+
+// load reports whether any source still hasn't answered since startup.
+func (l *Library) load(ctx context.Context, retry bool) bool {
 	l.mu.Lock()
+	loadTV, loadMovies := true, true
+	if retry {
+		loadTV, loadMovies = l.coldFailuresLocked()
+		// A partial retry must never supersede a full refresh in flight.
+		if l.started != l.published || !loadTV && !loadMovies {
+			l.mu.Unlock()
+			return loadTV || loadMovies
+		}
+	}
 	l.started++
 	load := l.started
+	canPreview := l.etag == "" && l.preview == nil
 	l.mu.Unlock()
 
 	c := l.app.C()
 	var (
 		wg                  sync.WaitGroup
+		first               sync.Once
 		series              []arr.Series
 		movies              []arr.Movie
 		seriesErr, movieErr error
 	)
-	if c.Sonarr != nil {
-		wg.Go(func() { series, seriesErr = requireList(c.Sonarr.AllSeries(ctx)) })
+	preview := func(shows []arr.Series, films []arr.Movie) {
+		if !canPreview || c.Sonarr == nil || c.Radarr == nil {
+			return
+		}
+		first.Do(func() {
+			if len(shows)+len(films) == 0 {
+				return
+			}
+			items := c.libraryItems(shows[:min(len(shows), LibraryFirstBatch)], films[:min(len(films), LibraryFirstBatch)])
+			l.mu.Lock()
+			defer l.mu.Unlock()
+			if load > l.published && l.etag == "" && l.preview == nil {
+				l.preview = items
+				l.sendLocked(LibraryUpdate{Preview: items})
+			}
+		})
 	}
-	if c.Radarr != nil {
-		wg.Go(func() { movies, movieErr = requireList(c.Radarr.Movies(ctx)) })
+	if loadTV && c.Sonarr != nil {
+		wg.Go(func() {
+			series, seriesErr = requireList(c.Sonarr.AllSeries(ctx))
+			preview(series, nil)
+		})
+	}
+	if loadMovies && c.Radarr != nil {
+		wg.Go(func() {
+			movies, movieErr = requireList(c.Radarr.Movies(ctx))
+			preview(nil, movies)
+		})
 	}
 	wg.Wait()
 
@@ -234,6 +318,44 @@ func (l *Library) Load(ctx context.Context) {
 		errs["radarr"] = movieErr.Error()
 	}
 
+	items := c.libraryItems(series, movies)
+	if !retry {
+		items = l.app.appendNativeItems(items)
+	}
+	l.mu.Lock()
+	if load > l.published {
+		l.published = load
+		l.coldTV = l.coldTV && series == nil
+		l.coldMovies = l.coldMovies && movies == nil
+		if retry {
+			// A cold source has never supplied rows. All existing rows stay.
+			next := maps.Clone(l.errors)
+			if loadTV {
+				delete(next, "sonarr")
+			}
+			if loadMovies {
+				delete(next, "radarr")
+			}
+			maps.Copy(next, errs)
+			if !maps.Equal(next, l.errors) {
+				l.installLocked(append(items, l.items...), next)
+			}
+		} else {
+			l.applyLocked(items, errs)
+		}
+		if load == l.retryOnError {
+			l.retryAfterDiscoveryLocked()
+		}
+	}
+	coldTV, coldMovies := l.coldFailuresLocked()
+	l.mu.Unlock()
+	for k, v := range errs {
+		slog.Warn("library refresh failed", "service", k, "err", v)
+	}
+	return coldTV || coldMovies
+}
+
+func (c *Clients) libraryItems(series []arr.Series, movies []arr.Movie) []LibraryItem {
 	items := make([]LibraryItem, 0, len(series)+len(movies))
 	tv, movie := c.librarySource(media.TV), c.librarySource(media.Movie)
 	for _, s := range series {
@@ -246,16 +368,7 @@ func (l *Library) Load(ctx context.Context) {
 		it.Source = movie
 		items = append(items, it)
 	}
-	items = l.app.appendNativeItems(items)
-	l.mu.Lock()
-	if load > l.published {
-		l.published = load
-		l.applyLocked(items, errs)
-	}
-	l.mu.Unlock()
-	for k, v := range errs {
-		slog.Warn("library refresh failed", "service", k, "err", v)
-	}
+	return items
 }
 
 // applyLocked installs a freshly loaded library and delivers the change to
@@ -309,6 +422,7 @@ func (l *Library) installLocked(items []LibraryItem, errs map[string]string) {
 		}
 	}
 	l.items, l.byKey, l.etag, l.errors = items, byKey, etag, errs
+	l.preview = nil
 	l.publishLocked(p)
 }
 
@@ -336,16 +450,19 @@ func (l *Library) diffLocked(items []LibraryItem, byKey map[string]int, errs map
 	return p
 }
 
-// publishLocked drops a subscriber whose buffer is full instead of blocking
-// the load; the client reconnects with its etag and resyncs.
 func (l *Library) publishLocked(p Patch) {
 	l.last = Patch{}
 	if p.From != "" && len(p.Upsert)+len(p.Remove) <= 32 {
 		l.last = p
 	}
+	l.sendLocked(LibraryUpdate{Patch: p})
+}
+
+// A full subscriber buffer drops the connection so it can resync.
+func (l *Library) sendLocked(update LibraryUpdate) {
 	for s := range l.subs {
 		select {
-		case s <- p:
+		case s <- update:
 		default:
 			delete(l.subs, s)
 			close(s)
@@ -362,16 +479,41 @@ func sortKey(it LibraryItem) string {
 }
 
 func (l *Library) loop(ctx context.Context) {
-	l.Load(ctx)
+	if ctx.Err() != nil {
+		return
+	}
+	// Publishing an empty snapshot before discovery would clear a cached shelf.
+	if l.app.C().waitingForLibrary(l.app.Settings.Get()) {
+		select {
+		case <-ctx.Done():
+			return
+		case <-l.kick:
+		}
+	}
+	cold := l.load(ctx, false)
 	t := time.NewTicker(90 * time.Second)
 	defer t.Stop()
+	backoff := time.Second
 	for {
+		var retry <-chan time.Time
+		if cold && backoff > 0 && backoff <= 32*time.Second {
+			retry = time.After(backoff)
+		}
+		retryOnly := false
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+			backoff = 0
+		case <-retry:
+			retryOnly = true
+			backoff *= 2
 		case <-l.kick:
-			time.Sleep(300 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(300 * time.Millisecond):
+			}
 			// This load covers kicks during the delay. Keep any that arrive during Load.
 			select {
 			case <-l.kick:
@@ -379,7 +521,7 @@ func (l *Library) loop(ctx context.Context) {
 			}
 		}
 		lctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		l.Load(lctx)
+		cold = l.load(lctx, retryOnly)
 		cancel()
 	}
 }
@@ -387,7 +529,7 @@ func (l *Library) loop(ctx context.Context) {
 func seriesItem(s arr.Series) LibraryItem {
 	it := LibraryItem{
 		Key: "tv:" + strconv.Itoa(s.ID), Kind: media.TV, ID: s.ID, Title: s.Title, SortTitle: s.SortTitle, Year: s.Year,
-		Poster: arr.Poster(s.Images), Rating: s.Rating(), Status: s.Status, Network: s.Network, Monitored: s.Monitored,
+		Poster: arr.Poster(s.Images), Rating: s.Ratings.Value, Status: s.Status, Network: s.Network, Monitored: s.Monitored,
 		TvdbID: s.TvdbID, TmdbID: s.TmdbID, ImdbID: s.ImdbID, Anime: s.SeriesType == "anime",
 	}
 	if s.Statistics != nil {
@@ -408,7 +550,7 @@ func seriesItem(s arr.Series) LibraryItem {
 func movieItem(m arr.Movie) LibraryItem {
 	it := LibraryItem{
 		Key: "movie:" + strconv.Itoa(m.ID), Kind: media.Movie, ID: m.ID, Title: m.Title, Year: m.Year,
-		Poster: arr.Poster(m.Images), Rating: m.Rating(), Status: m.Status, Network: m.Studio, Monitored: m.Monitored,
+		Poster: arr.Poster(m.Images), Rating: m.Ratings.Tmdb.Value, Status: m.Status, Network: m.Studio, Monitored: m.Monitored,
 		TmdbID: m.TmdbID, ImdbID: m.ImdbID, Total: 1, SizeOnDisk: m.SizeOnDisk,
 	}
 	if m.HasFile {

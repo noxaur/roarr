@@ -40,8 +40,8 @@ export interface EpisodeDetail {
   file?: FileInfo;
 }
 
-/** A file on disk, as Sonarr/Radarr describe it. */
 export interface FileInfo {
+  downloadId?: string;
   id: number;
   path: string;
   size: number;
@@ -180,8 +180,10 @@ export interface Release {
   guid: string;
   downloadUrl?: string;
   magnetUrl?: string;
+  alternateLinks?: string[];
   infoUrl?: string;
   infoHash?: string;
+  mergeRank: number;
   info: ReleaseInfo;
   kind: string;
   covers?: number[];
@@ -223,6 +225,7 @@ export interface GrabResult {
   ok: boolean;
   via?: string;
   message: string;
+  warning?: string;
   rejections?: string[];
   retryable?: boolean;
   unconfirmed?: boolean;
@@ -407,7 +410,6 @@ export interface ImportSettings {
 export type VerifyLevel = "pass" | "warn" | "fail" | "skip";
 
 export interface VerifyCheck {
-  /** payload | streams | duration | picture | resolution | codec | hdr | bitdepth | audio | subtitles */
   name: string;
   level: VerifyLevel;
   reason: string;
@@ -433,6 +435,8 @@ export interface Verdict {
 
 /** One download followed by the verifier (app.VerifyRecord). */
 export interface VerifyRecord {
+  tmdbId?: number;
+  tvdbId?: number;
   hash: string;
   source: string;
   kind: Kind;
@@ -444,6 +448,7 @@ export interface VerifyRecord {
   added: string;
   state: "pending" | "checking" | "done";
   verdict?: Verdict;
+  fileVerdicts?: Record<string, Verdict>;
   dismissed?: boolean;
   rejected?: boolean;
   regrab?: { at: string; auto: boolean; message: string; note?: string; error?: string; result?: AutoResult };
@@ -492,6 +497,8 @@ export interface TranscodeStatus {
   scheduled?: boolean;
   /** When the schedule next opens or closes. */
   nextChange?: string;
+  /** Seconds east of UTC at the next schedule change. */
+  nextChangeOffset?: number;
   /** The server's time zone, in which the schedule is read; offset in seconds east of UTC. */
   zone?: string;
   zoneOffset?: number;
@@ -632,16 +639,15 @@ export function setUnauthorizedHandler(f: () => void) {
   onUnauthorized = f;
 }
 
-/** Sends a request. Resolves to the answer when it is 2xx or 304; throws an ApiError otherwise. */
-async function send(method: string, path: string, body?: unknown, headers?: Record<string, string>): Promise<Response> {
+async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
   const res = await fetch(path, {
     method,
-    headers: { "X-Roarr": "1", ...(body !== undefined ? { "Content-Type": "application/json" } : {}), ...headers },
+    headers: { "X-Roarr": "1", ...(body !== undefined ? { "Content-Type": "application/json" } : {}) },
     body: body !== undefined ? JSON.stringify(body) : undefined,
     credentials: "same-origin",
   });
   if (res.status === 401 && !path.startsWith("/api/login")) onUnauthorized();
-  if (!res.ok && res.status !== 304) {
+  if (!res.ok) {
     let msg = res.statusText;
     try {
       const j = await res.json();
@@ -654,10 +660,8 @@ async function send(method: string, path: string, body?: unknown, headers?: Reco
     }
     throw new ApiError(res.status, msg);
   }
-  return res;
+  return res.json();
 }
-
-const call = async <T>(method: string, path: string, body?: unknown) => (await send(method, path, body)).json() as Promise<T>;
 
 type LibraryTarget = Pick<LibraryItem, "kind" | "id" | "source">;
 
@@ -728,14 +732,14 @@ export const api = {
   verify: ({ summary = false } = {}) => call<VerifyList>("GET", `/api/verify${summary ? "?summary=1" : ""}`),
   verifyRecheck: (hash: string) => call<VerifyRecord>("POST", `/api/verify/${encodeURIComponent(hash)}/recheck`, {}),
   verifyRegrab: (hash: string) => call<VerifyRecord>("POST", `/api/verify/${encodeURIComponent(hash)}/regrab`, {}),
-  verifyDismiss: (hash: string) => call<VerifyRecord>("POST", `/api/verify/${encodeURIComponent(hash)}/dismiss`, {}),
+  verifyDismiss: (hash: string, file?: string) =>
+    call<VerifyRecord>("POST", `/api/verify/${encodeURIComponent(hash)}/dismiss${file ? `?file=${encodeURIComponent(file)}` : ""}`, {}),
   transcode: () => call<TranscodeStatus>("GET", "/api/transcode"),
   transcodeSummary: () => call<TranscodeStatus>("GET", "/api/transcode?summary=1"),
   transcodeFor: (kind: Kind, titleId: number) => call<TranscodeStatus>("GET", `/api/transcode?kind=${kind}&titleId=${titleId}`),
   transcodePause: (paused: boolean, { summary = false } = {}) =>
     call<TranscodeStatus>("POST", `/api/transcode/${paused ? "pause" : "resume"}${summary ? "?summary=1" : ""}`, {}),
   imports: () => call<ImportsSummary>("GET", "/api/imports?summary=1"),
-  blocklist: () => call<{ items: Blocked[] }>("GET", "/api/blocklist"),
   unblock: (id: string) => call<{ ok: boolean }>("DELETE", `/api/blocklist/${encodeURIComponent(id)}`),
   takeoverPlan: () => call<TakeoverPlan>("GET", "/api/takeover"),
   startTakeover: () => call<TakeoverPlan>("POST", "/api/takeover", {}),

@@ -122,7 +122,7 @@ func TestNativeImportsSeasonPackEpisodeByEpisode(t *testing.T) {
 		}
 	}
 	fq := &fakeQBit{prio: map[string]string{},
-		torrent: qbit.Torrent{Hash: "abc", Name: pack, State: "downloading", Progress: 0.5, SavePath: "/downloads/"},
+		torrent: qbit.Torrent{Hash: "abc", Name: pack, Category: "roarr", AddedOn: time.Now().Unix(), State: "downloading", Progress: 0.5, SavePath: "/downloads/"},
 		files: []qbit.File{
 			{Index: 0, Name: pack + "/The.Show.S01E01.1080p.WEB-DL-GRP.mkv", Size: 3, Progress: 1, Priority: 1},
 			{Index: 1, Name: pack + "/The.Show.S01E01.1080p.WEB-DL-GRP.en.srt", Size: 4, Progress: 1, Priority: 1},
@@ -141,7 +141,7 @@ func TestNativeImportsSeasonPackEpisodeByEpisode(t *testing.T) {
 	if err := a.Native.Store().PutTitle(title); err != nil {
 		t.Fatal(err)
 	}
-	a.Native.Track(NativeJob{Hash: "ABC", Release: pack, Kind: media.TV, TitleKey: title.Key(), TitleName: title.Title, Watch: true, Wanted: [][2]int{{1, 1}, {1, 2}}})
+	a.Native.Track(NativeJob{Hash: "ABC", SeedCategory: "roarr", Release: pack, Kind: media.TV, TitleKey: title.Key(), TitleName: title.Title, Watch: true, Wanted: [][2]int{{1, 1}, {1, 2}}})
 
 	ctx := context.Background()
 	a.Native.tick(ctx)
@@ -175,7 +175,7 @@ func TestNativeImportsSeasonPackEpisodeByEpisode(t *testing.T) {
 		t.Fatal("unfinished subtitle imported")
 	}
 	a.Native = newNative(a, a.DataDir)
-	if j := a.Native.Jobs()[0]; j.State != "importing" || !j.Files[1].Imported || !j.Files[1].waitingForSubs() {
+	if j := a.Native.Jobs()[0]; j.State != "importing" || !j.Files[1].Imported || !j.Files[1].waitingForSubs() || j.SeedAddedOn != 0 {
 		t.Fatalf("lost the import or its pending subtitle on restart: %+v", j)
 	}
 
@@ -196,7 +196,7 @@ func TestNativeImportsSeasonPackEpisodeByEpisode(t *testing.T) {
 	}
 	// Restart: jobs and the library store come back from /config.
 	n2 := newNative(a, filepath.Join(dir, "config"))
-	if got := n2.Jobs(); len(got) != 1 || got[0].State != "done" || len(got[0].Files[1].SubsPlaced) != 1 || !n2.Store().HasEpisode(title.Key(), 1, 2) {
+	if got := n2.Jobs(); len(got) != 1 || got[0].State != "done" || got[0].SeedAddedOn != fq.torrent.AddedOn || len(got[0].Files[1].SubsPlaced) != 1 || !n2.Store().HasEpisode(title.Key(), 1, 2) {
 		t.Fatal("state not persisted")
 	}
 	// Synthetic show pages count natively imported episodes as on disk.
@@ -207,7 +207,7 @@ func TestNativeImportsSeasonPackEpisodeByEpisode(t *testing.T) {
 	}
 }
 
-func TestNativePackSkipsOnlyCompleteUnrequestedFiles(t *testing.T) {
+func TestNativePackWithAndWithoutAssignments(t *testing.T) {
 	a, _, dir := nativeLibraryApp(t)
 	n := a.Native
 	title := importer.Title{Kind: media.TV, Title: "The Show", TmdbID: 7, Folder: "My Show"}
@@ -228,12 +228,12 @@ func TestNativePackSkipsOnlyCompleteUnrequestedFiles(t *testing.T) {
 	); err != nil {
 		t.Fatal(err)
 	}
-	j := &NativeJob{Kind: media.TV, Wanted: [][2]int{{1, 6}}}
+	j := &NativeJob{Kind: media.TV}
 	src := []importer.SourceFile{
 		{Rel: "Show.S00E01.mkv", Size: 10},
 		{Rel: "Show.S01E01E02.mkv", Size: 20}, // E01 is only in the name, the record covers E02
 		{Rel: "Show.S01E03E04.mkv", Size: 30}, // only E03 exists
-		{Rel: "Show.S01E05E06.mkv", Size: 40}, // E06 requested
+		{Rel: "Show.S01E05E06.mkv", Size: 40}, // both exist
 		{Rel: "Show.S02E01.mkv", Size: 50},
 		{Rel: "Show.S02E02E03.mkv", Size: 60},
 		{Rel: "Show.S02E01.mp4", Size: 1},
@@ -244,7 +244,7 @@ func TestNativePackSkipsOnlyCompleteUnrequestedFiles(t *testing.T) {
 		index[f.Rel] = i
 	}
 	files, skips := n.placements(j, title, src, index)
-	want := []bool{true, false, false, false, false, true}
+	want := []bool{true, false, false, true, false, true}
 	if len(files) != len(want) || len(skips) != 1 || !strings.HasPrefix(skips[0], "Show.S02E01.mp4: ") {
 		t.Fatalf("files %+v, skips %v", files, skips)
 	}
@@ -255,6 +255,16 @@ func TestNativePackSkipsOnlyCompleteUnrequestedFiles(t *testing.T) {
 	}
 	if subs := files[4].SubIndexes; len(subs) != 1 || subs[0] != 7 {
 		t.Errorf("subtitle indexes %v", subs)
+	}
+
+	// E06 is an explicit replacement. Its file is indivisible, even
+	// though E05 was not selected. Missing files elsewhere stay off.
+	j.Wanted = [][2]int{{1, 6}}
+	files, _ = n.placements(j, title, src, index)
+	for _, f := range files {
+		if f.Skipped != (f.Index != 3) {
+			t.Errorf("assigned E06, got %+v", f)
+		}
 	}
 }
 
@@ -277,6 +287,117 @@ func TestNativePackChecksAgainAtImport(t *testing.T) {
 	}
 	if files, _ := n.placements(j, title, src, nil); len(files) != 1 || !files[0].Skipped {
 		t.Fatalf("new plan %+v", files)
+	}
+}
+
+func TestNativePackKeepsStandaloneUpgradeWhenLargerPairOverlaps(t *testing.T) {
+	a, _, _ := nativeLibraryApp(t)
+	show := importer.Title{Kind: media.TV, Title: "Show", TmdbID: 7}
+	writeLib(t, filepath.Join(a.Native.Importer().TitleFolder(show), "Season 01", "Show.S01E02.mkv"))
+	src := []importer.SourceFile{
+		{Rel: "Show.S01E02-E03.mkv", Size: 100},
+		{Rel: "Show.S01E03.mkv", Size: 50},
+		{Rel: "Show.S01E03.en.srt", Size: 1},
+	}
+	job := &NativeJob{Kind: media.TV, Wanted: [][2]int{{1, 3}}}
+	files, _ := a.Native.placements(job, show, src, nil)
+	if len(files) != 2 || files[1].Skipped || files[1].Placement.Video.Rel != src[1].Rel || len(files[1].Placement.Subtitles) != 1 {
+		t.Fatalf("lost standalone E03: %+v", files)
+	}
+	job.Wanted = append(job.Wanted, [2]int{1, 2})
+	files, _ = a.Native.placements(job, show, src, nil)
+	if len(files) != 1 || files[0].Skipped || files[0].Placement.Video.Rel != src[0].Rel {
+		t.Fatalf("both requested, expected the larger pair: %+v", files)
+	}
+}
+
+func TestNativeReplacementKeepsUnrequestedEpisodeAfterRestart(t *testing.T) {
+	dir := t.TempDir()
+	fq := &fakeQBit{prio: map[string]string{},
+		torrent: qbit.Torrent{Hash: goodHash, State: "downloading", Progress: .6, SavePath: "/downloads"},
+		files: []qbit.File{
+			{Index: 0, Name: "Show.S01E01.mkv", Size: 5, Progress: 1},
+			{Index: 1, Name: "Show.S01E02-E03.mkv", Size: 5, Progress: .2},
+		}}
+	a := nativeTestApp(t, dir, fq)
+	show := importer.Title{Kind: media.TV, Title: "Show", TmdbID: 7, Episodes: []importer.Episode{
+		{Season: 1, Number: 1}, {Season: 1, Number: 2}, {Season: 1, Number: 3},
+	}}
+	if err := a.Native.Store().PutTitle(show); err != nil {
+		t.Fatal(err)
+	}
+	a.Verify = newVerification(a, a.DataDir)
+	a.Verify.tools, a.Verify.runner = verify.Tools{FFprobe: "test"}, silentVideo
+	a.Hooks.BeforeImport(a.Verify.beforeImport)
+	src := func(name, body string) importer.SourceFile {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return importer.SourceFile{Rel: name, Path: path}
+	}
+	old := importer.Placement{Season: 1, Episodes: []int{2}, Video: src("Show.S01E02.mkv", "original"),
+		Subtitles: []importer.SubtitleRef{{File: src("Show.S01E02.en.srt", "captions"), Info: importer.SubtitleInfo{Lang: "en"}}}}
+	res, err := a.Native.Importer().Import(t.Context(), importer.Request{Title: show, Placement: old, Hash: deadHash, Release: "Show.S01E02.720p.HDTV"})
+	if err != nil || len(res.Subtitles) != 1 {
+		t.Fatalf("original import: %+v, %v", res, err)
+	}
+	for _, path := range []string{old.Video.Path, old.Subtitles[0].File.Path} {
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	original, err := os.Stat(res.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, ok := a.Native.Store().Record(res.Path)
+	if !ok || record.Hash != deadHash || !reflect.DeepEqual(record.Subtitles, res.Subtitles) {
+		t.Fatalf("original ownership: %+v", record)
+	}
+	for _, f := range fq.files {
+		writeLib(t, filepath.Join(dir, "downloads", f.Name))
+	}
+	if err := a.Native.Track(NativeJob{Hash: goodHash, Kind: media.TV, TitleKey: show.Key(),
+		Release: "Show.S01.1080p.WEB-DL", Wanted: [][2]int{{1, 1}, {1, 3}}}); err != nil {
+		t.Fatal(err)
+	}
+	a.Native.tick(t.Context())
+	a = nativeTestApp(t, dir, fq)
+	fq.mu.Lock()
+	fq.files[1].Progress, fq.torrent.Progress = 1, 1
+	fq.mu.Unlock()
+	a.Native.tick(t.Context())
+	a = nativeTestApp(t, dir, fq)
+
+	if files := a.Native.Jobs()[0].Files; len(files) != 2 || !files[0].Imported || !files[1].Skipped || !strings.Contains(files[1].Note, "S01E02") {
+		t.Errorf("expected to skip the file overlapping E02: %+v", files)
+	}
+	store := a.Native.Store()
+	if got, ok := store.Record(res.Path); !ok || !reflect.DeepEqual(got, record) {
+		t.Errorf("original ownership changed: %+v", got)
+	}
+	if now, err := os.Stat(res.Path); err != nil || !os.SameFile(original, now) {
+		t.Errorf("original video displaced: %v", err)
+	}
+	for path, want := range map[string]string{res.Path: "original", res.Subtitles[0]: "captions"} {
+		if got, err := os.ReadFile(path); err != nil || string(got) != want {
+			t.Errorf("%s: got %q, %v", path, got, err)
+		}
+	}
+	d, err := a.Series(t.Context(), NativeID(show), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f := episode(d, 1, 2).File; f == nil || f.DownloadID != deadHash {
+		t.Fatalf("lost E02's warning association: %+v", f)
+	}
+	if r, ok := newVerification(a, a.DataDir).Record(deadHash); !ok || r.Verdict == nil || r.Verdict.Level != verify.Warn {
+		t.Errorf("lost warning: %+v", r)
+	}
+	if f := episode(d, 1, 1).File; f == nil || f.DownloadID != goodHash || episode(d, 1, 3).HasFile || store.FileCount() != 2 {
+		t.Errorf("expected only the separate E01 and original E02: %+v", store.Files(show.Key()))
 	}
 }
 
@@ -376,6 +497,19 @@ func TestNativeImportHoldsBackAFake(t *testing.T) {
 	}
 }
 
+func TestNativeWarningAfterImport(t *testing.T) {
+	a, _ := nativeMovieApp(t, string(silentVideo))
+	a.Native.tick(t.Context())
+	d, err := a.Movie(t.Context(), 9)
+	if err != nil || d.File == nil || len(a.Native.activity()) != 0 {
+		t.Fatalf("expected a completed import: %+v, %v", d, err)
+	}
+	r, ok := a.Verify.Record(d.File.DownloadID)
+	if !ok || r.Verdict == nil || r.Verdict.Level != verify.Warn || r.TmdbID != d.TmdbID {
+		t.Fatalf("movie file %+v lost its warning: %+v", d.File, r)
+	}
+}
+
 func TestNativeImportIsQueuedForTranscode(t *testing.T) {
 	// No ffmpeg: the picture check is skipped, and so is the verdict.
 	a, dest := nativeMovieApp(t, `{"streams":[{"index":0,"codec_type":"video","codec_name":"h264","width":1920,"height":1080},{"index":1,"codec_type":"audio","codec_name":"aac","channels":2}],"format":{"format_name":"matroska,webm","duration":"6000"}}`)
@@ -389,6 +523,21 @@ func TestNativeImportIsQueuedForTranscode(t *testing.T) {
 	jobs := a.Transcode.Status().Jobs
 	if len(jobs) != 1 || jobs[0].Path != dest || jobs[0].Kind != media.Movie || jobs[0].Title != "The Movie" {
 		t.Fatalf("transcode queue %+v, want the library file", jobs)
+	}
+	if got := a.TitleTranscodes(media.Movie, 9).Jobs; len(got) != 1 || got[0].Path != dest || got[0].TitleID != 9 {
+		t.Fatalf("native title missing its conversion: %+v", got)
+	}
+	if got := a.TitleTranscodes(media.Movie, 10).Jobs; len(got) != 0 {
+		t.Fatalf("another title received this conversion: %+v", got)
+	}
+	if id := a.Transcode.Status().Jobs[0].TitleID; id != 0 {
+		t.Errorf("native conversion acquired a Radarr rescan ID: %d", id)
+	}
+	if err := a.Native.store.Forget(dest); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.TitleTranscodes(media.Movie, 9).Jobs; len(got) != 0 {
+		t.Fatalf("removed file still converts on title page: %+v", got)
 	}
 }
 
@@ -874,6 +1023,55 @@ func TestNativeMonitorsOnlyAcceptedWatchGrabs(t *testing.T) {
 	}
 }
 
+func TestNativeReportsFailedLibrarySave(t *testing.T) {
+	for _, mode := range []string{"write error", "memory only"} {
+		t.Run(mode, func(t *testing.T) {
+			a, q, show := replaceApp(t)
+			path := filepath.Join(a.DataDir, "library.json")
+			if mode == "memory only" {
+				if err := os.WriteFile(path, []byte("invalid"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				a = nativeTestApp(t, filepath.Dir(a.DataDir), q)
+				if err := a.Native.Store().PutTitle(show); err != nil {
+					t.Fatal(err)
+				}
+				setSearchResults(t, a, arr.SearchResult{Title: "Show.S01E01.1080p.WEB-DL-A", IndexerID: 1, Protocol: "torrent", Seeders: ptr(50), Size: 2 << 30, MagnetURL: "magnet:?xt=urn:btih:" + deadHash})
+			} else if err := os.Mkdir(path+".tmp", 0700); err != nil {
+				t.Fatal(err)
+			}
+			res, err := a.Auto(t.Context(), AutoRequest{Kind: media.TV, SeriesID: NativeID(show), EpisodeIDs: []int{10001}})
+			if err != nil || !q.has(deadHash) || len(res.Grabs) != 1 || !res.Grabs[0].Result.Unconfirmed || !strings.Contains(res.Message, "library.json") || strings.Contains(res.Message, "Grabbed") {
+				t.Fatalf("library save failure: %+v %v", res, err)
+			}
+		})
+	}
+}
+
+func TestNativeReplacementRetainsUnconfirmedGrabWarning(t *testing.T) {
+	a, q, show := replaceApp(t)
+	if _, err := a.Auto(t.Context(), AutoRequest{Kind: media.TV, SeriesID: NativeID(show), EpisodeIDs: []int{10001}}); err != nil {
+		t.Fatal(err)
+	}
+	a.Verify = newVerification(a, a.DataDir)
+	a.Verify.recs[deadHash] = &VerifyRecord{Hash: deadHash, Added: time.Now(), Source: "roarr", State: "done", Verdict: &verify.Verdict{Level: verify.Fail}}
+	if err := os.Mkdir(filepath.Join(a.DataDir, "library.json.tmp"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Native.Replace(t.Context(), deadHash, "retry", false)
+	if err != nil || !q.has(goodHash) || len(res.Grabs) != 1 || !res.Grabs[0].Result.Unconfirmed {
+		t.Fatalf("replacement: %+v %v", res, err)
+	}
+	old := newNative(a, a.DataDir).jobs[deadHash]
+	if old.State == "replaced" || !strings.Contains(old.Replacement, "library.json") {
+		t.Fatalf("unconfirmed replacement reported as complete: %+v", old)
+	}
+	r, _ := a.Verify.Record(deadHash)
+	if r.Regrab == nil || r.Regrab.Error != "" || !strings.Contains(r.Regrab.Message, "library.json") {
+		t.Fatalf("lost unconfirmed verdict: %+v", r.Regrab)
+	}
+}
+
 func TestNativeRetriesSavingAcceptedDownloadOnQuietTick(t *testing.T) {
 	a, fq, show := replaceApp(t)
 	n := a.Native
@@ -887,7 +1085,8 @@ func TestNativeRetriesSavingAcceptedDownloadOnQuietTick(t *testing.T) {
 		t.Fatalf("expected only the first pick: %+v, %v", result, err)
 	}
 	res := result.Grabs[0].Result
-	if !res.OK || res.Retryable || res.Hash != deadHash || !strings.Contains(res.Message, "native.json") || !strings.Contains(result.Message, "native.json") {
+	if !res.OK || !res.Unconfirmed || res.Retryable || res.Hash != deadHash || !strings.Contains(res.Warning, "native.json") ||
+		!strings.Contains(result.Message, "native.json") || strings.Contains(result.Message, "Grabbed") {
 		t.Errorf("accepted grab must indicate a save failure: %+v", result)
 	}
 	n.tick(t.Context()) // still cannot save the first sighting
@@ -952,6 +1151,149 @@ func TestNativeImportRetryAfterRestart(t *testing.T) {
 			files := n.store.Files(title.Key())
 			if n.Jobs()[0].State != "done" || len(files) != 1 || !fileExists(files[0].Path) || subtitle && (len(files[0].Subtitles) != 1 || !fileExists(files[0].Subtitles[0])) {
 				t.Fatalf("failed to recover: %+v, files %+v", n.Jobs(), files)
+			}
+		})
+	}
+}
+
+func TestNativeWaitsForFinalNameInActiveFolder(t *testing.T) {
+	dir := t.TempDir()
+	const video = "Show.S01E01.mkv"
+	const sub = "Show.S01E01.en.srt"
+	fq := &fakeQBit{prio: map[string]string{},
+		torrent: qbit.Torrent{Hash: goodHash, State: "downloading", Progress: 0.5, SavePath: "/downloads", DownloadPath: "/downloads/temp"},
+		files: []qbit.File{{Name: video, Progress: 1, Size: 5}, {Name: sub, Index: 1, Progress: 1, Size: 5},
+			{Name: "Show.S01E02.mkv", Index: 2, Size: 5}}}
+	a := nativeTestApp(t, dir, fq)
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	title := importer.Title{Kind: media.TV, Title: "Show", TmdbID: 7}
+	check(a.Native.store.PutTitle(title))
+	check(a.Native.Track(NativeJob{Hash: goodHash, Kind: media.TV, TitleKey: title.Key(), Release: "Show.S01"}))
+	dl := filepath.Join(dir, "downloads")
+	src := filepath.Join(dl, "temp", video)
+	writeLib(t, src+".!qB")
+	check(os.WriteFile(src, []byte("stale"), 0o644))
+	writeLib(t, filepath.Join(dl, "temp", sub))
+	for _, name := range []string{video, sub} {
+		check(os.WriteFile(filepath.Join(dl, name), []byte("stale"), 0o644))
+	}
+	var checked []string
+	a.Hooks.BeforeImport(func(_ context.Context, c importer.Candidate) error {
+		checked = append(checked, c.Source)
+		return nil
+	})
+	for range 32 {
+		a.Native.tick(t.Context())
+	}
+	if f := a.Native.Jobs()[0].Files[0]; f.Error != "" || f.Attempts != 0 || len(checked) != 0 {
+		t.Fatalf("premature import: %+v, checked %q", f, checked)
+	}
+	check(os.Rename(src+".!qB", src))
+	n := newNative(a, a.DataDir)
+	n.tick(t.Context())
+	r := n.store.Files(title.Key())
+	if len(r) != 1 || r[0].Source != src || len(r[0].Subtitles) != 1 || !reflect.DeepEqual(checked, []string{src}) {
+		t.Fatalf("wrong source: %+v, checked %q", r, checked)
+	}
+	for _, path := range []string{r[0].Path, r[0].Subtitles[0]} {
+		if b, err := os.ReadFile(path); err != nil || string(b) != "video" {
+			t.Fatalf("%s = %q, %v", path, b, err)
+		}
+	}
+	// Once the pack finishes, the final folder takes precedence.
+	next := fq.files[2].Name
+	writeLib(t, filepath.Join(dl, next))
+	check(os.WriteFile(filepath.Join(dl, "temp", next), []byte("stale"), 0o644))
+	fq.mu.Lock()
+	fq.files[2].Progress, fq.torrent.Progress, fq.torrent.State = 1, 1, "uploading"
+	fq.mu.Unlock()
+	n.tick(t.Context())
+	if j := n.Jobs()[0]; j.State != "done" || !reflect.DeepEqual(checked, []string{src, filepath.Join(dl, next)}) {
+		t.Fatalf("finished pack: %+v, checked %q", j, checked)
+	}
+}
+
+func TestNativeExtendsActivePackAssignments(t *testing.T) {
+	for _, watch := range []bool{true, false} {
+		t.Run(map[bool]string{true: "watch-first", false: "normal"}[watch], func(t *testing.T) {
+			fq := &swarmQBit{state: "downloading", torrents: map[string]qbit.Torrent{}, files: map[string][]qbit.File{goodHash: {
+				{Index: 0, Name: "Show.S01E01.mkv", Priority: 1},
+				{Index: 1, Name: "Show.S01E02.mkv", Priority: 1},
+				{Index: 2, Name: "Show.S01E03.mkv", Priority: 1},
+			}}}
+			var calls []string
+			a := nativeTestApp(t, t.TempDir(), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v2/app/webapiVersion":
+					w.Write([]byte("2.11.0"))
+					return
+				case "/api/v2/torrents/add":
+					if r.FormValue("stopped") != "true" || magnetHash(r.FormValue("urls")) != goodHash {
+						t.Error("pack should start stopped with the expected hash")
+					}
+					if fq.has(goodHash) {
+						http.Error(w, "already added", http.StatusConflict)
+						return
+					}
+				case "/api/v2/torrents/filePrio":
+					if r.FormValue("hash") != goodHash {
+						t.Error("wrong torrent")
+					}
+					fq.mu.Lock()
+					calls = append(calls, r.FormValue("id")+"="+r.FormValue("priority"))
+					fq.mu.Unlock()
+					return
+				}
+				fq.ServeHTTP(w, r)
+			}))
+			show := importer.Title{Kind: media.TV, Title: "Show", TmdbID: 7, Episodes: []importer.Episode{
+				{Season: 1, Number: 1}, {Season: 1, Number: 2}, {Season: 1, Number: 3},
+			}}
+			if err := a.Native.Store().PutTitle(show); err != nil {
+				t.Fatal(err)
+			}
+			grab := func(id int) {
+				t.Helper()
+				res, err := a.Grab(t.Context(), GrabRequest{Kind: media.TV, SeriesID: 7, EpisodeIDs: []int{id}, WatchFirst: &watch,
+					Release: Release{Title: "Show.S01.1080p.WEB-DL", MagnetURL: "magnet:?xt=urn:btih:" + goodHash}})
+				if err != nil || !res.OK || res.Hash != goodHash {
+					t.Fatal(res, err)
+				}
+				a.Native.tick(t.Context())
+			}
+			grab(10001)
+			fq.mu.Lock()
+			want := []string{"1|2=0"}
+			if watch {
+				want = append(want, "0=7")
+				fq.files[goodHash][0].Priority = qbit.PrioMax
+			}
+			fq.files[goodHash][1].Priority, fq.files[goodHash][2].Priority = 0, 0
+			if !reflect.DeepEqual(calls, want) {
+				t.Errorf("initial priorities %v, want %v", calls, want)
+			}
+			calls = nil
+			fq.mu.Unlock()
+
+			grab(10002)
+			fq.mu.Lock()
+			defer fq.mu.Unlock()
+			want = []string{"2=0", "1=1"}
+			if watch {
+				want[1] = "1=6"
+			}
+			if !reflect.DeepEqual(calls, want) {
+				t.Errorf("expanded priorities %v, want %v", calls, want)
+			}
+			jobs := newNative(a, a.DataDir).Jobs()
+			if len(jobs) != 1 || !reflect.DeepEqual(jobs[0].Wanted, [][2]int{{1, 1}, {1, 2}}) ||
+				len(jobs[0].Files) != 3 || jobs[0].Files[0].Skipped || jobs[0].Files[1].Skipped || !jobs[0].Files[2].Skipped {
+				t.Fatalf("after restart: %+v", jobs)
 			}
 		})
 	}

@@ -241,6 +241,48 @@ describe("LiveSync", () => {
     vi.useRealTimers();
   });
 
+  it("keeps an early service preview editable and separate from the sorted batches", () => {
+    const { sync, sockets, states, previews, synced } = setup(state({ etag: "" }));
+    sync.start();
+    const ws = sockets[0];
+    const titles = Array.from({ length: 11 }, (_, i) => item(`tv:${i}`, `Show ${String(i).padStart(2, "0")}`));
+    ws.message({ type: "preview", items: [titles[7], titles[1]] });
+    expect(previews[0]).toEqual([titles[1], titles[7]]);
+    sync.patch(["tv:7"], { monitored: false });
+    ws.message({ type: "batch", offset: 0, items: titles.slice(0, 4) });
+    expect(previews.at(-1)).toEqual([...titles.slice(0, 4), { ...titles[7], monitored: false }]);
+    ws.message({ type: "batch", offset: 4, items: titles.slice(4, 10) });
+    expect(previews.at(-1)).toEqual(titles.slice(0, 10).with(7, { ...titles[7], monitored: false }));
+    expect(sync.status).toBe("connecting");
+    expect(sync.state).toEqual(state({ etag: "" }));
+    expect(states).toEqual([]);
+    expect(synced).not.toHaveBeenCalled();
+    ws.message({ type: "batch", offset: 10, items: titles.slice(10), etag: "2", errors: {} });
+    expect(states).toEqual([state({ etag: "2", items: titles })]);
+    expect(synced).toHaveBeenCalledOnce();
+  });
+
+  it("drops early edits on disconnect and replaces a withdrawn preview with a small first patch", () => {
+    const { sync, sockets, previews, states } = setup(state({ etag: "" }));
+    const show = item("tv:1", "Show");
+    sync.start();
+    sockets[0].message({ type: "preview", items: [show] });
+    sync.patch([show.key], { monitored: false });
+    sockets[0].fail();
+    expect(previews.at(-1)).toEqual([]);
+    sync.wake();
+    expect(sockets[1].url).toBe("/live?since=");
+    sockets[1].message({ type: "preview", items: [show] });
+    expect(previews.at(-1)).toEqual([show]);
+    put(show.key, "old");
+    sockets[1].message({ type: "preview", items: [] });
+    expect(previews.at(-1)).toEqual([]);
+    expect(peek(show.key)).toBeUndefined();
+    expect(states).toEqual([]);
+    sockets[1].message({ type: "patch", from: "", etag: "2", upsert: [], remove: [], errors: { radarr: "down" } });
+    expect(states).toEqual([state({ etag: "2", errors: { radarr: "down" } })]);
+  });
+
   it("shows growing prefixes on a cold shelf and commits only the complete server copy", () => {
     const { sync, sockets, states, previews, synced, activity } = setup(state({ etag: "" }));
     sync.start();
@@ -273,6 +315,7 @@ describe("LiveSync", () => {
     const held = sync.state;
     const a = item("tv:2", "Andor");
     const b = item("tv:3", "Beacon");
+    sockets[0].message({ type: "preview", items: [a] });
     sockets[0].message({ type: "batch", offset: 0, items: [a] });
     sockets[0].fail();
     sync.wake();
@@ -479,6 +522,25 @@ describe("LiveSync", () => {
     expect(sync.state).toEqual(state({ etag: "2", items: [item("tv:1", "Severance")] }));
   });
 
+  it("replaces an optimistic shelf with the first patch after a cold restart", () => {
+    const { sync, sockets, states, previews } = setup();
+    sync.start();
+    sync.patch(["tv:1"], { monitored: false });
+    put("tv:1", "old");
+    sockets[0].fail();
+    sync.wake();
+    expect(sockets[1].url).toBe("/live?since=");
+    const items = [item("tv:2", "Andor", { id: 2 })];
+    sockets[1].message({ type: "preview", items });
+    expect(previews).toEqual([]);
+    sockets[1].message({ type: "patch", from: "", etag: "2", upsert: items, remove: [], errors: {} });
+    expect(states.at(-1)).toEqual(state({ etag: "2", items }));
+    expect(peek("tv:1")).toBeUndefined();
+    sockets[1].message({ type: "current", etag: "2" });
+    expect(sync.state.items).toEqual(items);
+    sync.destroy();
+  });
+
   it("delivers the feeds without touching the library copy", () => {
     const { sync, sockets, states, synced, activity, verify, appStatus, requests } = setup();
     sync.start();
@@ -490,13 +552,15 @@ describe("LiveSync", () => {
 
     sockets[0].message({ type: "activity", items: [downloading], errors: { sonarr: "down" } });
     sockets[0].message({ type: "verify", enabled: true, items: [checked] });
+    sockets[0].message({ type: "verify", enabled: false, items: [checked] });
     const status = { version: "1", importMode: "native", standalone: true, library: { tv: "roarr", movie: "roarr" }, seerrAutoFetch: true, languages: ["English"] };
     sockets[0].message({ type: "status", ...status });
     sockets[0].message({ type: "requests", pending: 3 });
     sockets[0].message({ type: "requests", pending: null });
 
     expect(activity).toHaveBeenCalledWith([downloading], { sonarr: "down" });
-    expect(verify).toHaveBeenCalledWith([checked]);
+    expect(verify).toHaveBeenNthCalledWith(1, [checked], true);
+    expect(verify).toHaveBeenNthCalledWith(2, [checked], false);
     expect(appStatus).toHaveBeenCalledWith(status);
     expect(requests.mock.calls).toEqual([[3], [null]]);
     expect(sync.state).toBe(before);

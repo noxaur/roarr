@@ -132,6 +132,9 @@ func TestVerifyLearnAndBlock(t *testing.T) {
 	if _, err := v.Dismiss(r.Hash); err != nil {
 		t.Fatal(err)
 	}
+	if v.annotate(rel).Rejected {
+		t.Fatal("dismissal must unblock an already-searched release")
+	}
 	v = newVerification(&App{}, dir)
 	if v.annotate(rel).Rejected {
 		t.Fatal("dismissed release must not be blocked")
@@ -140,6 +143,108 @@ func TestVerifyLearnAndBlock(t *testing.T) {
 	if nilV.annotate(rel).Rejected || nilV.Enabled() || nilV.Records(0, 0) != nil {
 		t.Fatal("nil verification must be inert")
 	}
+}
+
+func TestVerifyAnnotateAfterRestartAndPrune(t *testing.T) {
+	dir := t.TempDir()
+	v := newVerification(&App{}, dir)
+	v.follow(VerifyRecord{Hash: badHash, Release: "Show.Σ.S01", Added: time.Now().Add(-31 * 24 * time.Hour)})
+	v.update(badHash, func(r *VerifyRecord) {
+		r.State, r.Verdict = "done", &verify.Verdict{Level: verify.Fail, Summary: "no video"}
+	})
+	if err := v.save(); err != nil {
+		t.Fatal(err)
+	}
+	v = newVerification(&App{}, dir)
+	rel := Release{Title: "ſhow.ς.s01", Reasons: []string{"existing"}}
+	if got := v.annotate(rel); !got.Rejected || !slices.Equal(got.Reasons, []string{"existing", "failed verification: no video"}) {
+		t.Fatalf("case-folded release after restart = %+v", got)
+	}
+	v.update(badHash, func(r *VerifyRecord) {
+		r.Release, r.Rejected, r.Verdict = "İ.S01", true, nil
+	})
+	if v.annotate(rel).Rejected || v.annotate(Release{Title: "i.S01"}).Rejected {
+		t.Fatal("stale release name or a match outside strings.EqualFold")
+	}
+	renamed := Release{Title: "another name", InfoHash: goodHash}
+	if got := v.annotate(renamed, badHash); !got.Rejected || !slices.Equal(got.Reasons, []string{"thrown away after download"}) {
+		t.Fatalf("secondary hash after update = %+v", got)
+	}
+	v.prune()
+	if v.annotate(renamed, badHash).Rejected || v.annotate(Release{Title: "İ.S01"}).Rejected {
+		t.Fatal("pruned record still blocks a search result")
+	}
+}
+
+func TestVerifyReasonForSharedRelease(t *testing.T) {
+	dir := t.TempDir()
+	v := newVerification(&App{}, dir)
+	now := time.Now()
+	v.follow(VerifyRecord{Hash: goodHash, Release: "Show.S01", Added: now.Add(-time.Hour), Rejected: true})
+	v.follow(VerifyRecord{Hash: badHash, Release: "SHOW.S01", Added: now, Verdict: &verify.Verdict{Level: verify.Fail, Summary: "no video"}})
+	if err := v.save(); err != nil {
+		t.Fatal(err)
+	}
+	const failed, discarded = "failed verification: no video", "thrown away after download"
+	check := func(hash, want string, others ...string) {
+		t.Helper()
+		got := v.annotate(Release{Title: "Show.S01", InfoHash: hash}, others...)
+		if !got.Rejected || !slices.Equal(got.Reasons, []string{want}) {
+			t.Fatalf("hash %q, alternatives %v: got %v, want %q", hash, others, got.Reasons, want)
+		}
+	}
+	check("", failed)
+	v = newVerification(&App{}, dir)
+	check("", failed)
+	check(goodHash, discarded, badHash)
+	check(deadHash, discarded, goodHash)
+	v.update(goodHash, func(r *VerifyRecord) { r.Added = now })
+	check("", discarded) // equal timestamps, smaller hash first
+	v.update(goodHash, func(r *VerifyRecord) { r.Added = now.Add(-time.Hour) })
+	check("", failed)
+	if _, err := v.Dismiss(badHash); err != nil {
+		t.Fatal(err)
+	}
+	check("", discarded)
+}
+
+func TestSearchReflectsRecheckedHybrid(t *testing.T) {
+	magnet := "magnet:?xt=urn:btih:" + goodHash + "&xt=urn:btmh:1220" + badHash + strings.Repeat("0", 24)
+	a := searchApp(t, []arr.SearchResult{{
+		Title: "The.Expanse.S02E01.1080p.WEB-DL.H264-GRP", Size: 1 << 30, Seeders: ptr(50),
+		Indexer: "one", IndexerID: 1, Protocol: "torrent", MagnetURL: magnet,
+	}})
+	v := newVerification(a, t.TempDir())
+	a.Verify = v
+	v.tools, v.runner = verify.Tools{FFprobe: "test"}, silentVideo
+	dir := t.TempDir()
+	writeLib(t, filepath.Join(dir, "video.mkv"))
+	v.learn("sonarr", []arr.QueueRecord{{DownloadID: badHash, Title: "Renamed", Status: "completed", OutputPath: dir}})
+	check := func(want ...string) {
+		t.Helper()
+		s, err := a.Search(t.Context(), Target{Kind: media.TV, Series: testShow()}, Scope{Seasons: []int{2}}, func(SearchEvent) {})
+		if err != nil || s.count() != 1 {
+			t.Fatalf("search: %v, %v", s, err)
+		}
+		if got := s.All()[0]; got.Rejected != (len(want) > 0) || !slices.Equal(got.Reasons, want) {
+			t.Fatalf("rejected %v, reasons %v, want %v", got.Rejected, got.Reasons, want)
+		}
+	}
+	check()
+	exe := filepath.Join(dir, "install.exe")
+	writeLib(t, exe)
+	r, err := v.Recheck(t.Context(), badHash)
+	if err != nil || !r.Failed() {
+		t.Fatalf("expected failed recheck: %+v, %v", r.Verdict, err)
+	}
+	check("failed verification: " + r.Verdict.Summary)
+	if err := os.Remove(exe); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := v.Recheck(t.Context(), badHash); err != nil || r.Failed() {
+		t.Fatalf("clean recheck: %+v, %v", r.Verdict, err)
+	}
+	check()
 }
 
 func TestRecheckReportsFileListFailure(t *testing.T) {
@@ -410,5 +515,60 @@ func TestVerifyReportsUnsavedActions(t *testing.T) {
 	v.tick(t.Context())
 	if got := newVerification(v.app, dir).mustRecord("nzb"); got.Verdict == nil || got.Regrab == nil {
 		t.Fatalf("save did not recover: %+v", got)
+	}
+}
+
+// Keep the search warm and vary only the verification history. Every
+// twentieth download is blocked, and none match the 100 search results.
+func BenchmarkSearchVerification(b *testing.B) {
+	rows := make([]arr.SearchResult, 100)
+	for i := range rows {
+		rows[i] = arr.SearchResult{
+			Title: fmt.Sprintf("The.Expanse.S02E%02d.1080p.AMZN.WEB-DL.ENG.DDP5.1.ENGLISH.SUBS.H264-GRP%d", i%10+1, i/10),
+			Size:  1 << 30, Indexer: "one", IndexerID: 1, Seeders: ptr(50), Protocol: "torrent",
+			InfoHash: fmt.Sprintf("%040x", i+1), DownloadURL: "http://example.invalid/download",
+		}
+	}
+	for _, tc := range []struct {
+		name    string
+		history int
+		rebuild bool
+	}{
+		{"empty", 0, false},
+		{"one", 1, false},
+		{"warm5000", 5000, false},
+		{"rebuild5000", 5000, true},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			a := searchApp(b, rows)
+			v := &Verification{recs: make(map[string]*VerifyRecord, tc.history)}
+			a.Verify = v
+			for i := range tc.history {
+				hash := fmt.Sprintf("%040x", i+1_000_000)
+				v.recs[hash] = &VerifyRecord{
+					Hash: hash, Release: fmt.Sprintf("History.S01E%02d.1080p.AMZN.WEB-DL.H264-GRP%d", i%20+1, i/20),
+					State: "done", Verdict: &verify.Verdict{Level: verify.Pass}, Rejected: i%20 == 0,
+				}
+			}
+			target := Target{Kind: media.TV, Series: testShow()}
+			run := func() {
+				total := 0
+				_, err := a.Search(b.Context(), target, Scope{Seasons: []int{2}}, func(ev SearchEvent) {
+					total += len(ev.Releases)
+				})
+				if err != nil || total != len(rows) {
+					b.Fatalf("got %d releases, err %v", total, err)
+				}
+			}
+			run()
+			changed := fmt.Sprintf("%040x", 1_000_000)
+			b.ReportAllocs()
+			for b.Loop() {
+				if tc.rebuild {
+					v.update(changed, func(r *VerifyRecord) { r.Rejected = !r.Rejected })
+				}
+				run()
+			}
+		})
 	}
 }

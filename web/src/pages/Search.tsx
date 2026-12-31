@@ -12,7 +12,7 @@ import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/segmented";
 import { CellStrip, Empty, Kbd, Notice, PageHeader, Spinner, State, libraryCells } from "@/components/kit";
-import { PosterGrid, PosterImg, ViewToggle } from "@/components/Poster";
+import { PosterShelf, PosterImg, ViewToggle } from "@/components/Poster";
 
 type Result = DiscoverItem & { href: string; local?: LibraryItem };
 type Scope = Kind | "all";
@@ -41,18 +41,19 @@ function resultsFor(local: LibraryItem[], remote: DiscoverItem[], scope: Scope) 
 }
 
 type Discovery = { results: DiscoverItem[] };
+const DISCOVERY_TTL = 5 * 60_000;
 
 function useDiscovery(term: string) {
   const key = term.length >= 2 ? `discover:${term.toLowerCase()}` : "";
   const [answer, setAnswer] = useState<{ key: string; error?: string }>();
   const [revision, setRevision] = useState(0);
-  const data = key ? peek<Discovery>(key) : undefined;
+  const data = key ? peek<Discovery>(key, DISCOVERY_TTL) : undefined;
 
   useEffect(() => {
     if (!key) return;
     let current = true;
     const timer = setTimeout(() => {
-      cached(key, () => api.discover(term), 5 * 60_000).then(
+      cached(key, () => api.discover(term), DISCOVERY_TTL).then(
         () => { if (current) setAnswer({ key }); },
         (e) => { if (current) setAnswer({ key, error: errText(e) }); },
       );
@@ -79,19 +80,23 @@ const PAGE_SIZE = 24;
 
 // Keep pending grabs in the shell when a title page replaces Search.
 export function useTitleSearch() {
-  const { navigate } = useRouter();
+  const { path, navigate } = useRouter();
   const inputRef = useRef<HTMLInputElement>(null);
   const [getting, setGetting] = useState(() => new Set<string>());
+  const [sent, setSent] = useState(() => new Set<string>());
+  useEffect(() => {
+    if (path !== "/search" && sent.size) setSent(new Set());
+  }, [path, sent]);
   const openSearch = useCallback(() => {
     if (inputRef.current) {
       inputRef.current.focus();
       inputRef.current.select();
     } else navigate("/search");
   }, [navigate]);
-  return { inputRef, getting, setGetting, openSearch };
+  return { inputRef, getting, setGetting, sent, setSent, openSearch };
 }
 
-export function SearchPage({ inputRef, getting, setGetting }: ReturnType<typeof useTitleSearch>) {
+export function SearchPage({ inputRef, getting, setGetting, sent, setSent }: ReturnType<typeof useTitleSearch>) {
   const { search, navigate } = useRouter();
   const { library, libraryLoaded, reloadActivity, reloadLibrary } = useStore();
   const q = search.get("q") ?? "";
@@ -116,7 +121,7 @@ export function SearchPage({ inputRef, getting, setGetting }: ReturnType<typeof 
   const items = useMemo(() => resultsFor(local.slice(0, count), results ?? [], scope), [local, count, results, scope]);
   const shelf = useRef<HTMLDivElement>(null);
   const get = async (item: Result) => {
-    if (!canGet(item) || getting.has(item.href)) return;
+    if (!canGet(item) || getting.has(item.href) || sent.has(item.href)) return;
     setGetting((s) => new Set(s).add(item.href));
     const res = await autoGet({ kind: "movie", movies: [item.tmdbId] }, item.title);
     setGetting((s) => {
@@ -125,6 +130,7 @@ export function SearchPage({ inputRef, getting, setGetting }: ReturnType<typeof 
       return next;
     });
     if (res) {
+      setSent((s) => new Set(s).add(item.href));
       reloadActivity();
       setTimeout(() => reloadLibrary(), 1200);
     }
@@ -155,7 +161,7 @@ export function SearchPage({ inputRef, getting, setGetting }: ReturnType<typeof 
         className={cn("min-w-0 flex-1 scroll-m-24 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-4 focus-visible:ring-offset-background", list && "flex items-center gap-4")}
       >
         <div aria-hidden className={cn("aspect-[2/3] shrink-0 overflow-hidden rounded-sm bg-muted", list ? "w-14" : "w-full")}>
-          <PosterImg src={item.poster} title={item.title} year={item.year} />
+          <PosterImg src={item.poster} title={item.title} />
         </div>
         <div className={cn("min-w-0", !list && "mt-2")}>
           <div className="line-clamp-2 text-sm font-medium break-words group-hover:text-paper" title={item.title}>{item.title}</div>
@@ -179,11 +185,11 @@ export function SearchPage({ inputRef, getting, setGetting }: ReturnType<typeof 
             {term && "In library"}
           </span>
         ) : item.inLibrary ? <State tone="none">In library</State> : item.requested && <State tone="live">Requested</State>}
-        {canGet(item) && (
+        {canGet(item) && (sent.has(item.href) ? <State tone="live">Sent</State> : (
           <Button variant="outline" size="sm" disabled={getting.has(item.href)} aria-label={`Get ${item.title}${item.year ? ` (${item.year})` : ""}`} onClick={() => get(item)}>
             {getting.has(item.href) ? <Spinner /> : <Download />} Get
           </Button>
-        )}
+        ))}
       </div>
     </div>
   ));
@@ -239,14 +245,14 @@ export function SearchPage({ inputRef, getting, setGetting }: ReturnType<typeof 
           {!libraryLoaded ? "Loading library…" : !term ? "In your library" : loading ? "Searching…" : `${items.length}${more ? "+" : ""} ${items.length === 1 ? "title" : "titles"}`}
         </span>
       </div>
-      {error && <Notice tone="bad">Couldn’t search outside the library. {error} <Button variant="link" size="sm" onClick={retry}>Retry</Button></Notice>}
+      {error && <Notice tone="bad">Couldn’t search outside the library. {error} <Button variant="outline" size="sm" onClick={retry}>Retry</Button></Notice>}
       {!items.length && libraryLoaded && !loading && !error && (
         <Empty>
           {!term ? "Type a title to search for shows and movies." : term.length < 2 ? "Type one more character to search outside your library." : `No matches for “${term}”.`}
         </Empty>
       )}
       <div ref={shelf}>
-        {list ? cards : <PosterGrid min={164}>{cards}</PosterGrid>}
+        {list ? cards : <PosterShelf min={164}>{cards}</PosterShelf>}
       </div>
       {more && (
         <Button variant="outline" className="self-center" onClick={() => update("page", String(page + 1))}>

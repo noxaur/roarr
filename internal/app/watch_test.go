@@ -149,7 +149,7 @@ func TestWatchMarkImportedBySonarr(t *testing.T) {
 	check := func(stage string, want int32) {
 		t.Helper()
 		before := gets.Load()
-		w.markImportedBySonarr(t.Context(), sonarr, j)
+		w.markImportedBySonarr(t.Context(), sonarr, j, nil)
 		got := gets.Load() - before
 		if got != want {
 			t.Errorf("%s: %d Sonarr GETs, want %d", stage, got, want)
@@ -217,6 +217,139 @@ func testWatch(t *testing.T, handler http.HandlerFunc) *WatchFirst {
 	t.Cleanup(srv.Close)
 	a := testApp(t, &Clients{Sonarr: arr.NewSonarr(srv.URL, "k"), QBit: qbit.New(srv.URL, "", "")})
 	return newWatchFirst(a, t.TempDir())
+}
+
+func TestWatchTickSavesOnlyChanges(t *testing.T) {
+	fq := &fakeQBit{
+		torrent: qbit.Torrent{Hash: "abc", State: "stalledDL", Progress: 0.2},
+		files:   []qbit.File{{Index: 0, Name: "Show.S01E01.mkv", Progress: 0.2, Priority: qbit.PrioMax}},
+		prio:    map[string]string{},
+	}
+	qb := httptest.NewServer(fq)
+	defer qb.Close()
+	sonarr := fakeArr(t, map[string]string{
+		"/api/v3/series/7": `{"id":7,"title":"Show"}`,
+		"/api/v3/episode":  `[{"id":101,"seasonNumber":1,"episodeNumber":1,"hasFile":true,"episodeFileId":23}]`,
+	})
+	a := testApp(t, &Clients{Sonarr: arr.NewSonarr(sonarr, "k"), QBit: qbit.New(qb.URL, "", "")})
+	dir := t.TempDir()
+	w := newWatchFirst(a, dir)
+	w.jobs["abc"] = &WatchJob{
+		Hash: "abc", SeriesID: 7, Wanted: []int{101}, Started: true, State: "downloading", Progress: 0.2,
+		Files: []WatchFile{{Index: 0, Name: "Show.S01E01.mkv", EpisodeIDs: []int{101}, Progress: 0.2, Priority: qbit.PrioMax}},
+	}
+	w.save()
+
+	orig := writeJobs
+	defer func() { writeJobs = orig }()
+	writes, fail := 0, false
+	writeJobs = func(name string, b []byte, perm os.FileMode) error {
+		writes++
+		if fail {
+			return os.ErrPermission
+		}
+		return orig(name, b, perm)
+	}
+	poll := func(want int) WatchJob {
+		t.Helper()
+		writes = 0
+		w.tick(t.Context())
+		if writes != want {
+			t.Fatalf("got %d writes, want %d", writes, want)
+		}
+		return newWatchFirst(a, dir).Jobs()[0]
+	}
+
+	if j := poll(1); j.PreviousFiles[101] != 23 {
+		t.Fatalf("did not save the original file ID for an older plan: %+v", j)
+	}
+	w = newWatchFirst(a, dir)
+	poll(0)
+	fq.mu.Lock()
+	fq.files[0].Priority = qbit.PrioNormal
+	fq.mu.Unlock()
+	if j := poll(1); j.Files[0].Priority != qbit.PrioNormal {
+		t.Fatal("lost priority change")
+	}
+	poll(0)
+	fq.mu.Lock()
+	fq.files[0].Progress = 0.3
+	fq.mu.Unlock()
+	fail = true
+	if j := poll(1); j.Files[0].Progress != 0.2 {
+		t.Fatal("failed save replaced the last good snapshot")
+	}
+	fail = false
+	if j := poll(1); j.Files[0].Progress != 0.3 {
+		t.Fatal("unchanged poll did not retry saving file progress")
+	}
+	poll(0)
+	fq.mu.Lock()
+	fq.torrent.DLSpeed = 1024
+	fq.mu.Unlock()
+	if j := poll(1); j.Speed != 1024 {
+		t.Fatal("lost speed change")
+	}
+	poll(0)
+
+	qb.Close()
+	if j := poll(1); j.Message == "" || j.State != "downloading" {
+		t.Fatalf("dropped connection: %+v", j)
+	}
+	poll(0)
+	recovered := httptest.NewServer(fq)
+	defer recovered.Close()
+	a.clients.QBit = qbit.New(recovered.URL, "", "")
+	if j := poll(1); j.Message != "" {
+		t.Fatalf("stale error after recovery: %+v", j)
+	}
+	poll(0)
+}
+
+func TestWatchImportRetrySurvivesConcurrentTrack(t *testing.T) {
+	for _, during := range []string{"manualimport", "episode"} {
+		t.Run(during, func(t *testing.T) {
+			var w *WatchFirst
+			var attempts atomic.Int32
+			w = testWatch(t, func(rw http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/v3/"+during && attempts.Add(1) == 2 {
+					w.Track(WatchJob{Hash: "def"})
+				}
+				switch r.URL.Path {
+				case "/api/v2/torrents/info":
+					fmt.Fprint(rw, `[{"hash":"abc","state":"downloading","progress":0.5}]`)
+				case "/api/v2/torrents/files":
+					fmt.Fprint(rw, `[{"index":0,"name":"01.mkv","progress":1}]`)
+				case "/api/v3/manualimport", "/api/v3/command":
+					if during == "episode" && r.URL.Path == "/api/v3/manualimport" {
+						fmt.Fprint(rw, `[{"path":"/dl/01.mkv"}]`)
+						return
+					}
+					http.Error(rw, "unavailable", http.StatusServiceUnavailable)
+				case "/api/v3/episode":
+					fmt.Fprint(rw, `[{"id":101,"hasFile":false}]`)
+				default:
+					t.Errorf("unexpected request %s", r.URL)
+				}
+			})
+			w.Track(WatchJob{Hash: "abc", SeriesID: 7, Started: true, Files: []WatchFile{
+				{Name: "01.mkv", EpisodeIDs: []int{101}},
+			}})
+			w.tick(t.Context())
+			want := w.jobs["abc"].Message
+			if !strings.Contains(want, "unavailable") {
+				t.Fatalf("expected an import error, got %q", want)
+			}
+			w.tick(t.Context())
+			restarted := newWatchFirst(w.app, filepath.Dir(w.path))
+			if restarted.jobs["def"] == nil {
+				t.Fatal("missing concurrent grab")
+			}
+			if j := restarted.jobs["abc"]; j == nil || j.Message != want || len(j.PendingImports) != 0 {
+				t.Fatalf("restored a transient import state: %+v", j)
+			}
+		})
+	}
 }
 
 func TestWatchTickSharesQueueForMissingHashes(t *testing.T) {
@@ -535,6 +668,17 @@ func TestWatchExpirySurvivesRestart(t *testing.T) {
 	j := w.jobs[badHash]
 	j.Created, j.State = time.Now().Add(-8*24*time.Hour), "done"
 	w.save()
+	if err := os.Mkdir(w.path+".tmp", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	w.tick(t.Context())
+	if len(w.Jobs()) != 0 || len(newWatchFirst(w.app, filepath.Dir(w.path)).Jobs()) != 1 {
+		t.Fatal("failed save should leave the expired job only on disk")
+	}
+	if err := os.Remove(w.path + ".tmp"); err != nil {
+		t.Fatal(err)
+	}
+	w.app.clients = &Clients{}
 	w.tick(t.Context())
 	if got := newWatchFirst(w.app, filepath.Dir(w.path)).Jobs(); len(got) != 0 {
 		t.Fatalf("expired job restored: %+v", got)
@@ -694,5 +838,96 @@ func TestWatchFailureDoesNotAttachToMovieQueue(t *testing.T) {
 	rows, _ := a.Activity(t.Context())
 	if len(rows) != 2 || rows[0].Status != "downloading" || rows[0].Watch != nil || rows[1].ID != "watch:abc" || rows[1].Status != "failed" {
 		t.Fatalf("activity rows: %+v", rows)
+	}
+}
+
+func TestWatchFirstSelectsAssignedFilesOnly(t *testing.T) {
+	var mu sync.Mutex
+	var calls []string
+	a := sonarrPackApp(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v2/torrents/info":
+			fmt.Fprintf(w, `[{"hash":%q,"state":"downloading","seq_dl":true}]`, goodHash)
+		case "/api/v2/torrents/files":
+			fmt.Fprint(w, `[{"index":0,"name":"Show.S01E01.mkv","priority":1},{"index":1,"name":"Show.S01E02.mkv","priority":1}]`)
+		case "/api/v2/torrents/filePrio":
+			mu.Lock()
+			calls = append(calls, r.FormValue("hash")+":"+r.FormValue("id")+"="+r.FormValue("priority"))
+			mu.Unlock()
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	a.Watch.Track(WatchJob{Hash: goodHash, Title: "Show.S01", SeriesID: 7, Wanted: []int{71}, Covers: []int{70, 71}})
+	a.Watch.tick(t.Context())
+	mu.Lock()
+	if !reflect.DeepEqual(calls, []string{goodHash + ":0=0", goodHash + ":1=7"}) {
+		t.Errorf("priorities %v, jobs %+v", calls, a.Watch.Jobs())
+	}
+	calls = nil
+	mu.Unlock()
+	a.Watch.Track(WatchJob{Hash: goodHash, Title: "Show.S01", SeriesID: 7, Wanted: []int{70}, Covers: []int{70, 71}})
+	a.Watch.tick(t.Context())
+	mu.Lock()
+	defer mu.Unlock()
+	if !reflect.DeepEqual(calls, []string{goodHash + ":0=7", goodHash + ":1=6"}) {
+		t.Fatalf("expanded priorities %v, jobs %+v", calls, a.Watch.Jobs())
+	}
+}
+
+func BenchmarkWatchTick(b *testing.B) {
+	for _, mode := range []string{"idle", "stalledDL", "downloading"} {
+		b.Run(mode, func(b *testing.B) {
+			fq := &fakeQBit{torrent: qbit.Torrent{Hash: "abc", State: mode}}
+			qb := httptest.NewServer(fq)
+			defer qb.Close()
+			a := &App{clients: &Clients{QBit: qbit.New(qb.URL, "", ""), Sonarr: arr.NewSonarr(qb.URL, "k")}}
+			w := newWatchFirst(a, b.TempDir())
+			now := time.Now()
+			active := &WatchJob{Hash: "abc", Created: now, Started: true, State: "downloading"}
+			for i := range 24 {
+				priority := qbit.PrioNormal
+				switch i {
+				case 0:
+					priority = qbit.PrioMax
+				case 1:
+					priority = qbit.PrioHigh
+				}
+				name := fmt.Sprintf("Show.S01/Show.S01E%02d.1080p.mkv", i+1)
+				fq.files = append(fq.files, qbit.File{Index: i, Name: name, Priority: priority})
+				active.Files = append(active.Files, WatchFile{Index: i, Name: name, Priority: priority, EpisodeIDs: []int{i + 1}})
+			}
+			for i := range 100 {
+				hash := fmt.Sprintf("%040x", i+1)
+				job := &WatchJob{Hash: hash, Created: now, Started: true, State: "done", Progress: 1}
+				for _, f := range active.Files {
+					f.Imported, f.Progress, f.ImportedAt = true, 1, now.Format(time.RFC3339)
+					job.Files = append(job.Files, f)
+				}
+				w.jobs[hash] = job
+			}
+			if mode != "idle" {
+				w.jobs[active.Hash] = active
+			}
+			w.save()
+			orig := writeJobs
+			defer func() { writeJobs = orig }()
+			var written int64
+			writeJobs = func(name string, buf []byte, perm os.FileMode) error {
+				written += int64(len(buf))
+				return orig(name, buf, perm)
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				if mode == "downloading" {
+					fq.mu.Lock()
+					fq.files[0].Progress += 0.000001
+					fq.torrent.Progress = fq.files[0].Progress / 24
+					fq.mu.Unlock()
+				}
+				w.tick(b.Context())
+			}
+			b.ReportMetric(float64(written)/float64(b.N), "written-B/tick")
+		})
 	}
 }

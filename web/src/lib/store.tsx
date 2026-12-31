@@ -1,32 +1,29 @@
-import { createContext, startTransition, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, startTransition, useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { api, type ActivityItem, type AppStatus, type Kind, type LibraryItem, type VerifyRecord } from "./api";
 import { LiveSync } from "./liveSync";
 import { ARR_KEEPERS, appName } from "./keeper";
-import { downloadGroups } from "./activity";
+import { createActivityFeed, downloadGroups } from "./activity";
 import { forgetTitles } from "./cache";
 
 export { isActive, needsYou } from "./activity";
 
-// App-wide data that many pages share: the library (shipped once, then
-// filtered locally), activity for the nav badge, the request count and how
-// roarr runs. All of it arrives on the live socket.
-
 interface Store {
   user?: string;
   library: LibraryItem[];
+  pinned: Set<string>;
+  setPinned: React.Dispatch<React.SetStateAction<Set<string>>>;
   /** What could not be loaded, by upstream; `library` when the library request itself failed. */
   libraryErrors: Record<string, string>;
   /** False while the shelf only has a loading preview. */
   libraryLoaded: boolean;
-  reloadLibrary: (hard?: boolean) => Promise<void>;
+  reloadLibrary: (hard?: boolean, opts?: { throwOnError: boolean }) => Promise<void>;
   /** Changes titles in the browser at once, before the server confirms. */
   patchLibrary: (keys: Iterable<string>, patch: Partial<LibraryItem>) => void;
-  activity: ActivityItem[];
-  /** Upstreams whose queue could not be read. */
-  activityErrors: Record<string, string>;
+  activityFeed: ReturnType<typeof createActivityFeed>;
   reloadActivity: () => void;
-  /** Download check records, newest first. Empty when checks are off. */
+  /** Download check records, newest first. */
   verify: VerifyRecord[];
+  verifyEnabled?: boolean;
   reloadVerify: () => void;
   /** Pending Seerr requests; null when Seerr is not set up. */
   pendingRequests: number | null;
@@ -128,25 +125,44 @@ export function forgetLocalCopy() {
 
 export function StoreProvider({ children, user }: { children: ReactNode; user?: string }) {
   const [snapshot] = useState(readSnapshot);
+  // Undo remains available after leaving the shelf.
+  const [pinned, setPinned] = useState<Set<string>>(() => {
+    try {
+      return new Set(JSON.parse(localStorage.getItem("roarr.pinned") ?? "[]"));
+    } catch {
+      return new Set();
+    }
+  });
   const [library, setLibrary] = useState<LibraryItem[]>(() => snapshot?.items ?? []);
   const [libraryErrors, setLibraryErrors] = useState<Record<string, string>>(() => snapshot?.errors ?? {});
   const [libraryLoaded, setLoaded] = useState(!!snapshot);
   const [libraryFailure, setLibraryFailure] = useState("");
-  const [activity, setActivity] = useState<ActivityItem[]>([]);
-  const [activityErrors, setActivityErrors] = useState<Record<string, string>>({});
+  const [disconnected, setDisconnected] = useState(false);
+  const [activityFeed] = useState(createActivityFeed);
+  const [verifyEnabled, setVerifyEnabled] = useState<boolean>();
   const [verify, setVerify] = useState<VerifyRecord[]>([]);
   const [pendingRequests, setPending] = useState<number | null>(null);
   const [appStatus, setAppStatus] = useState<AppStatus | null>(null);
   const sync = useRef<LiveSync | null>(null);
   const previewLength = useRef(0);
 
-  const reloadLibrary = useCallback(async (hard = false) => {
+  useEffect(() => {
+    try {
+      localStorage.setItem("roarr.pinned", JSON.stringify([...pinned]));
+    } catch {
+      /* private mode */
+    }
+  }, [pinned]);
+
+  const reloadLibrary = useCallback(async (hard = false, opts?: { throwOnError: boolean }) => {
     try {
       await api.refreshLibrary(hard);
+      setLibraryFailure("");
     } catch (e) {
       // Not a skeleton forever: the shelf shows what it has, and why it is not fresh.
       setLibraryFailure(e instanceof Error ? e.message : String(e));
       if (!previewLength.current) setLoaded(true);
+      if (opts?.throwOnError) throw e;
     }
   }, []);
 
@@ -169,18 +185,31 @@ export function StoreProvider({ children, user }: { children: ReactNode; user?: 
 
   useEffect(() => {
     const writer = snapshotWriter(user);
+    let frame: number | undefined;
+    const cancelPreview = () => {
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      frame = undefined;
+    };
     const machine = new LiveSync({
       initial: { etag: snapshot?.etag ?? "", items: snapshot?.items ?? [], errors: snapshot?.errors ?? {} },
-      onPreview: (items) => {
-        // Show the first screen and edits immediately. A fast finish can
-        // supersede work on a larger preview.
-        if (previewLength.current && items.length > previewLength.current) startTransition(() => setLibrary(items));
+      onPreview: (items, singleSource) => {
+        // A single service's titles can sort anywhere in the combined shelf.
+        // Let a combined batch arriving in the same frame take its place.
+        const growing = frame === undefined && previewLength.current && items.length > previewLength.current;
+        cancelPreview();
+        if (singleSource && items.length) {
+          frame = requestAnimationFrame(() => {
+            frame = undefined;
+            setLibrary(items);
+          });
+        } else if (growing) startTransition(() => setLibrary(items));
         else setLibrary(items);
         previewLength.current = items.length;
         setLoaded(false);
         setLibraryFailure("");
       },
       onState: (s) => {
+        cancelPreview();
         setLibrary(s.items);
         setLibraryErrors(s.errors);
         writer.schedule(s);
@@ -190,32 +219,35 @@ export function StoreProvider({ children, user }: { children: ReactNode; user?: 
         setLoaded(true);
         setLibraryFailure("");
       },
-      onActivity: (items, errors) => {
-        setActivity(items);
-        setActivityErrors(errors);
+      onActivity: activityFeed.update,
+      onVerify: (items, enabled) => {
+        setVerify(items);
+        setVerifyEnabled(enabled);
       },
-      onVerify: (items) => setVerify(items),
       onAppStatus: setAppStatus,
       onRequests: setPending,
       onStatus: (status) => {
         if (status === "backoff") {
+          setVerifyEnabled(undefined);
           setLoaded(true);
-          setLibraryFailure("The live library connection is down; retrying.");
-        } else if (status === "live") setLibraryFailure("");
+          setDisconnected(true);
+        } else if (status === "live") setDisconnected(false);
       },
     });
     sync.current = machine;
     machine.start();
     return () => {
+      cancelPreview();
       writer.cancel();
       machine.destroy();
       sync.current = null;
     };
-  }, []);
+  }, [activityFeed]);
 
-  const errors = libraryFailure ? { ...libraryErrors, library: libraryFailure } : libraryErrors;
+  const failure = disconnected ? "The live library connection is down. Retrying…" : libraryFailure;
+  const errors = failure ? { ...libraryErrors, library: failure } : libraryErrors;
   return (
-    <Ctx.Provider value={{ user, library, libraryErrors: errors, libraryLoaded, reloadLibrary, patchLibrary, activity, activityErrors, reloadActivity, verify, reloadVerify, pendingRequests, appStatus }}>
+    <Ctx.Provider value={{ user, library, pinned, setPinned, libraryErrors: errors, libraryLoaded, reloadLibrary, patchLibrary, activityFeed, reloadActivity, verify, verifyEnabled, reloadVerify, pendingRequests, appStatus }}>
       {children}
     </Ctx.Provider>
   );
@@ -225,6 +257,11 @@ export function useStore(): Store {
   const s = useContext(Ctx);
   if (!s) throw new Error("useStore outside provider");
   return s;
+}
+
+export function useActivity() {
+  const { activityFeed } = useStore();
+  return useSyncExternalStore(activityFeed.subscribe, activityFeed.snapshot, activityFeed.snapshot);
 }
 
 /** The app that keeps titles of this kind ("Sonarr", "Radarr" or "roarr"), and whether that is roarr. */

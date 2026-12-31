@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { ChevronRight, Pause, Play, Plus, X } from "lucide-react";
 import { api, type Blocked, type ImportsSummary, type NativeJobSummary, type ScheduleWindow, type Settings, type TakeoverPlan, type TakeoverState, type TranscodeJob, type TranscodeStatus, type VerifyList } from "@/lib/api";
-import { run } from "@/lib/actions";
+import { toast } from "sonner";
+import { errText, run } from "@/lib/actions";
 import { ago, bytes, pad, pct } from "@/lib/format";
 import { badPathPairs, setVerifyMode, verifyMode, type VerifyMode } from "@/lib/settings";
 import { baseName, holdText, isPending, newWindow, savedShare, WEEK } from "@/lib/transcode";
@@ -103,9 +104,9 @@ export function ImportTab({ s, saved, locked, update, onTakeover }: Edit & Takeo
           </Field>
         </>
       )}
-      {st && <Takeover st={st} saved={saved} onTakeover={onTakeover} refresh={() => api.imports().then(setSt)} />}
       {st && st.mode === "native" && <ImportJobs st={st} />}
       {st && (st.mode === "native" || (st.blocklist ?? []).length > 0) && <Blocklist items={st.blocklist ?? []} onRemoved={(id) => setSt({ ...st, blocklist: st.blocklist.filter((b) => b.id !== id) })} />}
+      {st && <Takeover st={st} saved={saved} onTakeover={onTakeover} refresh={() => api.imports().then(setSt)} />}
     </>
   );
 }
@@ -312,20 +313,28 @@ const VMODES = [
   ["off", "Off"],
 ] as const;
 
-export function ChecksTab({ s, locked, update }: Edit) {
+export function ChecksTab({ s, saved, locked, update }: Edit & { saved: Settings["verify"] }) {
   const v = s.verify;
-  const { verify } = useStore();
+  const { verify, verifyEnabled } = useStore();
   const [st, setSt] = useState<VerifyList | null>(null);
+  const statusSource = verifyEnabled == null ? verifyMode(saved) : "live";
   useEffect(() => {
-    api.verify({ summary: true }).then(setSt).catch(() => {});
-  }, []);
+    let current = true;
+    api.verify({ summary: true }).catch(() => null).then((next) => {
+      if (current) setSt(next);
+    });
+    return () => {
+      current = false;
+    };
+  }, [statusSource]);
   const tools = st?.tools;
+  const enabled = verifyEnabled ?? st?.enabled;
   const set = (f: (x: Settings["verify"]) => void) => update((x) => f(x.verify));
 
   return (
     <>
       <SectionHead title="Checks" className="mb-3">
-        {st && <span className={cn("font-mono text-[12px]", st.enabled ? "text-have" : "text-muted-foreground")}>{st.enabled ? "running" : "off"}</span>}
+        {enabled != null && <span className={cn("font-mono text-[12px]", enabled ? "text-have" : "text-muted-foreground")}>{enabled ? "running" : "off"}</span>}
       </SectionHead>
       {st && !tools?.ffprobe && verifyMode(v) !== "off" && (
         <Notice tone="miss" className="mb-3">
@@ -352,16 +361,16 @@ export function ChecksTab({ s, locked, update }: Edit) {
 }
 
 function CheckCounts({ st }: { st: VerifyList }) {
-  const n = { fail: 0, warn: 0, checking: 0, ok: 0, regrabFailed: 0 };
+  const n = { fail: 0, warn: 0, checking: 0, ok: 0, regrabFailed: 0, unconfirmed: 0, regrabbed: 0 };
   for (const r of st.items ?? []) n[outcome(r)]++;
-  const regrabbed = (st.items ?? []).filter((r) => r.rejected && !r.regrab?.error).length;
   return (
     <div className="mt-6 flex flex-wrap gap-x-6 gap-y-1 border-t pt-4">
       <Figure value={(st.items ?? []).length} label="followed" />
       <Figure value={n.checking} label="waiting" tone={n.checking ? "live" : undefined} />
       <Figure value={n.fail + n.regrabFailed} label="failed" tone={n.fail + n.regrabFailed ? "bad" : undefined} />
       <Figure value={n.warn} label="warned" tone={n.warn ? "miss" : undefined} />
-      <Figure value={regrabbed} label="re-grabbed" />
+      {n.unconfirmed > 0 && <Figure value={n.unconfirmed} label="unconfirmed" tone="miss" />}
+      <Figure value={n.regrabbed} label="re-grabbed" />
     </div>
   );
 }
@@ -383,7 +392,7 @@ export function TranscodeTab({ s, locked, update }: Edit) {
         )}
       </SectionHead>
       <Field label="Convert imports">
-        <Toggle checked={t.enabled} disabled={locked.TRANSCODE} onChange={(b) => set((x) => (x.enabled = b))}>
+        <Toggle checked={t.enabled} locked={locked.TRANSCODE} onChange={(b) => set((x) => (x.enabled = b))}>
           Re-encode to AV1
         </Toggle>
       </Field>
@@ -414,7 +423,6 @@ export function TranscodeTab({ s, locked, update }: Edit) {
   );
 }
 
-/** Day choices, as qBittorrent's speed schedule offers them. */
 const DAY_SETS: [string, string, number[]][] = [
   ["every", "Every day", [1, 2, 3, 4, 5, 6, 0]],
   ["weekdays", "Weekdays", [1, 2, 3, 4, 5]],
@@ -519,7 +527,7 @@ function TranscodeQueue({ st, onChange }: { st: TranscodeStatus; onChange: (st: 
     api
       .transcodePause(!st.paused, { summary: true })
       .then(onChange)
-      .catch(() => {})
+      .catch((e) => toast.error(errText(e)))
       .finally(() => setBusy(false));
   };
   return (

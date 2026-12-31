@@ -9,17 +9,17 @@ const shelf = {
   verify: [],
   pendingRequests: null as number | null,
 };
-vi.mock("@/lib/store", async (load) => ({ ...await load<typeof import("@/lib/store")>(), useStore: () => shelf }));
+vi.mock("@/lib/store", async (load) => ({ ...await load<typeof import("@/lib/store")>(), useStore: () => shelf, useActivity: () => shelf }));
 
 afterEach(() => vi.unstubAllGlobals());
 
-function renderNav(path: string, requests: number | null) {
+function renderNav(path: string, requests: number | null, authMode = "none") {
   shelf.pendingRequests = requests;
   vi.stubGlobal("location", new URL(path, "http://localhost"));
   return renderToStaticMarkup(
     <Router>
       <ShellCtx.Provider value={{ openSearch: vi.fn(), toggleDownloads: vi.fn(), openShortcuts: vi.fn() }}>
-        <Nav authMode="none" />
+        <Nav authMode={authMode} />
       </ShellCtx.Provider>
     </Router>,
   );
@@ -67,4 +67,9 @@ it("uses the same artwork for each shared desktop and mobile destination", () =>
   const icons = (html: string) => html.split("<nav ")[1].split("</nav>")[0].match(/<span [^>]*class="nav-lion [^>]*>/g) ?? [];
   expect(new Set(icons(desktop)).size).toBe(5);
   expect(icons(mobile)).toEqual(icons(desktop));
+});
+
+it("keeps the account menu on phones when signed in", () => {
+  const header = renderNav("/", null, "basic").split("</aside>")[1];
+  expect(header).toContain('aria-label="Account menu for you"');
 });

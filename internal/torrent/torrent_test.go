@@ -23,11 +23,25 @@ func TestInfoHash(t *testing.T) {
 	}
 }
 
+func TestNestingLimit(t *testing.T) {
+	torrent := func(lists int) []byte {
+		return []byte("d4:infod1:x" + strings.Repeat("l", lists) + "i1e" + strings.Repeat("e", lists+2))
+	}
+	if _, err := IDs(torrent(maxDepth - 1)); err != nil {
+		t.Fatalf("at nesting limit: %v", err)
+	}
+	if _, err := IDs(torrent(maxDepth)); err == nil {
+		t.Error("accepted a complete value beyond the nesting limit")
+	}
+}
+
 func TestInfoHashRejectsCraftedInput(t *testing.T) {
 	for name, raw := range map[string]string{
+		"integer info":    "d4:infoi7ee",
+		"string info":     "d4:info3:abce",
 		"huge length":     "d4:info9223372036854775807:x",
 		"length past end": "d4:info5:abe",
-		"deep nesting":    "d4:info" + strings.Repeat("l", 100000),
+		"unclosed lists":  "d4:info" + strings.Repeat("l", 100000),
 	} {
 		if _, err := IDs([]byte(raw)); err == nil {
 			t.Errorf("%s: no error", name)

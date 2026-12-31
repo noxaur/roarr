@@ -639,6 +639,165 @@ func TestFeedReturnsWhatCameInWhenCut(t *testing.T) {
 	}
 }
 
+func TestRefocusDuringShowPrefetch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e, f, unblock := gatedEngine(t, "1")
+		show := Request{Kind: media.TV, Title: "Show", TvdbID: 1, Broad: true, PrefetchSeasons: []int{1, 2, 3}}
+		var plans []IndexerPlan
+		batches := make(chan Batch, 12)
+		start := func(ctx context.Context, req Request) {
+			go func() {
+				err := e.Run(ctx, req, func(p []IndexerPlan) { plans = append(plans, p...) }, func(b Batch) { batches <- b })
+				if err != nil {
+					t.Error(err)
+				}
+			}()
+			synctest.Wait()
+		}
+
+		start(t.Context(), show)
+		prev, cancel := context.WithCancel(t.Context())
+		focus := seasonReq(2)
+		focus.PromoteSeasons = true
+		start(prev, focus)
+		if n := queuedWaiters(e, s02); n != 2 {
+			t.Fatalf("selected season has %d waiters, want show and focus", n)
+		}
+		cancel()
+		synctest.Wait()
+		if n := queuedWaiters(e, s02); n != 1 {
+			t.Fatalf("previous season has %d waiters, want only show", n)
+		}
+
+		focus.Seasons = []int{3}
+		focus.Episodes = []EpQuery{{Season: 3, Episode: 4}}
+		start(t.Context(), focus)
+		if len(batches) != 5 {
+			t.Fatalf("fast indexer delivered %d batches while the other was stuck", len(batches))
+		}
+		unblock()
+		synctest.Wait()
+		if len(plans) != 4 || plans[0].Queries != 4 || plans[1].Queries != 4 || plans[2].Queries != 1 || plans[3].Queries != 1 || len(batches) != 10 {
+			t.Fatalf("plans %+v, %d batches", plans, len(batches))
+		}
+		if got, want := f.ran("1"), []string{"{TvdbId:1}", s03 + "{Episode:04}", s03, s01, s02}; !slices.Equal(got, want) {
+			t.Errorf("refocused indexer ran %v, want %v", got, want)
+		}
+		if got, want := f.ran("2"), []string{"{TvdbId:1}", s01, s02, s03, s03 + "{Episode:04}"}; !slices.Equal(got, want) {
+			t.Errorf("fast indexer ran %v, want %v", got, want)
+		}
+	})
+}
+
+func TestSeasonPromotionOnlyJoinsPendingWork(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e, f, unblock := gatedEngine(t, "1")
+		show := Request{Kind: media.TV, Title: "Show", TvdbID: 1, Broad: true, PrefetchSeasons: []int{1, 2}}
+		queueSearch(t, e, t.Context(), show)
+		e.Forget(1)
+		focus := seasonReq(2)
+		focus.PromoteSeasons = true
+		focus.Seasons = append(focus.Seasons, 3) // absent from the show plan
+		go func() {
+			err := e.Run(t.Context(), focus, func(p []IndexerPlan) {
+				if len(p) != 0 {
+					t.Errorf("promotions added queries: %+v", p)
+				}
+			}, func(b Batch) { t.Errorf("replayed a show batch: %+v", b) })
+			if err != nil {
+				t.Error(err)
+			}
+		}()
+		synctest.Wait()
+		unblock()
+		synctest.Wait()
+		if got, want := f.ran("1"), []string{"{TvdbId:1}", s02, s01}; !slices.Equal(got, want) {
+			t.Errorf("promoted order %v, want %v", got, want)
+		}
+		if got, want := f.ran("2"), []string{"{TvdbId:1}", s01, s02}; !slices.Equal(got, want) {
+			t.Errorf("cached order %v, want %v", got, want)
+		}
+	})
+}
+
+func TestShowPlanCanBePromotedBeforeCallbackReturns(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e, f, unblock := gatedEngine(t, "1")
+		hold := make(chan struct{})
+		show := Request{Kind: media.TV, TvdbID: 1, Broad: true, PrefetchSeasons: []int{1, 2}}
+		go e.Run(t.Context(), show, func([]IndexerPlan) { <-hold }, func(Batch) {})
+		synctest.Wait()
+		focus := seasonReq(2)
+		focus.PromoteSeasons = true
+		queueSearch(t, e, t.Context(), focus)
+		close(hold)
+		unblock()
+		synctest.Wait()
+		if got, want := f.ran("1"), []string{"{TvdbId:1}", s02, s01}; !slices.Equal(got, want) {
+			t.Fatalf("order %v, want %v", got, want)
+		}
+	})
+}
+
+func TestPromotionDoesNotOwnAnAbandonedQuery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e, f, unblock := gatedEngine(t, "1")
+		ctx, cancel := context.WithCancel(t.Context())
+		queueSearch(t, e, ctx, Request{Kind: media.TV, TvdbID: 1, Broad: true, PrefetchSeasons: []int{1}})
+		focus := seasonReq(1)
+		focus.PromoteSeasons = true
+		queueSearch(t, e, t.Context(), focus)
+		cancel()
+		synctest.Wait()
+		unblock()
+		synctest.Wait()
+		if got := f.ran("1"); len(got) != 1 {
+			t.Fatalf("abandoned queries ran: %v", got)
+		}
+	})
+}
+
+func TestEpisodeAfterFailedPrefetchRetriesExpiredSeason(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e, f, unblock := gatedEngine(t, "1")
+		unblock()
+		f.fail = true
+		queueSearch(t, e, t.Context(), seasonReq(1))
+		time.Sleep(errTTL + time.Second)
+		f.fail = false
+		req := seasonReq(1)
+		req.Episodes = []EpQuery{{Season: 1, Episode: 1}}
+		req.PromoteSeasons = true
+		var got []Batch
+		err := e.Run(t.Context(), req, func(p []IndexerPlan) {
+			if len(p) != 2 || p[0].Queries != 2 || p[1].Queries != 2 {
+				t.Errorf("retry plan %v", p)
+			}
+		}, func(b Batch) { got = append(got, b) })
+		if err != nil || len(got) != 4 {
+			t.Errorf("retry got %d batches, err %v", len(got), err)
+		}
+	})
+}
+
+func TestNewEpisodePrecedesQueuedAnimeAliases(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e, f, unblock := gatedEngine(t, "1")
+		show := Request{Kind: media.TV, TvdbID: 1, Anime: true, BroadPriority: PFocus, Title: "Show", Aliases: []string{"Alias"}, Broad: true, PrefetchSeasons: []int{1}}
+		queueSearch(t, e, t.Context(), show)
+		focus := seasonReq(1)
+		focus.Anime = true
+		focus.PromoteSeasons = true
+		focus.Episodes = []EpQuery{{Season: 1, Episode: 1}}
+		queueSearch(t, e, t.Context(), focus)
+		unblock()
+		synctest.Wait()
+		if got := f.ran("1"); len(got) != 5 || got[1] != s01+"{Episode:01}" {
+			t.Fatalf("order %v", got)
+		}
+	})
+}
+
 func TestFocusFirstOnIdleIndexer(t *testing.T) {
 	f := &fakeProwlarr{order: map[string][]string{}}
 	e := newTestEngine(t, f)
@@ -777,6 +936,9 @@ func TestDrainedQueueReleasesResults(t *testing.T) {
 func waiterCount(en *entry) int {
 	total := 0
 	for _, n := range en.waiters {
+		total += n
+	}
+	for _, n := range en.boosts {
 		total += n
 	}
 	return total

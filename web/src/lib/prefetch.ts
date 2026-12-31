@@ -1,5 +1,5 @@
-import { api, type SeriesDetail } from "./api";
-import { cached } from "./cache";
+import { api, type Kind, type MovieDetail, type SeriesDetail, type TitleLanguages } from "./api";
+import { cached, peek, updateCached } from "./cache";
 import { match } from "./router";
 
 // Everything a page change waits on, fetched ahead: the page's code and its
@@ -50,14 +50,23 @@ export const keys = {
   movieTmdb: (tmdb: number) => `tmdb:${tmdb}`,
 };
 
+// A title may be cached under its library ID and several discovery links.
+export function updateTitleLanguages(kind: Kind, id: number, saved: TitleLanguages) {
+  const edit = (d: SeriesDetail | MovieDetail) =>
+    (kind === "tv" ? d.tvdbId : d.tmdbId) === id ? { ...d, customAudio: false, customSubtitles: false, ...saved } : d;
+  updateCached(`${kind}:`, edit);
+  updateCached(kind === "tv" ? "tvdb:" : "tmdb:", edit);
+}
+
 export const loadSeries = (id: number, fresh = false) => cached(keys.series(id), () => api.series(id, fresh).then(normSeries), FRESH, fresh);
 export const loadSeriesByTvdb = (tvdb: number, tmdb?: number, fresh = false) =>
   cached(keys.seriesTvdb(tvdb, tmdb), () => api.seriesByTvdb(tvdb, tmdb).then(normSeries), FRESH, fresh);
 export const loadMovie = (id: number, fresh = false) => cached(keys.movie(id), () => api.movie(id), FRESH, fresh);
 export const loadMovieByTmdb = (tmdb: number, fresh = false) => cached(keys.movieTmdb(tmdb), () => api.movieByTmdb(tmdb), FRESH, fresh);
 
-/** Settings change rarely; a minute-old copy is fine for reading preferences. */
-export const loadSettings = () => cached("settings", api.settings, 60_000);
+const SETTINGS_FRESH = 60_000;
+export const loadSettings = () => cached("settings", api.settings, SETTINGS_FRESH);
+export const savedBehaviour = () => peek<Awaited<ReturnType<typeof api.settings>>>("settings", SETTINGS_FRESH)?.settings.behaviour;
 
 /** Starts loading the code and the data that the page at `to` needs. */
 export function prefetch(to: string) {
@@ -65,6 +74,7 @@ export function prefetch(to: string) {
   const path = u.pathname;
   const quiet = (p: Promise<unknown>) => p.catch(() => {});
   let m: Record<string, string> | null;
+  if (path.startsWith("/tv/")) quiet(loadSettings());
   if ((m = match("/tv/tvdb/:tvdb", path))) {
     quiet(pages.series());
     quiet(loadSeriesByTvdb(+m.tvdb, +(u.searchParams.get("tmdb") ?? 0) || undefined));

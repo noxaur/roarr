@@ -11,7 +11,6 @@ import (
 // Prowlarr is a Prowlarr (API v1) client.
 type Prowlarr struct{ *Client }
 
-// NewProwlarr returns a Prowlarr client.
 func NewProwlarr(base, key string) *Prowlarr {
 	return &Prowlarr{newClient("prowlarr", base, key, "/api/v1")}
 }
@@ -24,19 +23,14 @@ type Category struct {
 
 // Indexer is a Prowlarr indexer with the search capabilities roarr needs to
 // build the right query for it.
-
 type Indexer struct {
 	ID           int    `json:"id"`
 	Name         string `json:"name"`
 	Enable       bool   `json:"enable"`
-	Protocol     string `json:"protocol"`
-	Privacy      string `json:"privacy"`
 	Priority     int    `json:"priority"`
 	Capabilities struct {
-		SearchParams      []string   `json:"searchParams"`
 		TvSearchParams    []string   `json:"tvSearchParams"`
 		MovieSearchParams []string   `json:"movieSearchParams"`
-		LimitsDefault     int        `json:"limitsDefault"`
 		LimitsMax         int        `json:"limitsMax"`
 		Categories        []Category `json:"categories"`
 	} `json:"capabilities"`
@@ -114,15 +108,10 @@ type SearchResult struct {
 	InfoHash    string    `json:"infoHash"`
 	Seeders     *int      `json:"seeders"`
 	Leechers    *int      `json:"leechers"`
-	Grabs       int       `json:"grabs"`
 	Protocol    string    `json:"protocol"`
 	ImdbID      int       `json:"imdbId"`
 	TmdbID      int       `json:"tmdbId"`
 	TvdbID      int       `json:"tvdbId"`
-	Categories  []struct {
-		ID int `json:"id"`
-	} `json:"categories"`
-	IndexerFlags []string `json:"indexerFlags"`
 }
 
 // Query is one search against one indexer. Prowlarr's query string accepts
@@ -134,7 +123,6 @@ type Query struct {
 	Term       string // free text (may include tokens)
 	Categories []int
 	Limit      int
-	Offset     int
 }
 
 // Key is a stable cache key for the query.
@@ -150,8 +138,6 @@ func (q Query) Key() string {
 		b.WriteString(strconv.Itoa(c))
 		b.WriteByte(',')
 	}
-	b.WriteByte('|')
-	b.WriteString(strconv.Itoa(q.Offset))
 	return b.String()
 }
 
@@ -164,12 +150,7 @@ func (p *Prowlarr) Search(ctx context.Context, q Query) ([]SearchResult, error) 
 	for _, c := range q.Categories {
 		v.Add("categories", strconv.Itoa(c))
 	}
-	if q.Limit > 0 {
-		v.Set("limit", strconv.Itoa(q.Limit))
-	}
-	if q.Offset > 0 {
-		v.Set("offset", strconv.Itoa(q.Offset))
-	}
+	v.Set("limit", strconv.Itoa(q.Limit))
 	var out []SearchResult
 	err := p.get(ctx, "/search", v, &out)
 	return out, err

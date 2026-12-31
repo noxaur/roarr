@@ -215,7 +215,7 @@ func TestRegrabMovieNeedsSameFileID(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			f := &fakeStack{
 				movieFile: map[string]any{"id": c.fileID, "path": "/movies/M (2020)/M.mkv"},
-				history:   []arr.HistoryRecord{{MovieID: 9, EventType: "downloadFolderImported", DownloadID: badHash, Date: time.Now(), Data: map[string]string{"importedPath": "/movies/M (2020)/M.mkv", "FileId": "31"}}},
+				history:   []arr.HistoryRecord{{EventType: "downloadFolderImported", DownloadID: badHash, Date: time.Now(), Data: map[string]string{"importedPath": "/movies/M (2020)/M.mkv", "FileId": "31"}}},
 			}
 			v, cl := newRegrabApp(t, f)
 			v.update(badHash, func(rec *VerifyRecord) { rec.Source, rec.Kind, rec.SeriesID, rec.MovieID = "radarr", media.Movie, 0, 9 })
@@ -238,6 +238,24 @@ func TestRegrabNoHistoryDeletesNothing(t *testing.T) {
 	deleted, kept, err := v.deleteImported(context.Background(), c, r)
 	if err != nil || deleted != 0 || kept != 1 || len(f.deleted) != 0 {
 		t.Fatalf("deleted=%d kept=%d ids=%v err=%v", deleted, kept, f.deleted, err)
+	}
+}
+
+func TestRegrabRetryClearsPreviousResultWhileWaiting(t *testing.T) {
+	v, c := newRegrabApp(t, &fakeStack{})
+	v.recs[badHash].Regrab = &VerifyRegrab{Error: "previous failure"}
+	ss := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rec := v.mustRecord(badHash)
+		if !rec.Rejected || rec.Regrab != nil {
+			t.Errorf("during retry: rejected=%v regrab=%+v", rec.Rejected, rec.Regrab)
+		}
+		http.Error(w, "queue unavailable", http.StatusBadGateway)
+	}))
+	defer ss.Close()
+	c.Sonarr = arr.NewSonarr(ss.URL, "k")
+	rec, err := v.Regrab(t.Context(), badHash, false)
+	if err == nil || !strings.Contains(err.Error(), "queue unavailable") || rec.Regrab == nil || rec.Regrab.Error != err.Error() {
+		t.Fatalf("retry result: %+v, err=%v", rec.Regrab, err)
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -40,6 +41,7 @@ type EpisodeDetail struct {
 
 // FileInfo describes a file on disk.
 type FileInfo struct {
+	DownloadID string `json:"downloadId,omitempty"`
 	ID         int    `json:"id"`
 	Path       string `json:"path"`
 	Size       int64  `json:"size"`
@@ -141,9 +143,14 @@ type CollectionMovie struct {
 }
 
 type cachedDetail struct {
-	at     time.Time
-	series *SeriesDetail
-	movie  *MovieDetail
+	searchOnly bool
+	at         time.Time
+	series     *SeriesDetail
+	movie      *MovieDetail
+}
+
+func (d cachedDetail) hasSeries(read seriesRead) bool {
+	return d.series != nil && (!d.searchOnly || read == seriesSearch) && time.Since(d.at) < 20*time.Second
 }
 
 func (a *App) cacheDetail(source *Clients, entry cachedDetail, keys ...string) {
@@ -155,6 +162,9 @@ func (a *App) cacheDetail(source *Clients, entry cachedDetail, keys ...string) {
 	}
 	entry.at = time.Now()
 	for _, key := range keys {
+		if entry.searchOnly && a.details[key].hasSeries(seriesPage) {
+			continue // A complete page finished while the search was loading.
+		}
 		a.details[key] = entry
 	}
 }
@@ -173,26 +183,87 @@ func (a *App) nativeQueue(it LibraryItem) map[[2]int]bool {
 	return a.Native.queued(t.Key())
 }
 
+func (it LibraryItem) matchesNative(owner importer.Title) bool {
+	if owner.Kind != it.Kind {
+		return false
+	}
+	if it.TvdbID != 0 && owner.TvdbID != 0 {
+		return it.TvdbID == owner.TvdbID
+	}
+	return it.TmdbID != 0 && it.TmdbID == owner.TMDB()
+}
+
+// In mixed libraries the Arr file ID says nothing about who imported it.
+// Only a path owned by this title can identify the native download.
+func (a *App) linkNativeFiles(it LibraryItem, folder string, files ...*FileInfo) {
+	if a.Native == nil || len(files) == 0 || !a.Settings.Get().Import.Native() {
+		return
+	}
+	maps := a.arrPathMaps()
+	for _, f := range files {
+		p := normClientPath(f.Path)
+		if filepath.IsLocal(p) && !(len(p) > 2 && p[1:3] == ":/") {
+			p = joinClientPath(folder, p)
+		}
+		for _, m := range maps {
+			if local, ok := m.Match(p); ok {
+				p = local
+				break
+			}
+		}
+		r, ok := a.Native.store.Record(p)
+		if !ok || r.Hash == "" {
+			continue
+		}
+		if owner, ok := a.Native.store.Title(r.TitleKey); ok && it.matchesNative(owner) {
+			f.DownloadID = r.Hash
+		}
+	}
+}
+
+type seriesRead int
+
+const (
+	seriesPage seriesRead = iota
+	seriesRefresh
+	seriesSearch
+	seriesGrab
+)
+
 // Series loads a library show with episodes and queue state.
 func (a *App) Series(ctx context.Context, id int, fresh bool) (*SeriesDetail, error) {
-	key := "tv:" + strconv.Itoa(id)
-	if !fresh {
+	if fresh {
+		return a.series(ctx, id, seriesRefresh)
+	}
+	return a.series(ctx, id, seriesPage)
+}
+
+// SeriesTarget keeps the episode IDs and HasFile flags needed for matching
+// without waiting for Sonarr's download queue or individual file details.
+func (a *App) SeriesTarget(ctx context.Context, id, tvdbID, tmdbID int) (*SeriesDetail, error) {
+	if id > 0 {
+		return a.series(ctx, id, seriesSearch)
+	}
+	return a.seriesByTvdb(ctx, tvdbID, tmdbID, seriesSearch)
+}
+
+func (a *App) series(ctx context.Context, id int, read seriesRead) (*SeriesDetail, error) {
+	if read != seriesRefresh {
+		key := "tv:" + strconv.Itoa(id)
 		a.detailMu.Lock()
-		d, ok := a.details[key]
+		d := a.details[key]
 		a.detailMu.Unlock()
-		if ok && d.series != nil && time.Since(d.at) < 20*time.Second {
+		if d.hasSeries(read) {
 			return d.series, nil
 		}
 	}
 	if a.nativeLib(media.TV) {
-		return a.nativeSeriesDetail(ctx, id, fresh)
+		return a.nativeSeriesDetail(ctx, id, read == seriesRefresh)
 	}
-	return a.sonarrSeries(ctx, id, true)
+	return a.sonarrSeries(ctx, id, read)
 }
 
-// Grabs need fresh episode IDs and HasFile, but only full reads need file
-// metadata and the download queue.
-func (a *App) sonarrSeries(ctx context.Context, id int, full bool) (*SeriesDetail, error) {
+func (a *App) sonarrSeries(ctx context.Context, id int, read seriesRead) (*SeriesDetail, error) {
 	c := a.C()
 	if c.Sonarr == nil {
 		return nil, fmt.Errorf("sonarr %w", ErrNotConfigured)
@@ -211,6 +282,7 @@ func (a *App) sonarrSeries(ctx context.Context, id int, full bool) (*SeriesDetai
 	wg.Add(2)
 	go func() { defer wg.Done(); s, errS = c.Sonarr.Series(ctx, id) }()
 	go func() { defer wg.Done(); eps, errE = c.Sonarr.Episodes(ctx, id) }()
+	full := read == seriesPage || read == seriesRefresh
 	if full {
 		wg.Add(2)
 		go func() { defer wg.Done(); files, errF = c.Sonarr.EpisodeFiles(ctx, id) }()
@@ -229,6 +301,10 @@ func (a *App) sonarrSeries(ctx context.Context, id int, full bool) (*SeriesDetai
 			queued[q.EpisodeID] = true
 		}
 	}
+	// A pack sent straight to qBittorrent can be absent from Sonarr.
+	if full && a.Watch != nil {
+		a.Watch.addQueued(id, queued)
+	}
 	byFile := map[int]*arr.MediaFile{}
 	for i := range files {
 		byFile[files[i].ID] = &files[i]
@@ -240,6 +316,7 @@ func (a *App) sonarrSeries(ctx context.Context, id int, full bool) (*SeriesDetai
 	for _, sn := range s.Seasons {
 		seasonMon[sn.SeasonNumber] = sn.Monitored
 	}
+	var onDisk []*FileInfo
 	bySeason := map[int][]EpisodeDetail{}
 	for _, e := range eps {
 		ed := EpisodeDetail{ID: e.ID, Season: e.SeasonNumber, Number: e.EpisodeNumber, Absolute: e.AbsoluteEpisodeNumber, Title: e.Title,
@@ -247,18 +324,22 @@ func (a *App) sonarrSeries(ctx context.Context, id int, full bool) (*SeriesDetai
 		if e.HasFile {
 			ed.fileID = e.EpisodeFileID
 			ed.File = fileInfo(byFile[e.EpisodeFileID])
+			if ed.File != nil {
+				onDisk = append(onDisk, ed.File)
+			}
 		}
 		if !e.AirDateUTC.IsZero() {
 			ed.AirDate = e.AirDateUTC.Format("2006-01-02")
 		}
 		bySeason[e.SeasonNumber] = append(bySeason[e.SeasonNumber], ed)
 	}
+	a.linkNativeFiles(d.LibraryItem, d.Path, onDisk...)
 	for n, list := range bySeason {
 		sort.Slice(list, func(i, j int) bool { return list[i].Number < list[j].Number })
 		d.Seasons = append(d.Seasons, SeasonDetail{Number: n, Monitored: seasonMon[n], Episodes: list})
 	}
 	sortSeasons(d.Seasons)
-	if !full {
+	if read == seriesGrab {
 		// A grab may be declined, leaving the old page cached despite newer episodes.
 		a.forget(GrabRequest{SeriesID: id})
 		return d, nil
@@ -269,7 +350,7 @@ func (a *App) sonarrSeries(ctx context.Context, id int, full bool) (*SeriesDetai
 		slog.Warn("sonarr: show loaded without its queue or files", "series", id, "queue", errQ, "files", errF)
 		return d, nil
 	}
-	a.cacheDetail(c, cachedDetail{series: d}, d.Key)
+	a.cacheDetail(c, cachedDetail{series: d, searchOnly: read == seriesSearch}, d.Key)
 	return d, nil
 }
 
@@ -287,14 +368,18 @@ func sortSeasons(ss []SeasonDetail) {
 // SeriesByTvdb returns the library show if present, else a preview built
 // from Sonarr's lookup plus TMDB episode counts from Seerr when available.
 func (a *App) SeriesByTvdb(ctx context.Context, tvdbID, tmdbID int) (*SeriesDetail, error) {
+	return a.seriesByTvdb(ctx, tvdbID, tmdbID, seriesPage)
+}
+
+func (a *App) seriesByTvdb(ctx context.Context, tvdbID, tmdbID int, read seriesRead) (*SeriesDetail, error) {
 	if it, ok := a.Library.FindTvdb(tvdbID); ok && tvdbID != 0 {
-		return a.Series(ctx, it.ID, false)
+		return a.series(ctx, it.ID, read)
 	}
 	if it, ok := a.Library.FindTmdbShow(tmdbID); ok && tmdbID != 0 {
-		return a.Series(ctx, it.ID, false)
+		return a.series(ctx, it.ID, read)
 	}
 	if id := a.nativeTitleID(media.TV, tvdbID, tmdbID); id != 0 {
-		return a.Series(ctx, id, false) // tracked, but not in the library list yet
+		return a.series(ctx, id, read) // tracked, but not in the library list yet
 	}
 	previewKey := func(tvdb int) string { return fmt.Sprintf("tvdb:%d:%d", tvdb, tmdbID) }
 	key := previewKey(tvdbID)
@@ -319,7 +404,7 @@ func (a *App) SeriesByTvdb(ctx context.Context, tvdbID, tmdbID int) (*SeriesDeta
 	}
 	if tvdbID != 0 {
 		if it, ok := a.Library.FindTvdb(tvdbID); ok {
-			return a.Series(ctx, it.ID, false)
+			return a.series(ctx, it.ID, read)
 		}
 	}
 	cachePreview := func(d *SeriesDetail) *SeriesDetail {
@@ -440,6 +525,9 @@ func (a *App) movie(ctx context.Context, id int, withCollection bool, batch *mov
 		return nil, errQ
 	}
 	d := movieDetail(m, true)
+	if d.File != nil {
+		a.linkNativeFiles(d.LibraryItem, d.Path, d.File)
+	}
 	d.Source = c.librarySource(media.Movie)
 	d.queueErr = errQ
 	for _, q := range queue {
@@ -535,7 +623,7 @@ func (a *App) movieWithoutRadarr(ctx context.Context, tmdbID int, withCollection
 	if err != nil {
 		return nil, err
 	}
-	return a.movieFromSeerr(ctx, m, withCollection), nil
+	return a.withNativeMovieQueue(a.movieFromSeerr(ctx, m, withCollection)), nil
 }
 
 func lookupMovie(ctx context.Context, r *arr.Radarr, tmdbID int) (arr.Movie, error) {
@@ -648,17 +736,36 @@ type DiscoverItem struct {
 	Requested bool       `json:"requested,omitempty"`
 }
 
-// Discover searches for any title that exists. Seerr (TMDB) answers in a
-// few hundred ms with posters for both movies and shows; without Seerr,
-// Sonarr and Radarr lookups run in parallel.
+// Discover gives Seerr a head start for its ranking, ratings and request
+// status. Only a successful search of both Arr services can beat it.
 func (a *App) Discover(ctx context.Context, q string) ([]DiscoverItem, error) {
 	q = strings.TrimSpace(q)
 	if q == "" {
 		return nil, nil
 	}
 	c := a.C()
+	var items []DiscoverItem
+	var lookupErr error
+	var ready chan struct{}
 	if c.Seerr != nil {
-		res, err := c.Seerr.Search(ctx, q)
+		searchCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		var timer *time.Timer
+		if c.Sonarr != nil && c.Radarr != nil {
+			ready = make(chan struct{})
+			timer = time.AfterFunc(350*time.Millisecond, func() {
+				items, lookupErr = a.discoverArr(searchCtx, c, q)
+				close(ready)
+				if lookupErr == nil && len(items) > 0 {
+					cancel()
+				}
+			})
+		}
+		res, err := c.Seerr.Search(searchCtx, q)
+		// If the timer already fired, reuse that lookup on Seerr failure.
+		if timer != nil && timer.Stop() {
+			ready = nil
+		}
 		if err == nil {
 			out := make([]DiscoverItem, 0, len(res))
 			for _, r := range res {
@@ -676,10 +783,30 @@ func (a *App) Discover(ctx context.Context, q string) ([]DiscoverItem, error) {
 			}
 			return out, nil
 		}
-		if c.Sonarr == nil && c.Radarr == nil {
+		if ready != nil {
+			<-ready
+			// A deadline can still leave useful hits from one service.
+			if ctx.Err() == context.DeadlineExceeded && len(items) == 0 {
+				return nil, err
+			}
+		} else if ctx.Err() != nil || (c.Sonarr == nil && c.Radarr == nil) {
 			return nil, err
 		}
 	}
+	if ready == nil {
+		items, lookupErr = a.discoverArr(ctx, c, q)
+	}
+	if ctx.Err() == context.Canceled {
+		return nil, context.Canceled
+	}
+	// Without Seerr, keep any hits even if one lookup failed.
+	if len(items) > 0 {
+		return items, nil
+	}
+	return nil, lookupErr
+}
+
+func (a *App) discoverArr(ctx context.Context, c *Clients, q string) ([]DiscoverItem, error) {
 	var (
 		wg     sync.WaitGroup
 		mu     sync.Mutex
@@ -715,19 +842,19 @@ func (a *App) Discover(ctx context.Context, q string) ([]DiscoverItem, error) {
 	for i := 0; i < len(series) || i < len(movies); i++ {
 		if i < len(series) && i < 20 {
 			s := series[i]
-			it := DiscoverItem{Kind: media.TV, Title: s.Title, Year: s.Year, Poster: arr.Poster(s.Images), Rating: s.Rating(), Overview: s.Overview, TvdbID: s.TvdbID, TmdbID: s.TmdbID, ImdbID: s.ImdbID}
+			it := DiscoverItem{Kind: media.TV, Title: s.Title, Year: s.Year, Poster: arr.Poster(s.Images), Rating: s.Ratings.Value, Overview: s.Overview, TvdbID: s.TvdbID, TmdbID: s.TmdbID, ImdbID: s.ImdbID}
 			a.markLibrary(&it)
 			out = append(out, it)
 		}
 		if i < len(movies) && i < 20 {
 			m := movies[i]
-			it := DiscoverItem{Kind: media.Movie, Title: m.Title, Year: m.Year, Poster: arr.Poster(m.Images), Rating: m.Rating(), Overview: m.Overview, TmdbID: m.TmdbID, ImdbID: m.ImdbID}
+			it := DiscoverItem{Kind: media.Movie, Title: m.Title, Year: m.Year, Poster: arr.Poster(m.Images), Rating: m.Ratings.Tmdb.Value, Overview: m.Overview, TmdbID: m.TmdbID, ImdbID: m.ImdbID}
 			a.markLibrary(&it)
 			out = append(out, it)
 		}
 	}
-	if len(out) == 0 && len(errs) > 0 {
-		return nil, errs[0]
+	if len(errs) > 0 {
+		return out, errs[0]
 	}
 	return out, nil
 }
@@ -755,8 +882,11 @@ func (a *App) markLibrary(it *DiscoverItem) {
 
 // showForMatching converts a detail into the release package's Show.
 func showForMatching(d *SeriesDetail) release.Show {
-	s := release.Show{Titles: append([]string{d.Title}, d.Aliases...), Year: d.Year, Anime: d.Anime}
+	s := release.Show{Titles: append([]string{d.Title}, d.Aliases...), Year: d.Year, Anime: d.Anime, Partial: d.incompleteSeasons}
 	for _, sn := range d.Seasons {
+		if sn.Number > 0 && len(sn.Episodes) == 0 {
+			s.Partial = true
+		}
 		for _, e := range sn.Episodes {
 			s.Episodes = append(s.Episodes, release.Episode{ID: e.ID, Season: e.Season, Number: e.Number, Absolute: e.Absolute, HasFile: e.HasFile})
 		}

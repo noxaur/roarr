@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/noxaur/roarr/internal/arr"
+	"github.com/noxaur/roarr/internal/config"
 	"github.com/noxaur/roarr/internal/importer"
 	"github.com/noxaur/roarr/internal/media"
 	"github.com/noxaur/roarr/internal/qbit"
@@ -338,6 +339,101 @@ func TestReplaceCachedMixedMovie(t *testing.T) {
 	r, err := a.Native.Replace(ctx, deadHash, "rejected", false)
 	if err != nil || q.has(deadHash) || !q.has(goodHash) {
 		t.Fatalf("replacement: %+v %v", r, err)
+	}
+}
+
+func TestMixedFileWarnings(t *testing.T) {
+	a, _, _ := nativeLibraryApp(t)
+	up := fakeArr(t, map[string]string{
+		"/api/v3/series/7":    `{"id":7,"tvdbId":800,"path":"/tv/Show"}`,
+		"/api/v3/episode":     `[{"id":1,"episodeNumber":1,"seasonNumber":1,"hasFile":true,"episodeFileId":11},{"id":2,"episodeNumber":2,"seasonNumber":1,"hasFile":true,"episodeFileId":12}]`,
+		"/api/v3/episodefile": `[{"id":11,"relativePath":"Season 1/one.mkv"},{"id":12,"relativePath":"two.mkv"}]`,
+		"/api/v3/movie/5":     `{"id":5,"tmdbId":603,"hasFile":true,"path":"D:/Movies","movieFile":{"id":11,"path":"D:/Movies/Film.mkv"}}`,
+		"/api/v3/queue":       `{"totalRecords":0,"records":[]}`,
+	})
+	a.clients.Sonarr, a.clients.Radarr = arr.NewSonarr(up, "k"), arr.NewRadarr(up, "k")
+	if _, err := a.Settings.Update(func(s *config.Settings) { s.Verify.PathMap = "/tv=/local,D:/Movies=/movies" }); err != nil {
+		t.Fatal(err)
+	}
+	show := importer.Title{Kind: media.TV, TvdbID: 800}
+	movie := importer.Title{Kind: media.Movie, TmdbID: 603}
+	other := importer.Title{Kind: media.TV, TvdbID: 801}
+	for _, title := range []importer.Title{show, movie, other} {
+		if err := a.Native.store.PutTitle(title); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := a.Native.store.Put(
+		importer.FileRecord{TitleKey: show.Key(), Path: "/local/Show/Season 1/one.mkv", Hash: "pack"},
+		importer.FileRecord{TitleKey: other.Key(), Path: "/local/Show/two.mkv", Hash: "other"},
+		importer.FileRecord{TitleKey: movie.Key(), Path: "/movies/Film.mkv", Hash: "movie"},
+	); err != nil {
+		t.Fatal(err)
+	}
+	d, err := a.Series(t.Context(), 7, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, second := episode(d, 1, 1).File, episode(d, 1, 2).File
+	if first == nil || first.DownloadID != "pack" || second == nil || second.DownloadID != "" {
+		t.Fatalf("Sonarr file ownership: %+v, %+v", first, second)
+	}
+	m, err := a.Movie(t.Context(), 5)
+	if err != nil || m.File == nil || m.File.DownloadID != "movie" {
+		t.Fatalf("Radarr file ownership: %+v, %v", m, err)
+	}
+}
+
+func TestSeriesTargetAndPageShareOnlyCompleteDetails(t *testing.T) {
+	var series, files, queue atomic.Int32
+	a := previewApp(t, "arr", func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v3/series/7":
+			series.Add(1)
+			fmt.Fprint(w, `{"id":7,"tvdbId":456,"title":"Show","runtime":43}`)
+		case "/api/v3/episode":
+			fmt.Fprint(w, `[{"id":42,"seasonNumber":1,"episodeNumber":1,"absoluteEpisodeNumber":7,"hasFile":true,"episodeFileId":8}]`)
+		case "/api/v3/episodefile":
+			files.Add(1)
+			fmt.Fprint(w, `[{"id":8,"relativePath":"Show.mkv"}]`)
+		case "/api/v3/queue":
+			queue.Add(1)
+			fmt.Fprint(w, `{"totalRecords":1,"records":[{"seriesId":7,"episodeId":42}]}`)
+		default:
+			t.Errorf("unexpected request %s", r.URL)
+		}
+	})
+	a.Library.apply([]LibraryItem{{Key: "tv:7", Kind: media.TV, ID: 7, TvdbID: 456}}, nil)
+	ctx := t.Context()
+	target, err := a.SeriesTarget(ctx, 0, 456, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := episode(target, 1, 1)
+	if e.ID != 42 || !e.HasFile || e.Absolute != 7 || target.Runtime != 43 || files.Load() != 0 || queue.Load() != 0 {
+		t.Fatalf("search episode %+v, runtime %d, file/queue calls %d/%d", e, target.Runtime, files.Load(), queue.Load())
+	}
+	page, err := a.Series(ctx, 7, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e = episode(page, 1, 1)
+	if !e.Queued || e.File == nil || e.File.Path != "Show.mkv" {
+		t.Fatalf("page reused incomplete metadata: %+v", e)
+	}
+	if d, err := a.SeriesTarget(ctx, 7, 0, 0); err != nil || d != page || series.Load() != 2 {
+		t.Fatalf("search did not reuse full details: %v, %d reads", err, series.Load())
+	}
+	// Complete a cold search read that missed the cache before the page loaded.
+	if _, err := a.sonarrSeries(ctx, 7, seriesSearch); err != nil {
+		t.Fatal(err)
+	}
+	if d, err := a.Series(ctx, 7, false); err != nil || d != page {
+		t.Fatalf("late search replaced a complete page: %v", err)
+	}
+	a.forget(GrabRequest{SeriesID: 7})
+	if _, err := a.SeriesTarget(ctx, 7, 0, 0); err != nil || series.Load() != 4 {
+		t.Fatalf("search after invalidation: %v, %d reads", err, series.Load())
 	}
 }
 

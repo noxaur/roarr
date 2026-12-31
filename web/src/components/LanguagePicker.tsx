@@ -15,7 +15,6 @@ export function LanguagePicker({
   value,
   onChange,
   onReset,
-  resetLabel,
   emptyLabel = "Any language",
   disabled,
   className,
@@ -23,7 +22,6 @@ export function LanguagePicker({
   value: string[] | null;
   onChange: (languages: string[]) => void;
   onReset?: () => void;
-  resetLabel?: string;
   /** What no language ticked means. */
   emptyLabel?: string;
   disabled?: boolean;
@@ -43,7 +41,7 @@ export function LanguagePicker({
   };
 
   return (
-    <DropdownMenu onOpenChange={onOpenChange}>
+    <DropdownMenu open={draft !== null} onOpenChange={onOpenChange}>
       <DropdownMenuTrigger asChild disabled={disabled}>
         <Button variant="outline" size="sm" className={cn("max-w-full justify-between gap-2 font-normal", className)}>
           <span className="truncate">{shown.length ? shown.join(", ") : emptyLabel}</span>
@@ -53,7 +51,15 @@ export function LanguagePicker({
       <DropdownMenuContent align="end" className="max-h-80 w-56">
         {onReset && (
           <>
-            <DropdownMenuItem onSelect={onReset}>{resetLabel ?? "Use the default"}</DropdownMenuItem>
+            <DropdownMenuItem
+              onSelect={(e) => {
+                e.preventDefault();
+                setDraft(null);
+                onReset();
+              }}
+            >
+              Use the default
+            </DropdownMenuItem>
             <DropdownMenuSeparator />
           </>
         )}

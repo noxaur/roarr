@@ -141,3 +141,27 @@ func TestPauseSurvivesRestart(t *testing.T) {
 		t.Error("resume lost on reload")
 	}
 }
+
+func TestScheduleReportsOffsetAtNextChange(t *testing.T) {
+	for _, tt := range []struct {
+		zone      string
+		month     time.Month
+		day       int
+		now, next int
+	}{
+		{"Europe/Oslo", time.March, 28, 3600, 7200},
+		{"Europe/London", time.October, 24, 3600, 0},
+	} {
+		loc, err := time.LoadLocation(tt.zone)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := New(nil, testTools, t.TempDir())
+		m.now = func() time.Time { return time.Date(2026, tt.month, tt.day, 22, 0, 0, 0, loc) }
+		m.SetOptions(Options{Schedule: []Window{{From: 7 * 60, To: 15 * 60}}})
+		st := m.Status()
+		if st.ZoneOffset != tt.now || st.NextChangeOffset != tt.next || st.NextChange.Hour() != 7 || st.NextChange.Day() != tt.day+1 {
+			t.Errorf("%s: expected Sunday 07:00, got %+v", tt.zone, st)
+		}
+	}
+}

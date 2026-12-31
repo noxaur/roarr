@@ -19,7 +19,6 @@ var Kinds = []Kind{TV, Movie}
 
 func (k Kind) Valid() bool { return slices.Contains(Kinds, k) }
 
-// Parse returns the kind spelled s.
 func Parse(s string) (Kind, bool) {
 	k := Kind(s)
 	if k.Valid() {

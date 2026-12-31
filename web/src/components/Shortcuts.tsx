@@ -1,4 +1,5 @@
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { LIBRARY_FILTERS } from "@/lib/shell";
 import { Kbd } from "./kit";
 
 const GROUPS: [string, [string, string][]][] = [
@@ -31,7 +32,7 @@ const GROUPS: [string, [string, string][]][] = [
       ["Filter", "F"],
       ["Grid / list", "V"],
       ["Poster size", "− ="],
-      ["Filters", "1 – 7"],
+      ["Filters", `1 – ${LIBRARY_FILTERS.length}`],
       ["Context menu", "right-click"],
       ["Clear / close", "Esc"],
     ],

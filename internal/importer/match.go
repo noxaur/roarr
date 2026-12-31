@@ -29,8 +29,7 @@ type Title struct {
 	// a TVDB key that files and active downloads already reference.
 	LinkedTmdbID int `json:"linkedTmdbId,omitempty"`
 	// Partial means the episode list may miss whole seasons (a metadata
-	// lookup failed). Absolute numbers are then not derived from it, and
-	// files named only by an absolute number match nothing.
+	// lookup failed). Only explicit absolute numbers can then be used.
 	Partial bool `json:"partial,omitempty"`
 
 	// Library management (native mode). PutTitle keeps these from the
@@ -85,31 +84,10 @@ func (t Title) Key() string {
 func EpisodeID(season, number int) int { return season*10000 + number }
 
 // Show converts the title into the release package's matching model.
-// Absolute numbers are filled in from the episode order when the metadata
-// has none (TMDB does not number anime absolutely).
 func (t Title) Show() release.Show {
-	s := release.Show{Titles: append([]string{t.Title}, t.Aliases...), Year: t.Year, Anime: t.Anime}
-	eps := append([]Episode(nil), t.Episodes...)
-	sort.Slice(eps, func(i, j int) bool {
-		if eps[i].Season != eps[j].Season {
-			return eps[i].Season < eps[j].Season
-		}
-		return eps[i].Number < eps[j].Number
-	})
-	hasAbs := false
-	for _, e := range eps {
-		hasAbs = hasAbs || e.Absolute > 0
-	}
-	abs := 0
-	for _, e := range eps {
-		a := e.Absolute
-		if e.Season > 0 {
-			abs++
-			if !hasAbs && !t.Partial {
-				a = abs
-			}
-		}
-		s.Episodes = append(s.Episodes, release.Episode{ID: EpisodeID(e.Season, e.Number), Season: e.Season, Number: e.Number, Absolute: a})
+	s := release.Show{Titles: append([]string{t.Title}, t.Aliases...), Year: t.Year, Anime: t.Anime, Partial: t.Partial}
+	for _, e := range t.Episodes {
+		s.Episodes = append(s.Episodes, release.Episode{ID: EpisodeID(e.Season, e.Number), Season: e.Season, Number: e.Number, Absolute: e.Absolute})
 	}
 	return s
 }
@@ -142,11 +120,19 @@ type Skip struct {
 // Samples, extras, files that match no episode and non-media files are
 // returned as skips. Two files claiming the same episode keep the larger.
 func PlanTV(files []SourceFile, releaseTitle string, t Title) ([]Placement, []Skip) {
+	ps, skips, _ := PlanTVSelection(files, releaseTitle, t, nil, nil)
+	return ps, skips
+}
+
+// PlanTVSelection also checks which unrequested episodes are on disk.
+// A larger file that overlaps one must not crowd out a usable alternative.
+func PlanTVSelection(files []SourceFile, releaseTitle string, t Title, im *Importer, wanted map[[2]int]bool) ([]Placement, []Skip, map[[2]int]bool) {
 	show := t.Show()
 	pack := release.Parse(releaseTitle)
 	var out []Placement
 	var skips []Skip
 	var subs []SourceFile
+	unrequested := map[int][]int{}
 	for _, f := range files {
 		switch Classify(f.Rel) {
 		case ClassSubtitle:
@@ -167,8 +153,19 @@ func PlanTV(files []SourceFile, releaseTitle string, t Title) ([]Placement, []Sk
 			continue
 		}
 		out = append(out, Placement{Video: f, Season: season, Episodes: eps, Unverified: !verified})
+		if im != nil {
+			for _, e := range eps {
+				if !wanted[[2]int{season, e}] {
+					unrequested[season] = append(unrequested[season], e)
+				}
+			}
+		}
 	}
-	out, dup := dedupe(out)
+	var protected map[[2]int]bool
+	if len(unrequested) > 0 {
+		protected = im.ExistingEpisodes(t, unrequested)
+	}
+	out, dup := dedupe(out, protected)
 	skips = append(skips, dup...)
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Season != out[j].Season {
@@ -177,19 +174,25 @@ func PlanTV(files []SourceFile, releaseTitle string, t Title) ([]Placement, []Sk
 		return out[i].Episodes[0] < out[j].Episodes[0]
 	})
 	attachSubtitles(out, subs, pack, show, t.Anime)
-	return out, skips
+	return out, skips, protected
 }
 
-// dedupe drops a file when every episode it holds has a larger copy in the
-// download (a proper pack rarely carries two, but a mislabelled extra can
-// claim a real episode's number). A multi-episode file stays as long as it
-// is the largest copy of one of its episodes.
-func dedupe(ps []Placement) ([]Placement, []Skip) {
+// dedupe keeps the largest usable copy of each episode. A file blocked
+// at planning time can still be the only copy, so Import checks again.
+func dedupe(ps []Placement, protected map[[2]int]bool) ([]Placement, []Skip) {
 	best := map[int]int{} // episode id -> index into ps
+	blocked := make([]bool, len(ps))
 	for i, p := range ps {
 		for _, e := range p.Episodes {
+			if protected[[2]int{p.Season, e}] {
+				blocked[i] = true
+				break
+			}
+		}
+		for _, e := range p.Episodes {
 			id := EpisodeID(p.Season, e)
-			if j, ok := best[id]; !ok || p.Video.Size > ps[j].Video.Size {
+			j, ok := best[id]
+			if !ok || (blocked[j] && !blocked[i]) || (blocked[j] == blocked[i] && p.Video.Size > ps[j].Video.Size) {
 				best[id] = i
 			}
 		}
@@ -230,10 +233,13 @@ func FolderSeason(rel string) int {
 func EpisodesOf(rel string, pack release.Info, show release.Show, anime bool) (season int, eps []int, verified bool) {
 	rel = strings.TrimSuffix(strings.ReplaceAll(rel, `\`, "/"), ".!qB")
 	base := path.Base(rel)
-	info := release.Parse(base)
 	dirSeason := FolderSeason(rel)
 	if dirSeason < 0 && len(pack.Seasons) == 1 {
 		dirSeason = pack.Seasons[0]
+	}
+	info := release.ParseInSeason(base, dirSeason)
+	if len(info.Seasons) > 1 || info.Complete || info.FullSeason {
+		return 0, nil, false // a placement represents specific episodes in one season
 	}
 	switch {
 	case len(info.Seasons) > 0 && len(info.Episodes) > 0:
@@ -242,16 +248,14 @@ func EpisodesOf(rel string, pack release.Info, show release.Show, anime bool) (s
 		info.Seasons, info.Episodes, info.Absolute = []int{dirSeason}, info.Absolute, nil
 	case len(info.Absolute) > 0:
 	case dirSeason >= 0:
-		if n := episodeOnly(base); n > 0 {
-			info.Seasons, info.Episodes = []int{dirSeason}, []int{n}
-		} else if n := leadingNumber(base); n > 0 {
+		if n := leadingNumber(base); n > 0 {
 			info.Seasons, info.Episodes = []int{dirSeason}, []int{n}
 		}
 	}
 	if len(info.Episodes) == 0 && len(info.Absolute) == 0 {
 		return 0, nil, false // a file never stands for a whole season
 	}
-	if len(info.Seasons) > 0 && len(info.Episodes) > 0 {
+	if len(info.Seasons) > 0 && len(info.Episodes) > 0 && !info.UsesAbsolute() {
 		// Explicit numbers in the name are kept as they are, even the ones
 		// the metadata does not list (yet): a S01E01E02 file holds E02 too.
 		season = info.Seasons[0]
@@ -262,7 +266,7 @@ func EpisodesOf(rel string, pack release.Info, show release.Show, anime bool) (s
 		verified = true
 		seen := map[int]bool{}
 		for _, e := range info.Episodes {
-			if seen[e] {
+			if seen[e] || info.Excludes(show, season, e) || pack.Excludes(show, season, e) {
 				continue
 			}
 			seen[e] = true
@@ -272,17 +276,8 @@ func EpisodesOf(rel string, pack release.Info, show release.Show, anime bool) (s
 		sort.Ints(eps)
 		return season, eps, verified
 	}
-	// Absolute numbers only mean something against a complete, absolutely
-	// numbered episode list.
-	hasAbs := false
-	for _, e := range show.Episodes {
-		hasAbs = hasAbs || e.Absolute > 0
-	}
-	if !hasAbs {
-		return 0, nil, false
-	}
 	ids := release.Covers(info, show)
-	if len(ids) == 0 {
+	if len(ids) == 0 || len(ids) != len(info.Absolute) {
 		return 0, nil, false
 	}
 	byID := map[int]release.Episode{}
@@ -291,38 +286,14 @@ func EpisodesOf(rel string, pack release.Info, show release.Show, anime bool) (s
 	}
 	season = byID[ids[0]].Season
 	for _, id := range ids {
-		if e := byID[id]; e.Season == season {
-			eps = append(eps, e.Number)
+		e := byID[id]
+		if e.Season != season || pack.Excludes(show, e.Season, e.Number) {
+			return 0, nil, false
 		}
+		eps = append(eps, e.Number)
 	}
 	sort.Ints(eps)
 	return season, eps, true
-}
-
-// episodeOnly finds a lone "E05" / "Ep05" / "Episode 5" in a name.
-func episodeOnly(name string) int {
-	l := strings.ToLower(name)
-	for _, prefix := range []string{"episode", "ep", "e"} {
-		for i := 0; i+len(prefix) < len(l); i++ {
-			if !strings.HasPrefix(l[i:], prefix) || (i > 0 && l[i-1] >= 'a' && l[i-1] <= 'z') {
-				continue
-			}
-			k := i + len(prefix)
-			for k < len(l) && (l[k] == ' ' || l[k] == '.' || l[k] == '_') && prefix != "e" {
-				k++
-			}
-			n, digits := 0, 0
-			for k < len(l) && l[k] >= '0' && l[k] <= '9' && digits < 4 {
-				n = n*10 + int(l[k]-'0')
-				k++
-				digits++
-			}
-			if digits > 0 && (k == len(l) || l[k] < '0' || l[k] > '9') {
-				return n
-			}
-		}
-	}
-	return 0
 }
 
 // leadingNumber reads "01 - Pilot.mkv" / "05.mkv" style names: one to

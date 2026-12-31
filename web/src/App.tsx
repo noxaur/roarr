@@ -2,7 +2,9 @@ import { lazy, Suspense, useEffect, useMemo, useState, type ComponentType } from
 import { api, setUnauthorizedHandler } from "./lib/api";
 import { Router, match, useRouter } from "./lib/router";
 import { StoreProvider, forgetLocalCopy, lastMe, rememberMe, type Me } from "./lib/store";
-import { pages, warmPages, type Chunk } from "./lib/prefetch";
+import { keys, pages, warmPages, type Chunk } from "./lib/prefetch";
+import { Notice } from "./components/kit";
+import { Button } from "./components/ui/button";
 import { Toaster } from "./components/ui/sonner";
 import { TooltipProvider } from "./components/ui/tooltip";
 import { ConfirmProvider } from "./components/Confirm";
@@ -38,14 +40,16 @@ const firstMe = api.me();
 
 export function App() {
   const [me, setMe] = useState<Me | null>(lastMe);
+  const [retry, setRetry] = useState<"failed" | "retrying" | null>(null);
 
   const check = (req = api.me()) =>
     req
       .then((m) => {
+        setRetry(null);
         rememberMe(m);
         setMe(m);
       })
-      .catch(() => setMe((m) => m ?? { authMode: "none", authenticated: true }));
+      .catch(() => setRetry("failed"));
   useEffect(() => {
     check(firstMe);
     setUnauthorizedHandler(() => {
@@ -54,6 +58,22 @@ export function App() {
     });
   }, []);
 
+  if (retry && !me?.authenticated) {
+    const tryAgain = () => {
+      setRetry("retrying");
+      check();
+    };
+    return (
+      <div className="grid min-h-svh place-items-center p-6">
+        <Notice tone="bad">
+          <div className="flex flex-wrap items-center gap-3">
+            Couldn’t check your sign-in status.
+            <Button size="sm" disabled={retry === "retrying"} onClick={tryAgain}>Try again</Button>
+          </div>
+        </Notice>
+      </div>
+    );
+  }
   if (!me) return null;
   return (
     <TooltipProvider delayDuration={300}>
@@ -121,8 +141,10 @@ function Shell({ authMode }: { authMode: string }) {
 
   let page = <Home />;
   let m: Record<string, string> | null;
-  if ((m = match("/tv/tvdb/:tvdb", path))) page = <SeriesPage key={path} tvdb={+m.tvdb} tmdb={+(search.get("tmdb") ?? 0)} />;
-  else if ((m = match("/tv/:id", path))) page = <SeriesPage key={path} id={+m.id} />;
+  if ((m = match("/tv/tvdb/:tvdb", path))) {
+    const tmdb = +(search.get("tmdb") ?? 0);
+    page = <SeriesPage key={keys.seriesTvdb(+m.tvdb, tmdb)} tvdb={+m.tvdb} tmdb={tmdb} />;
+  } else if ((m = match("/tv/:id", path))) page = <SeriesPage key={path} id={+m.id} />;
   else if ((m = match("/movie/tmdb/:tmdb", path))) page = <MoviePage key={path} tmdb={+m.tmdb} />;
   else if ((m = match("/movie/:id", path))) page = <MoviePage key={path} id={+m.id} />;
   else if (path === "/search") page = <SearchPage {...titleSearch} />;
@@ -135,7 +157,6 @@ function Shell({ authMode }: { authMode: string }) {
   return (
     <ShellCtx.Provider value={shell}>
       <Nav authMode={authMode} />
-      {/* One padding on every side: 16 px on phones, 48 px next to the sidebar. Wide screens centre the content. */}
       <main className="px-4 pt-4 pb-28 md:ml-24 md:p-12">
         <div className="mx-auto max-w-[1104px]">
           <Suspense fallback={null}>{page}</Suspense>

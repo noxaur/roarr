@@ -101,13 +101,23 @@ func SubtitleName(videoBase string, s SubtitleInfo, ext string) string {
 // whatever its spelling ("Season 1", "Season 01", "Specials"), or
 // SeasonFolder.
 func SeasonDir(show string, season int) string {
+	return seasonDirs(show, season)[0]
+}
+
+// A show can have both "Season 01" and "Season 1". Use the first
+// for new files, but check all of them for existing episodes.
+func seasonDirs(show string, season int) []string {
 	ents, _ := os.ReadDir(show)
+	var dirs []string
 	for _, e := range ents {
 		if n, ok := SeasonNumber(e.Name()); ok && e.IsDir() && n == season {
-			return filepath.Join(show, e.Name())
+			dirs = append(dirs, filepath.Join(show, e.Name()))
 		}
 	}
-	return filepath.Join(show, SeasonFolder(season))
+	if len(dirs) == 0 {
+		dirs = append(dirs, filepath.Join(show, SeasonFolder(season)))
+	}
+	return dirs
 }
 
 // SeasonNumber reads a season folder name: "Season 1", "Season 01",

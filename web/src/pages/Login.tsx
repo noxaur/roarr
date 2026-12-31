@@ -6,7 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Notice, Spinner } from "@/components/kit";
 import signature from "@/components/roarr-signature.svg";
 
-export function Login({ mode, onDone }: { mode: string; onDone: () => void }) {
+export function Login({ mode, onDone }: { mode: string; onDone: () => Promise<void> }) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -17,7 +17,7 @@ export function Login({ mode, onDone }: { mode: string; onDone: () => void }) {
     setError(null);
     try {
       await api.login(username, password);
-      onDone();
+      await onDone();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {

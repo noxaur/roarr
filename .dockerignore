@@ -1,6 +1,7 @@
 .git
 bin
 lab/state
+lab/lighthouse/node_modules
 web/node_modules
 docs/mascot/node_modules
 web/tsconfig.tsbuildinfo

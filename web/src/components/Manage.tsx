@@ -215,11 +215,10 @@ export function RowMenu({ label, children, className }: { label: string; childre
 }
 
 /** Monitored flag as a bookmark, like Sonarr's. */
-export function MonitorToggle({ on, onToggle, disabled, label }: { on: boolean; onToggle: () => void; disabled?: boolean; label: string }) {
+export function MonitorToggle({ on, onToggle, label }: { on: boolean; onToggle: () => void; label: string }) {
   return (
     <button
       type="button"
-      disabled={disabled}
       aria-pressed={on}
       aria-label={`${on ? "Stop monitoring" : "Monitor"} ${label}`}
       title={on ? "Monitored" : "Not monitored"}
@@ -228,7 +227,7 @@ export function MonitorToggle({ on, onToggle, disabled, label }: { on: boolean; 
         onToggle();
       }}
       className={cn(
-        "grid size-8 shrink-0 cursor-pointer place-items-center rounded-[2px] text-muted-foreground/60 transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-40",
+        "grid size-8 shrink-0 cursor-pointer place-items-center rounded-[2px] text-muted-foreground/60 transition-colors hover:bg-accent hover:text-foreground",
         on && "text-muted-foreground",
       )}
     >

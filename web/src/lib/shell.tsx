@@ -1,5 +1,13 @@
 import { createContext, useContext } from "react";
 
+export const LIBRARY_FILTERS = [
+  ["all", "Everything"],
+  ["missing", "Missing"],
+  ["downloading", "Downloading"],
+  ["unmonitored", "Not monitored"],
+  ["pinned", "Pinned"],
+] as const;
+
 export interface Shell {
   openSearch: () => void;
   toggleDownloads: () => void;

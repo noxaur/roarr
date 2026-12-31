@@ -1,9 +1,10 @@
 import { ChevronDown, Keyboard, LogOut } from "lucide-react";
+import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { speed } from "@/lib/format";
 import { Link, useRouter } from "@/lib/router";
 import { useShell } from "@/lib/shell";
-import { forgetLocalCopy, isActive, problemCount, useStore } from "@/lib/store";
+import { forgetLocalCopy, isActive, problemCount, useActivity, useStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuShortcut, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { totalSpeed } from "./Downloads";
@@ -48,7 +49,7 @@ function Item({ to, active, section, count = 0, mobile = false }: { mobile?: boo
       )}
     >
       {mobile && active && <i aria-hidden className="absolute inset-x-6 top-0 h-1 bg-paper" />}
-      <span className={cn("grid place-items-center", mobile ? "h-9" : "h-14 w-16 rounded-xl group-aria-[current=page]:bg-sidebar-accent")}>
+      <span className={cn("grid place-items-center", mobile ? "h-9" : "h-14 w-16 rounded-xl group-aria-[current=page]:bg-accent")}>
         <span className="nav-cub" ref={trackDip}>
           <NavCub section={section} />
         </span>
@@ -64,17 +65,17 @@ function Item({ to, active, section, count = 0, mobile = false }: { mobile?: boo
 }
 
 export function Nav({ authMode }: { authMode: string }) {
-  const { activity, verify, user } = useStore();
-  const { toggleDownloads, openShortcuts } = useShell();
+  const { verify } = useStore();
+  const { activity } = useActivity();
+  const { toggleDownloads } = useShell();
   const active = activity.filter(isActive);
   const problems = problemCount(activity, verify);
   const rate = totalSpeed(activity);
   const progress = active.length ? active.reduce((n, a) => n + a.progress, 0) / active.length : 0;
-  const name = authMode !== "none" ? (user ?? "you") : "roarr";
 
   return (
     <>
-      <aside className="fixed inset-y-0 left-0 z-40 hidden w-24 flex-col overflow-y-auto border-r border-sidebar-border bg-background px-2 py-4 md:flex">
+      <aside className="fixed inset-y-0 left-0 z-40 hidden w-24 flex-col overflow-y-auto border-r border-border bg-background px-2 py-4 md:flex">
         <Link to="/" className="grid size-9 shrink-0 place-items-center self-center rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring" aria-label="roarr home">
           <img src={mark} className="w-9" alt="" />
         </Link>
@@ -90,43 +91,72 @@ export function Nav({ authMode }: { authMode: string }) {
             <Bar label="Downloads" value={progress} stretch segments={8} className="mx-2 h-1" tone={problems ? "bad" : "live"} />
             <span>{rate ? speed(rate) : active.length ? "queued" : "idle"}</span>
           </button>
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <button title={name} aria-label={`Account menu for ${name}`} className="flex h-10 cursor-pointer items-center justify-center gap-1 rounded-sm outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring data-[state=open]:bg-accent">
-                <NavCub section="Account" />
-                <ChevronDown className="size-3 text-muted-foreground" />
-              </button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent side="top" align="start" className="w-52">
-              {authMode !== "none" && (
-                <>
-                  <DropdownMenuLabel className="font-normal">
-                    <div className="meta">Signed in as</div>
-                    <div className="mt-1 truncate font-medium">{user ?? "you"}</div>
-                  </DropdownMenuLabel>
-                  <DropdownMenuSeparator />
-                </>
-              )}
-              <DropdownMenuItem onSelect={openShortcuts}>
-                <Keyboard /> Shortcuts <DropdownMenuShortcut>?</DropdownMenuShortcut>
-              </DropdownMenuItem>
-              {authMode !== "none" && (
-                <DropdownMenuItem onSelect={() => api.logout().then(() => (forgetLocalCopy(), location.reload()))}>
-                  <LogOut /> Sign out
-                </DropdownMenuItem>
-              )}
-            </DropdownMenuContent>
-          </DropdownMenu>
+          <AccountMenu authMode={authMode} />
         </div>
       </aside>
 
-      <header className="sticky top-0 z-40 flex h-12 items-center gap-3 bg-sidebar px-4 md:hidden">
+      <header className="sticky top-0 z-40 flex h-12 items-center justify-between gap-3 bg-sidebar px-4 md:hidden">
         <Link to="/" aria-label="roarr home">
           <img src={signature} className="h-6 w-auto" alt="" />
         </Link>
+        {authMode !== "none" && <AccountMenu authMode={authMode} mobile />}
       </header>
       <Sections mobile problems={problems} />
     </>
+  );
+}
+
+function AccountMenu({ authMode, mobile }: { authMode: string; mobile?: boolean }) {
+  const { user } = useStore();
+  const { openShortcuts } = useShell();
+  const signedIn = authMode !== "none";
+  const name = signedIn ? (user ?? "you") : "roarr";
+
+  const signOut = async () => {
+    try {
+      await api.logout();
+      forgetLocalCopy();
+      location.reload();
+    } catch {
+      toast.error("Couldn’t confirm sign-out. Try again.");
+    }
+  };
+
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button
+          title={name}
+          aria-label={`Account menu for ${name}`}
+          className={cn(
+            "flex cursor-pointer items-center justify-center gap-1 rounded-sm outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring data-[state=open]:bg-accent",
+            mobile ? "size-8" : "h-10",
+          )}
+        >
+          <NavCub section="Account" />
+          {!mobile && <ChevronDown className="size-3 text-muted-foreground" />}
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent side={mobile ? "bottom" : "top"} align={mobile ? "end" : "start"} className="w-52">
+        {signedIn && (
+          <>
+            <DropdownMenuLabel className="font-normal">
+              <div className="meta">Signed in as</div>
+              <div className="mt-1 truncate font-medium">{name}</div>
+            </DropdownMenuLabel>
+            <DropdownMenuSeparator />
+          </>
+        )}
+        <DropdownMenuItem onSelect={openShortcuts}>
+          <Keyboard /> Shortcuts <DropdownMenuShortcut>?</DropdownMenuShortcut>
+        </DropdownMenuItem>
+        {signedIn && (
+          <DropdownMenuItem onSelect={signOut}>
+            <LogOut /> Sign out
+          </DropdownMenuItem>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 

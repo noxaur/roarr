@@ -3,6 +3,7 @@
 package arr
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -17,7 +18,6 @@ import (
 	"github.com/noxaur/roarr/internal/importer"
 )
 
-// Client is a Servarr API client.
 type Client struct {
 	*httpx.Client
 	prefix string
@@ -39,7 +39,6 @@ func (c *Client) send(ctx context.Context, method, path string, body, out any) e
 
 // Status is /system/status.
 type Status struct {
-	AppName string `json:"appName"`
 	Version string `json:"version"`
 }
 
@@ -58,13 +57,17 @@ type Image struct {
 }
 
 // Poster picks the best poster URL (remote TMDB/TVDB artwork when present).
-func Poster(imgs []Image) string {
-	for _, i := range imgs {
-		if i.CoverType == "poster" {
-			if i.RemoteURL != "" {
-				return smallTMDB(i.RemoteURL, "w342")
+func Poster(imgs []Image) string { return artwork(imgs, "poster", "w342") }
+
+func Fanart(imgs []Image) string { return artwork(imgs, "fanart", "w1280") }
+
+func artwork(imgs []Image, kind, size string) string {
+	for _, img := range imgs {
+		if img.CoverType == kind {
+			if img.RemoteURL != "" {
+				return smallTMDB(img.RemoteURL, size)
 			}
-			return i.URL
+			return img.URL
 		}
 	}
 	return ""
@@ -75,26 +78,11 @@ func smallTMDB(u, size string) string {
 	return strings.Replace(u, "image.tmdb.org/t/p/original/", "image.tmdb.org/t/p/"+size+"/", 1)
 }
 
-// Fanart picks the backdrop.
-func Fanart(imgs []Image) string {
-	for _, i := range imgs {
-		if i.CoverType == "fanart" {
-			if i.RemoteURL != "" {
-				return smallTMDB(i.RemoteURL, "w1280")
-			}
-			return i.URL
-		}
-	}
-	return ""
-}
-
 // Command is a queued *arr command.
 type Command struct {
 	ID      int    `json:"id"`
-	Name    string `json:"name"`
 	Status  string `json:"status"` // queued, started, completed, failed
 	Message string `json:"message"`
-	Result  string `json:"result"`
 }
 
 // RunCommand posts a command.
@@ -139,15 +127,11 @@ type Field struct {
 // Provider is an indexer / download client / application definition.
 type Provider struct {
 	ID             int     `json:"id"`
-	Name           string  `json:"name"`
 	Implementation string  `json:"implementation"`
 	Enable         bool    `json:"enable"`
-	Protocol       string  `json:"protocol"`
-	Priority       int     `json:"priority"`
 	Fields         []Field `json:"fields"`
 }
 
-// FieldString returns a string field value.
 func (p Provider) FieldString(name string) string {
 	for _, f := range p.Fields {
 		if f.Name == name {
@@ -161,7 +145,6 @@ func (p Provider) FieldString(name string) string {
 	return ""
 }
 
-// FieldBool returns a boolean field value.
 func (p Provider) FieldBool(name string) bool {
 	return p.FieldString(name) == "true"
 }
@@ -180,27 +163,11 @@ func (c *Client) Indexers(ctx context.Context) ([]Provider, error) {
 	return out, err
 }
 
-// QualityProfile is a quality profile with the allowed quality names.
 type QualityProfile struct {
-	ID    int    `json:"id"`
-	Name  string `json:"name"`
-	Items []struct {
-		Allowed bool `json:"allowed"`
-		Quality *struct {
-			Name       string `json:"name"`
-			Resolution int    `json:"resolution"`
-		} `json:"quality"`
-		Items []struct {
-			Allowed bool `json:"allowed"`
-			Quality *struct {
-				Name       string `json:"name"`
-				Resolution int    `json:"resolution"`
-			} `json:"quality"`
-		} `json:"items"`
-	} `json:"items"`
+	ID   int    `json:"id"`
+	Name string `json:"name"`
 }
 
-// QualityProfiles lists quality profiles.
 func (c *Client) QualityProfiles(ctx context.Context) ([]QualityProfile, error) {
 	var out []QualityProfile
 	err := c.get(ctx, "/qualityprofile", nil, &out)
@@ -209,10 +176,7 @@ func (c *Client) QualityProfiles(ctx context.Context) ([]QualityProfile, error) 
 
 // RootFolder is a library root.
 type RootFolder struct {
-	ID         int    `json:"id"`
-	Path       string `json:"path"`
-	FreeSpace  int64  `json:"freeSpace"`
-	Accessible bool   `json:"accessible"`
+	Path string `json:"path"`
 }
 
 // RootFolders lists library roots.
@@ -238,18 +202,14 @@ type PushRelease struct {
 	Leechers    *int      `json:"leechers,omitempty"`
 	InfoHash    string    `json:"infoHash,omitempty"`
 	// Radarr/Sonarr accept these hints to skip parsing ambiguity.
-	SeriesID   int    `json:"seriesId,omitempty"`
-	TvdbID     int    `json:"tvdbId,omitempty"`
-	MovieID    int    `json:"movieId,omitempty"`
-	TmdbID     int    `json:"tmdbId,omitempty"`
-	ImdbID     string `json:"imdbId,omitempty"`
-	EpisodeIDs []int  `json:"episodeIds,omitempty"`
+	SeriesID int `json:"seriesId,omitempty"`
+	TvdbID   int `json:"tvdbId,omitempty"`
+	MovieID  int `json:"movieId,omitempty"`
+	TmdbID   int `json:"tmdbId,omitempty"`
 }
 
 // PushDecision is one decision returned by /release/push.
 type PushDecision struct {
-	GUID            string   `json:"guid"`
-	Title           string   `json:"title"`
 	Approved        bool     `json:"approved"`
 	Rejected        bool     `json:"rejected"`
 	Rejections      []string `json:"rejections"`
@@ -269,13 +229,9 @@ func (c *Client) Push(ctx context.Context, r PushRelease) ([]PushDecision, error
 
 func decodeDecisions(raw json.RawMessage) ([]PushDecision, error) {
 	type wire struct {
-		GUID            string            `json:"guid"`
-		Title           string            `json:"title"`
-		Approved        bool              `json:"approved"`
-		Rejected        bool              `json:"rejected"`
-		Rejections      []json.RawMessage `json:"rejections"`
-		DownloadAllowed bool              `json:"downloadAllowed"`
-		Temporarily     bool              `json:"temporarilyRejected"`
+		PushDecision
+		// Sonarr and Radarr can mix plain text and objects in the same list.
+		Rejections []json.RawMessage `json:"rejections"`
 	}
 	var list []wire
 	if len(raw) > 0 && raw[0] == '{' {
@@ -289,7 +245,7 @@ func decodeDecisions(raw json.RawMessage) ([]PushDecision, error) {
 	}
 	out := make([]PushDecision, 0, len(list))
 	for _, w := range list {
-		d := PushDecision{GUID: w.GUID, Title: w.Title, Approved: w.Approved, Rejected: w.Rejected, DownloadAllowed: w.DownloadAllowed, TemporarilyRejected: w.Temporarily}
+		d := w.PushDecision
 		for _, r := range w.Rejections {
 			var s string
 			if json.Unmarshal(r, &s) == nil {
@@ -301,7 +257,7 @@ func decodeDecisions(raw json.RawMessage) ([]PushDecision, error) {
 				Message string `json:"message"`
 			}
 			if json.Unmarshal(r, &o) == nil {
-				d.Rejections = append(d.Rejections, firstNonEmpty(o.Message, o.Reason))
+				d.Rejections = append(d.Rejections, cmp.Or(o.Message, o.Reason))
 			}
 		}
 		out = append(out, d)
@@ -309,45 +265,31 @@ func decodeDecisions(raw json.RawMessage) ([]PushDecision, error) {
 	return out, nil
 }
 
-func firstNonEmpty(ss ...string) string {
-	for _, s := range ss {
-		if s != "" {
-			return s
-		}
-	}
-	return ""
-}
-
 // QueueRecord is one active download as the *arr sees it.
 type QueueRecord struct {
-	ID                      int       `json:"id"`
-	SeriesID                int       `json:"seriesId"`
-	EpisodeID               int       `json:"episodeId"`
-	SeasonNumber            int       `json:"seasonNumber"`
-	MovieID                 int       `json:"movieId"`
-	Title                   string    `json:"title"`
-	Status                  string    `json:"status"`
-	TrackedDownloadStatus   string    `json:"trackedDownloadStatus"`
-	TrackedDownloadState    string    `json:"trackedDownloadState"`
-	DownloadID              string    `json:"downloadId"`
-	Protocol                string    `json:"protocol"`
-	DownloadClient          string    `json:"downloadClient"`
-	Indexer                 string    `json:"indexer"`
-	OutputPath              string    `json:"outputPath"`
-	Size                    float64   `json:"size"`
-	SizeLeft                float64   `json:"sizeleft"`
-	TimeLeft                string    `json:"timeleft"`
-	EstimatedCompletionTime time.Time `json:"estimatedCompletionTime"`
-	ErrorMessage            string    `json:"errorMessage"`
-	StatusMessages          []struct {
+	ID                    int     `json:"id"`
+	SeriesID              int     `json:"seriesId"`
+	EpisodeID             int     `json:"episodeId"`
+	MovieID               int     `json:"movieId"`
+	Title                 string  `json:"title"`
+	Status                string  `json:"status"`
+	TrackedDownloadStatus string  `json:"trackedDownloadStatus"`
+	TrackedDownloadState  string  `json:"trackedDownloadState"`
+	DownloadID            string  `json:"downloadId"`
+	DownloadClient        string  `json:"downloadClient"`
+	OutputPath            string  `json:"outputPath"`
+	Size                  float64 `json:"size"`
+	SizeLeft              float64 `json:"sizeleft"`
+	TimeLeft              string  `json:"timeleft"`
+	ErrorMessage          string  `json:"errorMessage"`
+	StatusMessages        []struct {
 		Title    string   `json:"title"`
 		Messages []string `json:"messages"`
 	} `json:"statusMessages"`
 	Episode *struct {
-		ID            int    `json:"id"`
-		SeasonNumber  int    `json:"seasonNumber"`
-		EpisodeNumber int    `json:"episodeNumber"`
-		Title         string `json:"title"`
+		ID            int `json:"id"`
+		SeasonNumber  int `json:"seasonNumber"`
+		EpisodeNumber int `json:"episodeNumber"`
 	} `json:"episode"`
 	Series *struct {
 		ID     int     `json:"id"`
@@ -538,9 +480,6 @@ func BypassProfile(schema map[string]any) map[string]any {
 	// Cutoff at the top quality, so nothing counts as "already good enough".
 	for i := len(items) - 1; i >= 0; i-- {
 		m, _ := items[i].(map[string]any)
-		if m == nil {
-			continue
-		}
 		if q, ok := m["quality"].(map[string]any); ok && q != nil {
 			p["cutoff"] = q["id"]
 			break
@@ -565,12 +504,10 @@ func BypassProfile(schema map[string]any) map[string]any {
 type CachedRelease struct {
 	GUID       string   `json:"guid"`
 	IndexerID  int      `json:"indexerId"`
-	Indexer    string   `json:"indexer"`
 	Title      string   `json:"title"`
 	Size       int64    `json:"size"`
 	InfoHash   string   `json:"infoHash"`
 	Protocol   string   `json:"protocol"`
-	Rejected   bool     `json:"rejected"`
 	Rejections []string `json:"rejections"`
 }
 

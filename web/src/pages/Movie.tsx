@@ -1,15 +1,15 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { ListChecks, RefreshCw, Trash2 } from "lucide-react";
 import { api, type MovieDetail, type Release } from "@/lib/api";
+import { isActive } from "@/lib/activity";
+import { discoverHref } from "@/lib/rank";
 import { autoGet, run } from "@/lib/actions";
 import { bytes } from "@/lib/format";
-import { useGrabber, useLivePlan, type Grabber } from "@/lib/releases";
-import { useRouter } from "@/lib/router";
-import { useKeeper, useStore } from "@/lib/store";
-import { peek } from "@/lib/cache";
+import { useGrabber, useLivePlan } from "@/lib/releases";
+import { useActivity, useKeeper, useStore } from "@/lib/store";
 import { keys, loadMovie, loadMovieByTmdb } from "@/lib/prefetch";
 import { baseName, jobTag, useConverting } from "@/lib/transcode";
-import { forMovie, isBlocking, isFlagged } from "@/lib/verify";
+import { forMovie, isBlocking, isFlagged, tag } from "@/lib/verify";
 import { useSearch } from "@/lib/useSearch";
 import { cn } from "@/lib/utils";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -17,47 +17,30 @@ import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { Dot, Notice, SectionHead, Spec, State } from "@/components/kit";
 import { TORRENT_OPTION, useConfirm } from "@/components/Confirm";
 import { FileFacts, ManageMenu } from "@/components/Manage";
-import { ReleaseSheet } from "@/components/ReleaseSheet";
+import { ReleaseSheet, useReleaseSheet } from "@/components/ReleaseSheet";
 import { VerdictActions, VerdictChecks } from "@/components/Verdict";
-import { Crumbs, GetCard, TitleHead, TitleLayout, TitleSkeleton, useTitleLanguages, type GetOption } from "@/components/Title";
+import { Crumbs, GetCard, TitleHead, TitleLayout, TitleSkeleton, useAfterGrab, useGot, useTitleDetail, useTitleLanguages, type GetOption } from "@/components/Title";
 
 export function MoviePage({ id, tmdb }: { id?: number; tmdb?: number }) {
   const { library } = useStore();
   const key = id ? keys.movie(id) : keys.movieTmdb(tmdb ?? 0);
-  // A hover on the link usually filled the cache already.
-  const [d, setD] = useState<MovieDetail | null>(() => peek<MovieDetail>(key) ?? null);
-  const [error, setError] = useState<string | null>(null);
-  const shown = useRef(!!d);
-  const load = useCallback(
-    (fresh = false) =>
-      (id ? loadMovie(id, fresh) : loadMovieByTmdb(tmdb ?? 0, fresh))
-        .then((x) => {
-          shown.current = true;
-          setD(x);
-        })
-        // A failed refresh keeps the page that is on screen.
-        .catch((e) => !shown.current && setError(String(e.message ?? e))),
-    [id, tmdb],
-  );
-  useEffect(() => {
-    load();
-  }, [load]);
+  const { detail: d, error, reload } = useTitleDetail(key, (fresh) => id ? loadMovie(id, fresh) : loadMovieByTmdb(tmdb ?? 0, fresh));
   if (error) return <Notice tone="bad">{error}</Notice>;
   if (!d) return <TitleSkeleton section="Movies" known={library.find((i) => i.kind === "movie" && (id ? i.id === id : i.tmdbId === tmdb))} />;
-  return <MovieView d={d} reload={() => load(true)} />;
+  return <MovieView d={d} reload={reload} />;
 }
 
 type Scope = "this" | "missing" | "all" | "custom";
 
 function MovieView({ d, reload }: { d: MovieDetail; reload: () => void }) {
-  const { reloadActivity, reloadLibrary, verify } = useStore();
+  const { reloadLibrary, verify } = useStore();
+  const { activity } = useActivity();
   const check = useMemo(() => {
-    const r = d.inLibrary ? forMovie(verify, d.id) : undefined;
+    const r = d.inLibrary ? forMovie(verify, d) : undefined;
     return r && isFlagged(r) ? r : undefined;
-  }, [verify, d.id, d.inLibrary]);
+  }, [verify, d]);
   const converting = useConverting("movie", d.inLibrary ? d.id : 0);
   const job = d.file ? converting.get(baseName(d.file.path)) : undefined;
-  const { navigate, search: params } = useRouter();
   const parts = d.collection?.movies ?? [];
   const inCollection = parts.length > 1;
   const movies = useMemo(() => {
@@ -70,45 +53,41 @@ function MovieView({ d, reload }: { d: MovieDetail; reload: () => void }) {
 
   const [scope, setScope] = useState<Scope>("this");
   const [ticked, setTicked] = useState<Set<number>>(new Set());
-  const [sheet, setSheet] = useState(params.get("pick") === "1");
-  const [busy, setBusy] = useState(false);
-  // The button confirms the grab for 2 s: "Got Dune: Part Two · 8.1 GB".
-  const [got, setGot] = useState<{ key: string; label: string } | null>(null);
-  const gotTimer = useRef(0);
-  const markGot = (key: string) => {
-    const what = key.split(",").length === 1 ? (movies.get(+key)?.title ?? d.title) : `${key.split(",").length} movies`;
-    setGot({ key, label: `Got ${what}` });
-    clearTimeout(gotTimer.current);
-    gotTimer.current = window.setTimeout(() => setGot(null), 2000);
-  };
-  useEffect(() => () => clearTimeout(gotTimer.current), []);
+  const [sheet, setSheet] = useReleaseSheet();
+  const { got, markGot } = useGot("movies");
 
-  const selArr = useMemo(() => {
+  const selection = useMemo(() => {
     const ids = scope === "this" ? [d.tmdbId!] : scope === "missing" ? missingParts : scope === "all" ? parts.map((p) => p.tmdbId) : [...ticked];
     return [...ids].sort((a, b) => a - b);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scope, ticked, d.tmdbId, parts.length, missingParts.join(",")]);
-  const sel = useMemo(() => new Set(selArr), [selArr]);
+  const sel = useMemo(() => new Set(selection), [selection]);
+  const queued = useMemo(() => {
+    const ids = new Set<number>();
+    if (d.queued) ids.add(d.tmdbId!);
+    // Only the open movie has a queue flag. Collection members have library links.
+    if (d.collection) {
+      // Radarr also counts queue records that need attention.
+      const active = new Set(activity.filter((a) => a.source === "radarr" || isActive(a)).map((a) => a.href));
+      for (const part of d.collection.movies) {
+        if (part.tmdbId !== d.tmdbId && active.has(discoverHref({ kind: "movie", ...part }))) ids.add(part.tmdbId);
+      }
+    }
+    return ids;
+  }, [d, activity]);
+  const selArr = useMemo(() => queued.size ? selection.filter((id) => !queued.has(id)) : selection, [selection, queued]);
   const selKey = selArr.join(",");
 
   const streams = useMemo(() => selArr.map((t) => ({ kind: "movie", tmdb: String(t) })), [selArr]);
   const langs = useTitleLanguages("movie", d.tmdbId, d);
   const search = useSearch(`movie:${d.tmdbId}|${langs.key}`, streams);
-  const relevant = useCallback((r: Release) => r.movieTmdb !== undefined && sel.has(r.movieTmdb), [sel]);
+  const wanted = useMemo(() => new Set(selArr), [selArr]);
+  const relevant = useCallback((r: Release) => r.movieTmdb !== undefined && wanted.has(r.movieTmdb), [wanted]);
   const plan = useLivePlan(search, relevant, selArr, "movie");
 
   const libraryIdFor = (tmdb: number) => (tmdb === d.tmdbId && d.inLibrary ? d.id : (parts.find((p) => p.tmdbId === tmdb)?.libraryId ?? 0));
 
-  const later = useRef(0);
-  const after = (movieId?: number, tmdb?: number) => {
-    reloadActivity();
-    clearTimeout(later.current);
-    later.current = window.setTimeout(() => {
-      reloadLibrary();
-      if (!d.inLibrary && movieId && tmdb === d.tmdbId) navigate(`/movie/${movieId}`, { replace: true });
-      else reload();
-    }, 1200);
-  };
+  const after = useAfterGrab(d, reload);
 
   const recovery = { review: () => setSheet(true), retry: search.retry };
   const grabber = useGrabber(
@@ -189,35 +168,25 @@ function MovieView({ d, reload }: { d: MovieDetail; reload: () => void }) {
     setScope("this");
     const res = await autoGet({ kind: "movie", movies: [d.tmdbId!] }, d.title, recovery);
     if (res) {
-      markGot(String(d.tmdbId));
+      if (res.complete) markGot([d.tmdbId!], d.title, res.sent);
       after(d.id, d.tmdbId);
     }
   };
 
-  const grabFromSheet: Grabber["grabAll"] = async (releases, opts) => {
-    const targets = releases.map((p) => ("release" in p ? p.release : p).movieTmdb!);
-    return (await confirmReplacements(targets)) ? grabber.grabAll(releases, opts) : 0;
-  };
-
-  const get = async () => {
-    const picks = search.done && plan.picks.length ? plan.picks : null;
+  const get = async (pending: number[] | null) => {
     // Auto skips owned collection members. Only the current title is deleted up front.
-    const targets = picks ? grabber.pendingPicks.flatMap((p) => p.fills) : sel.has(d.tmdbId!) ? [d.tmdbId!] : [];
+    const targets = pending ?? selArr.filter((id) => id === d.tmdbId);
     const deleteCurrent = d.inLibrary && d.hasFile && targets.includes(d.tmdbId!);
+    const what = selArr.length === 1 ? (movies.get(selArr[0])?.title ?? d.title) : `${selArr.length} movies`;
     if (!(await confirmReplacements(targets, deleteCurrent))) return;
-    setBusy(true);
-    try {
-      if (picks) {
-        if ((await grabber.grabAll(picks)) && !plan.missing.length) markGot(selKey);
-      } else {
-        const res = await autoGet({ kind: "movie", movies: selArr }, selArr.length === 1 ? (movies.get(selArr[0])?.title ?? d.title) : `${selArr.length} movies`, recovery);
-        if (res) {
-          if (!res.missing?.length) markGot(selKey);
-          after(res.grabs?.find((g) => g.result.ok)?.result.movieId, selArr.length === 1 ? selArr[0] : undefined);
-        }
+    if (pending) {
+      if (await grabber.grabAll(plan.picks)) markGot(selArr, what, targets);
+    } else {
+      const res = await autoGet({ kind: "movie", movies: selArr }, what, recovery);
+      if (res) {
+        markGot(selArr, what, res.sent);
+        after(res.confirmed.movieId, selArr.length === 1 ? selArr[0] : undefined);
       }
-    } finally {
-      setBusy(false);
     }
   };
 
@@ -240,16 +209,10 @@ function MovieView({ d, reload }: { d: MovieDetail; reload: () => void }) {
         ]
       : []),
   ];
-  const cta =
-    got?.key === selKey
-      ? got.label
-      : n === 0
-        ? "Select movies"
-        : n === 1
-          ? selArr[0] === d.tmdbId && d.hasFile
-            ? `Replace ${d.title}`
-            : `Get ${movies.get(selArr[0])?.title}`
-          : `Get ${n} movies`;
+  const cta = n === 0 ? "Select movies"
+    : n > 1 ? `Get ${n} movies`
+    : selArr[0] === d.tmdbId && d.hasFile ? `Replace ${d.title}`
+    : `Get ${movies.get(selArr[0])?.title}`;
   const selected = n === 1 ? movies.get(selArr[0]) : undefined;
   const sheetDetail = n > 1 ? selArr.map((t) => movies.get(t)?.title).join(", ") : selected?.year ? String(selected.year) : undefined;
 
@@ -261,13 +224,12 @@ function MovieView({ d, reload }: { d: MovieDetail; reload: () => void }) {
           <TitleHead
             poster={d.poster}
             title={d.title}
-            year={d.year}
             meta={[d.year, d.runtime && `${d.runtime} min`, d.hasFile && d.sizeOnDisk ? bytes(d.sizeOnDisk) : null]}
             state={
               d.hasFile ? (
                 <>
                   <State tone="have">On disk</State>
-                  {check && isBlocking(check) && <State tone="bad">Fails check</State>}
+                  {check && isBlocking(check) && <State tone="bad">{tag(check)}</State>}
                   {!d.monitored && <State tone="none">Not monitored</State>}
                 </>
               ) : d.queued ? (
@@ -284,10 +246,10 @@ function MovieView({ d, reload }: { d: MovieDetail; reload: () => void }) {
             actions={
               d.inLibrary && (
                 <ManageMenu item={d} onChanged={changed}>
-                    <DropdownMenuItem disabled={!d.hasFile} onSelect={() => replaceNow()}>
+                    <DropdownMenuItem disabled={!d.hasFile || d.queued} onSelect={() => replaceNow()}>
                       <RefreshCw /> Replace
                     </DropdownMenuItem>
-                    <DropdownMenuItem disabled={!d.hasFile} onSelect={() => replaceNow(true)}>
+                    <DropdownMenuItem disabled={!d.hasFile || d.queued} onSelect={() => replaceNow(true)}>
                       <ListChecks /> Replace, pick release manually
                     </DropdownMenuItem>
                     <DropdownMenuItem variant="destructive" disabled={!d.hasFile} onSelect={deleteFile}>
@@ -308,13 +270,14 @@ function MovieView({ d, reload }: { d: MovieDetail; reload: () => void }) {
             }}
             cta={cta}
             onGet={get}
-            busy={busy}
-            disabled={n === 0}
+            grabber={grabber}
+            confirmation={got?.key === selKey ? got.label : undefined}
             plan={plan}
+            queuedCount={selection.length - n}
             wantedCount={n}
             search={search}
             units="movies"
-            onMonitor={d.inLibrary && !d.hasFile && !d.queued && !d.monitored && n === 1 && sel.has(d.tmdbId!) ? monitor : undefined}
+            onMonitor={d.inLibrary && !d.hasFile && !d.queued && !d.monitored && n === 1 && wanted.has(d.tmdbId!) ? monitor : undefined}
             onChoose={recovery.review}
             chooseLabel={n === 1 ? "Pick release manually" : "Pick releases manually"}
             languages={langs}
@@ -348,7 +311,7 @@ function MovieView({ d, reload }: { d: MovieDetail; reload: () => void }) {
                 <SectionHead title={d.collection?.title} className="mb-2" />
                 {parts.map((p) => {
                   const on = sel.has(p.tmdbId);
-                  const tone = p.hasFile ? "have" : p.inLibrary ? "miss" : "none";
+                  const tone = queued.has(p.tmdbId) ? "live" : p.hasFile ? "have" : p.inLibrary ? "miss" : "none";
                   return (
                     <label key={p.tmdbId} className={cn("flex h-10 cursor-pointer items-center gap-4 border-b px-2 hover:bg-card", on && "bg-card")}>
                       <Checkbox checked={on} onCheckedChange={() => toggle(p.tmdbId)} aria-label={p.title} />
@@ -356,7 +319,7 @@ function MovieView({ d, reload }: { d: MovieDetail; reload: () => void }) {
                       <span className={cn("min-w-0 flex-1 truncate text-[14px]", p.tmdbId === d.tmdbId && "font-medium")}>{p.title}</span>
                       <span className="inline-flex items-center gap-2 font-mono text-[12px] text-muted-foreground">
                         <Dot tone={tone} />
-                        {p.hasFile ? "on disk" : p.inLibrary ? <span className="text-miss">missing</span> : "not added"}
+                        {queued.has(p.tmdbId) ? "downloading" : p.hasFile ? "on disk" : p.inLibrary ? <span className="text-miss">missing</span> : "not added"}
                       </span>
                     </label>
                   );
@@ -367,7 +330,7 @@ function MovieView({ d, reload }: { d: MovieDetail; reload: () => void }) {
         }
       />
       <ReleaseSheet
-        open={sheet}
+        open={sheet && n > 0}
         onOpenChange={setSheet}
         title={selected?.title ?? d.collection?.title ?? d.title}
         detail={sheetDetail}
@@ -375,7 +338,8 @@ function MovieView({ d, reload }: { d: MovieDetail; reload: () => void }) {
         state={search}
         plan={plan}
         wanted={selArr}
-        grabber={{ ...grabber, grab: (r, opts) => grabFromSheet([r], opts), grabAll: grabFromSheet }}
+        grabber={grabber}
+        confirmReplacements={confirmReplacements}
         movieLabel={(t) => movies.get(t)?.title ?? String(t)}
       />
     </>
