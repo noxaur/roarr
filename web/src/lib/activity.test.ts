@@ -1,10 +1,54 @@
-import { describe, expect, it } from "vitest";
-import { downloadMessages, isActive, needsYou, retryRequest, statusText } from "./activity";
+import { describe, expect, it, vi } from "vitest";
+import { createActivityFeed, downloadMessages, isActive, needsYou, retryRequest, reuseActivity, statusText } from "./activity";
 import type { ActivityItem } from "./api";
 
 const item = (status: string) => ({ status }) as ActivityItem;
 // Every status internal/app sends (ActivityItem.Status).
 const STATUSES = ["downloading", "queued", "paused", "importing", "warning", "failed", "stalled", "replacing"];
+
+it("publishes rows and upstream errors together and stops notifying unmounted views", () => {
+  const feed = createActivityFeed();
+  const updated = vi.fn(feed.snapshot);
+  const unsubscribe = feed.subscribe(updated);
+  const activity = [item("queued")];
+  const activityErrors = { sonarr: "Offline" };
+  feed.update(activity, activityErrors);
+  expect(updated).toHaveReturnedWith({ activity, activityErrors });
+  unsubscribe();
+  feed.update([], {});
+  expect(updated).toHaveBeenCalledOnce();
+  expect(feed.snapshot()).toEqual({ activity: [], activityErrors: {} });
+});
+
+it("keeps unchanged downloads by identity in the new queue order", () => {
+  const queued = { ...item("queued"), id: "a", episodeIds: [1, 2] };
+  const active = { ...item("downloading"), id: "b", speed: 10 };
+  const added = { ...item("queued"), id: "c" };
+  const faster = { ...active, speed: 20 };
+  const feed = createActivityFeed();
+  feed.update([queued, active, { ...queued, id: "gone" }], {});
+  feed.update([faster, added, structuredClone(queued)], {});
+  const next = feed.snapshot().activity;
+  expect(next).toEqual([faster, added, queued]);
+  expect(next[2]).toBe(queued);
+});
+
+it("refreshes the row when only a message, file or retry target changes", () => {
+  const pack = {
+    id: "tv", status: "downloading", progress: 0.5, episodeIds: [1], messages: ["Waiting"],
+    watch: { files: [{ index: 0, progress: 0.5 }] },
+  } as ActivityItem;
+  const [same] = reuseActivity([pack], [structuredClone(pack)]);
+  expect(same).toBe(pack);
+  for (const change of [
+    { status: "paused" }, { progress: 0.6 }, { messages: ["Retrying"] }, { episodeIds: [2] },
+    { watch: { files: [{ index: 0, progress: 1, imported: true }] } },
+    { watch: { files: [{ index: 0, progress: 0.5, error: "Disk full" }] } },
+  ]) {
+    const updated = { ...pack, ...change } as ActivityItem;
+    expect(reuseActivity([pack], [updated])[0]).toBe(updated);
+  }
+});
 
 describe("download statuses", () => {
   it("distinguishes activity from downloads that need a decision", () => {

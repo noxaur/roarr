@@ -1,7 +1,9 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, it, vi } from "vitest";
 import { ConfirmProvider } from "@/components/Confirm";
+import { DownloadsDrawer } from "@/components/Downloads";
 import { Router } from "@/lib/router";
+import { useActivity } from "@/lib/store";
 import { ActivityPage } from "./Activity";
 
 const store = {
@@ -19,9 +21,15 @@ const store = {
       messages: ["No video found"], watch: { message: "No video found", files: [] } },
   ],
 };
-vi.mock("@/lib/store", () => ({ useStore: () => store }));
+vi.mock("@/lib/store", () => ({ useActivity: vi.fn(() => store), useStore: () => store }));
 
 afterEach(() => vi.unstubAllGlobals());
+
+it("leaves the closed drawer unsubscribed from activity", () => {
+  vi.mocked(useActivity).mockClear();
+  renderToStaticMarkup(<DownloadsDrawer open={false} onOpenChange={() => {}} />);
+  expect(useActivity).not.toHaveBeenCalled();
+});
 
 it("asks only for unresolved downloads and shows the reason and a named action together", () => {
   vi.stubGlobal("location", new URL("http://localhost/downloads"));

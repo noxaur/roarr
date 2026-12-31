@@ -269,6 +269,10 @@ func (a *App) sonarrSeries(ctx context.Context, id int, full bool) (*SeriesDetai
 			queued[q.EpisodeID] = true
 		}
 	}
+	// A pack sent straight to qBittorrent can be absent from Sonarr.
+	if full && a.Watch != nil {
+		a.Watch.addQueued(id, queued)
+	}
 	byFile := map[int]*arr.MediaFile{}
 	for i := range files {
 		byFile[files[i].ID] = &files[i]
