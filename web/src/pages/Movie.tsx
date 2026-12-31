@@ -6,7 +6,7 @@ import { discoverHref } from "@/lib/rank";
 import { autoGet, run } from "@/lib/actions";
 import { bytes } from "@/lib/format";
 import { useGrabber, useLivePlan } from "@/lib/releases";
-import { useKeeper, useStore } from "@/lib/store";
+import { useActivity, useKeeper, useStore } from "@/lib/store";
 import { keys, loadMovie, loadMovieByTmdb } from "@/lib/prefetch";
 import { baseName, jobTag, useConverting } from "@/lib/transcode";
 import { forMovie, isBlocking, isFlagged, tag } from "@/lib/verify";
@@ -33,7 +33,8 @@ export function MoviePage({ id, tmdb }: { id?: number; tmdb?: number }) {
 type Scope = "this" | "missing" | "all" | "custom";
 
 function MovieView({ d, reload }: { d: MovieDetail; reload: () => void }) {
-  const { reloadLibrary, verify, activity } = useStore();
+  const { reloadLibrary, verify } = useStore();
+  const { activity } = useActivity();
   const check = useMemo(() => {
     const r = d.inLibrary ? forMovie(verify, d) : undefined;
     return r && isFlagged(r) ? r : undefined;

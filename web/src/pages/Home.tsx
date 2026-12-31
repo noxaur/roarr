@@ -10,7 +10,7 @@ import { Link, useRouter } from "@/lib/router";
 import { usePointerSelect } from "@/lib/select";
 import { ARR_KEEPERS, appNames, titleKeepers } from "@/lib/keeper";
 import { keyIsBusy, LIBRARY_FILTERS as FILTERS, useShell } from "@/lib/shell";
-import { isActive, useStore } from "@/lib/store";
+import { isActive, useActivity, useStore } from "@/lib/store";
 import { done } from "@/lib/undo";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -84,7 +84,8 @@ function useStored<T extends string>(key: string, initial: T, allowed: readonly 
 }
 
 export function Home({ kind }: { kind?: Kind }) {
-  const { library, pinned, setPinned, libraryLoaded: complete, libraryErrors, activity, reloadLibrary, patchLibrary, reloadActivity, appStatus } = useStore();
+  const { library, pinned, setPinned, libraryLoaded: complete, libraryErrors, reloadLibrary, patchLibrary, reloadActivity, appStatus } = useStore();
+  const { activity } = useActivity();
   const keepers = appStatus?.library ?? ARR_KEEPERS;
   const appsOf = (xs: LibraryItem[]) => appNames(titleKeepers(xs, keepers), xs.map((i) => i.kind));
   const { navigate, search } = useRouter();

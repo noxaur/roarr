@@ -2,6 +2,35 @@ import type { AutoBody } from "./actions";
 import type { ActivityItem, LibraryItem, VerifyRecord } from "./api";
 import { byHash, forActivity, isBlocking, orphans } from "./verify";
 
+// Publishing every speed change through the store context makes React walk
+// even memoized rows to find consumers. Only activity views need these ticks.
+export function createActivityFeed() {
+  const listeners = new Set<() => void>();
+  let current: { activity: ActivityItem[]; activityErrors: Record<string, string> } = { activity: [], activityErrors: {} };
+  return {
+    snapshot: () => current,
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    update(items: ActivityItem[], errors: Record<string, string>) {
+      current = { activity: reuseActivity(current.activity, items), activityErrors: errors };
+      for (const listener of listeners) listener();
+    },
+  };
+}
+
+// Activity arrives as full JSON snapshots. Keep unchanged rows by identity,
+// including when a download moves or its neighbours leave the queue.
+export function reuseActivity(previous: ActivityItem[], incoming: ActivityItem[]) {
+  if (!previous.length) return incoming;
+  const byId = new Map(previous.map((a) => [a.id, a]));
+  return incoming.map((a) => {
+    const old = byId.get(a.id);
+    return old && JSON.stringify(old) === JSON.stringify(a) ? old : a;
+  });
+}
+
 const autoRetry = (a: ActivityItem) => a.status === "stalled" && a.source === "roarr";
 
 export const isActive = (a: ActivityItem) =>

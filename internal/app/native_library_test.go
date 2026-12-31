@@ -956,6 +956,52 @@ func TestMissingRequestStoredEpisodes(t *testing.T) {
 	}
 }
 
+func TestMissingRequestFollowsFileOwnership(t *testing.T) {
+	a, _, dir := nativeLibraryApp(t)
+	first := importer.Title{Kind: media.TV, Title: "First", TmdbID: 7, Added: "2019-01-01", MetaAt: time.Now().Format(time.RFC3339),
+		Episodes: []importer.Episode{{Season: 1, Number: 1, AirDate: "2020-01-01"}, {Season: 1, Number: 2, AirDate: "2020-01-08"}}}
+	second := first
+	second.Title, second.TmdbID = "Second", 8
+	missing := func(show importer.Title, want ...int) {
+		t.Helper()
+		req, count, err := a.missingRequest(t.Context(), show, false)
+		if err != nil || count != len(want) || !slices.Equal(req.EpisodeIDs, want) {
+			t.Fatalf("%s missing %v, count %d, err %v, want %v", show.Title, req.EpisodeIDs, count, err, want)
+		}
+	}
+	// Only the record identifies the episodes in this video.
+	file := importer.FileRecord{TitleKey: first.Key(), Path: filepath.Join(dir, "tv", "pack.mkv"), Season: 1, Episodes: []int{1, 2}}
+	writeLib(t, file.Path)
+	if err := a.Native.Store().Adopt([]importer.Title{first, second}, []importer.FileRecord{file}); err != nil {
+		t.Fatal(err)
+	}
+	missing(first)
+	missing(second, 10001, 10002)
+
+	file.Episodes = []int{2}
+	if err := a.Native.Store().Put(file); err != nil {
+		t.Fatal(err)
+	}
+	missing(first, 10001)
+	file.TitleKey = second.Key()
+	if err := a.Native.Store().Put(file); err != nil {
+		t.Fatal(err)
+	}
+	missing(first, 10001, 10002)
+	missing(second, 10001)
+	a.Native = newNative(a, a.DataDir)
+	missing(first, 10001, 10002)
+	missing(second, 10001)
+
+	act := EpisodeAction{Action: "delete", EpisodeIDs: []int{10002}, KeepMonitored: true}
+	if res, err := a.SeriesEpisodes(t.Context(), second.TmdbID, act); err != nil || res.Count != 1 || fileExists(file.Path) {
+		t.Fatalf("delete %+v, %v", res, err)
+	}
+	// Reusing the path must not resurrect the deleted record.
+	writeLib(t, file.Path)
+	missing(second, 10001, 10002)
+}
+
 func TestMissingRequestRefreshesEpisodes(t *testing.T) {
 	now := time.Now()
 	eps := []importer.Episode{{Season: 1, Number: 1, AirDate: "2020-01-01"}}
