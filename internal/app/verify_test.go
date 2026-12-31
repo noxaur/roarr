@@ -132,6 +132,9 @@ func TestVerifyLearnAndBlock(t *testing.T) {
 	if _, err := v.Dismiss(r.Hash); err != nil {
 		t.Fatal(err)
 	}
+	if v.annotate(rel).Rejected {
+		t.Fatal("dismissal must unblock an already-searched release")
+	}
 	v = newVerification(&App{}, dir)
 	if v.annotate(rel).Rejected {
 		t.Fatal("dismissed release must not be blocked")
@@ -139,6 +142,37 @@ func TestVerifyLearnAndBlock(t *testing.T) {
 	var nilV *Verification
 	if nilV.annotate(rel).Rejected || nilV.Enabled() || nilV.Records(0, 0) != nil {
 		t.Fatal("nil verification must be inert")
+	}
+}
+
+func TestVerifyAnnotateAfterRestartAndPrune(t *testing.T) {
+	dir := t.TempDir()
+	v := newVerification(&App{}, dir)
+	v.follow(VerifyRecord{Hash: badHash, Release: "Show.Σ.S01", Added: time.Now().Add(-31 * 24 * time.Hour)})
+	v.update(badHash, func(r *VerifyRecord) {
+		r.State, r.Verdict = "done", &verify.Verdict{Level: verify.Fail, Summary: "no video"}
+	})
+	if err := v.save(); err != nil {
+		t.Fatal(err)
+	}
+	v = newVerification(&App{}, dir)
+	rel := Release{Title: "ſhow.ς.s01", Reasons: []string{"existing"}}
+	if got := v.annotate(rel); !got.Rejected || !slices.Equal(got.Reasons, []string{"existing", "failed verification: no video"}) {
+		t.Fatalf("case-folded release after restart = %+v", got)
+	}
+	v.update(badHash, func(r *VerifyRecord) {
+		r.Release, r.Rejected, r.Verdict = "İ.S01", true, nil
+	})
+	if v.annotate(rel).Rejected || v.annotate(Release{Title: "i.S01"}).Rejected {
+		t.Fatal("stale release name or a match outside strings.EqualFold")
+	}
+	renamed := Release{Title: "another name", InfoHash: goodHash}
+	if got := v.annotate(renamed, badHash); !got.Rejected || !slices.Equal(got.Reasons, []string{"thrown away after download"}) {
+		t.Fatalf("secondary hash after update = %+v", got)
+	}
+	v.prune()
+	if v.annotate(renamed, badHash).Rejected || v.annotate(Release{Title: "İ.S01"}).Rejected {
+		t.Fatal("pruned record still blocks a search result")
 	}
 }
 

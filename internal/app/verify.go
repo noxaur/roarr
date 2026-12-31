@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/noxaur/roarr/internal/arr"
 	"github.com/noxaur/roarr/internal/httpx"
@@ -100,6 +101,11 @@ type Verification struct {
 	recs  map[string]*VerifyRecord
 	rev   uint64 // advance under mu when Records can change
 	dirty bool   // includes private fields the live feed never sees
+
+	blockedRev       uint64
+	blockedByHash    map[string]string
+	blockedByRelease map[string]string
+
 	// saveMu makes snapshot, write and rename one step, so an older
 	// snapshot never replaces a newer file.
 	saveMu sync.Mutex
@@ -196,6 +202,38 @@ func copyRecord(r *VerifyRecord) VerifyRecord {
 	return cp
 }
 
+// verificationKey preserves strings.EqualFold, including fold sets like
+// S/s/ſ. Use lowercase for ASCII so magnet IDs are already keys.
+func verificationKey(s string) string {
+	return strings.Map(func(r rune) rune {
+		for r > unicode.MaxASCII {
+			next := unicode.SimpleFold(r)
+			if next <= r && next > unicode.MaxASCII {
+				return next
+			}
+			r = next
+		}
+		return unicode.ToLower(r)
+	}, s)
+}
+
+func (v *Verification) indexBlockedLocked() {
+	v.blockedByHash = make(map[string]string)
+	v.blockedByRelease = make(map[string]string)
+	for _, r := range v.recs {
+		if !r.Blocked() {
+			continue
+		}
+		reason := "thrown away after download"
+		if r.Failed() {
+			reason = "failed verification: " + r.Verdict.Summary
+		}
+		v.blockedByHash[verificationKey(r.Hash)] = reason
+		v.blockedByRelease[verificationKey(r.Release)] = reason
+	}
+	v.blockedRev = v.rev
+}
+
 // annotate marks a search result whose release failed verification, so the
 // planner skips it and the release list shows why.
 func (v *Verification) annotate(rel Release, otherHashes ...string) Release {
@@ -204,20 +242,28 @@ func (v *Verification) annotate(rel Release, otherHashes ...string) Release {
 	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	for _, r := range v.recs {
-		if !r.Blocked() {
-			continue
+	if v.blockedByHash == nil || v.blockedRev != v.rev {
+		v.indexBlockedLocked()
+	}
+	if len(v.blockedByHash) == 0 {
+		return rel
+	}
+	var reason string
+	if rel.InfoHash != "" {
+		reason = v.blockedByHash[verificationKey(rel.InfoHash)]
+	}
+	for _, hash := range otherHashes {
+		if reason != "" {
+			break
 		}
-		if strings.EqualFold(r.Release, rel.Title) || rel.InfoHash != "" && strings.EqualFold(r.Hash, rel.InfoHash) ||
-			slices.Contains(otherHashes, strings.ToLower(r.Hash)) {
-			reason := "thrown away after download"
-			if r.Failed() {
-				reason = "failed verification: " + r.Verdict.Summary
-			}
-			rel.Rejected = true
-			rel.Reasons = append(rel.Reasons, reason)
-			return rel
-		}
+		reason = v.blockedByHash[hash]
+	}
+	if reason == "" {
+		reason = v.blockedByRelease[verificationKey(rel.Title)]
+	}
+	if reason != "" {
+		rel.Rejected = true
+		rel.Reasons = append(rel.Reasons, reason)
 	}
 	return rel
 }
