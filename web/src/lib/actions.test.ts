@@ -42,3 +42,11 @@ it("completes only confirmed grabs with no outstanding gaps", async () => {
   expect((await autoGet(body, "3 episodes"))?.complete).toBe(false);
   expect((await autoGet({ ...body, episodeIds: [1] }, "episode 1"))?.complete).toBe(true);
 });
+
+it.each([{ kind: "tv" as const, episodeIds: [1, 2] }, { kind: "movie" as const, movies: [1, 2] }])("checks explicit $kind targets when Auto omits queued items", async (request) => {
+  vi.spyOn(api, "auto").mockResolvedValue({ grabs: [confirmed], message: "Grabbed 1 release", waitedMs: 1 });
+  const warning = vi.spyOn(toast, "warning");
+  const result = await autoGet(request, "a pair");
+  expect(result).toMatchObject({ sent: 1, complete: false });
+  expect(warning).toHaveBeenCalledWith("Sent 1 of 2 for a pair", expect.anything());
+});

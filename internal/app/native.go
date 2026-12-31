@@ -469,7 +469,9 @@ func (n *Native) tick(ctx context.Context) {
 			if len(j.UnpackDirs) > 0 {
 				scratch, j.UnpackDirs, changed = append(scratch, j.UnpackDirs...), nil, true
 			}
-			unresolved := j.Cleanup || j.Bad && j.Replacement == "" || j.State == "done" && j.SeedAddedOn != 0
+			// A pack can already be a week old when it first needs a retry.
+			unresolved := j.Cleanup || j.Bad && j.Replacement == "" ||
+				j.State == "failed" && len(j.Wanted) > 0 || j.State == "done" && j.SeedAddedOn != 0
 			if time.Since(j.Created) > 7*24*time.Hour && !unresolved {
 				delete(n.jobs, j.Hash)
 				changed = true
@@ -594,6 +596,9 @@ func (n *Native) advance(ctx context.Context, c *Clients, j *NativeJob) {
 	}
 	if !j.Planned {
 		n.plan(qctx, c, j, files)
+		if j.Planned && j.Kind == media.TV {
+			n.forgetShows()
+		}
 		if !j.Planned || j.final() {
 			return
 		}
@@ -616,19 +621,22 @@ func (n *Native) advance(ctx context.Context, c *Clients, j *NativeJob) {
 		}
 	}
 	if len(j.Archives) > 0 && !j.Unpacked && t.Progress >= 1 && j.State != "failed" {
-		n.unpack(ctx, j, t)
+		if n.unpack(ctx, j, t) && j.Kind == media.TV {
+			n.forgetShows()
+		}
 	}
 	n.importReady(ctx, j, t, byIdx)
 
 	n.mu.Lock()
-	defer n.mu.Unlock()
 	if n.retiredLocked(j) {
+		n.mu.Unlock()
 		return
 	}
 	if t.Progress >= 1 && j.CompletedAt.IsZero() {
 		j.CompletedAt = time.Now()
 	}
 	if !j.Planned || j.final() {
+		n.mu.Unlock()
 		return
 	}
 	// Replacement deletes the whole torrent. Give finished videos their
@@ -666,11 +674,16 @@ func (n *Native) advance(ctx context.Context, c *Clients, j *NativeJob) {
 	case pending == 0 && subsWaiting > 0 && (j.CompletedAt.IsZero() || n.since(j.CompletedAt) < 10*time.Minute):
 		// Videos are in; subtitles are still downloading or being retried.
 		j.State = "importing"
+	case pending == 0 && t.Progress < 1 && !slices.ContainsFunc(files, func(f qbit.File) bool {
+		return f.Priority == qbit.PrioSkip && f.Progress < 1
+	}):
+		// Torrent info was read before the file list. Let it catch up
+		// without waiting on files left unfinished by selective downloads.
+		j.State = "downloading"
 	case pending == 0:
-		j.State, j.Message = "done", ""
-		if imported > 0 && t.AddedOn > 0 && t.Category != "" && t.Category == j.SeedCategory {
-			j.SeedAddedOn = t.AddedOn
-		}
+		n.mu.Unlock()
+		n.finish(j, t, imported)
+		return
 	case spaceErr != "":
 		j.State, j.Message = "importing", "Waiting for library space. Retrying every minute. "+spaceErr
 		j.CompletedAt = time.Time{}
@@ -681,6 +694,55 @@ func (n *Native) advance(ctx context.Context, c *Clients, j *NativeJob) {
 	default:
 		j.State = "downloading"
 	}
+	n.mu.Unlock()
+}
+
+// A file can be skipped to preserve an overlapping video that covers
+// only some of its episodes. Check the library outside the job lock.
+func (n *Native) finish(j *NativeJob, t qbit.Torrent, imported int) {
+	if j.Kind == media.TV && len(j.Wanted) > 0 {
+		title, ok := n.store.Title(j.TitleKey)
+		if !ok {
+			n.fail(j, "roarr lost the metadata for this title (library.json)")
+			return
+		}
+		if missing := n.missingEpisodes(title, j.Wanted); len(missing) > 0 {
+			n.fail(j, "This download did not supply "+episodeList(missing)+".")
+			n.forgetShows()
+			return
+		}
+	}
+	n.set(j, func() {
+		j.State, j.Message = "done", ""
+		if imported > 0 && t.AddedOn > 0 && t.Category != "" && t.Category == j.SeedCategory {
+			j.SeedAddedOn = t.AddedOn
+		}
+	})
+}
+
+func (n *Native) missingEpisodes(title importer.Title, wanted [][2]int) [][2]int {
+	episodes := map[int][]int{}
+	for _, w := range wanted {
+		episodes[w[0]] = append(episodes[w[0]], w[1])
+	}
+	have := n.Importer().ExistingEpisodes(title, episodes)
+	var missing [][2]int
+	for _, w := range wanted {
+		// Another download may still skip an overlapping file. Only
+		// retry selection can count a queued episode as covered.
+		if !have[w] {
+			missing = append(missing, w)
+		}
+	}
+	return missing
+}
+
+func episodeList(eps [][2]int) string {
+	labels := make([]string, len(eps))
+	for i, e := range eps {
+		labels[i] = fmt.Sprintf("S%02dE%02d", e[0], e[1])
+	}
+	return strings.Join(labels, ", ")
 }
 
 func (j *NativeJob) hasPendingImport() bool {

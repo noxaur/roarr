@@ -22,7 +22,7 @@ import { TORRENT_OPTION, useConfirm } from "@/components/Confirm";
 import { ManageMenu, MonitorToggle, RowMenu, SelectionBar } from "@/components/Manage";
 import { ReleaseSheet, useReleaseSheet } from "@/components/ReleaseSheet";
 import { VerdictBadge, useVerdictActions } from "@/components/Verdict";
-import { Crumbs, GetCard, TitleHead, TitleLayout, TitleSkeleton, useAfterGrab, useTitleDetail, useTitleLanguages, type GetOption } from "@/components/Title";
+import { Crumbs, GetCard, TitleHead, TitleLayout, TitleSkeleton, useAfterGrab, useGot, useTitleDetail, useTitleLanguages, type GetOption } from "@/components/Title";
 
 export function SeriesPage({ id, tvdb, tmdb }: { id?: number; tvdb?: number; tmdb?: number }) {
   const { library } = useStore();
@@ -130,17 +130,7 @@ function SeriesView({ d, reload, prefetch, watchFirst }: { d: SeriesDetail; relo
   const [openSeasons, setOpenSeasons] = useState<Set<number>>(() => new Set(seasons.length === 1 ? [seasons[0].number] : [focusSeason]));
   const [sheet, setSheet] = useReleaseSheet();
   const [keepSearching, setKeepSearching] = useState(false);
-  const [busy, setBusy] = useState(false);
-  // The "got it" moment: the grabbed cells turn live in one 300 ms sweep, and
-  // the button confirms for 2 s.
-  const [got, setGot] = useState<{ ids: number[]; label: string } | null>(null);
-  const gotTimer = useRef(0);
-  const markGot = (ids: number[], what: string) => {
-    setGot({ ids, label: `Got ${what}` });
-    clearTimeout(gotTimer.current);
-    gotTimer.current = window.setTimeout(() => setGot(null), 2000);
-  };
-  useEffect(() => () => clearTimeout(gotTimer.current), []);
+  const { got, markGot } = useGot("episodes");
   const gotSet = useMemo(() => new Set(got?.ids ?? []), [got]);
   // Live progress per episode code, from the download queue.
   const liveOf = useMemo(() => {
@@ -157,11 +147,14 @@ function SeriesView({ d, reload, prefetch, watchFirst }: { d: SeriesDetail; relo
   const isMon = (e: EpisodeDetail) => monOverride.get(e.id) ?? e.monitored;
   const anchor = useRef<number | null>(null);
 
-  const selArr = useMemo(() => {
+  const selected = useMemo(() => {
     const ids = scope === "missing" ? missing : scope === "all" ? everything : scope === "season" ? seasonWanted(focusSeason) : [...ticked];
     return [...ids].sort((a, b) => a - b);
   }, [scope, missing, everything, seasonWanted, focusSeason, ticked]);
-  const sel = useMemo(() => new Set(selArr), [selArr]);
+  const sel = useMemo(() => new Set(selected), [selected]);
+  const selArr = useMemo(() => selected.filter((id) => !byId.get(id)?.queued), [selected, byId]);
+  const queuedCount = selected.length - selArr.length;
+  const wanted = useMemo(() => new Set(selArr), [selArr]);
   const episodeDisplay = (e: EpisodeDetail) => {
     const swept = gotSet.has(e.id);
     const st = swept && e.aired && !e.hasFile ? "live" : epState(e);
@@ -179,9 +172,9 @@ function SeriesView({ d, reload, prefetch, watchFirst }: { d: SeriesDetail; relo
   const relevant = useCallback(
     (r: Release) => {
       if (!r.covers || r.covers.length === 0) return d.synthetic === true && r.match;
-      return r.covers.some((id) => sel.has(id));
+      return r.covers.some((id) => wanted.has(id));
     },
-    [sel, d.synthetic],
+    [wanted, d.synthetic],
   );
   const plan = useLivePlan(search, relevant, selArr, "tv");
 
@@ -223,48 +216,43 @@ function SeriesView({ d, reload, prefetch, watchFirst }: { d: SeriesDetail; relo
     return d.anime && e.absolute ? `#${e.absolute}` : epCode(e.season, e.number);
   };
 
-  // One button: grab exactly the plan we are showing once every indexer has
-  // answered; until then, or when the search failed, let the server search
-  // and wait for a stable plan.
-  const get = async () => {
-    const selected = search.done && plan.picks.length ? grabber.pendingPicks.flatMap((p) => p.fills) : selArr;
-    const have = lib ? onDisk(selected) : [];
-    if (have.length) {
-      const rest = selected.filter((id) => !byId.get(id)?.hasFile);
-      const all = have.length === selected.length;
-      const a = await confirm({
-        title: all ? (have.length === 1 ? `${label(have[0].id)} is already on disk` : "These are already on disk") : `${have.length} of these are already on disk`,
-        body: deletionWarning(have, true),
-        confirm: have.length === 1 ? "Replace it" : `Replace ${have.length}`,
-        alt: rest.length ? `Only get the ${rest.length} missing` : undefined,
-        danger: true,
-      });
-      if (!a) return;
-      if (a.action === "alt") {
-        tickOnly(rest);
-        setBusy(true);
-        const res = await autoGet({ kind: "tv", seriesId: d.id, episodeIds: rest }, plural(rest.length, "missing episode"), recovery);
-        setBusy(false);
-        if (res) afterGrab();
-        return;
+  const confirmReplacements = async (ids: number[], allowMissing = false) => {
+    const have = lib ? onDisk(ids) : [];
+    if (!have.length) return true;
+    const rest = ids.filter((id) => !byId.get(id)?.hasFile);
+    const a = await confirm({
+      title: rest.length ? `${have.length} of these are already on disk` : have.length === 1 ? `${label(have[0].id)} is already on disk` : "These are already on disk",
+      body: deletionWarning(have, true),
+      confirm: have.length === 1 ? "Replace it" : `Replace ${have.length}`,
+      alt: allowMissing && rest.length ? `Only get the ${rest.length} missing` : undefined,
+      danger: true,
+    });
+    if (!a) return false;
+    if (a.action === "alt") {
+      tickOnly(rest);
+      const res = await autoGet({ kind: "tv", seriesId: d.id, episodeIds: rest }, plural(rest.length, "missing episode"), recovery);
+      if (res) {
+        markGot(rest, rest.length === 1 ? label(rest[0]) : plural(rest.length, "episode"), res.sent);
+        afterGrab(res.confirmed.seriesId);
       }
-      if (!(await run(`Deleting ${describe(have)}…`, () => api.episodes(d, "delete", have.map((e) => e.id), { keepMonitored: true })))) return;
-      changed();
+      return false;
     }
-    setBusy(true);
-    try {
-      if (search.done && plan.picks.length) {
-        const ok = await grabber.grabAll(plan.picks, { watchFirst });
-        if (ok && !plan.missing.length) markGot(selArr, ctaWhat);
-      } else {
-        const res = await autoGet({ kind: "tv", seriesId: d.inLibrary ? d.id : 0, tvdbId: d.tvdbId, tmdbId: d.tmdbId, episodeIds: selArr }, scopeTitle, recovery);
-        if (res) {
-          if (res.complete) markGot(selArr, ctaWhat);
-          afterGrab(res.confirmed.seriesId);
-        }
+    if (!(await run(`Deleting ${describe(have)}…`, () => api.episodes(d, "delete", have.map((e) => e.id), { keepMonitored: true })))) return false;
+    changed();
+    return true;
+  };
+
+  const get = async (pending: number[] | null) => {
+    const ids = pending ?? selArr;
+    if (!(await confirmReplacements(ids, true))) return;
+    if (pending) {
+      if (await grabber.grabAll(plan.picks, { watchFirst })) markGot(selArr, ctaWhat, ids);
+    } else {
+      const res = await autoGet({ kind: "tv", seriesId: lib ? d.id : 0, tvdbId: d.tvdbId, tmdbId: d.tmdbId, episodeIds: ids }, scopeTitle, recovery);
+      if (res) {
+        markGot(ids, ctaWhat, res.sent);
+        afterGrab(res.confirmed.seriesId);
       }
-    } finally {
-      setBusy(false);
     }
   };
 
@@ -378,7 +366,8 @@ function SeriesView({ d, reload, prefetch, watchFirst }: { d: SeriesDetail; relo
     }
   };
 
-  const replace = async (ids: number[], pick = false) => {
+  const replace = async (selection: number[], pick = false) => {
+    const ids = selection.filter((id) => !byId.get(id)?.queued);
     const eps = onDisk(ids);
     if (!eps.length) return;
     const a = await confirm({
@@ -452,10 +441,10 @@ function SeriesView({ d, reload, prefetch, watchFirst }: { d: SeriesDetail; relo
           </>
         ) : (
           <>
-            <C.Item onSelect={() => getNow([e.id])}>
+            <C.Item disabled={e.queued} onSelect={() => getNow([e.id])}>
               <Download /> Get
             </C.Item>
-            <C.Item onSelect={() => choose([e.id])}>
+            <C.Item disabled={e.queued} onSelect={() => choose([e.id])}>
               <ListChecks /> Pick release manually
             </C.Item>
           </>
@@ -495,7 +484,7 @@ function SeriesView({ d, reload, prefetch, watchFirst }: { d: SeriesDetail; relo
           <Download /> Get {plural(tickedMissing.length, "missing episode")}
         </C.Item>
       )}
-      <C.Item onSelect={() => setSheet(true)}>
+      <C.Item disabled={!n} onSelect={() => setSheet(true)}>
         <ListChecks /> Pick releases manually
       </C.Item>
       {lib && tickedOnDisk.length > 0 && (
@@ -522,7 +511,7 @@ function SeriesView({ d, reload, prefetch, watchFirst }: { d: SeriesDetail; relo
     </>
   );
 
-  const tickedArr = scope === "custom" ? selArr : [];
+  const tickedArr = scope === "custom" ? selected : [];
   const tickedOnDisk = onDisk(tickedArr);
   const files = episodeFiles(tickedOnDisk);
   const fileLabel = files.unknown ? "files" : plural(files.count, "file");
@@ -548,8 +537,8 @@ function SeriesView({ d, reload, prefetch, watchFirst }: { d: SeriesDetail; relo
   const hasAired = everything.length > 0 || allEps.some((e) => e.aired);
   const unmonitored = allEps.filter((e) => sel.has(e.id) && !e.hasFile && !e.queued && !isMon(e)).map((e) => e.id);
   const scopeTitle =
-    scope === "all" ? "the whole show" : scope === "missing" ? `${n} missing episode${n === 1 ? "" : "s"}` : n === 1 ? label(selArr[0]) : `${n} episodes of ${d.title}`;
-  const ordered = useMemo(() => allEps.filter((e) => sel.has(e.id)).sort((a, b) => a.season - b.season || a.number - b.number), [allEps, sel]);
+    scope === "all" && !queuedCount ? "the whole show" : scope === "missing" ? `${n} missing episode${n === 1 ? "" : "s"}` : n === 1 ? label(selArr[0]) : `${n} episodes of ${d.title}`;
+  const ordered = useMemo(() => allEps.filter((e) => wanted.has(e.id)).sort((a, b) => a.season - b.season || a.number - b.number), [allEps, wanted]);
   const labels = ordered.map((e) => label(e.id));
   const sheetDetail = n === 1 ? label(selArr[0]) : scope === "season" ? `Season ${focusSeason}, ${n} episodes` : labels.length <= 8 ? labels.join(", ") : `${rangeLabel(labels)}, ${n} episodes`;
   const regularSeasons = seasons.filter((s) => s.number > 0).length;
@@ -563,7 +552,7 @@ function SeriesView({ d, reload, prefetch, watchFirst }: { d: SeriesDetail; relo
     return { cells, label };
   }, [selectedSeasons, seasons]);
   const ctaWhat =
-    scope === "all"
+    scope === "all" && !queuedCount
       ? "the whole show"
       : scope === "season" && n === seasonWanted(focusSeason).length && n === (seasons.find((s) => s.number === focusSeason)?.episodes.filter((e) => e.aired).length ?? -1)
         ? `Season ${focusSeason}`
@@ -572,7 +561,7 @@ function SeriesView({ d, reload, prefetch, watchFirst }: { d: SeriesDetail; relo
             ? label(selArr[0])
             : `${n} episodes`
           : episodeRange(ordered);
-  const cta = got?.label && got.ids.join(",") === selKey ? got.label : n === 0 ? "Select episodes" : `Get ${ctaWhat}`;
+  const cta = n === 0 ? "Select episodes" : `Get ${ctaWhat}`;
 
   const options: GetOption[] = [
     ...(d.inLibrary ? [{ value: "missing", label: "Missing", disabled: missing.length === 0 }] : []),
@@ -616,8 +605,10 @@ function SeriesView({ d, reload, prefetch, watchFirst }: { d: SeriesDetail; relo
             }}
             cta={cta}
             onGet={get}
-            busy={busy}
+            grabber={grabber}
+            confirmation={got?.key === selKey ? got.label : undefined}
             plan={plan}
+            queuedCount={queuedCount}
             wantedCount={n}
             search={search}
             units="episodes"
@@ -839,6 +830,7 @@ function SeriesView({ d, reload, prefetch, watchFirst }: { d: SeriesDetail; relo
         plan={plan}
         wanted={selArr}
         grabber={grabber}
+        confirmReplacements={confirmReplacements}
         watchFirst={watchFirst}
         epLabel={label}
         cells={sheetCells.cells}
@@ -848,7 +840,7 @@ function SeriesView({ d, reload, prefetch, watchFirst }: { d: SeriesDetail; relo
         <Button size="sm" className="shrink-0" disabled={!tickedMissing.length} onClick={() => getNow(tickedMissing)}>
           <Download /> Get missing
         </Button>
-        <Button variant="ghost" size="sm" className="shrink-0" onClick={() => setSheet(true)}>
+        <Button variant="ghost" size="sm" className="shrink-0" disabled={!n} onClick={() => setSheet(true)}>
           <ListChecks /> Pick manually
         </Button>
         {lib && (
