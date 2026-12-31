@@ -464,7 +464,9 @@ func (n *Native) tick(ctx context.Context) {
 			if len(j.UnpackDirs) > 0 {
 				scratch, j.UnpackDirs, changed = append(scratch, j.UnpackDirs...), nil, true
 			}
-			unresolved := j.Cleanup || j.Bad && j.Replacement == "" || j.State == "done" && j.SeedAddedOn != 0
+			// A pack can already be a week old when it first needs a retry.
+			unresolved := j.Cleanup || j.Bad && j.Replacement == "" ||
+				j.State == "failed" && len(j.Wanted) > 0 || j.State == "done" && j.SeedAddedOn != 0
 			if time.Since(j.Created) > 7*24*time.Hour && !unresolved {
 				delete(n.jobs, j.Hash)
 				changed = true
@@ -593,6 +595,9 @@ func (n *Native) advance(ctx context.Context, c *Clients, j *NativeJob) {
 	}
 	if !j.Planned {
 		n.plan(qctx, c, j, files)
+		if j.Planned && j.Kind == media.TV {
+			n.forgetShows()
+		}
 		if !j.Planned || j.final() {
 			return
 		}
@@ -615,7 +620,9 @@ func (n *Native) advance(ctx context.Context, c *Clients, j *NativeJob) {
 		}
 	}
 	if len(j.Archives) > 0 && !j.Unpacked && t.Progress >= 1 && j.State != "failed" {
-		n.unpack(ctx, j, t)
+		if n.unpack(ctx, j, t) && j.Kind == media.TV {
+			n.forgetShows()
+		}
 	}
 	n.importReady(ctx, j, t, byIdx)
 
@@ -712,10 +719,11 @@ func (n *Native) missingEpisodes(title importer.Title, wanted [][2]int) [][2]int
 		episodes[w[0]] = append(episodes[w[0]], w[1])
 	}
 	have := n.Importer().ExistingEpisodes(title, episodes)
-	queued := n.queued(title.Key())
 	var missing [][2]int
 	for _, w := range wanted {
-		if !have[w] && !queued[w] {
+		// Another download may still skip an overlapping file. Only
+		// retry selection can count a queued episode as covered.
+		if !have[w] {
 			missing = append(missing, w)
 		}
 	}
