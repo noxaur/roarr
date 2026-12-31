@@ -73,9 +73,6 @@ the search engine:
 - **Per-episode queries only for 1–3 episodes.** For more, the season query
   already returns them.
 
-The queue rules are covered by `internal/search/engine_test.go`. The
-per-episode rule lives in `internal/app`.
-
 The browser sends the initial selection and show coverage in one request.
 Opening separate streams lets the show take the first slot before the
 indexer knows about the selection. Exact episodes outrank their season
@@ -86,6 +83,9 @@ pending seasons with a cancellable priority boost (`show=open`). The show
 keeps delivering those batches and counting them once. Restarting it
 would replay every completed batch. Exact episodes and specials still
 need their own results because show prefetch skips those queries.
+
+The queue rules are covered by `internal/search/engine_test.go`. The
+per-episode rule lives in `internal/app`.
 
 ## 2. End-to-end through roarr
 
