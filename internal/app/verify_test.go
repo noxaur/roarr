@@ -176,6 +176,77 @@ func TestVerifyAnnotateAfterRestartAndPrune(t *testing.T) {
 	}
 }
 
+func TestVerifyReasonForSharedRelease(t *testing.T) {
+	dir := t.TempDir()
+	v := newVerification(&App{}, dir)
+	now := time.Now()
+	v.follow(VerifyRecord{Hash: goodHash, Release: "Show.S01", Added: now.Add(-time.Hour), Rejected: true})
+	v.follow(VerifyRecord{Hash: badHash, Release: "SHOW.S01", Added: now, Verdict: &verify.Verdict{Level: verify.Fail, Summary: "no video"}})
+	if err := v.save(); err != nil {
+		t.Fatal(err)
+	}
+	const failed, discarded = "failed verification: no video", "thrown away after download"
+	check := func(hash, want string, others ...string) {
+		t.Helper()
+		got := v.annotate(Release{Title: "Show.S01", InfoHash: hash}, others...)
+		if !got.Rejected || !slices.Equal(got.Reasons, []string{want}) {
+			t.Fatalf("hash %q, alternatives %v: got %v, want %q", hash, others, got.Reasons, want)
+		}
+	}
+	check("", failed)
+	v = newVerification(&App{}, dir)
+	check("", failed)
+	check(goodHash, discarded, badHash)
+	check(deadHash, discarded, goodHash)
+	v.update(goodHash, func(r *VerifyRecord) { r.Added = now })
+	check("", discarded) // equal timestamps, smaller hash first
+	v.update(goodHash, func(r *VerifyRecord) { r.Added = now.Add(-time.Hour) })
+	check("", failed)
+	if _, err := v.Dismiss(badHash); err != nil {
+		t.Fatal(err)
+	}
+	check("", discarded)
+}
+
+func TestSearchReflectsRecheckedHybrid(t *testing.T) {
+	magnet := "magnet:?xt=urn:btih:" + goodHash + "&xt=urn:btmh:1220" + badHash + strings.Repeat("0", 24)
+	a := searchApp(t, []arr.SearchResult{{
+		Title: "The.Expanse.S02E01.1080p.WEB-DL.H264-GRP", Size: 1 << 30, Seeders: ptr(50),
+		Indexer: "one", IndexerID: 1, Protocol: "torrent", MagnetURL: magnet,
+	}})
+	v := newVerification(a, t.TempDir())
+	a.Verify = v
+	v.tools, v.runner = verify.Tools{FFprobe: "test"}, silentVideo
+	dir := t.TempDir()
+	writeLib(t, filepath.Join(dir, "video.mkv"))
+	v.learn("sonarr", []arr.QueueRecord{{DownloadID: badHash, Title: "Renamed", Status: "completed", OutputPath: dir}})
+	check := func(want ...string) {
+		t.Helper()
+		s, err := a.Search(t.Context(), Target{Kind: media.TV, Series: testShow()}, Scope{Seasons: []int{2}}, func(SearchEvent) {})
+		if err != nil || s.count() != 1 {
+			t.Fatalf("search: %v, %v", s, err)
+		}
+		if got := s.All()[0]; got.Rejected != (len(want) > 0) || !slices.Equal(got.Reasons, want) {
+			t.Fatalf("rejected %v, reasons %v, want %v", got.Rejected, got.Reasons, want)
+		}
+	}
+	check()
+	exe := filepath.Join(dir, "install.exe")
+	writeLib(t, exe)
+	r, err := v.Recheck(t.Context(), badHash)
+	if err != nil || !r.Failed() {
+		t.Fatalf("expected failed recheck: %+v, %v", r.Verdict, err)
+	}
+	check("failed verification: " + r.Verdict.Summary)
+	if err := os.Remove(exe); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := v.Recheck(t.Context(), badHash); err != nil || r.Failed() {
+		t.Fatalf("clean recheck: %+v, %v", r.Verdict, err)
+	}
+	check()
+}
+
 func TestRecheckReportsFileListFailure(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/v2/torrents/info" {

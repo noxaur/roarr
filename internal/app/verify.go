@@ -103,8 +103,8 @@ type Verification struct {
 	dirty bool   // includes private fields the live feed never sees
 
 	blockedRev       uint64
-	blockedByHash    map[string]string
-	blockedByRelease map[string]string
+	blockedByHash    map[string]*VerifyRecord
+	blockedByRelease map[string]*VerifyRecord
 
 	// saveMu makes snapshot, write and rename one step, so an older
 	// snapshot never replaces a newer file.
@@ -173,13 +173,15 @@ func (v *Verification) Records(seriesID, movieID int) []VerifyRecord {
 		}
 		out = append(out, copyRecord(r))
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if n := out[i].Added.Compare(out[j].Added); n != 0 {
-			return n > 0
-		}
-		return out[i].Hash < out[j].Hash
-	})
+	sort.Slice(out, func(i, j int) bool { return out[i].newerThan(&out[j]) })
 	return out
+}
+
+func (r *VerifyRecord) newerThan(other *VerifyRecord) bool {
+	if n := r.Added.Compare(other.Added); n != 0 {
+		return n > 0
+	}
+	return r.Hash < other.Hash
 }
 
 // Record returns one record by download id.
@@ -218,18 +220,21 @@ func verificationKey(s string) string {
 }
 
 func (v *Verification) indexBlockedLocked() {
-	v.blockedByHash = make(map[string]string)
-	v.blockedByRelease = make(map[string]string)
+	v.blockedByHash = make(map[string]*VerifyRecord)
+	v.blockedByRelease = make(map[string]*VerifyRecord)
+	// When several downloads match, show the first one in verification history.
+	index := func(byKey map[string]*VerifyRecord, key string, r *VerifyRecord) {
+		key = verificationKey(key)
+		if prev := byKey[key]; prev == nil || r.newerThan(prev) {
+			byKey[key] = r
+		}
+	}
 	for _, r := range v.recs {
 		if !r.Blocked() {
 			continue
 		}
-		reason := "thrown away after download"
-		if r.Failed() {
-			reason = "failed verification: " + r.Verdict.Summary
-		}
-		v.blockedByHash[verificationKey(r.Hash)] = reason
-		v.blockedByRelease[verificationKey(r.Release)] = reason
+		index(v.blockedByHash, r.Hash, r)
+		index(v.blockedByRelease, r.Release, r)
 	}
 	v.blockedRev = v.rev
 }
@@ -248,20 +253,24 @@ func (v *Verification) annotate(rel Release, otherHashes ...string) Release {
 	if len(v.blockedByHash) == 0 {
 		return rel
 	}
-	var reason string
+	var r *VerifyRecord
 	if rel.InfoHash != "" {
-		reason = v.blockedByHash[verificationKey(rel.InfoHash)]
+		r = v.blockedByHash[verificationKey(rel.InfoHash)]
 	}
 	for _, hash := range otherHashes {
-		if reason != "" {
+		if r != nil {
 			break
 		}
-		reason = v.blockedByHash[hash]
+		r = v.blockedByHash[hash]
 	}
-	if reason == "" {
-		reason = v.blockedByRelease[verificationKey(rel.Title)]
+	if r == nil {
+		r = v.blockedByRelease[verificationKey(rel.Title)]
 	}
-	if reason != "" {
+	if r != nil {
+		reason := "thrown away after download"
+		if r.Failed() {
+			reason = "failed verification: " + r.Verdict.Summary
+		}
 		rel.Rejected = true
 		rel.Reasons = append(rel.Reasons, reason)
 	}
