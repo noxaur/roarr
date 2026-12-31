@@ -142,11 +142,19 @@ type Skip struct {
 // Samples, extras, files that match no episode and non-media files are
 // returned as skips. Two files claiming the same episode keep the larger.
 func PlanTV(files []SourceFile, releaseTitle string, t Title) ([]Placement, []Skip) {
+	ps, skips, _ := PlanTVSelection(files, releaseTitle, t, nil, nil)
+	return ps, skips
+}
+
+// PlanTVSelection also checks which unrequested episodes are on disk.
+// A larger file that overlaps one must not crowd out a usable alternative.
+func PlanTVSelection(files []SourceFile, releaseTitle string, t Title, im *Importer, wanted map[[2]int]bool) ([]Placement, []Skip, map[[2]int]bool) {
 	show := t.Show()
 	pack := release.Parse(releaseTitle)
 	var out []Placement
 	var skips []Skip
 	var subs []SourceFile
+	unrequested := map[int][]int{}
 	for _, f := range files {
 		switch Classify(f.Rel) {
 		case ClassSubtitle:
@@ -167,8 +175,19 @@ func PlanTV(files []SourceFile, releaseTitle string, t Title) ([]Placement, []Sk
 			continue
 		}
 		out = append(out, Placement{Video: f, Season: season, Episodes: eps, Unverified: !verified})
+		if im != nil {
+			for _, e := range eps {
+				if !wanted[[2]int{season, e}] {
+					unrequested[season] = append(unrequested[season], e)
+				}
+			}
+		}
 	}
-	out, dup := dedupe(out)
+	var protected map[[2]int]bool
+	if len(unrequested) > 0 {
+		protected = im.ExistingEpisodes(t, unrequested)
+	}
+	out, dup := dedupe(out, protected)
 	skips = append(skips, dup...)
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Season != out[j].Season {
@@ -177,19 +196,25 @@ func PlanTV(files []SourceFile, releaseTitle string, t Title) ([]Placement, []Sk
 		return out[i].Episodes[0] < out[j].Episodes[0]
 	})
 	attachSubtitles(out, subs, pack, show, t.Anime)
-	return out, skips
+	return out, skips, protected
 }
 
-// dedupe drops a file when every episode it holds has a larger copy in the
-// download (a proper pack rarely carries two, but a mislabelled extra can
-// claim a real episode's number). A multi-episode file stays as long as it
-// is the largest copy of one of its episodes.
-func dedupe(ps []Placement) ([]Placement, []Skip) {
+// dedupe keeps the largest usable copy of each episode. A file blocked
+// at planning time can still be the only copy, so Import checks again.
+func dedupe(ps []Placement, protected map[[2]int]bool) ([]Placement, []Skip) {
 	best := map[int]int{} // episode id -> index into ps
+	blocked := make([]bool, len(ps))
 	for i, p := range ps {
 		for _, e := range p.Episodes {
+			if protected[[2]int{p.Season, e}] {
+				blocked[i] = true
+				break
+			}
+		}
+		for _, e := range p.Episodes {
 			id := EpisodeID(p.Season, e)
-			if j, ok := best[id]; !ok || p.Video.Size > ps[j].Video.Size {
+			j, ok := best[id]
+			if !ok || (blocked[j] && !blocked[i]) || (blocked[j] == blocked[i] && p.Video.Size > ps[j].Video.Size) {
 				best[id] = i
 			}
 		}

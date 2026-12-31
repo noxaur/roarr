@@ -44,6 +44,10 @@ type Request struct {
 	// library even when it is not better: the user picked this release
 	// for these episodes.
 	Replace bool
+	// ReplaceEpisodes, when set for TV, allows replacing only these
+	// (season, episode) pairs, regardless of quality. A missing episode
+	// can still be added even when it wasn't requested.
+	ReplaceEpisodes map[[2]int]bool
 	// Subtitles are every subtitle file of the download that belongs to the
 	// video, downloaded or not, for before-import hooks. Nil means the
 	// placement's.
@@ -203,10 +207,12 @@ func (im *Importer) seasonVideos(t Title, season int, visit func(string, []int))
 	if show == "" {
 		return
 	}
-	for _, path := range im.unrecordedVideos(SeasonDir(show, season)) {
-		i := release.Parse(filepath.Base(path))
-		if len(i.Seasons) > 0 && i.Seasons[0] == season {
-			visit(path, i.Episodes)
+	for _, dir := range seasonDirs(show, season) {
+		for _, path := range im.unrecordedVideos(dir) {
+			i := release.Parse(filepath.Base(path))
+			if len(i.Seasons) > 0 && i.Seasons[0] == season {
+				visit(path, i.Episodes)
+			}
 		}
 	}
 }
@@ -283,7 +289,9 @@ func (im *Importer) Import(ctx context.Context, req Request) (Result, error) {
 	}
 	root, _ := im.cfg.Root(t.Kind)
 	existing := im.Existing(t, p.Season, p.Episodes)
+	scoped := t.Kind == media.TV && req.ReplaceEpisodes != nil
 	var replace []string
+	var follow []FileRecord
 	var keeps string // a file left alone because it holds more episodes
 	for _, old := range existing {
 		if oi, err := os.Stat(old); err == nil && os.SameFile(si, oi) {
@@ -292,27 +300,48 @@ func (im *Importer) Import(ctx context.Context, req Request) (Result, error) {
 		// The planner already chose between the files of one download. Two
 		// of them overlap only when a multi-episode file is the sole copy of
 		// one of its episodes, and then both belong in the library.
-		if r, ok := im.store.Record(old); ok && req.Hash != "" && r.Hash == req.Hash && old != dest {
+		prev, known := im.store.Record(old)
+		if known && req.Hash != "" && prev.Hash == req.Hash && old != dest {
 			continue
 		}
+		// A takeover can assign different episodes than the filename suggests.
+		if !known || prev.Path != old {
+			prev = FileRecord{Path: old, Rank: QualityRank(filepath.Base(old))}
+			info := release.Parse(filepath.Base(old))
+			if len(info.Seasons) > 0 {
+				prev.Season, prev.Episodes = info.Seasons[0], info.Episodes
+			}
+		}
 		if t.Kind == media.TV {
-			if extra := im.extraEpisodes(old, p.Episodes); extra != "" {
-				keeps = fmt.Sprintf("%s also holds %s; not replacing it", filepath.Base(old), extra)
+			var extra []int
+			for _, e := range prev.Episodes {
+				if !slices.Contains(p.Episodes, e) {
+					extra = append(extra, e)
+				} else if scoped && !req.ReplaceEpisodes[[2]int{p.Season, e}] {
+					// Even placing both files would give the new download
+					// a claim on the unrequested episode and its warnings.
+					return Result{Skipped: true, Reason: EpisodeToken(p.Season, []int{e}) + " is already in the library and was not requested"}, nil
+				}
+			}
+			if len(extra) > 0 {
+				keeps = fmt.Sprintf("%s also holds %s; not replacing it", filepath.Base(old), EpisodeToken(prev.Season, extra))
 				continue
 			}
 		}
-		oldRank := im.rankOf(old)
 		switch {
-		case req.Replace:
-		case oldRank < 0:
+		case req.Replace || scoped:
+		case prev.Rank < 0:
 			return Result{Skipped: true, Reason: filepath.Base(old) + " is already there and its quality is unknown"}, nil
-		case newRank <= oldRank:
+		case newRank <= prev.Rank:
 			return Result{Skipped: true, Reason: filepath.Base(old) + " is already there and is as good or better"}, nil
 		}
 		if err := InsideRoot(root, old); err != nil {
 			return Result{}, fmt.Errorf("cannot replace %s: %w", old, err)
 		}
 		replace = append(replace, old)
+		if t.Kind == media.Movie || sameEpisodes(prev, p) {
+			follow = append(follow, prev)
+		}
 	}
 	if keeps != "" && len(replace) == 0 {
 		return Result{Skipped: true, Reason: keeps}, nil
@@ -373,21 +402,6 @@ func (im *Importer) Import(ctx context.Context, req Request) (Result, error) {
 		restore()
 		return Result{}, err
 	}
-	var follow []FileRecord
-	for _, old := range replace {
-		// Use the original episode assignments before replacing the records.
-		prev, known := im.store.Record(old)
-		if !known || prev.Path != old {
-			prev = FileRecord{Path: old}
-			info := release.Parse(filepath.Base(old))
-			if len(info.Seasons) > 0 {
-				prev.Season, prev.Episodes = info.Seasons[0], info.Episodes
-			}
-		}
-		if t.Kind == media.Movie || sameEpisodes(prev, p) {
-			follow = append(follow, prev)
-		}
-	}
 	rec := FileRecord{TitleKey: t.Key(), Season: p.Season, Episodes: p.Episodes, Path: dest, Size: si.Size(),
 		Release: req.Release, Hash: req.Hash, Source: src, Rank: newRank, Method: method, ImportedAt: time.Now().UTC()}
 	if t.Kind == media.Movie {
@@ -415,7 +429,7 @@ func (im *Importer) Import(ctx context.Context, req Request) (Result, error) {
 
 	destBase := strings.TrimSuffix(dest, filepath.Ext(dest))
 	rec.Subtitles = keepSidecars(follow, destBase)
-	res.Subtitles, res.SubtitleErrors = im.placeSubtitles(destBase, p.Subtitles, map[string]bool{})
+	res.Subtitles, res.SubtitleErrors = im.placeSubtitles(rec.TitleKey, destBase, p.Subtitles)
 	for _, sub := range res.Subtitles {
 		if !slices.Contains(rec.Subtitles, sub) {
 			rec.Subtitles = append(rec.Subtitles, sub)
@@ -450,11 +464,7 @@ func (im *Importer) AddSubtitles(video, hash, release string, subs []SubtitleRef
 	if !ok || rec.Path != video || !strings.EqualFold(rec.Hash, hash) || rec.Release != release {
 		return nil, nil, ErrVideoReplaced
 	}
-	ours := map[string]bool{}
-	for _, p := range rec.Subtitles {
-		ours[p] = true
-	}
-	placed, errs := im.placeSubtitles(strings.TrimSuffix(video, filepath.Ext(video)), subs, ours)
+	placed, errs := im.placeSubtitles(rec.TitleKey, strings.TrimSuffix(video, filepath.Ext(video)), subs)
 	if len(placed) > 0 {
 		rec.Subtitles = append(rec.Subtitles, placed...)
 		if err := im.store.Put(rec); err != nil {
@@ -464,17 +474,24 @@ func (im *Importer) AddSubtitles(video, hash, release string, subs []SubtitleRef
 	return placed, errs, nil
 }
 
-// placeSubtitles puts subtitles next to the video at destBase. ours holds
-// subtitles this import already placed: a second English subtitle gets
-// "<base>.en.2.srt" instead of overwriting the first. An older subtitle
-// with the same name is replaced only once the new one is fully in place.
-func (im *Importer) placeSubtitles(destBase string, subs []SubtitleRef, ours map[string]bool) ([]string, map[string]string) {
+// Videos with different extensions can share a subtitle name despite
+// holding different episodes. Only replaced records have been retired.
+func (im *Importer) placeSubtitles(key, destBase string, subs []SubtitleRef) ([]string, map[string]string) {
+	if len(subs) == 0 {
+		return nil, nil
+	}
+	used := map[string]bool{}
+	for _, rec := range im.store.Files(key) {
+		for _, path := range rec.Subtitles {
+			used[path] = true
+		}
+	}
 	var placed []string
 	errs := map[string]string{}
 	for _, s := range subs {
 		ext := filepath.Ext(s.File.Rel)
 		name := SubtitleName(destBase, s.Info, ext)
-		for n := 2; ours[name]; n++ {
+		for n := 2; used[name]; n++ {
 			name = SubtitleName(destBase, s.Info, "."+fmt.Sprint(n)+ext)
 		}
 		var err error
@@ -494,7 +511,7 @@ func (im *Importer) placeSubtitles(destBase string, subs []SubtitleRef, ours map
 			errs[s.File.Rel] = err.Error()
 			continue
 		}
-		ours[name] = true
+		used[name] = true
 		placed = append(placed, name)
 	}
 	return placed, errs
@@ -553,41 +570,4 @@ func keepSidecars(videos []FileRecord, newBase string) []string {
 		}
 	}
 	return kept
-}
-
-// rankOf is the quality rank of a library file: what roarr recorded when
-// it imported it, else what its name says.
-func (im *Importer) rankOf(p string) int {
-	if r, ok := im.store.Record(p); ok {
-		return r.Rank
-	}
-	return QualityRank(filepath.Base(p))
-}
-
-// extraEpisodes names episodes an existing file holds beyond the new
-// placement ("S01E03"), or "" when it holds nothing more. A recorded file
-// holds the episodes its record lists: a file taken over from Sonarr can
-// hold two episodes under a name that says one, or none.
-func (im *Importer) extraEpisodes(old string, eps []int) string {
-	i := release.Parse(filepath.Base(old))
-	if r, ok := im.store.Record(old); ok && len(r.Episodes) > 0 {
-		i.Seasons, i.Episodes = []int{r.Season}, r.Episodes
-	}
-	if len(i.Seasons) == 0 || len(i.Episodes) <= 1 {
-		return ""
-	}
-	have := map[int]bool{}
-	for _, e := range eps {
-		have[e] = true
-	}
-	var more []int
-	for _, e := range i.Episodes {
-		if !have[e] {
-			more = append(more, e)
-		}
-	}
-	if len(more) == 0 {
-		return ""
-	}
-	return EpisodeToken(i.Seasons[0], more)
 }
