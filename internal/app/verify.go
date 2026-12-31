@@ -33,8 +33,8 @@ import (
 // pack is judged by its first episode as soon as that file is complete, so a
 // fake is caught long before the whole pack has downloaded. A release that
 // fails is thrown away, blocklisted and re-grabbed at once. A native
-// download is judged by beforeImport instead, on the first of its files to
-// reach the importer, and the native backend replaces a failed one.
+// download is checked one video at a time before placement, and the native
+// backend replaces a failed release.
 
 // VerifyRecord is one download followed by the verifier.
 type VerifyRecord struct {
@@ -55,9 +55,13 @@ type VerifyRecord struct {
 	Rejected   bool            `json:"rejected,omitempty"`  // thrown away and re-grabbed, whatever the verdict
 	Regrab     *VerifyRegrab   `json:"regrab,omitempty"`
 
+	FileVerdicts map[string]*verify.Verdict `json:"fileVerdicts,omitempty"` // native TV problems by library filename
+
+	native     []nativeVerification
 	outputPath string
 	sidecars   []verify.Sidecar
 	planned    []int // qBittorrent file indices selected by watch-first
+	runtimeMin int   // all videos in a native pack use the same expected episode length
 	seen       time.Time
 	triedEarly bool // checked once before the torrent finished
 }
@@ -66,9 +70,10 @@ type VerifyRecord struct {
 // without adding the client's paths to API responses.
 type savedVerification struct {
 	*VerifyRecord
-	OutputPath string           `json:"outputPath,omitempty"`
-	Sidecars   []verify.Sidecar `json:"sidecars,omitempty"`
-	Planned    []int            `json:"planned,omitempty"`
+	OutputPath string               `json:"outputPath,omitempty"`
+	Sidecars   []verify.Sidecar     `json:"sidecars,omitempty"`
+	Planned    []int                `json:"planned,omitempty"`
+	Native     []nativeVerification `json:"native,omitempty"`
 }
 
 // Failed reports a failing verdict nobody has dismissed.
@@ -115,6 +120,13 @@ func newVerification(a *App, dir string) *Verification {
 				continue
 			}
 			r.outputPath, r.sidecars, r.planned = entry.OutputPath, entry.Sidecars, entry.Planned
+			if r.Source == "roarr" {
+				r.native = entry.Native
+				if len(r.native) == 0 && r.Verdict != nil {
+					// Before per-file checks, only the first import was recorded.
+					r.setNative(nativeVerification{Source: cmp.Or(r.outputPath, r.Verdict.File), Sidecars: r.sidecars, Verdict: r.Verdict})
+				}
+			}
 			if r.State == "checking" {
 				r.State = "pending"
 			}
@@ -123,13 +135,18 @@ func newVerification(a *App, dir string) *Verification {
 		}
 	}
 	if v.tools.FFprobe == "" {
-		slog.Info("media verification: ffprobe not found; off unless VERIFY_MEDIA=true and FFPROBE_PATH is set")
+		slog.Info("media verification: ffprobe not found")
 	}
 	return v
 }
 
 // Tools reports the ffprobe/ffmpeg binaries in use.
-func (v *Verification) Tools() verify.Tools { return v.tools }
+func (v *Verification) Tools() verify.Tools {
+	if v.tools.FFprobe == "" {
+		return verify.FindTools()
+	}
+	return v.tools
+}
 
 // Enabled reports whether downloads are verified: the setting, or when it
 // is unset, whether ffprobe is installed.
@@ -137,11 +154,12 @@ func (v *Verification) Enabled() bool {
 	if v == nil {
 		return false
 	}
-	st := v.app.Settings.Get().Verify
-	if st.Enabled != nil {
-		return *st.Enabled && v.tools.FFprobe != ""
+	s := v.app.Settings.Get()
+	if s.Verify.Enabled != nil && !*s.Verify.Enabled {
+		return false
 	}
-	return v.tools.FFprobe != ""
+	// A configured native probe may be absent while its mount is down.
+	return v.tools.FFprobe != "" || s.Import.Native() && (s.Verify.Enabled != nil || strings.TrimSpace(os.Getenv("FFPROBE_PATH")) != "")
 }
 
 func (v *Verification) revision() uint64 {
@@ -193,6 +211,17 @@ func (v *Verification) Record(hash string) (VerifyRecord, bool) {
 func copyRecord(r *VerifyRecord) VerifyRecord {
 	cp := *r
 	cp.EpisodeIDs = append([]int(nil), r.EpisodeIDs...)
+	cp.native = slices.Clone(r.native)
+	if r.Kind == media.TV {
+		for _, f := range r.native {
+			if f.Dest != "" && f.Verdict != nil && f.priority() >= 2 {
+				if cp.FileVerdicts == nil {
+					cp.FileVerdicts = map[string]*verify.Verdict{}
+				}
+				cp.FileVerdicts[filepath.Base(f.Dest)] = f.Verdict
+			}
+		}
+	}
 	return cp
 }
 
@@ -262,7 +291,7 @@ func (v *Verification) marshalLocked(dismissed *VerifyRecord) ([]byte, error) {
 		if dismissed != nil && r.Hash == dismissed.Hash {
 			r = dismissed
 		}
-		recs = append(recs, savedVerification{VerifyRecord: r, OutputPath: r.outputPath, Sidecars: r.sidecars, Planned: r.planned})
+		recs = append(recs, savedVerification{VerifyRecord: r, OutputPath: r.outputPath, Sidecars: r.sidecars, Planned: r.planned, Native: r.native})
 	}
 	return json.MarshalIndent(recs, "", " ")
 }
@@ -331,8 +360,8 @@ func (v *Verification) tick(ctx context.Context) {
 	dirty := v.dirty
 	var pending []VerifyRecord
 	for _, r := range v.recs {
-		if r.State == "pending" && r.Source != "roarr" { // native downloads: beforeImport
-			pending = append(pending, *r)
+		if r.State == "pending" {
+			pending = append(pending, copyRecord(r))
 		}
 	}
 	v.mu.Unlock()
@@ -347,7 +376,7 @@ func (v *Verification) tick(ctx context.Context) {
 	if c.QBit != nil {
 		var hashes []string
 		for _, r := range pending {
-			if len(r.Hash) == 40 {
+			if r.Source != "roarr" && len(r.Hash) == 40 {
 				hashes = append(hashes, r.Hash)
 			}
 		}
@@ -369,6 +398,12 @@ func (v *Verification) tick(ctx context.Context) {
 	for _, r := range pending {
 		if ctx.Err() != nil {
 			return
+		}
+		if r.Source == "roarr" {
+			if !r.Dismissed && !r.Rejected {
+				v.recheckNative(ctx, r, true)
+			}
+			continue
 		}
 		if listFailed && len(r.Hash) == 40 {
 			continue
@@ -596,9 +631,7 @@ func torrentFiles(ctx context.Context, c *Clients, t qbit.Torrent, r VerifyRecor
 }
 
 // run verifies one download and acts on the verdict.
-// sidecars, when not nil, are the subtitle files already matched to the
-// video (native imports).
-func (v *Verification) run(ctx context.Context, hash string, files []verify.File, sidecars []verify.Sidecar, auto, final bool) error {
+func (v *Verification) run(ctx context.Context, hash string, files []verify.File, native *nativeVerification, auto, final bool) error {
 	select {
 	case v.sem <- struct{}{}:
 	case <-ctx.Done():
@@ -611,23 +644,37 @@ func (v *Verification) run(ctx context.Context, hash string, files []verify.File
 		return ErrNotFound
 	}
 	v.update(hash, func(rec *VerifyRecord) { rec.State = "checking" })
-	vf := &verify.Verifier{Tools: v.tools, Run: v.runner}
+	var sidecars []verify.Sidecar
+	if native != nil {
+		sidecars = native.Sidecars
+	}
+	vf := &verify.Verifier{Tools: v.Tools(), Run: v.runner}
 	langs := v.languages(ctx, r)
-	vd := vf.Verify(ctx, verify.Target{Release: r.Release, Kind: r.Kind, RuntimeMin: v.runtime(ctx, r), Languages: langs.AudioLanguages, Subtitles: langs.SubtitleLanguages, Sidecars: sidecars, Files: files})
+	minutes := r.runtimeMin
+	if minutes == 0 {
+		minutes = v.runtime(ctx, r)
+	}
+	vd := vf.Verify(ctx, verify.Target{Release: r.Release, Kind: r.Kind, RuntimeMin: minutes, Languages: langs.AudioLanguages, Subtitles: langs.SubtitleLanguages, Sidecars: sidecars, Files: files})
 	if ctx.Err() != nil {
 		v.update(hash, func(rec *VerifyRecord) { rec.State = r.State })
 		return ctx.Err()
 	}
-	v.update(hash, func(rec *VerifyRecord) {
+	saved := v.update(hash, func(rec *VerifyRecord) {
+		if native != nil {
+			rec.runtimeMin = minutes
+			native.Verdict = &vd
+			rec.setNative(*native)
+			return
+		}
 		rec.State, rec.Verdict = "done", &vd
 		rec.triedEarly = r.State == "pending" && !final && vd.Level == verify.Skip
 		if rec.triedEarly {
 			rec.State = "pending"
 		}
-		if rec.Source == "roarr" && len(files) == 1 {
-			rec.outputPath, rec.sidecars = files[0].Path, sidecars
-		}
 	})
+	if !saved {
+		return ErrNotFound
+	}
 	saveErr := v.save()
 	attrs := []any{"title", r.Title, "release", r.Release, "level", vd.Level, "summary", vd.Summary, "took", time.Duration(vd.TookMS) * time.Millisecond}
 	switch vd.Level {
@@ -635,6 +682,8 @@ func (v *Verification) run(ctx context.Context, hash string, files []verify.File
 		slog.Warn("media verification failed", attrs...)
 	case verify.Warn:
 		slog.Info("media verification warning", attrs...)
+	case verify.Skip:
+		slog.Info("media verification incomplete", attrs...)
 	default:
 		slog.Info("media verified", attrs...)
 	}
@@ -648,51 +697,6 @@ func (v *Verification) run(ctx context.Context, hash string, files []verify.File
 		}()
 	}
 	return saveErr
-}
-
-// beforeImport is the before-import hook of the native backend. The first
-// file of a download to reach the importer is verified and stands for the
-// whole download; a failing verdict keeps every file of it out of the
-// library until someone dismisses it.
-func (v *Verification) beforeImport(ctx context.Context, c importer.Candidate) error {
-	if !v.Enabled() || c.Hash == "" {
-		return nil
-	}
-	hash := strings.ToLower(c.Hash)
-	v.mu.Lock()
-	r, ok := v.recs[hash]
-	if !ok {
-		r = &VerifyRecord{Hash: hash, Source: "roarr", Kind: c.Title.Kind, TmdbID: c.Title.TMDB(), TvdbID: c.Title.TvdbID, Title: c.Title.Title, Release: c.Release, Added: time.Now(), State: "pending"}
-		v.addLocked(r)
-	}
-	judged := r.Verdict != nil
-	v.mu.Unlock()
-	if !judged {
-		var size int64
-		if st, err := os.Stat(c.Source); err == nil {
-			size = st.Size()
-		}
-		vctx, cancel := context.WithTimeout(ctx, 20*time.Minute)
-		sidecars := []verify.Sidecar{}
-		for _, s := range c.Subtitles {
-			sidecars = append(sidecars, verify.Sidecar{Name: s.File.Rel, Lang: verify.NormLang(s.Info.Lang), Forced: s.Info.Forced, Size: s.File.Size})
-		}
-		err := v.run(vctx, hash, []verify.File{{Name: filepath.Base(c.Source), Path: c.Source, Size: size}}, sidecars, false, true)
-		cancel()
-		if err != nil {
-			return fmt.Errorf("verification was interrupted: %v: %w", err, importer.ErrRetryLater)
-		}
-	}
-	rec, ok := v.Record(hash)
-	switch {
-	case !ok || rec.Verdict == nil:
-		// The record went away (pruned or removed) after the check:
-		// nothing vouches for the file yet.
-		return fmt.Errorf("no verification record for this download: %w", importer.ErrRetryLater)
-	case rec.Failed():
-		return importer.BadRelease("failed verification: " + rec.Verdict.Summary)
-	}
-	return nil
 }
 
 // languages are the languages the download must have. A record saved
@@ -752,22 +756,18 @@ func (v *Verification) Recheck(ctx context.Context, hash string) (VerifyRecord, 
 	if !ok {
 		return VerifyRecord{}, fmt.Errorf("download %s not verified", hash)
 	}
-	if v.tools.FFprobe == "" {
+	if v.Tools().FFprobe == "" {
 		return VerifyRecord{}, fmt.Errorf("ffprobe %w", ErrNotConfigured)
+	}
+	if r.Source == "roarr" {
+		err := v.recheckNative(ctx, r, false)
+		return v.mustRecord(hash), err
 	}
 	c := v.app.C()
 	pm := pathMap("VERIFY_PATH_MAP", v.app.Settings.Get().Verify.PathMap)
 	var files []verify.File
 	final := true
-	if r.Source == "roarr" {
-		src := r.outputPath
-		if src == "" && r.Verdict != nil {
-			src = r.Verdict.File
-		}
-		if info, err := os.Stat(src); err == nil && info.Mode().IsRegular() {
-			files = []verify.File{{Name: filepath.Base(src), Path: src, Size: info.Size()}}
-		}
-	} else if c.QBit != nil && len(hash) == 40 {
+	if c.QBit != nil && len(hash) == 40 {
 		ts, err := c.QBit.Torrents(ctx, hash)
 		if err != nil {
 			return VerifyRecord{}, err
@@ -784,13 +784,13 @@ func (v *Verification) Recheck(ctx context.Context, hash string) (VerifyRecord, 
 			final = ts[0].Progress >= 1
 		}
 	}
-	if files == nil && r.Source != "roarr" && len(r.planned) == 0 && r.outputPath != "" {
+	if files == nil && len(r.planned) == 0 && r.outputPath != "" {
 		files = walkFiles(pm.Map(r.outputPath))
 	}
 	if files == nil {
 		return VerifyRecord{}, errors.New("the download's files are gone")
 	}
-	err := v.run(ctx, hash, files, r.sidecars, false, final)
+	err := v.run(ctx, hash, files, nil, false, final)
 	return v.mustRecord(hash), err
 }
 

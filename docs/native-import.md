@@ -565,22 +565,19 @@ hooks can refuse or postpone it, after-import hooks see it once it is in
 import loop starts. They give native imports what arr mode gets from
 polling Sonarr and Radarr, which see nothing of a native import.
 
-- **Verification, before the import.** The first file of a download that
-  reaches the importer is verified, and its verdict counts for the whole
-  download, as in arr mode. A `fail` keeps every file of the download out
-  of the library, stops the download, and replaces it with another release
-  (see [Failed downloads](#failed-downloads-and-the-blocklist)). `warn` and `skip` do not hold a file back, and
-  nothing is checked when verification is off. A dismissed verdict lets a
-  later import of the download through.
-  - Arr mode cannot hold a file back, because Sonarr and Radarr import it
-    themselves. Native mode can, so the fake never reaches Jellyfin.
-  - Only the file that is imported is checked, not the torrent's file
-    list. roarr imports only the videos it planned, so an executable in
-    the torrent never reaches the library. The importer already knows the
-    path, so `VERIFY_PATH_MAP` is not necessary.
-  - The check runs in the import loop, like a copy or an unpack. A check
-    in the background, with the file kept pending until it is done, was
-    rejected: it adds state for a wait of one check per download.
+- **Verification, before the import.** Each finished video is checked
+  before the importer can move an existing file aside. One pack can hold
+  both a playable episode and an audio-only file. Checking on placement
+  lets the first episode play while the others download and keeps an
+  unchecked sibling from inheriting its verdict. Only planned videos
+  reach this hook, so it uses their local paths and matched subtitles.
+  - A failure stops the release and starts [replacement](#failed-downloads-and-the-blocklist).
+    Previously imported episodes stay. Warnings and optional picture
+    skips allow import. A dismissal covers only files already checked.
+  - A skipped stream probe leaves the file pending. This wait is visible
+    in Downloads and survives the import timeout because a missing tool
+    says nothing about the media. See [verification](verify.md) for
+    rechecks after cleanup.
 - **Conversion, after the import.** The library file goes to the same
   transcode queue as an import from the Sonarr/Radarr history, so the
   same rules decide if it is converted. The converter keeps the path, so

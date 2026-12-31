@@ -444,6 +444,7 @@ export interface VerifyRecord {
   added: string;
   state: "pending" | "checking" | "done";
   verdict?: Verdict;
+  fileVerdicts?: Record<string, Verdict>;
   dismissed?: boolean;
   rejected?: boolean;
   regrab?: { at: string; auto: boolean; message: string; note?: string; error?: string; result?: AutoResult };

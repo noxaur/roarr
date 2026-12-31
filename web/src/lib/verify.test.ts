@@ -32,6 +32,14 @@ describe("outcome", () => {
     expect(isFlagged(r)).toBe(true);
     expect(isBlocking(r)).toBe(false);
   });
+  it("offers a recheck for a pending native probe without calling the release bad", () => {
+    const r = rec({ source: "roarr", state: "pending", verdict: verdict("skip") });
+    expect(isFlagged(r)).toBe(true);
+    expect(tag(r)).toBe("Check pending");
+    expect(isBlocking(r)).toBe(false);
+    expect(isFlagged({ ...r, source: "sonarr" })).toBe(false);
+    expect(isFlagged({ ...r, state: "done" })).toBe(false);
+  });
   it("is settled once kept or re-grabbed", () => {
     expect(outcome(rec({ verdict: verdict("fail"), dismissed: true }))).toBe("ok");
     expect(outcome(rec({ verdict: verdict("fail"), rejected: true, regrab: { at: "", auto: false, message: "ok" } }))).toBe("ok");
@@ -121,6 +129,16 @@ describe("matching", () => {
     expect(forEpisodes([{ ...pack, dismissed: true }], show, episodes).size).toBe(0);
     expect(hrefOf(pack)).toBe("/tv/tvdb/7");
     expect(hrefOf({ ...pack, tvdbId: undefined, tmdbId: 8 })).toBe("/tv/tvdb/0?tmdb=8");
+  });
+  it("shows a native pack warning only on the file that earned it", () => {
+    const warn = verdict("warn");
+    const pack = rec({ source: "roarr", state: "pending", verdict: verdict("skip"), fileVerdicts: { "Show - S01E02-E03.mkv": warn } });
+    const one = { id: 0, path: "/tv/Show - S01E01.mkv", size: 100, downloadId: "AA" };
+    const combined = { ...one, path: "Season 01\\Show - S01E02-E03.mkv" };
+    const checks = forEpisodes([pack], { id: 1 }, [{ id: 1, file: one }, { id: 2, file: combined }, { id: 3, file: combined }]);
+    expect([...checks.keys()]).toEqual([2, 3]);
+    expect(checks.get(2)?.verdict).toBe(warn);
+    expect(outcome(checks.get(3)!)).toBe("warn");
   });
   it("keeps movie warnings separate across library and download changes", () => {
     const film = rec({ source: "roarr", kind: "movie", tmdbId: 42, hash: "ab34", verdict: verdict("warn") });

@@ -264,9 +264,18 @@ const verifyRecs = [
 ];
 const movieCheck = verifyRecs.find((r) => r.movieId === 13);
 const checkedMovie = movieDetails.find((m) => m.id === movieCheck.movieId);
-const verifyRecord = (r) => r === movieCheck && settings.settings.import.mode === "native"
-  ? { ...r, source: "roarr", movieId: undefined, tmdbId: checkedMovie.tmdbId }
-  : r;
+const verifyRecord = (r) => {
+  if (settings.settings.import.mode !== "native") return r;
+  if (r === movieCheck) return { ...r, source: "roarr", movieId: undefined, tmdbId: checkedMovie.tmdbId };
+  if (r.hash === "f00d0021") {
+    const skip = verdict("skip", "Could not check the video stream. Retrying automatically.", [
+      { name: "streams", level: "skip", reason: "ffprobe could not start" },
+    ]);
+    return { ...r, source: "roarr", seriesId: undefined, tvdbId: 70003, verdict: r.verdict ?? skip,
+      fileVerdicts: r.verdict ? undefined : { "Sousou no Frieren - S01E21.mkv": skip } };
+  }
+  return r;
+};
 const findRec = (h) => verifyRecs.find((r) => r.hash === h.toLowerCase());
 
 // The activity, verify, status and requests feeds, sent whole on connect and on every change.
@@ -704,7 +713,10 @@ async function handle(req, res) {
     const r = findRec(m[1] ?? m[2]);
     if (!r) return notFound(res, "download not verified");
     if (!m[3]) return json(res, verifyRecord(r));
-    if (m[3] === "recheck" && r.state === "pending") return json(res, { error: "the download is not ready to verify" }, 409);
+    if (m[3] === "recheck" && r.state === "pending") {
+      if (verifyRecord(r).source !== "roarr") return json(res, { error: "the download is not ready to verify" }, 409);
+      r.verdict = verdict("pass", "The file has a video stream.", [pass("streams", "H.264")]);
+    }
     if (m[3] === "dismiss") {
       if (process.env.MOCK_DISMISS_ERROR) return json(res, { error: process.env.MOCK_DISMISS_ERROR }, 500);
       r.dismissed = true;
