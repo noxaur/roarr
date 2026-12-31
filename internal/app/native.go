@@ -844,7 +844,7 @@ func (n *Native) plan(ctx context.Context, c *Clients, j *NativeJob, files []qbi
 	for _, f := range files {
 		if !keep[f.Index] {
 			skipIdx = append(skipIdx, f.Index)
-		} else if !j.Watch && len(j.Wanted) > 0 && f.Priority == qbit.PrioSkip && importer.Classify(f.Name) == importer.ClassVideo {
+		} else if !j.Watch && len(j.Wanted) > 0 && f.Priority == qbit.PrioSkip && f.Progress < 1 && importer.Classify(f.Name) == importer.ClassVideo {
 			enable = append(enable, f.Index)
 		}
 	}

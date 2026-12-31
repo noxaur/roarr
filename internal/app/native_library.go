@@ -132,9 +132,7 @@ func (n *Native) queued(key string) map[[2]int]bool {
 			continue
 		}
 		if j.Kind == media.Movie {
-			if !slices.ContainsFunc(j.Files, func(f NativeFile) bool { return f.Imported }) {
-				out[[2]int{}] = true
-			}
+			out[[2]int{}] = true
 			continue
 		}
 		imported := map[[2]int]bool{}
@@ -529,7 +527,7 @@ func (a *App) nativeMovieDetail(ctx context.Context, id int, withCollection bool
 	if d.HasFile {
 		d.File = nativeFileInfo(f)
 	}
-	d.Queued = n.queued(t.Key())[[2]int{}]
+	d.Queued = !d.HasFile && n.queued(t.Key())[[2]int{}]
 	return d, nil
 }
 
