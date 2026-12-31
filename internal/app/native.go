@@ -469,7 +469,9 @@ func (n *Native) tick(ctx context.Context) {
 			if len(j.UnpackDirs) > 0 {
 				scratch, j.UnpackDirs, changed = append(scratch, j.UnpackDirs...), nil, true
 			}
-			unresolved := j.Cleanup || j.Bad && j.Replacement == "" || j.State == "done" && j.SeedAddedOn != 0
+			// A pack can already be a week old when it first needs a retry.
+			unresolved := j.Cleanup || j.Bad && j.Replacement == "" ||
+				j.State == "failed" && len(j.Wanted) > 0 || j.State == "done" && j.SeedAddedOn != 0
 			if time.Since(j.Created) > 7*24*time.Hour && !unresolved {
 				delete(n.jobs, j.Hash)
 				changed = true
@@ -594,6 +596,9 @@ func (n *Native) advance(ctx context.Context, c *Clients, j *NativeJob) {
 	}
 	if !j.Planned {
 		n.plan(qctx, c, j, files)
+		if j.Planned && j.Kind == media.TV {
+			n.forgetShows()
+		}
 		if !j.Planned || j.final() {
 			return
 		}
@@ -616,19 +621,22 @@ func (n *Native) advance(ctx context.Context, c *Clients, j *NativeJob) {
 		}
 	}
 	if len(j.Archives) > 0 && !j.Unpacked && t.Progress >= 1 && j.State != "failed" {
-		n.unpack(ctx, j, t)
+		if n.unpack(ctx, j, t) && j.Kind == media.TV {
+			n.forgetShows()
+		}
 	}
 	n.importReady(ctx, j, t, byIdx)
 
 	n.mu.Lock()
-	defer n.mu.Unlock()
 	if n.retiredLocked(j) {
+		n.mu.Unlock()
 		return
 	}
 	if t.Progress >= 1 && j.CompletedAt.IsZero() {
 		j.CompletedAt = time.Now()
 	}
 	if !j.Planned || j.final() {
+		n.mu.Unlock()
 		return
 	}
 	// Replacement deletes the whole torrent. Give finished videos their
@@ -666,11 +674,16 @@ func (n *Native) advance(ctx context.Context, c *Clients, j *NativeJob) {
 	case pending == 0 && subsWaiting > 0 && (j.CompletedAt.IsZero() || n.since(j.CompletedAt) < 10*time.Minute):
 		// Videos are in; subtitles are still downloading or being retried.
 		j.State = "importing"
+	case pending == 0 && t.Progress < 1 && !slices.ContainsFunc(files, func(f qbit.File) bool {
+		return f.Priority == qbit.PrioSkip && f.Progress < 1
+	}):
+		// Torrent info was read before the file list. Let it catch up
+		// without waiting on files left unfinished by selective downloads.
+		j.State = "downloading"
 	case pending == 0:
-		j.State, j.Message = "done", ""
-		if imported > 0 && t.AddedOn > 0 && t.Category != "" && t.Category == j.SeedCategory {
-			j.SeedAddedOn = t.AddedOn
-		}
+		n.mu.Unlock()
+		n.finish(j, t, imported)
+		return
 	case spaceErr != "":
 		j.State, j.Message = "importing", "Waiting for library space. Retrying every minute. "+spaceErr
 		j.CompletedAt = time.Time{}
@@ -681,6 +694,55 @@ func (n *Native) advance(ctx context.Context, c *Clients, j *NativeJob) {
 	default:
 		j.State = "downloading"
 	}
+	n.mu.Unlock()
+}
+
+// A file can be skipped to preserve an overlapping video that covers
+// only some of its episodes. Check the library outside the job lock.
+func (n *Native) finish(j *NativeJob, t qbit.Torrent, imported int) {
+	if j.Kind == media.TV && len(j.Wanted) > 0 {
+		title, ok := n.store.Title(j.TitleKey)
+		if !ok {
+			n.fail(j, "roarr lost the metadata for this title (library.json)")
+			return
+		}
+		if missing := n.missingEpisodes(title, j.Wanted); len(missing) > 0 {
+			n.fail(j, "This download did not supply "+episodeList(missing)+".")
+			n.forgetShows()
+			return
+		}
+	}
+	n.set(j, func() {
+		j.State, j.Message = "done", ""
+		if imported > 0 && t.AddedOn > 0 && t.Category != "" && t.Category == j.SeedCategory {
+			j.SeedAddedOn = t.AddedOn
+		}
+	})
+}
+
+func (n *Native) missingEpisodes(title importer.Title, wanted [][2]int) [][2]int {
+	episodes := map[int][]int{}
+	for _, w := range wanted {
+		episodes[w[0]] = append(episodes[w[0]], w[1])
+	}
+	have := n.Importer().ExistingEpisodes(title, episodes)
+	var missing [][2]int
+	for _, w := range wanted {
+		// Another download may still skip an overlapping file. Only
+		// retry selection can count a queued episode as covered.
+		if !have[w] {
+			missing = append(missing, w)
+		}
+	}
+	return missing
+}
+
+func episodeList(eps [][2]int) string {
+	labels := make([]string, len(eps))
+	for i, e := range eps {
+		labels[i] = fmt.Sprintf("S%02dE%02d", e[0], e[1])
+	}
+	return strings.Join(labels, ", ")
 }
 
 func (j *NativeJob) hasPendingImport() bool {
@@ -844,10 +906,11 @@ func (n *Native) placements(j *NativeJob, title importer.Title, src []importer.S
 	var ps []importer.Placement
 	var skips []importer.Skip
 	var protected map[[2]int]bool
+	im := n.Importer()
 	if j.Kind == media.Movie {
 		ps, skips = importer.PlanMovie(src, j.Release, title)
 	} else {
-		ps, skips, protected = importer.PlanTVSelection(src, j.Release, title, n.Importer(), set(j.Wanted))
+		ps, skips, protected = importer.PlanTVSelection(src, j.Release, title, im, set(j.Wanted))
 	}
 	nf := make([]NativeFile, 0, len(ps))
 	for _, p := range ps {
@@ -861,6 +924,9 @@ func (n *Native) placements(j *NativeJob, title importer.Title, src []importer.S
 				needed = true
 				break
 			}
+		}
+		if !needed && j.Created.Before(n.started) {
+			needed = im.Replaying(importer.Request{Title: title, Placement: p, Hash: j.Hash, Release: j.Release})
 		}
 		if !needed {
 			f.Skipped, f.Note = true, "already in the library"
@@ -889,7 +955,7 @@ func (n *Native) unpack(ctx context.Context, j *NativeJob, t qbit.Torrent) bool 
 	var dirs []string
 	defer func() { removeUnpacked(dirs) }() // until the job takes ownership
 	for _, rel := range archives {
-		p := n.resolve(t, rel)
+		p := n.resolve(t, rel, 0)
 		size, err := extract.SetSize(p)
 		if err != nil {
 			return n.fail(j, "the archive is not readable from roarr (check QBIT_PATH_MAP): "+err.Error())
@@ -985,24 +1051,31 @@ func (n *Native) prioritise(ctx context.Context, c *Clients, j *NativeJob) error
 // resolve finds a torrent file on roarr's side: qBittorrent's save path
 // (or its incomplete-files folder while the torrent is unfinished) joined
 // with the file's path in the torrent, then rewritten by QBIT_PATH_MAP.
-func (n *Native) resolve(t qbit.Torrent, rel string) string {
+func (n *Native) resolve(t qbit.Torrent, rel string, size int64) string {
 	pm := pathMap("QBIT_PATH_MAP", n.app.Settings.Get().Import.PathMap)
 	join := func(base string) string {
 		return pm.Map(strings.TrimRight(base, `/\`) + "/" + rel)
 	}
-	bases := []string{t.SavePath}
-	if t.DownloadPath != "" {
-		bases = append(bases, t.DownloadPath)
+	first, second := t.SavePath, t.DownloadPath
+	if first == "" || second != "" && t.Progress < 1 {
+		first, second = second, first
 	}
-	for _, b := range bases {
-		if b == "" {
-			continue
-		}
-		if p := join(b); fileExists(p) {
-			return p
+	p := join(first)
+	if second == "" {
+		return p
+	}
+	// During a pack the save folder can still hold another release.
+	// An incomplete name in the active folder means the rename is due.
+	matches := func(path string) bool {
+		st, err := os.Stat(path)
+		return err == nil && st.Mode().IsRegular() && (size == 0 || st.Size() == size)
+	}
+	if !matches(p) && !fileExists(p+".!qB") {
+		if alt := join(second); matches(alt) {
+			return alt
 		}
 	}
-	return join(t.SavePath)
+	return p
 }
 
 func fileExists(p string) bool {
@@ -1039,7 +1112,10 @@ func (n *Native) importReady(ctx context.Context, j *NativeJob, t qbit.Torrent, 
 				continue
 			}
 			s := f.Placement.Subtitles[k]
-			s.File.Path = n.resolve(t, s.File.Rel)
+			s.File.Path = n.resolve(t, s.File.Rel, s.File.Size)
+			if fileExists(s.File.Path + ".!qB") {
+				continue
+			}
 			out = append(out, s)
 		}
 		return out
@@ -1070,7 +1146,7 @@ func (n *Native) importReady(ctx context.Context, j *NativeJob, t qbit.Torrent, 
 			break
 		}
 		p := f.Placement
-		p.Video.Path = n.resolve(t, p.Video.Rel)
+		p.Video.Path = n.resolve(t, p.Video.Rel, p.Video.Size)
 		p.Subtitles = finishedSubs(f)
 		// Verification judges subtitles by name and size, so ones still
 		// downloading count.
@@ -1078,13 +1154,6 @@ func (n *Native) importReady(ctx context.Context, j *NativeJob, t qbit.Torrent, 
 			Title: title, Placement: p, Release: j.Release, Hash: j.Hash,
 			Replace: j.Kind == media.Movie, ReplaceEpisodes: wanted, Subtitles: f.Placement.Subtitles,
 		})
-		// A restart can leave the library commit ahead of native.json.
-		if res.Skipped && res.Path != "" {
-			if rec, ok := n.store.Record(res.Path); ok && rec.Hash == j.Hash && rec.TitleKey == j.TitleKey {
-				res.Skipped = false
-				p.Subtitles = nil // retry any sidecars on the next pass
-			}
-		}
 		n.mu.Lock()
 		ff := &j.Files[i]
 		ff.SpaceRetry = time.Time{}
@@ -1101,8 +1170,6 @@ func (n *Native) importReady(ctx context.Context, j *NativeJob, t qbit.Torrent, 
 			ff.Error = err.Error()
 			j.State, j.Message, j.Bad = "failed", err.Error(), true
 		case err != nil:
-			// The file may not be visible yet (qBittorrent still moving it
-			// out of its incomplete folder): retry for about a minute.
 			ff.Attempts++
 			ff.Note = err.Error()
 			if ff.Attempts >= 30 {
@@ -1112,10 +1179,10 @@ func (n *Native) importReady(ctx context.Context, j *NativeJob, t qbit.Torrent, 
 			ff.Skipped, ff.Note, ff.Dest = true, res.Reason, res.Path
 		default:
 			ff.Imported, ff.Dest, ff.Note = true, res.Path, ""
-			ff.ImportedAt = time.Now().Format(time.RFC3339)
+			ff.ImportedAt = res.ImportedAt.Format(time.RFC3339)
 			placedSubs(ff, p.Subtitles, res.SubtitleErrors)
 			if j.FirstReady.IsZero() {
-				j.FirstReady = time.Now()
+				j.FirstReady = res.ImportedAt
 			}
 			changed++
 		}
