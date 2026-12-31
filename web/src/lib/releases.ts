@@ -2,7 +2,7 @@ import { useCallback, useMemo, useState } from "react";
 import { toast } from "sonner";
 import type { GrabResult, Kind, LibraryItem, Release } from "./api";
 import { errText, grabFailure, grabWarnings } from "./actions";
-import { PER_GRAB, WASTE_FACTOR, planEpisodes } from "./plan";
+import { planEpisodes, planRate } from "./plan";
 import type { SearchState } from "./useSearch";
 
 export type { Kind };
@@ -83,7 +83,7 @@ export function fitScore(r: Release, wanted: Set<number>, kind: Kind): number {
   const fills = r.covers.filter((id) => wanted.has(id)).length;
   if (fills === 0) return -1;
   const extras = r.covers.length - fills;
-  return (r.score * fills - WASTE_FACTOR * r.score * extras - PER_GRAB) / fills;
+  return planRate(r.score, fills, extras);
 }
 
 type Submit = (r: Release, opts: GrabOpts & { fills: number[] }) => Promise<GrabResult>;

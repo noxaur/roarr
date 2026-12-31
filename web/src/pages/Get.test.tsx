@@ -15,6 +15,8 @@ vi.mock("@/lib/store", () => ({
   useKeeper: () => ({ app: "Sonarr", roarr: false }),
   useStore: () => ({
     library: [], verify: [], reloadLibrary: vi.fn(), reloadActivity: vi.fn(),
+  }),
+  useActivity: () => ({
     activity: [
       { href: "/movie/3", source: "roarr", status: "downloading" },
       { href: "/movie/4", source: "radarr", status: "warning" },

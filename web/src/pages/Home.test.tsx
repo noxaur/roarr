@@ -17,7 +17,7 @@ const shelf = {
   libraryLoaded: false,
   activity: [],
 };
-vi.mock("@/lib/store", () => ({ useStore: () => shelf }));
+vi.mock("@/lib/store", () => ({ useActivity: () => shelf, useStore: () => shelf }));
 
 function render(kind?: "tv" | "movie", view = "grid") {
   vi.stubGlobal("location", new URL("http://localhost/"));
