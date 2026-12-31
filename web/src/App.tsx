@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ComponentType } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState, type ComponentType } from "react";
 import { api, setUnauthorizedHandler } from "./lib/api";
 import { Router, match, useRouter } from "./lib/router";
 import { StoreProvider, forgetLocalCopy, lastMe, rememberMe, type Me } from "./lib/store";
@@ -8,7 +8,7 @@ import { TooltipProvider } from "./components/ui/tooltip";
 import { ConfirmProvider } from "./components/Confirm";
 import { DownloadsDrawer } from "./components/Downloads";
 import { Nav, isAdminPath, isDownloadsPath } from "./components/Nav";
-import { SearchPage } from "./pages/Search";
+import { SearchPage, useTitleSearch } from "./pages/Search";
 import { ShortcutsDialog } from "./components/Shortcuts";
 import { ShellCtx, keyIsBusy } from "./lib/shell";
 import { undoLast } from "./lib/undo";
@@ -74,17 +74,11 @@ export function App() {
 }
 
 function Shell({ authMode }: { authMode: string }) {
-  const { path, search, navigate } = useRouter();
-  const searchInput = useRef<HTMLInputElement>(null);
+  const { path, search } = useRouter();
+  const titleSearch = useTitleSearch();
+  const { openSearch } = titleSearch;
   const [downloads, setDownloads] = useState(false);
   const [shortcuts, setShortcuts] = useState(false);
-
-  const openSearch = useCallback(() => {
-    if (searchInput.current) {
-      searchInput.current.focus();
-      searchInput.current.select();
-    } else navigate("/search");
-  }, [navigate]);
 
   useEffect(warmPages, []);
 
@@ -131,7 +125,7 @@ function Shell({ authMode }: { authMode: string }) {
   else if ((m = match("/tv/:id", path))) page = <SeriesPage key={path} id={+m.id} />;
   else if ((m = match("/movie/tmdb/:tmdb", path))) page = <MoviePage key={path} tmdb={+m.tmdb} />;
   else if ((m = match("/movie/:id", path))) page = <MoviePage key={path} id={+m.id} />;
-  else if (path === "/search") page = <SearchPage inputRef={searchInput} />;
+  else if (path === "/search") page = <SearchPage {...titleSearch} />;
   else if (isDownloadsPath(path)) page = <ActivityPage />;
   else if (path === "/shows") page = <Home kind="tv" />;
   else if (path === "/movies") page = <Home kind="movie" />;

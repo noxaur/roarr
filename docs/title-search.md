@@ -1,9 +1,11 @@
 # Title search
 
 Search has its own route because a poster grid needs room and people open
-several titles before choosing one. Replacing the query, type and view on
-one history entry lets Back restore the comparison in one step. The search
-field ships with the shell so a cold shortcut can accept the first keystroke.
+several titles before choosing one. Keeping the query, type, view and page
+on one history entry lets Back restore the comparison in one step. The
+shell loads the input eagerly so the first shortcut accepts typing right
+away. It also tracks pending grabs so returning to Search leaves the
+button disabled until the request finishes.
 
 Library matches use the [live copy](live-sync.md). A bounded first page
 keeps a broad prefix cheap to render. The catalog lookup starts after a

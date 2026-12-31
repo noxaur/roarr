@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { nearestInDirection } from "@ui-sdk/core";
 import { Input, InputClear, InputGroup } from "@ui-sdk/react/input";
 import { Download, Search, Star, X } from "lucide-react";
@@ -44,7 +44,7 @@ type Discovery = { results: DiscoverItem[] };
 
 function useDiscovery(term: string) {
   const key = term.length >= 2 ? `discover:${term.toLowerCase()}` : "";
-  const [answer, setAnswer] = useState<{ key: string; data?: Discovery; error?: string }>();
+  const [answer, setAnswer] = useState<{ key: string; error?: string }>();
   const [revision, setRevision] = useState(0);
   const data = key ? peek<Discovery>(key) : undefined;
 
@@ -53,7 +53,7 @@ function useDiscovery(term: string) {
     let current = true;
     const timer = setTimeout(() => {
       cached(key, () => api.discover(term), 5 * 60_000).then(
-        (data) => { if (current) setAnswer({ key, data }); },
+        () => { if (current) setAnswer({ key }); },
         (e) => { if (current) setAnswer({ key, error: errText(e) }); },
       );
     }, data ? 0 : 150);
@@ -61,12 +61,11 @@ function useDiscovery(term: string) {
       current = false;
       clearTimeout(timer);
     };
-  }, [key, term, revision]);
+  }, [key, term, revision, data]);
 
-  const response = answer?.key === key ? answer : undefined;
-  const results = data?.results ?? response?.data?.results;
+  const error = answer?.key === key ? answer.error : undefined;
   return {
-    results, error: response?.error, loading: !!key && !results && !response?.error,
+    results: data?.results, error, loading: !!key && !data && !error,
     retry: () => { setAnswer(undefined); setRevision((n) => n + 1); },
   };
 }
@@ -76,9 +75,23 @@ const directions: Record<string, [number, number]> = {
 };
 
 const canGet = (item: Result): item is Result & { tmdbId: number } => item.kind === "movie" && !item.inLibrary && !!item.tmdbId;
-const pageSize = 24;
+const PAGE_SIZE = 24;
 
-export function SearchPage({ inputRef }: { inputRef: RefObject<HTMLInputElement | null> }) {
+// Keep pending grabs in the shell when a title page replaces Search.
+export function useTitleSearch() {
+  const { navigate } = useRouter();
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [getting, setGetting] = useState(() => new Set<string>());
+  const openSearch = useCallback(() => {
+    if (inputRef.current) {
+      inputRef.current.focus();
+      inputRef.current.select();
+    } else navigate("/search");
+  }, [navigate]);
+  return { inputRef, getting, setGetting, openSearch };
+}
+
+export function SearchPage({ inputRef, getting, setGetting }: ReturnType<typeof useTitleSearch>) {
   const { search, navigate } = useRouter();
   const { library, libraryLoaded, reloadActivity, reloadLibrary } = useStore();
   const q = search.get("q") ?? "";
@@ -88,6 +101,7 @@ export function SearchPage({ inputRef }: { inputRef: RefObject<HTMLInputElement 
   const list = search.get("view") === "list";
   const update = (key: string, value: string) => {
     const params = new URLSearchParams(search);
+    if (key === "q" || key === "kind") params.delete("page");
     if (value) params.set(key, value);
     else params.delete(key);
     navigate(params.size ? `/search?${params}` : "/search", { replace: true });
@@ -95,13 +109,12 @@ export function SearchPage({ inputRef }: { inputRef: RefObject<HTMLInputElement 
 
   const { results, loading, error, retry } = useDiscovery(term);
   const scoped = useMemo(() => scope === "all" ? library : library.filter((it) => it.kind === scope), [library, scope]);
-  const [expanded, setExpanded] = useState<{ term: string; scope: Scope; count: number }>();
-  const count = expanded?.term === term && expanded.scope === scope ? expanded.count : pageSize;
-  const local = useMemo(() => term ? rankLibrary(scoped, term, count + 1) : scoped.slice(0, 12), [scoped, term, count]);
+  const page = Math.max(1, parseInt(search.get("page") ?? "", 10) || 1);
+  const count = page * PAGE_SIZE;
+  const local = useMemo(() => term ? rankLibrary(scoped, term, page === 1 ? PAGE_SIZE + 1 : undefined) : scoped.slice(0, 12), [scoped, term, page]);
   const more = local.length > count;
   const items = useMemo(() => resultsFor(local.slice(0, count), results ?? [], scope), [local, count, results, scope]);
   const shelf = useRef<HTMLDivElement>(null);
-  const [getting, setGetting] = useState<Set<string>>(new Set());
   const get = async (item: Result) => {
     if (!canGet(item) || getting.has(item.href)) return;
     setGetting((s) => new Set(s).add(item.href));
@@ -167,7 +180,7 @@ export function SearchPage({ inputRef }: { inputRef: RefObject<HTMLInputElement 
           </span>
         ) : item.inLibrary ? <State tone="none">In library</State> : item.requested && <State tone="live">Requested</State>}
         {canGet(item) && (
-          <Button variant="outline" size="sm" disabled={getting.has(item.href)} aria-label={`Get ${item.title}`} onClick={() => get(item)}>
+          <Button variant="outline" size="sm" disabled={getting.has(item.href)} aria-label={`Get ${item.title}${item.year ? ` (${item.year})` : ""}`} onClick={() => get(item)}>
             {getting.has(item.href) ? <Spinner /> : <Download />} Get
           </Button>
         )}
@@ -180,7 +193,7 @@ export function SearchPage({ inputRef }: { inputRef: RefObject<HTMLInputElement 
       <PageHeader title="Search">
         <ViewToggle view={list ? "list" : "grid"} onChange={(v) => update("view", v === "grid" ? "" : v)} />
       </PageHeader>
-      <InputGroup className="flex h-12 items-center gap-3 rounded-sm bg-card px-4 text-muted-foreground has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring">
+      <InputGroup role="search" aria-label="Title search" className="flex h-12 items-center gap-3 rounded-sm bg-card px-4 text-muted-foreground has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring">
         <Search className="size-5 shrink-0" aria-hidden />
         <Input
           ref={inputRef}
@@ -236,7 +249,7 @@ export function SearchPage({ inputRef }: { inputRef: RefObject<HTMLInputElement 
         {list ? cards : <PosterGrid min={164}>{cards}</PosterGrid>}
       </div>
       {more && (
-        <Button variant="outline" className="self-center" onClick={() => setExpanded({ term, scope, count: count + pageSize })}>
+        <Button variant="outline" className="self-center" onClick={() => update("page", String(page + 1))}>
           Show more from your library
         </Button>
       )}
