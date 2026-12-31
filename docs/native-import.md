@@ -110,6 +110,7 @@ missing when it is monitored and not on disk.
 
 Safety rules:
 
+- A title stays visible until all requested video deletions succeed. Otherwise a refused path would lose its retry action while Jellyfin could still play the file.
 - roarr deletes a file only when `library.json` has a record of it.
   Videos placed by hand, by Sonarr or by Radarr stay. The result tells you
   how many stayed.

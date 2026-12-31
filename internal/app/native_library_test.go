@@ -330,6 +330,16 @@ func TestNativeLibraryShowFlow(t *testing.T) {
 		t.Fatal("a file outside the library was deleted")
 	}
 
+	if err := a.RemoveTitle(ctx, media.TV, 7, DeleteOptions{DeleteFiles: true}); err == nil || !strings.Contains(err.Error(), "outside") {
+		t.Fatalf("title removal hid a refused file: %v", err)
+	}
+	if _, ok := n.Store().Title(show.Key()); !ok {
+		t.Fatal("cannot retry a title whose file was refused")
+	}
+	if err := n.Store().Forget(outside); err != nil {
+		t.Fatal(err)
+	}
+
 	// Removing the show stops its unfinished downloads.
 	n.Track(NativeJob{Hash: "active", Kind: media.TV, TitleKey: show.Key(), TitleName: show.Title})
 	n.Track(NativeJob{Hash: "other", Kind: media.TV, TitleKey: "tv:tmdb:99"})
