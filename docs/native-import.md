@@ -292,9 +292,11 @@ failure that needs a decision counts toward the Downloads badge.
 
 qBittorrent deletes the whole pack, including the only copy of a video
 waiting for library space. Stall replacement therefore waits until each
-finished video has been imported or skipped. The stall timer keeps running
-for the remaining gaps. A replacement also checks local file records
-because Sonarr may still be waiting to rescan the new imports.
+finished video has been imported or skipped. The worker checks progress
+again before deletion because a peer can return while replacement is
+queued. The stall timer keeps running for the remaining gaps. A replacement
+also checks local file records because Sonarr may still be waiting to
+rescan the new imports.
 
 Failures that are not the release's fault (the file cannot be placed, the
 torrent was removed by hand) fail the row without a replacement. Timeouts

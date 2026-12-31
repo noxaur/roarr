@@ -175,7 +175,7 @@ func newNative(a *App, dir string) *Native {
 			if j.Kind.Valid() {
 				// Older versions saved this stall before trying the import.
 				// Only reopen unresolved stalls, never a verification failure.
-				if j.State == "failed" && j.Bad && j.Replacement == "" && j.Message == stallReason() && j.hasPendingImport() {
+				if j.unresolvedStall() && (!j.Planned || j.hasPendingImport()) {
 					j.State, j.Bad, j.Message = "importing", false, ""
 				}
 				n.jobs[j.Hash] = j
@@ -656,7 +656,7 @@ func (n *Native) advance(ctx context.Context, c *Clients, j *NativeJob) {
 	}
 	packed := len(j.Archives) > 0 && !j.Unpacked
 	switch {
-	case stalled && (packed || pending > 0) && !j.hasPendingImport():
+	case stalled && (packed || pending > 0 || subsWaiting > 0) && !j.hasPendingImport():
 		j.State, j.Message, j.Bad = "failed", stallReason(), true
 	case packed:
 		j.State = "downloading"
@@ -745,6 +745,10 @@ var stallAfter = time.Hour
 
 func stallReason() string {
 	return fmt.Sprintf("no data arrived for %s: nobody seeds this release", stallAfter)
+}
+
+func (j *NativeJob) unresolvedStall() bool {
+	return j.State == "failed" && j.Bad && j.Replacement == "" && j.Message == stallReason()
 }
 
 // plan maps the torrent's files to placements, decides what to skip and

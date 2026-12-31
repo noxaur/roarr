@@ -82,6 +82,7 @@ func (n *Native) replaceClaimed(ctx context.Context, j *NativeJob, reason string
 			n.forgetShows()
 		}
 	}()
+	stall := reason == "" && !discard && job.unresolvedStall()
 	if reason == "" {
 		reason = job.Message
 	}
@@ -111,6 +112,37 @@ func (n *Native) replaceClaimed(ctx context.Context, j *NativeJob, reason string
 		if search == nil {
 			return AutoResult{}, errors.New("nothing is missing, so the download was kept")
 		}
+	}
+	if stall {
+		// The worker can run long after the poll, even after a restart.
+		// A peer may have finished another episode in the meantime.
+		ts, err := c.QBit.Torrents(ctx, hash)
+		if err != nil {
+			return AutoResult{}, err
+		}
+		resume := false
+		if len(ts) > 0 {
+			files, err := c.QBit.Files(ctx, hash)
+			if err != nil {
+				return AutoResult{}, err
+			}
+			if len(files) == 0 {
+				return AutoResult{}, errors.New("cannot check the stalled torrent's files")
+			}
+			n.syncProgress(&job, files)
+			resume = job.hasPendingImport() || ts[0].Progress > job.Progress || !strings.HasPrefix(ts[0].State, "stalledDL")
+		}
+		n.mu.Lock()
+		if n.jobs[hash] != j {
+			n.mu.Unlock()
+			return AutoResult{}, fmt.Errorf("download %s is no longer tracked", hash)
+		}
+		if resume {
+			j.State, j.Message, j.Bad, j.Files = "downloading", "", false, job.Files
+			n.mu.Unlock()
+			return AutoResult{}, n.save()
+		}
+		n.mu.Unlock()
 	}
 	if err := c.QBit.Delete(ctx, hash, true); err != nil {
 		return AutoResult{}, fmt.Errorf("could not remove the failed torrent: %w", err)
@@ -207,7 +239,8 @@ func (a *App) prepareReplacement(ctx context.Context, j NativeJob, t importer.Ti
 		}
 	}
 	id := j.ArrID
-	if a.nativeLib(media.TV) {
+	native := a.nativeLib(media.TV)
+	if native {
 		id = NativeID(t)
 	}
 	if len(want) == 0 || id == 0 && t.TvdbID == 0 && t.TMDB() == 0 {
@@ -245,7 +278,7 @@ func (a *App) prepareReplacement(ctx context.Context, j NativeJob, t importer.Ti
 			}
 			// A stall can trigger replacement in the same poll as an import,
 			// before Sonarr has rescanned the library.
-			if j.ArrID != 0 && a.Native.store.HasEpisode(j.TitleKey, e.Season, e.Number) {
+			if !native && a.Native.store.HasEpisode(j.TitleKey, e.Season, e.Number) {
 				continue
 			}
 			ids = append(ids, e.ID)

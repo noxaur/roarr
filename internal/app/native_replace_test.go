@@ -187,11 +187,12 @@ func TestStalledDownloadIsReplaced(t *testing.T) {
 }
 
 func TestStalledPackWaitsForLibrarySpace(t *testing.T) {
-	t.Run("native", func(t *testing.T) { testStalledPack(t, false) })
-	t.Run("before Sonarr rescan", func(t *testing.T) { testStalledPack(t, true) })
+	t.Run("native", func(t *testing.T) { testStalledPack(t, false, 0) })
+	t.Run("before Sonarr rescan", func(t *testing.T) { testStalledPack(t, true, 7) })
+	t.Run("Sonarr added since grab", func(t *testing.T) { testStalledPack(t, true, 0) })
 }
 
-func testStalledPack(t *testing.T, sonarr bool) {
+func testStalledPack(t *testing.T, sonarr bool, arrID int) {
 	ctx := t.Context()
 	dir := t.TempDir()
 	fq := &swarmQBit{
@@ -203,9 +204,7 @@ func testStalledPack(t *testing.T, sonarr bool) {
 		}},
 	}
 	a := nativeTestApp(t, dir, fq)
-	var arrID int
 	if sonarr {
-		arrID = 7
 		a.clients.Sonarr = arr.NewSonarr(fakeArr(t, map[string]string{
 			"/api/v3/series/7": `{"id":7,"tmdbId":7,"title":"Show"}`,
 			"/api/v3/episode": `[{"id":10001,"seasonNumber":1,"episodeNumber":1,"hasFile":true},
@@ -282,6 +281,9 @@ func testStalledPack(t *testing.T, sonarr bool) {
 	if len(n.bad) != 1 || attempts != 3 || !n.Store().HasEpisode(show.Key(), 1, 2) {
 		t.Fatalf("stall did not wait for import: %+v", n.Jobs())
 	}
+	if sonarr && arrID == 0 {
+		a.Library.apply([]LibraryItem{{Kind: media.TV, Key: "tv:7", ID: 7, TmdbID: 7}}, nil)
+	}
 	res, err := n.replaceClaimed(ctx, <-n.bad, "", false)
 	if err != nil || !slices.Equal(res.Missing, []int{10003}) || !slices.Equal(fq.deleted, []string{deadHash + ":true"}) {
 		t.Fatalf("replacement: %+v, %v, deleted %v", res, err, fq.deleted)
@@ -299,6 +301,71 @@ func testStalledPack(t *testing.T, sonarr bool) {
 	}
 	if after, err := os.Stat(first); err != nil || !os.SameFile(info, after) {
 		t.Fatal("replaced the first episode")
+	}
+}
+
+func TestQueuedStallChecksForNewlyFinishedVideo(t *testing.T) {
+	dir := t.TempDir()
+	fq := &swarmQBit{
+		torrents: map[string]qbit.Torrent{deadHash: {Hash: deadHash, State: "stalledDL", SavePath: "/downloads", Progress: 0.9}},
+		files: map[string][]qbit.File{deadHash: {
+			{Index: 0, Name: "Show.S01E01.mkv", Size: 5, Progress: 0.9},
+			{Index: 1, Name: "Show.S01E01.en.srt", Size: 1},
+		}},
+	}
+	a := nativeTestApp(t, dir, fq)
+	n := a.Native
+	show := importer.Title{Kind: media.TV, Title: "Show", TmdbID: 7, Episodes: []importer.Episode{{Season: 1, Number: 1}}}
+	if err := n.Store().PutTitle(show); err != nil {
+		t.Fatal(err)
+	}
+	n.started = time.Now().Add(-2 * stallAfter)
+	if err := n.Track(NativeJob{Hash: deadHash, Kind: media.TV, TitleKey: show.Key(), Progress: 0.9, ProgressAt: n.started}); err != nil {
+		t.Fatal(err)
+	}
+	n.tick(t.Context())
+	if len(n.bad) != 1 {
+		t.Fatal("expected stalled video to be queued for replacement")
+	}
+	// The download continued while roarr was down. Only the subtitle stalls now.
+	writeLib(t, filepath.Join(dir, "downloads", "Show.S01E01.mkv"))
+	fq.mu.Lock()
+	fq.files[deadHash][0].Progress = 1
+	fq.mu.Unlock()
+	n = newNative(a, a.DataDir)
+	a.Native = n
+	n.tick(t.Context())
+	if len(n.bad) != 1 {
+		t.Fatal("expected saved replacement")
+	}
+	fq.mu.Lock()
+	files := fq.files[deadHash]
+	fq.files[deadHash] = []qbit.File{}
+	fq.mu.Unlock()
+	if _, err := n.replaceClaimed(t.Context(), <-n.bad, "", false); err == nil || !fq.has(deadHash) {
+		t.Fatal("deleted the pack without current file progress")
+	}
+	fq.mu.Lock()
+	fq.files[deadHash] = files
+	fq.mu.Unlock()
+	n.tick(t.Context())
+	if len(n.bad) != 1 {
+		t.Fatal("replacement was not retried")
+	}
+	if _, err := n.replaceClaimed(t.Context(), <-n.bad, "", false); err != nil || !fq.has(deadHash) || len(n.blocklist.List()) != 0 {
+		t.Fatalf("discarded newly finished video: %v, deleted %v", err, fq.deleted)
+	}
+	n = newNative(a, a.DataDir)
+	a.Native = n
+	n.tick(t.Context())
+	if j := n.Jobs()[0]; j.State != "importing" || !j.Files[0].Imported {
+		t.Fatalf("video was not imported before waiting for subtitles: %+v", j)
+	}
+	n.started = time.Now().Add(-2 * stallAfter)
+	n.jobs[deadHash].ProgressAt = n.started
+	n.tick(t.Context())
+	if j := n.Jobs()[0]; !j.final() || !n.Store().HasEpisode(show.Key(), 1, 1) {
+		t.Fatalf("subtitle held the job indefinitely: %+v", j)
 	}
 }
 
