@@ -10,12 +10,13 @@ func TestParse(t *testing.T) {
 		in   string
 		want Info
 	}{
+		{"Everybody.Except.Me.S02E01.1080p", Info{Title: "Everybody Except Me", Seasons: []int{2}, Episodes: []int{1}, Resolution: 1080}},
 		{"A.Complete.Unknown.2024.1080p.WEB-DL", Info{Title: "A Complete Unknown", Year: 2024, Resolution: 1080, Source: SourceWEBDL}},
 		{"Show.Complete.Series.2020.1080p", Info{Title: "Show", Complete: true, Year: 2020, Resolution: 1080}},
 		{"Show.ENGSUB.1080p", Info{Title: "Show ENGSUB", Subtitles: []string{"English"}, Subbed: true, Resolution: 1080}},
 		{"Show.VOSTFR", Info{Title: "Show VOSTFR", Subtitles: []string{"French"}, Subbed: true}},
 		{"Show.S01E02.5.1.3GB", Info{Title: "Show", Seasons: []int{1}, Episodes: []int{2}, Channels: "5.1"}},
-		{"[Grp] Show S02 - 06 [1080p]", Info{Title: "Show", Seasons: []int{2}, Absolute: []int{6}, Group: "Grp", Resolution: 1080}},
+		{"[Grp] Show S02 - 06 [1080p]", Info{Title: "Show", Seasons: []int{2}, Absolute: []int{6}, seasonDash: true, Group: "Grp", Resolution: 1080}},
 		{"Show.Complete.1080p.WEB", Info{Title: "Show", Complete: true, Resolution: 1080, Source: SourceWEB}},
 		{"Show.S01E02.1080p.HDR10+.DD5.1", Info{Title: "Show", Seasons: []int{1}, Episodes: []int{2}, Resolution: 1080, HDR: "HDR10+", Audio: "DD", Channels: "5.1"}},
 		{"Show.2024.1080p.AAC5.1.HDR10+", Info{Title: "Show", Year: 2024, Resolution: 1080, HDR: "HDR10+", Audio: "AAC", Channels: "5.1"}},
