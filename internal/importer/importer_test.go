@@ -1275,15 +1275,34 @@ func TestImportRestoresOldVideoWhenRecordCannotBeSaved(t *testing.T) {
 			if err := os.Remove(tmp); err != nil {
 				t.Fatal(err)
 			}
+			late := SubtitleRef{File: SourceFile{Rel: "film.fr.srt", Path: src + ".fr.srt"}, Info: SubtitleInfo{Lang: "fr"}}
+			write(t, late.File.Path, "late")
+			add := func(hash string) error {
+				_, _, err := im.AddSubtitles(dst, hash, "", []SubtitleRef{late})
+				return err
+			}
+			if err := add("new"); !errors.Is(err, ErrVideoReplaced) || !exists(late.File.Path) {
+				t.Fatalf("attached new track to restored original: %v", err)
+			}
 			if _, err := im.Import(t.Context(), req); err != nil {
+				t.Fatal(err)
+			}
+			if err := add("old"); !errors.Is(err, ErrVideoReplaced) || !exists(late.File.Path) {
+				t.Fatalf("attached original track to replacement: %v", err)
+			}
+			if err := add("new"); err != nil {
 				t.Fatal(err)
 			}
 			reloaded, err := OpenStore(im.store.path)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if rec, _ := reloaded.Record(dst); rec.Hash != "new" {
-				t.Fatalf("missing record %+v", rec)
+			french := strings.TrimSuffix(dst, ".mkv") + ".fr.srt"
+			if rec, _ := reloaded.Record(dst); rec.Hash != "new" || !slices.Equal(rec.Subtitles, []string{sub, french}) {
+				t.Fatalf("wrong owner after retry %+v", rec)
+			}
+			if b, err := os.ReadFile(french); err != nil || string(b) != "late" {
+				t.Fatalf("late track: %q %v", b, err)
 			}
 		})
 	}

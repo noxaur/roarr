@@ -426,6 +426,9 @@ func (im *Importer) Import(ctx context.Context, req Request) (Result, error) {
 		tx.Record.Season, tx.Record.Episodes = 0, nil
 	}
 	res := Result{Path: dest, Replaced: replace, ImportedAt: tx.Record.ImportedAt}
+	if len(p.Subtitles) > 0 || len(follow) > 0 {
+		tx.reserveSubtitles(im.store)
+	}
 	res.Subtitles, res.SubtitleErrors = tx.stageSubtitles(p.Subtitles, im.cfg.Mode)
 	tx.keepSidecars(follow, strings.TrimSuffix(dest, filepath.Ext(dest)))
 	if err := im.commit(tx, nil); err != nil {
@@ -496,6 +499,7 @@ func (im *Importer) addSubtitles(rec FileRecord, subs []SubtitleRef) ([]string, 
 	}
 	rec.Subtitles = slices.Clone(rec.Subtitles)
 	tx := &pendingImport{Record: rec, journal: im.journal(rec.Path)}
+	tx.reserveSubtitles(im.store)
 	placed, errs := tx.stageSubtitles(subs, im.cfg.Mode)
 	if len(tx.Install) > 0 {
 		if err := im.commit(tx, nil); err != nil {
@@ -505,6 +509,20 @@ func (im *Importer) addSubtitles(rec FileRecord, subs []SubtitleRef) ([]string, 
 		return nil, nil, err
 	}
 	return placed, errs, nil
+}
+
+// A video with a different extension can hold other episodes under the
+// same base name. Its subtitle names stay reserved even if temporarily missing.
+func (tx *pendingImport) reserveSubtitles(store *Store) {
+	tx.reserved = map[string]bool{}
+	for _, r := range store.Files(tx.Record.TitleKey) {
+		if r.Path == tx.Record.Path || slices.Contains(tx.Replaced, r.Path) {
+			continue
+		}
+		for _, path := range r.Subtitles {
+			tx.reserved[path] = true
+		}
+	}
 }
 
 func (tx *pendingImport) stageSubtitles(subs []SubtitleRef, mode Mode) ([]string, map[string]string) {
@@ -528,7 +546,7 @@ func (tx *pendingImport) stageSubtitles(subs []SubtitleRef, mode Mode) ([]string
 		// Only an upgrade can replace an earlier track of the same name.
 		for n := 2; ; n++ {
 			_, err := os.Lstat(name)
-			if !slices.Contains(rec.Subtitles, name) && (len(tx.Replaced) > 0 || err != nil) {
+			if !tx.reserved[name] && !slices.Contains(rec.Subtitles, name) && (len(tx.Replaced) > 0 || err != nil) {
 				break
 			}
 			name = SubtitleName(base, s.Info, "."+fmt.Sprint(n)+ext)
@@ -582,7 +600,7 @@ func (tx *pendingImport) keepSidecars(videos []FileRecord, newBase string) {
 				continue
 			}
 			from, to := filepath.Join(dir, name), newBase+name[len(stem):]
-			if taken[to] {
+			if taken[to] || tx.reserved[from] || tx.reserved[to] {
 				continue
 			}
 			if from != to {

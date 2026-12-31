@@ -124,8 +124,9 @@ type pendingImport struct {
 	Backup, Carry, Install []fileRename
 	Sources                map[string]placedFile // move sources by torrent path
 
-	journal string
-	scratch placedFile
+	journal  string
+	scratch  placedFile
+	reserved map[string]bool
 }
 
 func (im *Importer) journal(dest string) string {
