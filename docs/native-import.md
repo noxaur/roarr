@@ -278,10 +278,12 @@ When a download fails because of the release, roarr replaces it. The
 release goes on the blocklist (`/config/blocklist.json`), the torrent and
 its data leave qBittorrent, and the planner picks again for the episodes
 (or the movie) that are still missing. The new download shows in the
-activity feed; the replaced one leaves it. When nothing else is found, the
-failed row stays with the reason. A stalled torrent and a replacement in
-progress stay in flight because roarr is still handling them. Only a
-failure that needs a decision counts toward the Downloads badge.
+activity feed. A partial replacement leaves a failed row with the missing
+episodes. Retrying checks the library and other downloads again so it
+can search just the remaining episodes. A stalled torrent
+and a replacement in progress stay in flight because roarr is still
+handling them. Only a failure that needs a decision counts toward the
+Downloads badge.
 
 | Failure | When |
 |---|---|
@@ -428,11 +430,6 @@ on the show page. If E02 is missing, the pair can fill both gaps.
 | Quality of the existing file is not known (a renamed file) | Skipped, unless you selected the release. |
 | The existing file is a multi-episode file that also holds other episodes | Skipped. roarr never deletes episodes that you would lose. |
 
-During a replacement, roarr first moves the old video aside. If the new
-video cannot be placed, roarr puts the old video back. A move that
-finishes copying but cannot remove the source counts as a copy. Retrying
-it would leave an untracked video blocking its own destination.
-
 An upgrade carries forward deletion records only for imported subtitles
 that stayed with the video. roarr checks ownership before moving any
 sidecars, since a hand-added file can move to a missing subtitle's old path.
@@ -533,6 +530,20 @@ mark a whole show complete after importing just one season.
 
 ## Finished downloads
 
+An assignment reserves episodes until the torrent or its archives reveal
+the actual files. After that, only pending videos count as queued. A pack
+can omit an episode, or the importer can skip an overlapping video to
+protect a sibling. Once imports finish, each assigned episode must be
+on disk. A queued file can still be skipped. A failure with assigned
+episodes keeps its retry action past the seven-day history window, since
+the download itself can take a week.
+
+qBittorrent can report every file finished before its torrent progress
+catches up. Episodes become playable immediately, but roarr keeps polling
+until the client confirms completion. An unfinished deselected file allows
+the import to finish without claiming that the torrent reached 100%.
+The minute poll records completion if qBittorrent reports it later.
+
 A download hardlink costs no extra space until the library replaces or
 deletes its copy. Native imports therefore keep a cleanup record until
 seeding stops, even past the seven-day history window. The minute poll
@@ -552,9 +563,11 @@ cleanup also requires separate download and library directories.
 qBittorrent reports paths from its own container. `QBIT_PATH_MAP`
 changes them to paths that roarr can read, for example
 `/downloads=/data/torrents`. The longest matching prefix applies. Windows
-paths (`D:\Torrents=/mnt/t`) also work. When qBittorrent keeps unfinished
-torrents in a separate folder, roarr also looks in that folder
-(`download_path`).
+paths (`D:\Torrents=/mnt/t`) also work. A finished episode of an unfinished
+pack can still live under `download_path` while `save_path` contains a
+different release with the same name. roarr prefers the active folder,
+checks the expected length before verification, and waits for qBittorrent
+to drop `.!qB`. A delayed rename does not spend the file's retry budget.
 
 `VERIFY_PATH_MAP`, `TRANSCODE_PATH_MAP` and the remote path mappings read
 from Sonarr and Radarr go through the same mapper (`importer.PathMap`), so
@@ -569,9 +582,35 @@ A full disk or exhausted quota during video import leaves the job pending
 for another attempt once a minute, even after a restart. A copy would need
 more space and could turn a temporary problem into a permanent duplicate.
 roarr writes a copy to a hidden temporary file and then renames it so
-Jellyfin never sees part of a file. The importer saves ownership and
-removes the replaced records in one write before discarding the original
-videos. If that write fails it undoes placement and restores the originals.
+Jellyfin never sees part of a file.
+
+## Interrupted imports
+
+The library, the files and the download job cannot share one atomic save.
+Before copying, roarr records a private staging directory on the library
+filesystem so it can reclaim space from an interrupted copy. Before any
+visible rename, a small journal beside `library.json` names the staged
+files, the sidecars that follow an upgrade and the originals to move
+aside. A move keeps the download until the
+library save succeeds so a failed save can restore the original files
+without copying data back across filesystems. If source removal fails,
+the record retains the actual hardlink or copy method.
+
+The importer saves video and subtitle ownership together. A returned
+error reverses the renames. After a process interruption the same
+placement can finish the renames and discard its own backups. Device,
+inode, size and modification time distinguish those files from another
+file that took the same name. A changed file stops recovery. Native AV1
+conversion supplies both file identities so the record can follow a
+verified conversion and still accept late subtitles.
+
+When only `native.json` is behind, the library record identifies the title,
+release, torrent and relative paths that supplied the video and each new
+subtitle. The relative paths survive a change of download folder and keep
+two English tracks distinct. Replay checks the installed files before
+looking for the download. This avoids a second copy, a second hook call or
+a dependency on an already moved source. After-import hooks run after the
+journal is cleared. A crash in that last gap can miss a notification.
 
 ## Hook points
 

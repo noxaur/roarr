@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -90,7 +91,15 @@ func (a *App) TitleTranscodes(kind media.Kind, id int) transcode.Status {
 }
 
 // afterTranscode lets Sonarr/Radarr and Jellyfin see the new file.
-func (a *App) afterTranscode(j transcode.Job) {
+func (a *App) afterTranscode(j transcode.Job, input, result os.FileInfo) {
+	if j.TitleID == 0 && a.Native != nil {
+		a.Native.libMu.Lock()
+		err := a.Native.store.Converted(j.Path, input, result)
+		a.Native.libMu.Unlock()
+		if err != nil {
+			slog.Warn("native: could not record converted video", "path", j.Path, "err", err)
+		}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	c := a.C()
