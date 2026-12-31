@@ -119,6 +119,20 @@ func TestNativeImportCrash(t *testing.T) {
 				if (ok && old.Hash == goodHash) != (save == "native") || n.Jobs()[0].Planned {
 					t.Fatalf("missed %s boundary: %+v", save, old)
 				}
+				if mode == "copy" && save == "library" {
+					// Neither equal bytes nor the journal's destination name
+					// prove the file survived while roarr was stopped.
+					check(os.Rename(dst, dst+".saved"))
+					writeLib(t, dst)
+					check(os.Chtimes(dst, v.ModTime(), v.ModTime()))
+					other := stat(dst)
+					n.tick(t.Context())
+					if rec, _ := n.store.Record(dst); rec.Hash == goodHash || n.Jobs()[0].Files[0].Imported ||
+						!os.SameFile(other, stat(dst)) || events() != "before" {
+						t.Fatalf("claimed or replaced an unrelated file: %+v", rec)
+					}
+					check(os.Rename(dst+".saved", dst))
+				}
 				n.tick(t.Context())
 				n = start(t, dir, mode)
 				n.tick(t.Context())
