@@ -97,7 +97,7 @@ func (n *Native) replaceClaimed(ctx context.Context, j *NativeJob, reason string
 		return AutoResult{}, fmt.Errorf("qbittorrent %w", ErrNotConfigured)
 	}
 	title, found := n.store.Title(job.TitleKey)
-	manual := !discard && !job.Bad
+	manual := !discard && !job.Bad && job.Replacement == ""
 	var search func() (AutoResult, error)
 	var err error
 	if manual {
@@ -112,10 +112,14 @@ func (n *Native) replaceClaimed(ctx context.Context, j *NativeJob, reason string
 			return AutoResult{}, errors.New("nothing is missing, so the download was kept")
 		}
 	}
-	if err := c.QBit.Delete(ctx, hash, true); err != nil {
-		return AutoResult{}, fmt.Errorf("could not remove the failed torrent: %w", err)
+	// Retrying a partial replacement only needs another search. The
+	// original torrent was already removed before recording that outcome.
+	if job.Replacement == "" {
+		if err := c.QBit.Delete(ctx, hash, true); err != nil {
+			return AutoResult{}, fmt.Errorf("could not remove the failed torrent: %w", err)
+		}
+		n.blocklist.Add(Blocked{Release: job.Release, Hash: hash, Indexer: job.Indexer, Kind: job.Kind, TitleKey: job.TitleKey, Title: job.TitleName, Reason: reason})
 	}
-	n.blocklist.Add(Blocked{Release: job.Release, Hash: hash, Indexer: job.Indexer, Kind: job.Kind, TitleKey: job.TitleKey, Title: job.TitleName, Reason: reason})
 	if discard {
 		var paths []string
 		for _, f := range n.store.Files(job.TitleKey) {
@@ -152,8 +156,10 @@ func (n *Native) replaceClaimed(ctx context.Context, j *NativeJob, reason string
 	switch {
 	case err != nil:
 		outcome = "Blocklisted. No replacement: " + err.Error()
-	case len(got) > 0:
+	case len(got) > 0 && len(res.Missing) == 0:
 		state, outcome = "replaced", "Blocklisted and replaced by "+strings.Join(got, ", ")
+	case len(got) > 0:
+		outcome = "Blocklisted. Partial replacement by " + strings.Join(got, ", ") + ". " + res.Message
 	case search == nil:
 		state, outcome = "replaced", "Blocklisted. Nothing is missing any more."
 	default:
@@ -174,7 +180,7 @@ func (n *Native) replaceClaimed(ctx context.Context, j *NativeJob, reason string
 	j.State, j.Replacement = state, outcome
 	n.mu.Unlock()
 	n.save()
-	slog.Info("native: replaced a failed download", "release", job.Release, "reason", reason, "result", outcome)
+	slog.Info("native: replacement result", "release", job.Release, "reason", reason, "result", outcome)
 	return res, err
 }
 
@@ -195,20 +201,28 @@ func (a *App) prepareReplacement(ctx context.Context, j NativeJob, t importer.Ti
 		}
 		return func() (AutoResult, error) { return a.autoMovies(ctx, req, movies) }, nil
 	}
-	want := map[[2]int]bool{}
-	for _, w := range j.Wanted {
-		want[w] = true
-	}
-	if len(want) == 0 {
+	wanted := j.Wanted
+	if len(wanted) == 0 {
 		for _, f := range j.Files {
 			for _, e := range f.Placement.Episodes {
-				want[[2]int{f.Placement.Season, e}] = true
+				wanted = append(wanted, [2]int{f.Placement.Season, e})
 			}
 		}
 	}
 	id := j.ArrID
-	if a.nativeLib(media.TV) {
+	native := a.nativeLib(media.TV)
+	if native {
 		id = NativeID(t)
+	} else if len(wanted) > 0 {
+		// Sonarr may not have rescanned the episodes already imported here.
+		wanted = a.Native.missingEpisodes(t, wanted)
+		if len(wanted) == 0 {
+			return nil, nil
+		}
+	}
+	want := map[[2]int]bool{}
+	for _, w := range wanted {
+		want[w] = true
 	}
 	if len(want) == 0 || id == 0 && t.TvdbID == 0 && t.TMDB() == 0 {
 		return nil, errors.New("roarr does not know which episodes the download was for")
@@ -232,6 +246,7 @@ func (a *App) prepareReplacement(ctx context.Context, j NativeJob, t importer.Ti
 		return nil, errors.New("the download belongs to a different show")
 	}
 	var ids []int
+	byID := map[int][2]int{}
 	requested := len(want)
 	for _, s := range d.Seasons {
 		for _, e := range s.Episodes {
@@ -242,14 +257,42 @@ func (a *App) prepareReplacement(ctx context.Context, j NativeJob, t importer.Ti
 			delete(want, pair)
 			if !e.HasFile && !e.Queued {
 				ids = append(ids, e.ID)
+				byID[e.ID] = pair
 			}
 		}
 	}
 	if len(want) == requested || manual && len(want) != 0 {
 		return nil, errors.New("the requested episodes could not be found")
 	}
-	if len(ids) == 0 {
+	if len(ids) == 0 && len(want) == 0 {
 		return nil, nil
 	}
-	return func() (AutoResult, error) { return a.autoEpisodes(ctx, AutoRequest{Kind: media.TV}, d, ids) }, nil
+	return func() (AutoResult, error) {
+		var res AutoResult
+		if len(ids) > 0 {
+			var err error
+			res, err = a.autoEpisodes(ctx, AutoRequest{Kind: media.TV}, d, ids)
+			if err != nil {
+				return res, err
+			}
+		}
+		var missing [][2]int
+		for _, id := range res.Missing {
+			missing = append(missing, byID[id])
+		}
+		// An automatic replacement can still grab the known episodes
+		// when the new metadata no longer lists the entire assignment.
+		for pair := range want {
+			id := SyntheticID(pair[0], pair[1])
+			if native {
+				id = importer.EpisodeID(pair[0], pair[1])
+			}
+			res.Missing = append(res.Missing, id)
+			missing = append(missing, pair)
+		}
+		if len(missing) > 0 {
+			res.Message = strings.TrimSpace(res.Message + " Still missing " + episodeList(missing) + ".")
+		}
+		return res, nil
+	}, nil
 }

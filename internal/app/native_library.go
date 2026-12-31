@@ -135,11 +135,15 @@ func (n *Native) queued(key string) map[[2]int]bool {
 			out[[2]int{}] = true
 			continue
 		}
-		for _, w := range j.Wanted {
-			out[w] = true
+		// Until we can see the videos, the assignment is our only
+		// evidence. A mapped pack can omit an episode it promised.
+		if !j.Planned || len(j.Archives) > 0 && !j.Unpacked {
+			for _, w := range j.Wanted {
+				out[w] = true
+			}
 		}
 		for _, f := range j.Files {
-			if !f.Skipped && !f.Imported {
+			if !f.Skipped && !f.Imported && f.Error == "" {
 				for _, e := range f.Placement.Episodes {
 					out[[2]int{f.Placement.Season, e}] = true
 				}
