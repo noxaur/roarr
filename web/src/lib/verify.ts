@@ -26,10 +26,13 @@ export const isBlocking = (r: VerifyRecord) => {
   return o === "fail" || o === "regrabFailed" || o === "unconfirmed";
 };
 
+export const probePending = (r: VerifyRecord) =>
+  r.source === "roarr" && r.state === "pending" && r.verdict?.level === "skip" && !r.dismissed && !r.rejected;
+
 /** Records worth a badge: anything a person may want to act on. */
 export const isFlagged = (r: VerifyRecord) => {
   const o = outcome(r);
-  return o !== "ok" && o !== "checking" && o !== "regrabbed";
+  return probePending(r) || (o !== "ok" && o !== "checking" && o !== "regrabbed");
 };
 
 /** Keep the original order within each level. */
@@ -60,7 +63,7 @@ export function tag(r: VerifyRecord): string {
     case "regrabbed":
       return "Re-grabbed";
     case "checking":
-      return "Checking";
+      return probePending(r) ? "Check pending" : "Checking";
   }
   return "Checked";
 }
@@ -88,6 +91,8 @@ function sameTitle(r: VerifyRecord, title: Title) {
 
 // A native download can cover several files. A different download may
 // already have replaced just one of them.
+export type EpisodeCheck = VerifyRecord & { fileName?: string };
+
 export function forEpisodes(records: VerifyRecord[], show: Title, episodes: Pick<EpisodeDetail, "id" | "file">[]) {
   const native = new Map<string, VerifyRecord>();
   const sonarr = new Map<number, VerifyRecord>();
@@ -101,10 +106,17 @@ export function forEpisodes(records: VerifyRecord[], show: Title, episodes: Pick
       }
     }
   }
-  const checks = new Map<number, VerifyRecord>();
+  const checks = new Map<number, EpisodeCheck>();
   for (const e of episodes) {
     const hash = e.file?.downloadId;
-    const r = hash ? native.get(lower(hash)) : sonarr.get(e.id);
+    let r: EpisodeCheck | undefined = hash ? native.get(lower(hash)) : sonarr.get(e.id);
+    if (r?.fileVerdicts && e.file) {
+      const name = e.file.path.split(/[\\/]/).pop()!;
+      const verdict = r.fileVerdicts[name];
+      if (!verdict) continue;
+      const rejected = r.rejected && r.verdict?.file === verdict.file;
+      r = { ...r, fileName: name, verdict, rejected, state: verdict.level === "skip" ? "pending" : "done" };
+    }
     if (r && isFlagged(r)) checks.set(e.id, r);
   }
   return checks;

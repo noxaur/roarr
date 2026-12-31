@@ -71,7 +71,7 @@ func (s *Server) verifyRegrab(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) verifyDismiss(w http.ResponseWriter, r *http.Request) {
-	rec, err := s.app.Verify.Dismiss(r.PathValue("hash"))
+	rec, err := s.app.Verify.DismissFile(r.PathValue("hash"), r.URL.Query().Get("file"))
 	if err != nil {
 		writeErr(w, verifyStatus(s, r, err), err)
 		return
