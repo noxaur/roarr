@@ -9,17 +9,17 @@ import { pathToFileURL } from "node:url";
 const PORT = +(process.env.PORT || 3999);
 
 const shows = [
-  { id: 1, title: "Severance", year: 2022, network: "Apple TV+", status: "continuing", seasons: [10, 10], have: [10, 6], queued: [[], [7]] },
-  { id: 2, title: "The Expanse", year: 2015, network: "Amazon", status: "ended", seasons: [10, 13, 13, 13, 10, 6], have: [10, 13, 13, 13, 10, 6], queued: [] },
-  { id: 3, title: "Sousou no Frieren", year: 2023, network: "NTV", status: "continuing", anime: true, seasons: [28], have: [20], queued: [[21]] },
-  { id: 4, title: "Pluribus", year: 2025, network: "Apple TV+", status: "continuing", seasons: [9], have: [4], queued: [[]] },
-  { id: 5, title: "Slow Horses", year: 2022, network: "Apple TV+", status: "continuing", seasons: [6, 6, 6, 6, 6], have: [6, 6, 6, 0, 0], queued: [], monitored: false },
+  { id: 1, title: "Severance", rating: 8.4, year: 2022, network: "Apple TV+", status: "continuing", seasons: [10, 10], have: [10, 6], queued: [[], [7]] },
+  { id: 2, title: "The Expanse", rating: 8.1, year: 2015, network: "Amazon", status: "ended", seasons: [10, 13, 13, 13, 10, 6], have: [10, 13, 13, 13, 10, 6], queued: [] },
+  { id: 3, title: "Sousou no Frieren", rating: 8.9, year: 2023, network: "NTV", status: "continuing", anime: true, seasons: [28], have: [20], queued: [[21]] },
+  { id: 4, title: "Pluribus", rating: 7.8, year: 2025, network: "Apple TV+", status: "continuing", seasons: [9], have: [4], queued: [[]] },
+  { id: 5, title: "Slow Horses", rating: 8.2, year: 2022, network: "Apple TV+", status: "continuing", seasons: [6, 6, 6, 6, 6], have: [6, 6, 6, 0, 0], queued: [], monitored: false },
 ];
 const movies = [
-  { id: 11, title: "Dune: Part Two", year: 2024, hasFile: true, size: 14.2e9, tmdbId: 693134 },
-  { id: 12, title: "The French Dispatch", year: 2021, hasFile: false, tmdbId: 542178 },
-  { id: 13, title: "Blade Runner 2049", year: 2017, hasFile: true, size: 9.8e9, tmdbId: 335984 },
-  { id: 14, title: "Perfect Days", year: 2023, hasFile: false, tmdbId: 976893, queued: true },
+  { id: 11, title: "Dune: Part Two", rating: 8.2, year: 2024, hasFile: true, size: 14.2e9, tmdbId: 693134 },
+  { id: 12, title: "The French Dispatch", rating: 7.1, year: 2021, hasFile: false, tmdbId: 542178 },
+  { id: 13, title: "Blade Runner 2049", rating: 7.6, year: 2017, hasFile: true, size: 9.8e9, tmdbId: 335984 },
+  { id: 14, title: "Perfect Days", rating: 7.8, year: 2023, hasFile: false, tmdbId: 976893, queued: true },
 ];
 
 const pad = (n) => String(n).padStart(2, "0");
@@ -60,6 +60,7 @@ const series = shows.map((s) => {
     id: s.id,
     title: s.title,
     year: s.year,
+    rating: s.rating,
     network: s.network,
     status: s.status,
     monitored: s.monitored !== false,
@@ -68,6 +69,7 @@ const series = shows.map((s) => {
     total: episodeTotal(all),
     sizeOnDisk: all.filter((e) => e.hasFile).reduce((n, e) => n + e.file.size, 0),
     tvdbId: 70000 + s.id,
+    tmdbId: s.id === 1 ? 95396 : undefined,
     inLibrary: true,
     runtime: 48,
     seasons,
@@ -82,6 +84,7 @@ const movieDetails = movies.map((m) => ({
   id: m.id,
   title: m.title,
   year: m.year,
+  rating: m.rating,
   monitored: true,
   have: m.hasFile ? 1 : 0,
   total: 1,
@@ -99,11 +102,11 @@ const movieDetails = movies.map((m) => ({
 // Not in the library: what a lookup by TVDB or TMDB id answers.
 const lookupShows = [
   {
-    key: "tv:0", kind: "tv", id: 0, title: "Andor", year: 2022, network: "Disney+", status: "ended", monitored: false, have: 0, total: 24, tvdbId: 393189, tmdbId: 83867, inLibrary: false, synthetic: true, runtime: 45,
+    key: "tv:0", kind: "tv", id: 0, title: "Andor", rating: 8.3, year: 2022, network: "Disney+", status: "ended", monitored: false, have: 0, total: 24, tvdbId: 393189, tmdbId: 83867, inLibrary: false, synthetic: true, runtime: 45,
     seasons: [1, 2].map((sn) => ({ number: sn, monitored: false, episodes: Array.from({ length: 12 }, (_, i) => ({ id: -(sn * 10000 + i + 1), season: sn, number: i + 1, title: `Episode ${i + 1}`, aired: true, hasFile: false, monitored: false })) })),
   },
 ];
-const lookupMovies = [{ key: "movie:0", kind: "movie", id: 0, title: "Dune", year: 2021, monitored: false, have: 0, total: 1, tmdbId: 438631, inLibrary: false, hasFile: false, runtime: 155 }];
+const lookupMovies = [{ key: "movie:0", kind: "movie", id: 0, title: "Dune", rating: 7.8, year: 2021, monitored: false, have: 0, total: 1, tmdbId: 438631, inLibrary: false, hasFile: false, runtime: 155 }];
 const showByTvdb = (tvdb) => [...series, ...lookupShows].find((x) => x.tvdbId === tvdb);
 const showFor = (id, tvdb) => id ? series.find((x) => x.id === id) : showByTvdb(tvdb);
 const movieByTmdb = (tmdb) => [...movieDetails, ...lookupMovies].find((x) => x.tmdbId === tmdb);
@@ -757,12 +760,13 @@ async function handle(req, res) {
   if ((m = route.match(/^GET \/api\/profiles\/(tv|movie)$/)) && keepers()[m[1]] === "roarr") return json(res, { error: "roarr has no quality profiles" }, 424);
   if (/^GET \/api\/profiles\/(tv|movie)$/.test(route)) return json(res, { profiles: [{ id: 1, name: "HD-1080p" }, { id: 2, name: "Ultra-HD" }] });
   if (route === "GET /api/discover") {
-    const show = showByTvdb(70001);
-    return json(res, { results: [
-      { kind: "movie", title: "Dune", year: 2021, tmdbId: 438631, inLibrary: false },
-      { kind: "tv", title: show.title, year: show.year, tmdbId: 95396, tvdbId: show.tvdbId, inLibrary: show.inLibrary, libraryId: show.inLibrary ? show.id : undefined },
-      { kind: "tv", title: "Andor", year: 2022, tmdbId: 83867, tvdbId: 393189, inLibrary: false },
-    ] });
+    const term = u.searchParams.get("q")?.trim().toLowerCase();
+    const results = [...series, ...movieDetails, ...lookupShows, ...lookupMovies]
+      .filter(item => term && item.title.toLowerCase().includes(term))
+      .map(({ kind, id, title, year, rating, tmdbId, tvdbId, inLibrary }) => ({
+        kind, title, year, rating, tmdbId, tvdbId, inLibrary, libraryId: inLibrary ? id : undefined,
+      }));
+    return json(res, { results });
   }
 
   if ((m = route.match(/^GET \/api\/tv\/tvdb\/(\d+)$/))) {

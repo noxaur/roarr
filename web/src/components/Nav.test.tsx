@@ -29,7 +29,7 @@ function render(path: string, requests: number | null) {
   return renderNav(path, requests).split("</aside>")[0];
 }
 
-it.each([["/tv/1", "Shows"], ["/movie/12", "Movies"], ["/activity", "Downloads"], ["/settings", "Admin"]])(
+it.each([["/search", "Search"], ["/tv/1", "Shows"], ["/movie/12", "Movies"], ["/activity", "Downloads"], ["/settings", "Admin"]])(
   "marks the current sidebar section for %s",
   (path, label) => {
     const links = render(path, null).match(/<a\b.*?<\/a>/gs) ?? [];
@@ -48,7 +48,7 @@ it("only shows Requests when configured and badges pending requests", () => {
 it("keeps the desktop navigation compact with no sidebar toggle", () => {
   const sidebar = render("/shows", 3);
   expect(sidebar).not.toMatch(/aria-label="(Expand|Collapse) sidebar"/);
-  expect(sidebar).toContain('aria-label="Find a show or movie"');
+  expect(sidebar).toContain('href="/search"');
   expect(sidebar).not.toContain("Edit icon bounce");
   expect(sidebar).toContain('aria-label="Toggle downloads"');
 });
@@ -56,7 +56,7 @@ it("keeps the desktop navigation compact with no sidebar toggle", () => {
 it("uses the same artwork for each shared desktop and mobile destination", () => {
   const [desktop, mobile] = renderNav("/shows", 2).split("</aside>");
   const icons = (html: string) => html.split("<nav ")[1].match(/<span [^>]*class="nav-lion [^>]*>/g) ?? [];
-  expect(new Set(icons(desktop)).size).toBe(6);
-  const [library, , , downloads, requests, admin] = icons(desktop);
-  expect(icons(mobile)).toEqual([library, downloads, requests, admin]);
+  expect(new Set(icons(desktop)).size).toBe(7);
+  const [search, library, , , downloads, requests, admin] = icons(desktop);
+  expect(icons(mobile)).toEqual([library, search, downloads, requests, admin]);
 });

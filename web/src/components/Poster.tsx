@@ -1,5 +1,36 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
+import { LayoutGrid, List } from "lucide-react";
+import { Segmented } from "./ui/segmented";
 import { cn } from "@/lib/utils";
+
+type View = "grid" | "list";
+
+export function ViewToggle({ view, onChange, shortcuts }: { view: View; onChange: (v: View) => void; shortcuts?: boolean }) {
+  return (
+    <Segmented
+      label="View"
+      size="sm"
+      className="h-8"
+      value={view}
+      onChange={onChange}
+      options={[
+        ["grid", <LayoutGrid key="g" className="size-4" />, shortcuts ? "Grid (V)" : "Grid"],
+        ["list", <List key="l" className="size-4" />, shortcuts ? "List (V)" : "List"],
+      ]}
+    />
+  );
+}
+
+export function PosterGrid({ min, selecting, children }: { min: number; selecting?: boolean; children: ReactNode }) {
+  return (
+    <div
+      className={cn("grid gap-x-6 gap-y-8", selecting && "[&_[data-tick]]:opacity-100")}
+      style={{ gridTemplateColumns: `repeat(auto-fill, minmax(min(${min}px, 42vw), 1fr))` }}
+    >
+      {children}
+    </div>
+  );
+}
 
 // When there is no artwork we print the title small, like a label on a tape
 // spine, on a quiet dark tone (--spine-N in styles.css) instead of showing a

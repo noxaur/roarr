@@ -2,7 +2,7 @@
 
 Chill Lion is roarr’s navigation mascot. He looks as if the download finished five minutes ago and he knew it would. The prop tells you which section you’re in. The same half-lidded glance and small, crooked smile follow you from one section to the next.
 
-<img src="../../web/src/components/nav-lions.webp" width="600" alt="Chill Lion with tapes and a disc, a television, a projector, a parcel, a letter and a server">
+<img src="../../web/src/components/nav-lions.webp" width="600" alt="Chill Lion with tapes and a disc, a television, a projector, a magnifying glass, a parcel, a letter and a server">
 
 [Editable SVG](chill-lion.svg) · [Make a variation and export a patch](../../.agents/skills/mascot/SKILL.md)
 
@@ -12,7 +12,7 @@ The [master drawing](chill-lion.svg) is self-contained. Its layers have names in
 
 | Layer | What it holds |
 | --- | --- |
-| Navigation | Six flat drawings in 552-unit squares. Each section has its own layer. |
+| Navigation | Seven flat drawings in 552-unit squares. Each section has its own layer. |
 | Turnaround | Eight seated views at 45° intervals, starting face-on and turning towards the viewer’s right, then a resting pose. |
 | Guides | Hidden overlay for both sets. Navy lines trace the skeleton, teal marks show gaze and toe direction, and red lines mark contact with the ground or a prop. |
 
@@ -34,12 +34,12 @@ The [master drawing](chill-lion.svg) is self-contained. Its layers have names in
 
 ## How the poses fit the navigation
 
-The [sprite](../../web/src/components/nav-lions.webp) is one transparent 1656 × 1104 WebP. [NavCub](../../web/src/components/NavCub.tsx) selects its cells in this order.
+The [sprite](../../web/src/components/nav-lions.webp) is one transparent 2208 × 1104 WebP. [NavCub](../../web/src/components/NavCub.tsx) selects its cells in this order.
 
-| Row | Left | Centre | Right |
-| --- | --- | --- | --- |
-| Top | **Library** · tapes behind the foreleg | **Shows** · paws draped over the TV rim | **Movies** · profile beside the projector |
-| Bottom | **Downloads** · paw resting on the parcel | **Requests** · envelope between chin and whisker pads | **Admin** · reclining in front of the server |
+| Row | First | Second | Third | Fourth |
+| --- | --- | --- | --- | --- |
+| Top | **Library** · tapes behind the foreleg | **Shows** · paws draped over the TV rim | **Movies** · profile beside the projector | **Search** · paw around the magnifying glass |
+| Bottom | **Downloads** · paw resting on the parcel | **Requests** · envelope between chin and whisker pads | **Admin** · reclining in front of the server | Unused |
 
 The section groups follow the drawing order. For example, `Requests-back` holds the head and lower jaw, `Requests-prop` adds the letter and `Requests-top` brings the whisker pads back over its edge. That overlap makes the bite convincing even at 36 px.
 

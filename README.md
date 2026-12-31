@@ -152,13 +152,15 @@ runs as uid 65532. Add `user: "1000:1000"` (your uid) to the service.
 
 ## What it does
 
-**Search anything.** Press <kbd>⌘K</kbd> (or <kbd>/</kbd>) on any page.
-Typing filters your library instantly; the whole library is sent to the
-browser once, so it needs no requests. Everything else comes from TMDB
-through Seerr in about 250 ms, or from Sonarr/Radarr lookups. Titles that are
-not in Sonarr/Radarr yet can be browsed and searched, and are added
-(unmonitored, no automatic search) the moment you grab something. Movies can
-be fetched straight from the search list with <kbd>⌘↵</kbd>.
+**Search anything.** Open **Search** or press <kbd>⌘K</kbd>, <kbd>Ctrl+K</kbd>
+or <kbd>/</kbd>. Library matches appear immediately. After two characters,
+roarr also looks up titles through Seerr (TMDB) or Sonarr and Radarr.
+Filter by shows or movies, compare years and ratings in the poster grid,
+or switch to the list for summaries. Back returns to your results.
+
+Open a show to choose episodes. For a movie outside your library, press
+**Get** on its card or use <kbd>⌘↵</kbd> or <kbd>Ctrl+↵</kbd> on the
+focused result. Browsing leaves your library alone until you grab a release.
 
 **See what indexers have, fast.** roarr talks to Prowlarr one indexer at a
 time *in parallel* and streams each answer to the page as it arrives. A slow

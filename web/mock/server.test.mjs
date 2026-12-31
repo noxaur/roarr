@@ -273,3 +273,12 @@ test("Get missing respects episode monitoring without limiting a manual search",
   expect(gaps.grabs).toEqual([]);
   expect(manual.grabs).toMatchObject([{ fills: 1 }]);
 });
+
+test("discovery matches the query and returns library and catalog ratings", async () => {
+  const { results } = await api("/discover?q=DUne");
+  expect(results).toEqual([
+    expect.objectContaining({ title: "Dune: Part Two", rating: 8.2, inLibrary: true, libraryId: 11 }),
+    expect.objectContaining({ title: "Dune", rating: 7.8, inLibrary: false, tmdbId: 438631 }),
+  ]);
+  expect((await api("/discover?q=absent")).results).toEqual([]);
+});

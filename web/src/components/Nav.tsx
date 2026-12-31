@@ -1,4 +1,4 @@
-import { ChevronDown, Keyboard, LogOut, Search } from "lucide-react";
+import { ChevronDown, Keyboard, LogOut } from "lucide-react";
 import type { ComponentProps } from "react";
 import { api } from "@/lib/api";
 import { speed } from "@/lib/format";
@@ -7,7 +7,6 @@ import { useShell } from "@/lib/shell";
 import { forgetLocalCopy, isActive, problemCount, useStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuShortcut, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { Button } from "./ui/button";
 import { totalSpeed } from "./Downloads";
 import { Bar } from "./kit";
 import { NavCub } from "./NavCub";
@@ -43,9 +42,16 @@ function trackDip(icon: HTMLSpanElement | null) {
 }
 
 function Item({ to, active, section, count = 0, mobile = false }: { mobile?: boolean; to: string; active: boolean; section: ComponentProps<typeof NavCub>["section"]; count?: number }) {
+  const { openSearch } = useShell();
   return (
     <Link
       to={to}
+      title={section === "Search" ? "Search (⌘K / Ctrl+K)" : undefined}
+      onClick={section === "Search" && active ? (e) => {
+        if (e.metaKey || e.ctrlKey || e.shiftKey) return;
+        e.preventDefault();
+        openSearch();
+      } : undefined}
       aria-current={active ? "page" : undefined}
       className={cn(
         "group relative flex flex-col items-center gap-1 rounded-sm text-muted-foreground transition-colors duration-75 outline-none hover:text-foreground focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-[current=page]:font-medium aria-[current=page]:text-paper",
@@ -71,7 +77,7 @@ function Item({ to, active, section, count = 0, mobile = false }: { mobile?: boo
 export function Nav({ authMode }: { authMode: string }) {
   const { path } = useRouter();
   const { activity, verify, pendingRequests, user } = useStore();
-  const { openSearch, toggleDownloads, openShortcuts } = useShell();
+  const { toggleDownloads, openShortcuts } = useShell();
   const active = activity.filter(isActive);
   const problems = problemCount(activity, verify);
   const rate = totalSpeed(activity);
@@ -84,18 +90,8 @@ export function Nav({ authMode }: { authMode: string }) {
         <Link to="/" className="grid size-9 shrink-0 place-items-center self-center rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring" aria-label="roarr home">
           <Mark className="size-7" />
         </Link>
-        <Button
-          variant="ghost"
-          size="icon"
-          onClick={openSearch}
-          aria-label="Find a show or movie"
-          title="Search (⌘K / Ctrl+K)"
-          className="my-3 self-center text-muted-foreground hover:text-foreground"
-        >
-          <Search className="size-5" />
-        </Button>
-
-        <nav className="flex flex-col gap-1" aria-label="Sections">
+        <nav className="mt-4 flex flex-col gap-1" aria-label="Sections">
+          <Item to="/search" active={path === "/search"} section="Search" />
           <Item to="/" active={path === "/"} section="Library" />
           <Item to="/shows" active={isShowsPath(path)} section="Shows" />
           <Item to="/movies" active={isMoviesPath(path)} section="Movies" />
@@ -144,14 +140,11 @@ export function Nav({ authMode }: { authMode: string }) {
         </div>
       </aside>
 
-      {/* Phones: the mark and search on top, the sections in a thumb-reachable tab bar. */}
+      {/* Phones: the mark on top, the sections in a thumb-reachable tab bar. */}
       <header className="sticky top-0 z-40 flex h-12 items-center gap-3 bg-sidebar px-4 md:hidden">
         <Link to="/" aria-label="roarr home">
           <Wordmark className="text-[20px]" markClassName="size-6" />
         </Link>
-        <button onClick={openSearch} className="ml-auto grid size-8 cursor-pointer place-items-center text-muted-foreground" aria-label="Find a show or movie">
-          <Search className="size-4" />
-        </button>
       </header>
       <MobileTabs path={path} problems={problems} pendingRequests={pendingRequests} />
     </>
@@ -162,6 +155,7 @@ function MobileTabs({ path, problems, pendingRequests }: { path: string; problem
   return (
     <nav className="fixed inset-x-0 bottom-0 z-40 flex bg-sidebar pb-[env(safe-area-inset-bottom)] md:hidden">
       <Item mobile to="/" active={path === "/" || isShowsPath(path) || isMoviesPath(path)} section="Library" />
+      <Item mobile to="/search" active={path === "/search"} section="Search" />
       <Item mobile to="/downloads" active={isDownloadsPath(path)} section="Downloads" count={problems} />
       {pendingRequests !== null && <Item mobile to="/requests" active={path === "/requests"} section="Requests" count={pendingRequests} />}
       <Item mobile to="/admin" active={isAdminPath(path)} section="Admin" />

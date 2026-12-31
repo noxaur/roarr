@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1656 2104" width="1656" height="2104">
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 2208 2104" width="2208" height="2104">
   <title>Chill Lion · navigation and turnaround</title>
-  <desc>The first six 552-unit squares are Library, Shows, Movies, Downloads, Requests and Admin. Below them are eight seated views and the resting pose. Show the Guides layer to inspect the construction.</desc>
+  <desc>The top row holds Library, Shows, Movies and Search. The second row holds Downloads, Requests and Admin. Below them are eight seated views and the resting pose. Show the Guides layer to inspect the construction.</desc>
   <defs>
     <g id="Turn">
       <g id="Turn-mane">
@@ -780,6 +780,27 @@
         </g>
       </g>
     </g>
+    <g transform="translate(1656 0)" inkscape:label="Search" inkscape:groupmode="layer">
+      <g id="Search">
+        <use xlink:href="#Downloads-base" />
+        <path fill="#75241E" d="M246 360L304 313L319 325Q342 428 236 433Z" />
+        <path fill="#AF311B" d="M293 336L319 325Q337 407 283 423Q311 390 293 336Z" />
+        <g id="Loupe" transform="translate(8 0) rotate(12 418 205)">
+          <path fill="#201E28" d="M393 284H443V454Q418 474 393 454Z" />
+          <path fill="#567F91" d="M401 295H435V448Q418 463 401 448Z" />
+          <path fill="#345065" d="M419 300H435V448Q428 454 419 455Z" />
+          <path fill="#FFD56C" d="M398 300H438V326H398Z" />
+          <circle cx="418" cy="205" r="101" fill="#201E28" />
+          <circle cx="418" cy="205" r="93" fill="#567F91" />
+          <circle cx="418" cy="205" r="77" fill="#201E28" />
+          <circle cx="418" cy="205" r="69" fill="#93B9BD" />
+          <path fill="#FFF0C6" d="M360 205Q360 155 412 146Q382 168 360 205Z" />
+          <path fill="#345065" d="M479 197Q489 253 418 266Q462 246 479 197Z" />
+        </g>
+        <use xlink:href="#Downloads-over" />
+        <use xlink:href="#Downloads-front" />
+      </g>
+    </g>
     <g transform="translate(0 552)" inkscape:label="Downloads" inkscape:groupmode="layer">
       <g id="Downloads">
         <g id="Downloads-base">
@@ -1298,7 +1319,7 @@
     </g>
   </g>
   <g id="Guides" inkscape:label="Guides" inkscape:groupmode="layer" style="display:none">
-    <rect width="1656" height="2104" fill="#F8F1E0" opacity=".77" />
+    <rect width="2208" height="2104" fill="#F8F1E0" opacity=".77" />
     <g>
       <g transform="translate(0 0)">
         <g transform="translate(-3 7)">
@@ -1662,7 +1683,8 @@
         </g>
         <path d="M241 501H280M310 469H345M386 502H502" fill="none" stroke="#AD391B" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round" />
       </g>
-      <g transform="translate(0 552)">
+      <use xlink:href="#Reach-guides" transform="translate(1656 -552)" />
+      <g id="Reach-guides" transform="translate(0 552)">
         <g transform="translate(6 9)">
           <path d="M149 431C40 433 78 325 79 294L77 250" fill="none" stroke="#566583" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="6 4" />
           <path d="M77,250Q73,219 32,203" fill="none" stroke="#006B70" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />

@@ -52,6 +52,13 @@ type Movie struct {
 	} `json:"ratings"`
 }
 
+func (m Movie) Rating() float64 {
+	if m.Ratings == nil || m.Ratings.Tmdb == nil {
+		return 0
+	}
+	return m.Ratings.Tmdb.Value
+}
+
 // Movies lists the library.
 func (r *Radarr) Movies(ctx context.Context) ([]Movie, error) {
 	var out []Movie

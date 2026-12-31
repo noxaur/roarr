@@ -715,13 +715,13 @@ func (a *App) Discover(ctx context.Context, q string) ([]DiscoverItem, error) {
 	for i := 0; i < len(series) || i < len(movies); i++ {
 		if i < len(series) && i < 20 {
 			s := series[i]
-			it := DiscoverItem{Kind: media.TV, Title: s.Title, Year: s.Year, Poster: arr.Poster(s.Images), Overview: s.Overview, TvdbID: s.TvdbID, TmdbID: s.TmdbID, ImdbID: s.ImdbID}
+			it := DiscoverItem{Kind: media.TV, Title: s.Title, Year: s.Year, Poster: arr.Poster(s.Images), Rating: s.Rating(), Overview: s.Overview, TvdbID: s.TvdbID, TmdbID: s.TmdbID, ImdbID: s.ImdbID}
 			a.markLibrary(&it)
 			out = append(out, it)
 		}
 		if i < len(movies) && i < 20 {
 			m := movies[i]
-			it := DiscoverItem{Kind: media.Movie, Title: m.Title, Year: m.Year, Poster: arr.Poster(m.Images), Overview: m.Overview, TmdbID: m.TmdbID, ImdbID: m.ImdbID}
+			it := DiscoverItem{Kind: media.Movie, Title: m.Title, Year: m.Year, Poster: arr.Poster(m.Images), Rating: m.Rating(), Overview: m.Overview, TmdbID: m.TmdbID, ImdbID: m.ImdbID}
 			a.markLibrary(&it)
 			out = append(out, it)
 		}

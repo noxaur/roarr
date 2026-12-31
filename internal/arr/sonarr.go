@@ -60,6 +60,13 @@ type Series struct {
 	} `json:"ratings"`
 }
 
+func (s Series) Rating() float64 {
+	if s.Ratings == nil {
+		return 0
+	}
+	return s.Ratings.Value
+}
+
 // Episode is a Sonarr episode.
 type Episode struct {
 	ID                    int       `json:"id"`

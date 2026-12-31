@@ -1,5 +1,5 @@
 import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
-import { Check, ChevronDown, Copy, Download, ExternalLink, Eye, FolderSync, LayoutGrid, List, ListChecks, Pin, Radar, Search, Trash2, X } from "lucide-react";
+import { Check, ChevronDown, Copy, Download, ExternalLink, Eye, FolderSync, ListChecks, Pin, Radar, Search, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
 import { api, type LibraryItem } from "@/lib/api";
 import { autoGet, run } from "@/lib/actions";
@@ -35,7 +35,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useConfirm } from "@/components/Confirm";
 import { Bar, CellStrip, Dot, Empty, Kbd, Notice, SameWidth, libraryCells, type Tone } from "@/components/kit";
 import { removeTitlePrompt, SelectionBar } from "@/components/Manage";
-import { PosterImg } from "@/components/Poster";
+import { PosterGrid, PosterImg, ViewToggle } from "@/components/Poster";
 
 type Filter = "all" | "missing" | "downloading" | "unmonitored" | "pinned";
 type Kind = LibraryItem["kind"];
@@ -132,7 +132,6 @@ export function Home({ kind }: { kind?: Kind }) {
   const findRef = useRef<HTMLInputElement>(null);
   const shelf = useRef<HTMLDivElement>(null);
 
-  // "/?filter=missing" from the command palette.
   useEffect(() => {
     const f = search.get("filter");
     if (f && FILTERS.some(([k]) => k === f)) {
@@ -618,17 +617,7 @@ export function Home({ kind }: { kind?: Kind }) {
               </DropdownMenuRadioGroup>
             </DropdownMenuContent>
           </DropdownMenu>
-          <Segmented
-            label="View"
-            size="sm"
-            className="h-8"
-            value={view}
-            onChange={setView}
-            options={[
-              ["grid", <LayoutGrid key="g" className="size-4" />, "Grid (V)"],
-              ["list", <List key="l" className="size-4" />, "List (V)"],
-            ]}
-          />
+          <ViewToggle view={view} onChange={setView} shortcuts />
         </div>
       </header>
 
@@ -664,14 +653,14 @@ export function Home({ kind }: { kind?: Kind }) {
         <ContextMenuTrigger asChild>
           <div ref={shelf} onMouseDown={onMouseDown} onContextMenuCapture={onMenuCapture} className="min-h-[50vh] select-none">
             {!libraryLoaded ? (
-              <Grid min={MIN[size]}>
+              <PosterGrid min={MIN[size]}>
                 {Array.from({ length: 12 }, (_, i) => (
                   <div key={i}>
                     <Skeleton className="aspect-[2/3]" />
                     <Skeleton className="mt-3 h-4 w-3/4" />
                   </div>
                 ))}
-              </Grid>
+              </PosterGrid>
             ) : items.length === 0 ? (
               <Empty>
                 {libraryErrors.library ? (
@@ -696,9 +685,9 @@ export function Home({ kind }: { kind?: Kind }) {
                 )}
               </Empty>
             ) : view === "grid" ? (
-              <Grid min={MIN[size]} selecting={selected.size > 0}>
+              <PosterGrid min={MIN[size]} selecting={selected.size > 0}>
                 {titles}
-              </Grid>
+              </PosterGrid>
             ) : (
               <div role="table" className="border-t">
                 <div role="row" className="meta hidden h-9 grid-cols-[minmax(0,1fr)_80px_60px_200px_100px_148px] items-center gap-4 border-b px-3 sm:grid">
@@ -852,17 +841,6 @@ const ShelfItem = memo(function ShelfItem({ it, view, active, selected, pinned, 
     </Link>
   );
 });
-
-function Grid({ min, selecting, children }: { min: number; selecting?: boolean; children: ReactNode }) {
-  return (
-    <div
-      className={cn("grid gap-x-6 gap-y-8", selecting && "[&_[data-tick]]:opacity-100")}
-      style={{ gridTemplateColumns: `repeat(auto-fill, minmax(min(${min}px, 42vw), 1fr))` }}
-    >
-      {children}
-    </div>
-  );
-}
 
 function BarBtn({ onClick, hint, danger, children }: { onClick: (() => void) | undefined; hint?: string; danger?: boolean; children: ReactNode }) {
   return (

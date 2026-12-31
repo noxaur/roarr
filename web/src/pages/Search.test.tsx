@@ -1,0 +1,96 @@
+import { createRef } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { afterEach, expect, it, vi } from "vitest";
+import type { DiscoverItem, LibraryItem } from "@/lib/api";
+import { forget, put } from "@/lib/cache";
+import { Router } from "@/lib/router";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { SearchPage } from "./Search";
+
+const shelf = { library: [] as LibraryItem[], libraryLoaded: true };
+vi.mock("@/lib/store", () => ({ useStore: () => shelf }));
+
+const local: LibraryItem = { key: "tv:7", kind: "tv", id: 7, title: "Dune", year: 2000, have: 2, total: 3, monitored: true };
+const show: DiscoverItem = { kind: "tv", tmdbId: 8, title: "Dune", inLibrary: true, libraryId: 7, rating: 7.16, poster: "/cover.jpg", overview: "A miniseries." };
+const movie: DiscoverItem = { kind: "movie", tmdbId: 8, title: "Dune", year: 2021, inLibrary: false, rating: 8.1 };
+
+function render(query: string, results?: DiscoverItem[]) {
+  vi.stubGlobal("location", new URL("/search" + query, "http://localhost"));
+  if (results) put("discover:dune", { results });
+  return renderToStaticMarkup(
+    <Router>
+      <TooltipProvider>
+        <SearchPage inputRef={createRef()} />
+      </TooltipProvider>
+    </Router>,
+  );
+}
+
+afterEach(() => {
+  shelf.library = [];
+  forget("discover:");
+  vi.unstubAllGlobals();
+});
+
+it("shows the rated library immediately while discovery is pending", () => {
+  shelf.library = [{ ...local, rating: 8.3, aliases: ["Arrakis"] }];
+  const html = render("?q=Arrakis");
+  expect(html).toContain('aria-label="Find a show or movie"');
+  expect(html).toContain('href="/tv/7"');
+  expect(html).toContain("8.3");
+  expect(html).toContain("Searching");
+  expect(html).not.toContain("No matches");
+  expect(render("?q=D")).not.toContain("Searching");
+});
+
+it("enriches the library match and keeps the movie of the same name separate", () => {
+  shelf.library = [local];
+  const html = render("?q=Dune&view=list", [show, movie]);
+  expect(html.match(/href="\/tv\/7"/g)).toHaveLength(1);
+  expect(html).toContain('src="/cover.jpg"');
+  expect(html).toContain("A miniseries.");
+  expect(html).toContain("7.2");
+  expect(html).toContain('href="/movie/tmdb/8"');
+  expect(html.match(/aria-label="Get Dune"/g)).toHaveLength(1);
+  expect(html).toContain("8.1");
+  expect(html).toContain("In library");
+});
+
+it("scopes local and catalog titles and keeps requested shows actionable without inventing a score", () => {
+  shelf.library = [local];
+  const requested = { ...show, inLibrary: false, libraryId: undefined, title: "Dune Origins", tmdbId: 10, rating: 0, requested: true };
+  const movies = render("?q=dune&kind=movie", [requested, movie]);
+  expect(movies).not.toContain('href="/tv/');
+  expect(movies).toContain('href="/movie/tmdb/8"');
+  const shows = render("?q=dune&kind=tv");
+  expect(shows).toContain('href="/tv/tvdb/0?tmdb=10"');
+  expect(shows).toContain("Requested");
+  expect(shows).not.toContain("out of 10");
+  expect(shows).not.toContain("Get Dune");
+  expect(render("?q=other")).not.toContain("Dune Origins");
+});
+
+it("does not show an empty result before a library preview completes", () => {
+  shelf.libraryLoaded = false;
+  try {
+    expect(render("?q=dune", [])).toContain("Loading library");
+  } finally {
+    shelf.libraryLoaded = true;
+  }
+  expect(render("?q=dune")).toContain("No matches");
+});
+
+it("recognizes a newly added movie before the cached catalog answer catches up", () => {
+  shelf.library = [{ ...local, kind: "movie", key: "movie:7", tmdbId: movie.tmdbId }];
+  const html = render("?q=Dune", [movie]);
+  expect(html).toContain('href="/movie/7"');
+  expect(html).not.toContain('href="/movie/tmdb/8"');
+  expect(html).not.toContain("Get Dune");
+});
+
+it("offers the rest of broad local matches without mounting them on each keystroke", () => {
+  shelf.library = Array.from({ length: 100 }, (_, id) => ({ ...local, key: "tv:" + id, id }));
+  const html = render("?q=Dune", []);
+  expect(html.match(/href="\/tv\//g)).toHaveLength(24);
+  expect(html).toContain("Show more from your library");
+});

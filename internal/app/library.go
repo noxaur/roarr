@@ -29,6 +29,7 @@ type LibraryItem struct {
 	SortTitle  string     `json:"sortTitle,omitempty"`
 	Year       int        `json:"year,omitempty"`
 	Poster     string     `json:"poster,omitempty"`
+	Rating     float64    `json:"rating,omitempty"`
 	Status     string     `json:"status,omitempty"`
 	Network    string     `json:"network,omitempty"`
 	Monitored  bool       `json:"monitored"`
@@ -386,7 +387,7 @@ func (l *Library) loop(ctx context.Context) {
 func seriesItem(s arr.Series) LibraryItem {
 	it := LibraryItem{
 		Key: "tv:" + strconv.Itoa(s.ID), Kind: media.TV, ID: s.ID, Title: s.Title, SortTitle: s.SortTitle, Year: s.Year,
-		Poster: arr.Poster(s.Images), Status: s.Status, Network: s.Network, Monitored: s.Monitored,
+		Poster: arr.Poster(s.Images), Rating: s.Rating(), Status: s.Status, Network: s.Network, Monitored: s.Monitored,
 		TvdbID: s.TvdbID, TmdbID: s.TmdbID, ImdbID: s.ImdbID, Anime: s.SeriesType == "anime",
 	}
 	if s.Statistics != nil {
@@ -407,7 +408,7 @@ func seriesItem(s arr.Series) LibraryItem {
 func movieItem(m arr.Movie) LibraryItem {
 	it := LibraryItem{
 		Key: "movie:" + strconv.Itoa(m.ID), Kind: media.Movie, ID: m.ID, Title: m.Title, Year: m.Year,
-		Poster: arr.Poster(m.Images), Status: m.Status, Network: m.Studio, Monitored: m.Monitored,
+		Poster: arr.Poster(m.Images), Rating: m.Rating(), Status: m.Status, Network: m.Studio, Monitored: m.Monitored,
 		TmdbID: m.TmdbID, ImdbID: m.ImdbID, Total: 1, SizeOnDisk: m.SizeOnDisk,
 	}
 	if m.HasFile {

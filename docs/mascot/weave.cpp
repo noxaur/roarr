@@ -135,8 +135,8 @@ Field grain(float r) {
 
 int main(int argc, char **argv) {
   if (argc != 3 || (string_view(argv[1]) != "1104" && string_view(argv[1]) != "2208") ||
-      string_view(argv[2]).size() != 1 || argv[2][0] < '0' || argv[2][0] > '5') {
-    fputs("Expected width 1104 or 2208 and slot 0 to 5.\n", stderr);
+      string_view(argv[2]).size() != 1 || argv[2][0] < '0' || argv[2][0] > '6') {
+    fputs("Expected width 1104 or 2208 and slot 0 to 6.\n", stderr);
     return 1;
   }
   bool small = string_view(argv[1]) == "1104";

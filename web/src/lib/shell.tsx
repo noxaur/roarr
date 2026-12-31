@@ -1,8 +1,5 @@
 import { createContext, useContext } from "react";
 
-// App-wide overlays any page can open: search, the downloads drawer and the
-// keyboard shortcut sheet.
-
 export interface Shell {
   openSearch: () => void;
   toggleDownloads: () => void;

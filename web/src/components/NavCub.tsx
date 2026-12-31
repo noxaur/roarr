@@ -1,10 +1,11 @@
 const positions = {
   Library: "0% 0%",
-  Shows: "50% 0%",
-  Movies: "100% 0%",
+  Shows: "33.333333% 0%",
+  Movies: "66.666667% 0%",
+  Search: "100% 0%",
   Downloads: "0% 100%",
-  Requests: "50% 100%",
-  Admin: "100% 100%",
+  Requests: "33.333333% 100%",
+  Admin: "66.666667% 100%",
 };
 
 export function NavCub({ section }: { section: keyof typeof positions }) {

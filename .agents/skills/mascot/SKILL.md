@@ -44,4 +44,4 @@ PY
 node "$kit/render.mjs" "$work/variation.svg" "$work/variation.png"
 ```
 
-Inspect the outline on a dark background and the face and paws at full size. For navigation, compare all six cells at 56 and 36 px in colour and at 75% opacity in grayscale. Check the Downloads and Requests badges. When shipping a sidebar change, update the master and `web/src/components/nav-lions.webp` together. Keep proof images and the compiled tool out of the repository.
+Inspect the outline on a dark background and the face and paws at full size. For navigation, compare all seven poses at 56 and 36 px in colour and at 75% opacity in grayscale. Check the Downloads and Requests badges. When shipping a sidebar change, update the master and `web/src/components/nav-lions.webp` together. Keep proof images and the compiled tool out of the repository.
