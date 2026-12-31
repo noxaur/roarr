@@ -124,6 +124,13 @@ func TestAutoSearchBudget(t *testing.T) {
 	}
 	one, two, three := hit("E01", 40), hit("E02", 5), hit("E03", 5)
 	film := arr.SearchResult{Title: "Film.2021.1080p.WEB-DL.x265", TmdbID: 601, Protocol: "torrent", Size: 2e9, Seeders: ptr(20)}
+	var films []arr.SearchResult
+	for _, id := range movies.MovieTmdb[:4] {
+		m := film
+		m.TmdbID = id
+		m.Title = fmt.Sprintf("Film.%d.2021.1080p.WEB-DL.x265", id)
+		films = append(films, m)
+	}
 	reply := func(ms int, rows ...arr.SearchResult) timedIndexer {
 		return timedIndexer{time.Duration(ms) * time.Millisecond, rows}
 	}
@@ -147,7 +154,9 @@ func TestAutoSearchBudget(t *testing.T) {
 		{"serial TV timeouts", tv, []timedIndexer{reply(150, one, two), hang},
 			100000, []arr.SearchResult{one, two}, []int{103}, 1},
 		{"serial movie timeouts", movies, []timedIndexer{reply(150, film), hang},
-			100000, []arr.SearchResult{film}, []int{602, 603, 604, 605}, 1},
+			110000, []arr.SearchResult{film}, []int{602, 603, 604, 605}, 1},
+		{"four slow confirmations", movies, []timedIndexer{reply(150, films...), hang},
+			80000, films, []int{605}, 1},
 		{"exhausted", tv, []timedIndexer{reply(150, one, two)},
 			750, []arr.SearchResult{one, two}, []int{103}, 0},
 		{"below cutoff", upgrade, []timedIndexer{reply(150, low)},
@@ -181,6 +190,17 @@ func TestAutoSearchBudget(t *testing.T) {
 			})
 		})
 	}
+
+	t.Run("engine replaced", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			f := newAutoFixture(t, tv, reply(150, one), hang)
+			time.AfterFunc(time.Second, f.C().Search.Close)
+			res, err := f.Auto(t.Context(), tv)
+			if err != nil || len(f.pushes) != 1 || f.pushes[0].Title != one.Title || !slices.Equal(res.Missing, []int{102, 103}) {
+				t.Fatalf("Auto = %+v, %v, pushes %v", res, err, f.pushes)
+			}
+		})
+	})
 
 	t.Run("first eligible pick during reserve", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {

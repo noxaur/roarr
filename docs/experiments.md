@@ -101,10 +101,11 @@ These timings shaped how long roarr waits.
   A three-movie collection decided after 8.6 s and a whole show
   (62 episodes) after 2.6 s.
 - **Interactive Get shares two minutes between lookup, search and grabs.**
-  Serial indexer timeouts can consume all two minutes. Get reserves the
-  last 20 s for available picks to allow for two 8 s history checks and
-  the pushes. A short fixed wait for partial results would miss late
-  coverage. Without an eligible pick, the search can use the full budget.
+  Serial indexer timeouts can consume all two minutes. Get allows 2 s
+  per push and 8 s for its history check. Even a long list of singles
+  can reserve at most half the time after the initial wait, since a
+  late pack can still fill the gaps. Without an eligible pick, the
+  search can use the full budget.
 
 ## 3. Watch-first: the download order for a season pack
 
