@@ -81,9 +81,16 @@ func verifyHardware(src, out Info, enc string) error {
 			a.ColorSpace != b.ColorSpace || a.ColorPrimaries != b.ColorPrimaries || a.ColorTransfer != b.ColorTransfer {
 			return errors.New("picture dimensions, aspect, scan or colour changed")
 		}
-		if a.StartTime == "" || a.StartTime != b.StartTime || a.AvgFrameRate != b.AvgFrameRate ||
-			(a.Tag("DURATION") != "" && a.Tag("DURATION") != b.Tag("DURATION")) {
+		if a.StartTime == "" || a.StartTime != b.StartTime || a.AvgFrameRate != b.AvgFrameRate {
 			return errors.New("video timing changed")
+		}
+		// Matroska can round the last frame's end by one millisecond
+		// even when every presentation timestamp is identical.
+		if a.Tag("DURATION") != "" {
+			before, after := a.TaggedDuration(), b.TaggedDuration()
+			if !(before > 0 && after > 0 && math.Abs(before-after) <= .001001) {
+				return errors.New("video duration changed")
+			}
 		}
 	}
 	for i, ch := range src.Chapters {

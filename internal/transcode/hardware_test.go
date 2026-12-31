@@ -123,6 +123,7 @@ func TestHardwareExclusions(t *testing.T) {
 func TestVerifyHardware(t *testing.T) {
 	makeInfo := func() Info {
 		info := mustInfo(t, []byte(avcSource))
+		info.Streams[0].Tags = map[string]string{"DURATION": "00:15:59.999000000"}
 		info.Streams = append(info.Streams, verify.Stream{CodecType: "audio", CodecName: "aac", Channels: 2, Tags: map[string]string{"language": "eng"}, Disposition: map[string]int{"default": 1}})
 		info.Chapters = []json.RawMessage{json.RawMessage(`{"start_time":"0","end_time":"7","tags":{"title":"intro"}}`)}
 		info.Format.Tags = map[string]string{"title": "original"}
@@ -131,6 +132,7 @@ func TestVerifyHardware(t *testing.T) {
 	}
 	src := makeInfo()
 	for what, edit := range map[string]func(*Info){
+		"duration": func(i *Info) { i.Streams[0].Tags["DURATION"] = "00:15:59.958000000" },
 		"codec":    func(i *Info) { i.Streams[0].CodecName = "h264" },
 		"colour":   func(i *Info) { i.Streams[0].ColorTransfer = "bt709" },
 		"aspect":   func(i *Info) { i.Streams[0].SAR = "2:1" },
@@ -145,6 +147,7 @@ func TestVerifyHardware(t *testing.T) {
 	} {
 		out := makeInfo()
 		out.Streams[0].CodecName, out.Streams[0].Profile = "hevc", "Main"
+		out.Streams[0].Tags["DURATION"] = "00:16:00.000000000"
 		if err := Verify(src, out, EncHEVC); err != nil {
 			t.Fatal(err)
 		}

@@ -233,7 +233,7 @@ func (p *Probe) Duration() float64 {
 	for _, s := range p.Streams {
 		d, err := strconv.ParseFloat(s.Duration, 64)
 		if err != nil || d <= 0 {
-			d = parseClock(s.Tag("DURATION"))
+			d = s.TaggedDuration()
 		}
 		best = max(best, d)
 	}
@@ -241,7 +241,9 @@ func (p *Probe) Duration() float64 {
 }
 
 // parseClock reads "01:02:03.456000000".
-func parseClock(s string) float64 {
+// TaggedDuration is the Matroska DURATION tag in seconds, or zero if unknown.
+func (stream Stream) TaggedDuration() float64 {
+	s := stream.Tag("DURATION")
 	parts := strings.Split(strings.TrimSpace(s), ":")
 	if len(parts) != 3 {
 		return 0

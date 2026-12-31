@@ -128,7 +128,8 @@ func TestHardwareFFmpeg(t *testing.T) {
 		var playlist strings.Builder
 		for i := range 226 {
 			q := "38"
-			if name == "high" || name == "uneven" && (i == 28 || i == 113 || i == 183) {
+			// A 903.999 s duration puts the midpoint seek one GOP earlier than 904 s.
+			if name == "high" || name == "uneven" && (i == 28 || i == 112 || i == 113 || i == 183) {
 				q = "8"
 			}
 			fmt.Fprintf(&playlist, "file %s.mkv\nduration 4.000\n", q)
