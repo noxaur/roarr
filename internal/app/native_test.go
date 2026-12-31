@@ -1038,6 +1038,30 @@ func TestNativeReportsFailedLibrarySave(t *testing.T) {
 	}
 }
 
+func TestNativeReplacementRetainsUnconfirmedGrabWarning(t *testing.T) {
+	a, q, show := replaceApp(t)
+	if _, err := a.Auto(t.Context(), AutoRequest{Kind: media.TV, SeriesID: NativeID(show), EpisodeIDs: []int{10001}}); err != nil {
+		t.Fatal(err)
+	}
+	a.Verify = newVerification(a, a.DataDir)
+	a.Verify.recs[deadHash] = &VerifyRecord{Hash: deadHash, Added: time.Now(), Source: "roarr", State: "done", Verdict: &verify.Verdict{Level: verify.Fail}}
+	if err := os.Mkdir(filepath.Join(a.DataDir, "library.json.tmp"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Native.Replace(t.Context(), deadHash, "retry", false)
+	if err != nil || !q.has(goodHash) || len(res.Grabs) != 1 || !res.Grabs[0].Result.Unconfirmed {
+		t.Fatalf("replacement: %+v %v", res, err)
+	}
+	old := newNative(a, a.DataDir).jobs[deadHash]
+	if old.State == "replaced" || !strings.Contains(old.Replacement, "library.json") {
+		t.Fatalf("unconfirmed replacement reported as complete: %+v", old)
+	}
+	r, _ := a.Verify.Record(deadHash)
+	if r.Regrab == nil || r.Regrab.Error != "" || !strings.Contains(r.Regrab.Message, "library.json") {
+		t.Fatalf("lost unconfirmed verdict: %+v", r.Regrab)
+	}
+}
+
 func TestNativeRetriesSavingAcceptedDownloadOnQuietTick(t *testing.T) {
 	a, fq, show := replaceApp(t)
 	n := a.Native
