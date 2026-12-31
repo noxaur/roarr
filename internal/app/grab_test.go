@@ -627,9 +627,11 @@ func TestNativeGrabQBitConflictAndMissingTorrent(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a, _, show := replaceApp(t)
+			var adds atomic.Int32
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/api/v2/torrents/add":
+					adds.Add(1)
 					w.WriteHeader(tc.addStatus)
 					if tc.addStatus == 200 {
 						w.Write([]byte("Ok."))
@@ -644,7 +646,11 @@ func TestNativeGrabQBitConflictAndMissingTorrent(t *testing.T) {
 			}))
 			defer srv.Close()
 			a.clients.QBit = qbit.New(srv.URL, "", "")
-			res, err := a.Grab(t.Context(), GrabRequest{Kind: media.TV, SeriesID: NativeID(show), EpisodeIDs: []int{10001}, Release: Release{Title: "Show.S01E01.1080p", MagnetURL: "magnet:?xt=urn:btih:" + deadHash}})
+			res, err := a.Grab(t.Context(), GrabRequest{Kind: media.TV, SeriesID: NativeID(show), EpisodeIDs: []int{10001}, Release: Release{Title: "Show.S01E01.1080p", InfoHash: deadHash,
+				MagnetURL: "magnet:?xt=urn:btih:" + deadHash, AlternateLinks: []string{"magnet:?xt=urn:btih:" + deadHash + "&dn=other"}}})
+			if adds.Load() != 1 {
+				t.Fatalf("submitted %d times", adds.Load())
+			}
 			if tc.ok {
 				if jobs := a.Native.Jobs(); len(jobs) != 1 || jobs[0].Hash != deadHash {
 					t.Fatalf("untracked add: %+v", jobs)
@@ -673,6 +679,16 @@ func magnetHash(m string) string {
 		return ""
 	}
 	return ids[0]
+}
+
+func TestRetryLinkMustMatchSelectedTorrent(t *testing.T) {
+	a, q, _ := replaceApp(t)
+	r := Release{InfoHash: goodHash, DownloadURL: "magnet:?xt=invalid", AlternateLinks: []string{
+		"magnet:?xt=urn:btih:" + deadHash, "magnet:?xt=urn:btih:" + goodHash,
+	}}
+	if id, err := a.addToQBit(t.Context(), qbit.Add{}, r, nil); err != nil || id != goodHash || q.has(deadHash) {
+		t.Fatalf("wrong torrent submitted: %q, %v", id, err)
+	}
 }
 
 func TestHybridMagnetUsesListedID(t *testing.T) {

@@ -77,6 +77,7 @@ func TestExplicitSourceAndAudioTags(t *testing.T) {
 		{"Show.S01E01.1080p.HDCAM.WEB-DL", "cam/telesync"},
 		{"Show.S01E01.1080p.WEB-DL.ita", "Italian audio"},
 		{"Show.S01E01.1080p.WEB-DL.JPN", "Japanese audio"},
+		{"Show.S01E01.1080p.WEB-DL-jpn", ""},
 		{"Show.S01E01.1080p.WEB-DL.JPN.ENG", ""},
 		{"Show.S01E01.1080p.WEB-DL.ENG.SUB.JPN", ""},
 		{"Cam.2018.1080p.WEB-DL", ""},

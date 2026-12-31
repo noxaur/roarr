@@ -75,9 +75,19 @@ export function mergeRelease(releases: Map<string, Release>, next: Release) {
   }
   const order = next.mergeRank - cur.mergeRank || next.seeders - cur.seeders ||
     next.score - cur.score || cur.indexerId - next.indexerId;
-  const better = order > 0 || (order === 0 && next.guid < cur.guid);
+  const better = order > 0 || (order === 0 && next.guid <= cur.guid);
+  const winner = better ? next : cur;
+  const other = better ? cur : next;
   const indexers = Array.from(new Set([...cur.indexers, ...next.indexers]));
-  releases.set(next.key, { ...(better ? next : cur), indexers });
+  const merged = { ...winner, indexers };
+  if (winner.infoHash && !winner.rejected && !other.rejected && winner.score > 0 && other.score > 0) {
+    const links = new Set(winner.alternateLinks);
+    for (const link of [other.downloadUrl, other.magnetUrl, ...(other.alternateLinks ?? [])]) {
+      if (link && link !== winner.downloadUrl && link !== winner.magnetUrl) links.add(link);
+    }
+    if (links.size) merged.alternateLinks = [...links];
+  }
+  releases.set(next.key, merged);
 }
 
 // The planner breaks ties by input order. Match Session.All once the

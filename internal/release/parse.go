@@ -495,6 +495,10 @@ func parseTags(info *Info, tags string, titleEnd int) {
 			if audio == "German" && token(i+1) == "dl" {
 				info.DualAudio, info.Multi = true, true
 			}
+			// A short lower-case group suffix (-jpn) is not a track label.
+			if len(raw) == 3 && raw == info.Group && !isUpper(raw) && subLangNames[token(i-1)] == "" {
+				continue
+			}
 			if audio != "" && (isUpper(raw) || len(raw) >= 3) && !slices.Contains(info.Languages, audio) {
 				info.Languages = append(info.Languages, audio)
 			}

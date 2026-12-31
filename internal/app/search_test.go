@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"slices"
@@ -270,6 +271,7 @@ func TestSearchRejectsWrongCatalogueIDsAndEpisodesAsMovies(t *testing.T) {
 		{"Movie.2023.1080p.WEB-DL", 0, 0, false},
 		{"Movie.2024.COMPLETE.BluRay", 0, 0, true},
 		{"Movie.Complete.Series.1080p.WEB-DL", 0, 0, false},
+		{"Movie.2024.Complete.TV.Series.1080p.WEB-DL", 65, 0, false},
 		{"Movie.All.Seasons.1080p.WEB-DL", 65, 0, false},
 		{"Movie.2024.1080p.WEB-DL", 65, 12346, false},
 		{"Alias.2024.1080p.WEB-DL", 0, 12345, true},
@@ -323,6 +325,8 @@ func TestSearchUsesDownloadMagnetHash(t *testing.T) {
 		{magnet, "magnet:?xt=urn:btih:" + deadHash, "", goodHash},
 		{magnet, "", deadHash, deadHash},
 		{"", "http://proxy/?xt=urn:btih:" + deadHash, "", ""},
+		{"http://proxy/download", magnet, "", goodHash},
+		{"magnet:?xt=broken", magnet, "", goodHash},
 	} {
 		setSearchResults(t, a, arr.SearchResult{Title: "The.Expanse.S02E01.1080p.WEB-DL", IndexerID: 1, Indexer: "one", Protocol: "torrent", DownloadURL: tc.download, MagnetURL: tc.other, InfoHash: tc.hash})
 		session, err := a.Search(t.Context(), target, Scope{Episodes: []int{11}}, func(SearchEvent) {})
@@ -392,6 +396,18 @@ func TestTVSearchIdentity(t *testing.T) {
 	}
 }
 
+func TestTVYearInTitle(t *testing.T) {
+	d := testShow()
+	d.Title, d.Year, d.TvdbID = "Space: 1999", 1975, 42
+	an := newAnnotator(Target{Kind: media.TV, Series: d}, release.DefaultPrefs(), noLanguages)
+	for _, id := range []int{0, 42, 43} {
+		r := an.annotate(arr.SearchResult{Title: "Space.1999.S02E01.1080p.WEB-DL", TvdbID: id}, nil)
+		if r.Match != (id != 43) {
+			t.Errorf("TVDB %d: matched %t", id, r.Match)
+		}
+	}
+}
+
 func TestSearchCrossPostsInEitherOrder(t *testing.T) {
 	d := testShow()
 	d.Title, d.Year = "Show", 2020
@@ -402,6 +418,12 @@ func TestSearchCrossPostsInEitherOrder(t *testing.T) {
 	high.Indexer, high.IndexerID, high.Seeders = "A", 1, ptr(80)
 	other := high
 	other.MagnetURL = magnet + deadHash
+	proxy, otherProxy := high, live
+	proxy.DownloadURL, otherProxy.DownloadURL = "http://a/download", "http://b/download"
+	otherProxy.MagnetURL = magnet + deadHash
+	hybrid, claimed := high, live
+	hybrid.MagnetURL += "&xt=urn:btmh:1220" + deadHash + strings.Repeat("0", 24)
+	claimed.MagnetURL, claimed.InfoHash = hybrid.MagnetURL, deadHash
 	old := other
 	old.Title = "Show.1980.S01E01.1080p.WEB-DL"
 	broken := high
@@ -445,6 +467,9 @@ func TestSearchCrossPostsInEitherOrder(t *testing.T) {
 		{"invalid magnet", invalid, live, 1, one, "B"},
 		{"conflicting magnet", conflict, live, 1, one, "B"},
 		{"same torrent", alias, live, 1, one, "A"},
+		{"proxy and magnet", proxy, live, 1, one, "A"},
+		{"distinct proxies", proxy, otherProxy, 2, one, "AB"},
+		{"hybrid", hybrid, claimed, 1, one, "A"},
 		{"tie", tied, live, 1, one, "A"},
 		{"same torrent tagged", foreign, live, 1, one, ""},
 		{"explicit allowed audio", foreign, english, 1, one, "B"},
@@ -513,6 +538,48 @@ func TestNativeAutoSkipsRemakeAndLinklessCopy(t *testing.T) {
 			res, err := a.Auto(t.Context(), AutoRequest{Kind: media.TV, SeriesID: NativeID(show), EpisodeIDs: []int{10001}})
 			if err != nil || len(res.Grabs) != 1 || !res.Grabs[0].Result.OK || len(res.Missing) != 0 || !q.has(goodHash) || q.has(deadHash) {
 				t.Fatalf("native grab: %+v, %v", res, err)
+			}
+		})
+	}
+}
+
+func TestNativeAutoRetriesCrossPostBeforeSubmission(t *testing.T) {
+	for _, reverse := range []bool{false, true} {
+		t.Run(fmt.Sprintf("reverse=%t", reverse), func(t *testing.T) {
+			a, q, show := replaceApp(t)
+			var mu sync.Mutex
+			var fetched []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				fetched = append(fetched, r.URL.Path)
+				switch r.URL.Path {
+				case "/gone":
+					w.WriteHeader(http.StatusGone)
+				case "/live":
+					http.Redirect(w, r, "magnet:?xt=urn:btih:"+goodHash, http.StatusFound)
+				default:
+					t.Errorf("fetched rejected post %s", r.URL)
+					w.WriteHeader(http.StatusForbidden)
+				}
+			}))
+			defer server.Close()
+			gone := arr.SearchResult{Title: "Show.S01E01.1080p.WEB-DL", Protocol: "torrent", Size: 1e9,
+				Seeders: ptr(80), InfoHash: goodHash, DownloadURL: server.URL + "/gone"}
+			live, rejected := gone, gone
+			live.Title, live.Seeders, live.DownloadURL = gone.Title+"-GRP", ptr(2), server.URL+"/live"
+			rejected.Seeders, rejected.DownloadURL = ptr(0), server.URL+"/rejected"
+			rows := []arr.SearchResult{gone, rejected, live}
+			if reverse {
+				slices.Reverse(rows)
+			}
+			setSearchResults(t, a, rows...)
+			res, err := a.Auto(t.Context(), AutoRequest{Kind: media.TV, SeriesID: NativeID(show), EpisodeIDs: []int{10001}})
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil || len(res.Grabs) != 1 || !res.Grabs[0].Result.OK || len(res.Missing) != 0 || !q.has(goodHash) ||
+				!slices.Equal(fetched, []string{"/gone", "/live"}) {
+				t.Fatalf("fetched %v, native grab: %+v, %v", fetched, res, err)
 			}
 		})
 	}

@@ -5,10 +5,10 @@ import { finalReleases, mergeRelease, settleStreams, streamProgress } from "./us
 
 describe.each([false, true])("independent search streams, reversed=%s", (reverse) => {
   const a = {
-    key: "hash:a:1", indexer: "A", indexerId: 1, indexers: ["A"], downloadUrl: "https://a/post",
+    key: "hash:a:1", guid: "a", infoHash: "a", indexer: "A", indexerId: 1, indexers: ["A"], downloadUrl: "https://a/post",
     seeders: 2, score: 60, mergeRank: 2, rejected: false, covers: [1],
   } as Release;
-  const b = { ...a, indexer: "B", indexerId: 2, indexers: ["B"], downloadUrl: "https://b/post" };
+  const b = { ...a, guid: "b", indexer: "B", indexerId: 2, indexers: ["B"], downloadUrl: "https://b/post" };
 
   function streamed(first: Release, second: Release) {
     const rows = new Map<string, Release>();
@@ -23,6 +23,17 @@ describe.each([false, true])("independent search streams, reversed=%s", (reverse
     expect(rows[0]).toMatchObject({ ...a, indexers: expect.arrayContaining(["A", "B"]) });
     expect(streamed(a, b)[0].indexer).toBe("A");
     expect(streamed(a, { ...b, seeders: 80 })[0].indexer).toBe("B");
+  });
+
+  it("keeps an eligible cross-post link for retry", () => {
+    expect(streamed(a, b)[0]).toMatchObject({ downloadUrl: a.downloadUrl, alternateLinks: [b.downloadUrl] });
+    const blocked = { ...b, rejected: true, mergeRank: 0 };
+    expect(streamed(a, blocked)[0]).not.toHaveProperty("alternateLinks");
+  });
+
+  it("refreshes the link on a new observation of the same post", () => {
+    const refreshed = { ...a, downloadUrl: "https://a/fresh" };
+    expect(streamed(a, refreshed)[0].downloadUrl).toBe(reverse ? a.downloadUrl : refreshed.downloadUrl);
   });
 
   it("respects an explicit audio rejection for the same torrent", () => {

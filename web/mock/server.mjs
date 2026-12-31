@@ -433,7 +433,7 @@ function torrentRelease(title, size, seeders, ageHours, indexer, info) {
     indexerId: indexers.find((x) => x.name === indexer).id,
     indexers: [indexer],
     protocol: "torrent",
-    downloadUrl: "mock:download",
+    downloadUrl: "https://example.invalid/download",
     match: true,
   };
 }

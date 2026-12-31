@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -797,6 +798,63 @@ func alternateID(err error) string {
 	return ""
 }
 
+// Only resolution is safe to retry across sources. Once submitted, an
+// uncertain response must never cause a second add.
+func (r *Release) resolveTorrent(ctx context.Context, add *qbit.Add) ([]string, error) {
+	links := []string{r.downloadLink()}
+	if r.DownloadURL != "" && r.MagnetURL != "" {
+		links = append(links, r.MagnetURL)
+	}
+	if r.InfoHash != "" {
+		links = append(links, r.AlternateLinks...)
+	}
+	var last error
+	for _, link := range links {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if link == "" {
+			last = errors.New("this release has no download link")
+			continue
+		}
+		magnet := link
+		var body []byte
+		if scheme, _, _ := strings.Cut(link, ":"); !strings.EqualFold(scheme, "magnet") {
+			var err error
+			body, magnet, err = fetchTorrent(ctx, link)
+			if err != nil {
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				last = err
+				continue
+			}
+		}
+		var ids []string
+		if magnet != "" {
+			ids = magnetIDs(magnet)
+			if len(ids) == 0 {
+				last = errors.New("cannot track a magnet without a valid BitTorrent info hash")
+				continue
+			}
+		} else {
+			var err error
+			ids, err = torrent.IDs(body)
+			if err != nil {
+				last = fmt.Errorf("the download link did not return a torrent file (%v)", err)
+				continue
+			}
+		}
+		if len(r.InfoHash) == 40 && !slices.Contains(ids, strings.ToLower(r.InfoHash)) {
+			last = errors.New("download and indexer hashes disagree")
+			continue
+		}
+		add.URL, add.Torrent = magnet, body
+		return ids, nil
+	}
+	return nil, releaseError{last}
+}
+
 // addToQBit fetches the release (or uses its magnet) and adds it to
 // qBittorrent with add's category, save path and paused state. It returns
 // a hash alongside an error only when the add succeeded but listing it
@@ -807,37 +865,9 @@ func (a *App) addToQBit(ctx context.Context, add qbit.Add, r Release, native *Na
 		return "", fmt.Errorf("qbittorrent %w (set QBIT_URL / QBIT_PASSWORD)", ErrNotConfigured)
 	}
 	category, paused := add.Category, add.Paused
-	var ids []string
-	link := r.downloadLink()
-	if link == "" {
-		return "", releaseError{errors.New("this release has no download link")}
-	}
-	if scheme, _, _ := strings.Cut(link, ":"); strings.EqualFold(scheme, "magnet") {
-		add.URL = link
-	} else {
-		body, magnet, err := fetchTorrent(ctx, link)
-		if err != nil {
-			if ctx.Err() != nil {
-				return "", ctx.Err()
-			}
-			return "", releaseError{err}
-		}
-		if magnet != "" {
-			add.URL = magnet
-		} else {
-			h, err := torrent.IDs(body)
-			if err != nil {
-				// An indexer error page or a login redirect, not a torrent.
-				return "", releaseError{fmt.Errorf("the download link did not return a torrent file (%v)", err)}
-			}
-			add.Torrent, ids = body, h
-		}
-	}
-	if add.URL != "" {
-		ids = magnetIDs(add.URL)
-	}
-	if len(ids) == 0 {
-		return "", releaseError{errors.New("cannot track a magnet without a valid BitTorrent info hash")}
+	ids, err := r.resolveTorrent(ctx, &add)
+	if err != nil {
+		return "", err
 	}
 	slog.Info("adding torrent to qbittorrent", "category", category, "hashes", ids, "paused", paused, "file", len(add.Torrent) > 0)
 	// A duplicate can be accepted or recategorized. qBittorrent's

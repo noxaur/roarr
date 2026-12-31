@@ -46,12 +46,13 @@ type Release struct {
 	MovieID int          `json:"movieTmdb,omitempty"` // which movie (movie searches)
 	Match   bool         `json:"match"`
 
-	Score         float64  `json:"score"`
-	Rejected      bool     `json:"rejected"`
-	Reasons       []string `json:"reasons,omitempty"`
-	Notes         []string `json:"notes,omitempty"`
-	MergeRank     int      `json:"mergeRank"`
-	audioRejected bool
+	Score          float64  `json:"score"`
+	Rejected       bool     `json:"rejected"`
+	Reasons        []string `json:"reasons,omitempty"`
+	Notes          []string `json:"notes,omitempty"`
+	MergeRank      int      `json:"mergeRank"`
+	AlternateLinks []string `json:"alternateLinks,omitempty"`
+	audioRejected  bool
 }
 
 func (r Release) downloadLink() string {
@@ -64,35 +65,45 @@ func (r Release) downloadLink() string {
 // Check the link the backend will actually use, including both IDs of a
 // hybrid magnet. A hash alone isn't a download link.
 func (a *App) checkDownload(rel Release) Release {
+	link := rel.downloadLink()
 	var ids []string
-	valid := func(link string) bool {
-		if scheme, _, _ := strings.Cut(link, ":"); strings.EqualFold(scheme, "magnet") {
-			ids = magnetIDs(link)
-			return len(ids) > 0 && rel.Protocol != "usenet"
+	if scheme, _, _ := strings.Cut(rel.DownloadURL, ":"); strings.EqualFold(scheme, "magnet") {
+		if rel.Protocol != "usenet" {
+			ids = magnetIDs(rel.DownloadURL)
 		}
-		u, err := url.Parse(link)
-		return err == nil && u.Hostname() != "" && (u.Scheme == "http" || u.Scheme == "https")
-	}
-	if rel.downloadLink() == "" {
-		rel.Rejected = true
-		rel.Reasons = append(rel.Reasons, "no download link")
-	} else if !valid(rel.downloadLink()) {
-		if rel.DownloadURL != "" && rel.MagnetURL != "" && valid(rel.MagnetURL) {
+		if len(ids) > 0 {
+			rel.MagnetURL = rel.DownloadURL
+		}
+		rel.DownloadURL = ""
+	} else if rel.DownloadURL != "" {
+		u, err := url.Parse(rel.DownloadURL)
+		if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") {
 			rel.DownloadURL = ""
-		} else {
-			rel.Rejected = true
-			rel.Reasons = append(rel.Reasons, "invalid download link")
 		}
 	}
-	if len(ids) > 0 {
-		if rel.InfoHash == "" {
+	if len(ids) == 0 && rel.MagnetURL != "" && rel.Protocol != "usenet" {
+		ids = magnetIDs(rel.MagnetURL)
+	}
+	if len(ids) == 0 {
+		rel.MagnetURL = ""
+	} else if rel.InfoHash == "" || slices.Contains(ids, rel.InfoHash) {
+		// Use the same key whichever ID an indexer reports for a hybrid.
+		if rel.InfoHash != ids[0] {
 			rel.InfoHash = ids[0]
 			rel.Key = releaseKey(rel)
-		} else if len(rel.InfoHash) == 40 && !slices.Contains(ids, rel.InfoHash) {
-			rel.Rejected = true
-			rel.Reasons = append(rel.Reasons, "magnet and indexer hashes disagree")
 		}
-		ids = slices.DeleteFunc(ids, func(id string) bool { return id == rel.InfoHash })
+		ids = ids[1:]
+	} else if len(rel.InfoHash) == 40 {
+		rel.Rejected = true
+		rel.Reasons = append(rel.Reasons, "magnet and indexer hashes disagree")
+	}
+	if rel.downloadLink() == "" {
+		reason := "invalid download link"
+		if link == "" {
+			reason = "no download link"
+		}
+		rel.Rejected = true
+		rel.Reasons = append(rel.Reasons, reason)
 	}
 	rel = a.Verify.annotate(rel, ids...)
 	return a.Blocklist().annotate(rel, ids...)
@@ -294,7 +305,7 @@ func newAnnotator(t Target, prefs release.Prefs, langs func(kind media.Kind, id 
 }
 
 // A bare "complete" can also describe a movie edition.
-var tvPack = regexp.MustCompile(`(?i)(?:\b|_)(?:complete[ ._-]+series|all[ ._-]+seasons)(?:\b|_)`)
+var tvPack = regexp.MustCompile(`(?i)(?:\b|_)(?:complete[ ._-]+(?:tv[ ._-]+)?series|all[ ._-]+seasons)(?:\b|_)`)
 
 func (an *annotator) matchesTitle(r *arr.SearchResult, info *release.Info, movie *MovieDetail) bool {
 	var target *LibraryItem
@@ -325,18 +336,21 @@ func (an *annotator) matchesTitle(r *arr.SearchResult, info *release.Info, movie
 			return false
 		}
 	}
-	if info.Year > 0 && target.Year > 0 && info.Year != target.Year {
-		// Movie premieres and local release dates can straddle New Year.
-		return movie != nil && shared && math.Abs(float64(info.Year-target.Year)) == 1
-	}
-	if shared {
-		return true
-	}
 	titles := an.show.Titles
 	if movie != nil {
 		titles = append([]string{target.Title}, target.Aliases...)
 	}
-	return release.TitleMatches(info.Title, titles, target.Year)
+	if info.Year > 0 && info.Year != target.Year {
+		// A last word like the 1999 in "Space: 1999" belongs to the name.
+		if release.TitleMatches(info.Title+" "+strconv.Itoa(info.Year), titles, 0) {
+			return true
+		}
+		if target.Year > 0 {
+			// Movie premieres and local release dates can straddle New Year.
+			return movie != nil && shared && math.Abs(float64(info.Year-target.Year)) == 1
+		}
+	}
+	return shared || release.TitleMatches(info.Title, titles, target.Year)
 }
 
 func (an *annotator) annotate(r arr.SearchResult, movie *MovieDetail) Release {
@@ -512,7 +526,11 @@ func (r *Release) betterSource(cur *Release) bool {
 	if r.IndexerID != cur.IndexerID {
 		return r.IndexerID < cur.IndexerID
 	}
-	return r.GUID < cur.GUID
+	if r.GUID != cur.GUID {
+		return r.GUID < cur.GUID
+	}
+	// A later observation of the same post can refresh an expired URL.
+	return r.DownloadURL != cur.DownloadURL || r.MagnetURL != cur.MagnetURL
 }
 
 // merge folds a release into the session. It returns the release to send
@@ -534,9 +552,22 @@ func (s *Session) merge(r Release) (Release, bool) {
 	}
 	if r.betterSource(cur) {
 		keep := cur.Indexers
-		*cur = r
+		*cur, r = r, *cur
 		cur.Indexers = keep
 		changed = true
+	}
+	if cur.InfoHash != "" && !cur.Rejected && !r.Rejected && cur.Score > 0 && r.Score > 0 {
+		keepLink := func(link string) {
+			if link != "" && link != cur.DownloadURL && link != cur.MagnetURL && !slices.Contains(cur.AlternateLinks, link) {
+				cur.AlternateLinks = append(cur.AlternateLinks, link)
+				changed = true
+			}
+		}
+		keepLink(r.DownloadURL)
+		keepLink(r.MagnetURL)
+		for _, link := range r.AlternateLinks {
+			keepLink(link)
+		}
 	}
 	return *cur, changed
 }

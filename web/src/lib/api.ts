@@ -179,6 +179,7 @@ export interface Release {
   guid: string;
   downloadUrl?: string;
   magnetUrl?: string;
+  alternateLinks?: string[];
   infoUrl?: string;
   infoHash?: string;
   mergeRank: number;
