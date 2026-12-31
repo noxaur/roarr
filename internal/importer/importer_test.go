@@ -713,10 +713,17 @@ func TestKeepSidecarsDoesNotAdoptManualSubtitle(t *testing.T) {
 	dir := t.TempDir()
 	old, dest := filepath.Join(dir, "Old.S01E01"), filepath.Join(dir, "Show - S01E01")
 	write(t, old+".en.srt", "by hand")
-	kept := keepSidecars([]FileRecord{
+	tx := &pendingImport{}
+	tx.keepSidecars([]FileRecord{
 		{Path: old + ".mkv"},
 		{Path: dest + ".mp4", Subtitles: []string{dest + ".en.srt"}},
 	}, dest)
+	for _, m := range tx.Carry {
+		if err := m.apply(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	kept := tx.Record.Subtitles
 	if got, err := os.ReadFile(dest + ".en.srt"); err != nil || string(got) != "by hand" || len(kept) != 0 {
 		t.Fatalf("manual subtitle after move: %q, %v, recorded %v", got, err, kept)
 	}
@@ -1228,7 +1235,18 @@ func TestImportRestoresOldVideoWhenRecordCannotBeSaved(t *testing.T) {
 				t.Fatal(err)
 			}
 			write(t, dst, "old")
-			if err := im.store.Put(FileRecord{TitleKey: title.Key(), Path: dst, Hash: "old"}); err != nil {
+			sub := strings.TrimSuffix(dst, ".mkv") + ".en.srt"
+			write(t, sub, "old subtitle")
+			write(t, src+".srt", "new subtitle")
+			p.Subtitles = []SubtitleRef{{File: SourceFile{Rel: "film.en.srt", Path: src + ".srt"}, Info: SubtitleInfo{Lang: "en"}}}
+			before := map[string]os.FileInfo{}
+			for _, path := range []string{dst, src, sub, src + ".srt"} {
+				before[path], err = os.Stat(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := im.store.Put(FileRecord{TitleKey: title.Key(), Path: dst, Hash: "old", Subtitles: []string{sub}}); err != nil {
 				t.Fatal(err)
 			}
 			tmp := im.store.path + ".tmp"
@@ -1239,12 +1257,19 @@ func TestImportRestoresOldVideoWhenRecordCannotBeSaved(t *testing.T) {
 			if _, err := im.Import(t.Context(), req); err == nil {
 				t.Fatal("reported successful import")
 			}
-			for path, want := range map[string]string{src: "new", dst: "old"} {
+			for path, want := range map[string]string{src: "new", dst: "old", sub: "old subtitle", src + ".srt": "new subtitle"} {
+				if now, err := os.Stat(path); err != nil || !os.SameFile(before[path], now) {
+					t.Fatalf("rollback changed %s: %v", path, err)
+				}
 				if b, err := os.ReadFile(path); err != nil || string(b) != want {
 					t.Fatalf("%s: %q %v", path, b, err)
 				}
 			}
-			if rec, _ := im.store.Record(dst); rec.Hash != "old" {
+			reopened, err := OpenStore(im.store.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rec, _ := reopened.Record(dst); rec.Hash != "old" || !slices.Equal(rec.Subtitles, []string{sub}) {
 				t.Fatalf("lost ownership %+v", rec)
 			}
 			if err := os.Remove(tmp); err != nil {
@@ -1261,5 +1286,79 @@ func TestImportRestoresOldVideoWhenRecordCannotBeSaved(t *testing.T) {
 				t.Fatalf("missing record %+v", rec)
 			}
 		})
+	}
+}
+
+func TestImportReplayChecksFileIdentity(t *testing.T) {
+	im, dir, hooks := newImporter(t)
+	im.cfg.Mode = ModeCopy
+	src := filepath.Join(dir, "dl", "Show.S01E01.mkv")
+	write(t, src, "movie")
+	req := Request{Title: showTitle(1), Hash: "one", Release: "show", Replace: true,
+		Placement: Placement{Video: SourceFile{Rel: "Show.S01E01.mkv", Path: src}, Season: 1, Episodes: []int{1}}}
+	count := 0
+	hooks.AfterImport(func(context.Context, Event) { count++ })
+	res, err := im.Import(t.Context(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A late subtitle can also commit before the job records it.
+	s1 := SubtitleRef{File: SourceFile{Rel: "a.en.srt", Path: src + ".srt"}, Info: SubtitleInfo{Lang: "en"}}
+	s2 := SubtitleRef{File: SourceFile{Rel: "b.en.srt", Path: src + ".2.srt"}, Info: SubtitleInfo{Lang: "en"}}
+	write(t, s1.File.Path, "track")
+	write(t, s2.File.Path, "other")
+	tracks := []SubtitleRef{s1, s2}
+	paths, errs, err := im.AddSubtitles(res.Path, req.Hash, req.Release, tracks)
+	if err != nil || len(errs) > 0 || len(paths) != 2 || paths[0] == paths[1] {
+		t.Fatalf("%v %v %v", paths, errs, err)
+	}
+	st, err := OpenStore(im.store.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	im = New(im.cfg, st, hooks)
+	if err := os.Remove(s1.File.Path); err != nil {
+		t.Fatal(err)
+	}
+	original, err := os.Stat(paths[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, errs, err := im.AddSubtitles(res.Path, req.Hash, req.Release, tracks); err != nil || len(errs) != 0 || !slices.Equal(got, paths) {
+		t.Fatalf("replayed subtitles: %v %v %v", got, errs, err)
+	}
+	if now, err := os.Stat(paths[0]); err != nil || !os.SameFile(original, now) {
+		t.Fatal("subtitle copied again")
+	}
+	// Both impostors have the original length and modification time.
+	replace := func(path string) {
+		t.Helper()
+		st, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(t, path+".new", "other")
+		if err := os.Chtimes(path+".new", st.ModTime(), st.ModTime()); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(path+".new", path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	replace(paths[0])
+	if _, errs, err := im.AddSubtitles(res.Path, req.Hash, req.Release, tracks); err != nil || errs[s1.File.Rel] == "" {
+		t.Fatalf("adopted changed subtitle: %v %v", errs, err)
+	}
+	replace(res.Path)
+	if _, err := im.Import(t.Context(), req); err == nil || count != 1 {
+		t.Fatalf("adopted changed video: %v, hooks %d", err, count)
+	}
+	if _, _, err := im.AddSubtitles(res.Path, req.Hash, req.Release, tracks); !errors.Is(err, ErrVideoReplaced) {
+		t.Fatalf("added subtitles to changed video: %v", err)
+	}
+	for _, path := range []string{res.Path, paths[0]} {
+		if b, err := os.ReadFile(path); err != nil || string(b) != "other" {
+			t.Fatalf("overwrote %s: %q %v", path, b, err)
+		}
 	}
 }
