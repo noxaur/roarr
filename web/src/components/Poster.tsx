@@ -24,7 +24,7 @@ export function PosterImg({ src, title, className }: { src?: string; title: stri
       className={cn("@container relative flex size-full flex-col justify-end overflow-hidden p-2 pb-6 text-foreground/85", className)}
       style={{ background: `var(--spine-${(hash(title) % SPINES) + 1})` }}
     >
-      <span className="line-clamp-2 text-[8px] leading-3 font-semibold tracking-[0.08em] uppercase @max-[60px]:hidden">{title}</span>
+      <span data-title={title} className="line-clamp-2 text-[8px] leading-3 font-semibold tracking-[0.08em] uppercase before:content-[attr(data-title)] @max-[60px]:hidden" />
     </div>
   );
 }

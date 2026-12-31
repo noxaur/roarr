@@ -297,6 +297,12 @@ export function Home({ kind }: { kind?: Kind }) {
     setCursor(key);
     shelf.current?.querySelector<HTMLElement>(`[data-sel="${CSS.escape(key)}"]`)?.focus({ preventScroll: false });
   };
+  const keepInView = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    keepInView.current?.scrollIntoView({ block: "nearest" });
+    keepInView.current = null;
+  });
+
   const columns = () => {
     if (view === "list") return 1;
     const els = shelf.current?.querySelectorAll<HTMLElement>("[data-sel]");
@@ -388,6 +394,11 @@ export function Home({ kind }: { kind?: Kind }) {
       const fn = map[k];
       if (fn) {
         e.preventDefault();
+        const link = e.target;
+        if (["v", "-", "=", "+"].includes(k) && link instanceof HTMLElement && link.dataset.sel) {
+          const rect = link.getBoundingClientRect();
+          if (rect.bottom > 0 && rect.top < innerHeight) keepInView.current = link;
+        }
         fn();
       }
     };
@@ -529,11 +540,12 @@ export function Home({ kind }: { kind?: Kind }) {
   );
 
   // ---------- render ----------
-  const titles = items.map((it) => (
+  const titles = items.map((it, index) => (
     <ShelfItem
       key={it.key}
       it={it}
       view={view}
+      eager={index < 32}
       active={cursor === it.key}
       selected={selected.has(it.key)}
       pinned={pinned.has(it.key)}
@@ -644,16 +656,16 @@ export function Home({ kind }: { kind?: Kind }) {
 
       <ContextMenu onOpenChange={(o) => !o && setMenuFor(null)}>
         <ContextMenuTrigger asChild>
-          <div ref={shelf} onMouseDown={onMouseDown} onContextMenuCapture={onMenuCapture} className="min-h-[50vh] select-none">
+          <div ref={shelf} onMouseDown={onMouseDown} onContextMenuCapture={onMenuCapture} className="min-h-[50vh]">
             {!libraryLoaded ? (
-              <Grid min={MIN[size]}>
+              <Shelf min={MIN[size]}>
                 {Array.from({ length: 12 }, (_, i) => (
                   <div key={i}>
                     <Skeleton className="aspect-[2/3]" />
                     <Skeleton className="mt-3 h-4 w-3/4" />
                   </div>
                 ))}
-              </Grid>
+              </Shelf>
             ) : items.length === 0 ? (
               <Empty>
                 {libraryErrors.library ? (
@@ -677,22 +689,10 @@ export function Home({ kind }: { kind?: Kind }) {
                   </>
                 )}
               </Empty>
-            ) : view === "grid" ? (
-              <Grid min={MIN[size]} selecting={selected.size > 0}>
-                {titles}
-              </Grid>
             ) : (
-              <div role="table" className="border-t">
-                <div role="row" className="meta hidden h-9 grid-cols-[minmax(0,1fr)_80px_60px_200px_100px_148px] items-center gap-4 border-b px-3 sm:grid">
-                  <span>Title</span>
-                  <span>Type</span>
-                  <span>Year</span>
-                  <span>Have</span>
-                  <span>Size</span>
-                  <span>Status</span>
-                </div>
+              <Shelf min={view === "grid" ? MIN[size] : undefined} selecting={selected.size > 0}>
                 {titles}
-              </div>
+              </Shelf>
             )}
           </div>
         </ContextMenuTrigger>
@@ -746,6 +746,7 @@ function statusOf(it: LibraryItem, downloading: boolean): [string, Tone] {
 interface ShelfItemProps {
   it: LibraryItem;
   view: View;
+  eager: boolean;
   active: boolean;
   selected: boolean;
   pinned: boolean;
@@ -754,28 +755,62 @@ interface ShelfItemProps {
   onFocus: (key: string) => void;
 }
 
-const ShelfItem = memo(function ShelfItem({ it, view, active, selected, pinned, progress, onClick, onFocus }: ShelfItemProps) {
+// Keep native Find, link navigation and focus independent of the viewport.
+// One observer updates just the titles entering or leaving the buffer.
+const visibility = new WeakMap<Element, (near: boolean) => void>();
+let observer: IntersectionObserver | undefined;
+
+const ShelfItem = memo(function ShelfItem({ it, view, eager, active, selected, pinned, progress, onClick, onFocus }: ShelfItemProps) {
+  const [near, setNear] = useState(eager);
+  const observe = useCallback((link: HTMLAnchorElement) => {
+    const shared = observer ??= new IntersectionObserver((entries) => {
+      for (const entry of entries) visibility.get(entry.target)?.(entry.isIntersecting);
+    }, { rootMargin: "800px 0px" });
+    visibility.set(link, setNear);
+    shared.observe(link);
+    return () => {
+      shared.unobserve(link);
+      visibility.delete(link);
+    };
+  }, []);
+  const downloading = progress !== undefined;
+  const [label, dot] = statusOf(it, downloading);
+  const type = it.kind === "tv" ? "Show" : "Movie";
+  const size = view === "list" && it.sizeOnDisk ? bytes(it.sizeOnDisk) : undefined;
   const link = {
+    ref: observe,
     to: libraryHref(it),
     "data-sel": it.key,
+    "aria-label": [it.title, type, it.year, label, pinned && "Pinned", selected && "selected"].filter(Boolean).join(", "),
+    "aria-description": size,
     draggable: false,
     onClick: (e: MouseEvent) => onClick(e, it.key),
     onFocus: () => onFocus(it.key),
   };
-  const downloading = progress !== undefined;
+  // Find can scroll to a word past the ellipsis. Exposing the scroller
+  // separately takes the browse cursor off the named link in Orca.
+  const title = (
+    <span
+      title={it.title}
+      aria-hidden
+      tabIndex={-1}
+      onScroll={({ currentTarget }) => { currentTarget.style.textOverflow = currentTarget.scrollLeft ? "clip" : ""; }}
+      className={cn(
+        "block overflow-x-auto text-ellipsis font-medium whitespace-nowrap [scrollbar-width:none]",
+        view === "grid" ? "mt-2 text-[14px]" : "text-sm",
+      )}
+    >
+      {it.title}
+    </span>
+  );
   if (view === "grid") {
     return (
       <Link
         {...link}
         className={cn("group -m-2 block min-w-0 rounded-[2px] p-2 outline-none focus-visible:ring-2 focus-visible:ring-ring/60", active && "bg-card")}
       >
-        <div className={cn(
-          "relative aspect-[2/3] overflow-hidden rounded-[2px] bg-muted",
-          // Defer only decoration. Keep offscreen titles, progress and pins in the accessibility tree.
-          !downloading && !pinned && "[content-visibility:auto]",
-          selected && "ring-2 ring-white ring-offset-2 ring-offset-background",
-        )}>
-          <PosterImg src={it.poster} title={it.title} />
+        <div className={cn("relative aspect-[2/3] overflow-hidden rounded-[2px] bg-muted", selected && "ring-2 ring-white ring-offset-2 ring-offset-background")}>
+          {near && <PosterImg src={it.poster} title={it.title} />}
           <span
             data-tick
             aria-hidden
@@ -784,7 +819,7 @@ const ShelfItem = memo(function ShelfItem({ it, view, active, selected, pinned, 
               selected && "border-white bg-white text-black opacity-100",
             )}
           >
-            {selected && <Check className="size-3" strokeWidth={3} />}
+            {near && selected && <Check className="size-3" strokeWidth={3} />}
           </span>
           {pinned && (
             <span className="absolute top-2 left-2 grid size-5 place-items-center rounded-[2px] bg-black/60 text-white" title="Pinned">
@@ -793,21 +828,15 @@ const ShelfItem = memo(function ShelfItem({ it, view, active, selected, pinned, 
           )}
           {downloading && <Bar label="Downloading" value={Math.max(0.05, progress)} segments={12} stretch className="absolute inset-x-2 bottom-2" />}
         </div>
-        <div className="mt-2 truncate text-[14px] font-medium" title={it.title}>
-          {it.title}
-        </div>
-        <CellStrip cells={libraryCells(it, downloading, 26)} className="mt-2" />
-        {selected && <span className="sr-only">, selected</span>}
+        {title}
+        {near || it.total > 1 ? <PosterCells it={it} downloading={downloading} /> : <div className="mt-2 h-2" />}
       </Link>
     );
   }
 
-  const [label, dot] = statusOf(it, downloading);
   return (
     <Link
       {...link}
-      aria-selected={selected}
-      role="row"
       className={cn(
         "grid h-12 grid-cols-[minmax(0,1fr)_112px] items-center gap-4 border-b px-3 outline-none hover:bg-card focus-visible:bg-accent sm:grid-cols-[minmax(0,1fr)_80px_60px_200px_100px_148px]",
         active && "bg-accent",
@@ -820,32 +849,51 @@ const ShelfItem = memo(function ShelfItem({ it, view, active, selected, pinned, 
           aria-hidden
           className={cn("grid size-4 shrink-0 place-items-center rounded-[2px] border border-muted-foreground/70 text-transparent", selected && "border-white bg-white text-black")}
         >
-          {selected && <Check className="size-3" strokeWidth={3} />}
+          {near && selected && <Check className="size-3" strokeWidth={3} />}
         </span>
-        <span className="h-8 w-5 shrink-0 [content-visibility:auto] overflow-hidden rounded-[2px] bg-muted">
-          <PosterImg src={it.poster} title={it.title} />
+        <span className="h-8 w-5 shrink-0 overflow-hidden rounded-[2px] bg-muted">
+          {near && <PosterImg src={it.poster} title={it.title} />}
         </span>
-        <span className="truncate text-sm font-medium">{it.title}</span>
+        {title}
         {pinned && <Pin className="size-3 shrink-0 text-muted-foreground" fill="currentColor" />}
       </span>
-      <span className="hidden text-[13px] text-muted-foreground sm:block">{it.kind === "tv" ? "Show" : "Movie"}</span>
-      <span className="hidden font-mono text-xs text-muted-foreground sm:block">{it.year ?? ""}</span>
-      <CellStrip cells={libraryCells(it, downloading, 16)} className="hidden [content-visibility:auto] sm:flex" />
-      <span className="hidden font-mono text-xs text-muted-foreground tabular sm:block">{bytes(it.sizeOnDisk ?? 0)}</span>
-      <span className="flex items-center gap-2 text-[13px] text-muted-foreground">
-        <Dot tone={dot} />
-        <span className="truncate">{label}</span>
-      </span>
+      {near && (
+        <span aria-hidden className="contents">
+          <span className="hidden text-[13px] text-muted-foreground sm:block">{type}</span>
+          <span className="hidden font-mono text-xs text-muted-foreground sm:block">{it.year ?? ""}</span>
+          <CellStrip cells={libraryCells(it, downloading, 16)} className="hidden sm:flex" />
+          <span className="hidden font-mono text-xs text-muted-foreground tabular sm:block">{size ?? "—"}</span>
+          <span className="flex items-center gap-2 text-[13px] text-muted-foreground">
+            <Dot tone={dot} />
+            <span className="truncate">{label}</span>
+          </span>
+        </span>
+      )}
     </Link>
   );
 });
 
-function Grid({ min, selecting, children }: { min: number; selecting?: boolean; children: ReactNode }) {
+// Multi-cell strips wrap. Keep their real height even before the art loads.
+const PosterCells = memo(function PosterCells({ it, downloading }: { it: LibraryItem; downloading: boolean }) {
+  return <CellStrip cells={libraryCells(it, downloading, 26)} className="mt-2" />;
+});
+
+function Shelf({ min, selecting, children }: { min?: number; selecting?: boolean; children: ReactNode }) {
   return (
     <div
-      className={cn("grid gap-x-6 gap-y-8", selecting && "[&_[data-tick]]:opacity-100")}
-      style={{ gridTemplateColumns: `repeat(auto-fill, minmax(min(${min}px, 42vw), 1fr))` }}
+      className={min ? cn("grid gap-x-6 gap-y-8", selecting && "[&_[data-tick]]:opacity-100") : "border-t"}
+      style={min ? { gridTemplateColumns: `repeat(auto-fill, minmax(min(${min}px, 42vw), 1fr))` } : undefined}
     >
+      {!min && (
+        <div aria-hidden className="meta hidden h-9 grid-cols-[minmax(0,1fr)_80px_60px_200px_100px_148px] items-center gap-4 border-b px-3 sm:grid">
+          <span>Title</span>
+          <span>Type</span>
+          <span>Year</span>
+          <span>Have</span>
+          <span>Size</span>
+          <span>Status</span>
+        </div>
+      )}
       {children}
     </div>
   );

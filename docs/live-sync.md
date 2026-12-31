@@ -57,12 +57,27 @@ empty version. Feed messages are independent of this sequence.
 
 During a cold load the shelf previews a growing prefix in browser sort
 order. Waiting for the prefix to at least double bounds the total copying
-and filtering work. The shelf shows up to 320 matches to keep repeated
-renders small. Individual titles are actionable. Select all and Invert
+and filtering work. The preview exposes up to 320 matches while the
+order is still changing. Individual titles are actionable. Select all and Invert
 wait for the complete library because the preview can omit matches.
 An existing shelf remains usable until the whole replacement is ready.
 Only complete copies advance the etag or reach storage. A gap or disconnect
 discards the partial copy and any edits to its preview.
+
+## Shelf rendering
+
+After the preview, every match has one native link in shelf order.
+Replacing distant rows with spacers breaks browser Find and screen-reader
+link navigation. Both views keep the same anchors so switching layouts
+preserves focus. Find needs selectable text and horizontal scrolling to
+reveal a match past the ellipsis. The fallback poster prints the title as
+decoration so there is only one text match.
+
+A shared IntersectionObserver defers artwork, check marks and list details.
+Each link carries its type, year and status even before those details render.
+The grid keeps wrapping episode strips in the layout because their height
+depends on the column width. Stable row heights let the browser restore
+scroll positions and keep drag selection aligned without measuring rows.
 
 ## Recovery
 
