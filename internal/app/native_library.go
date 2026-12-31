@@ -724,10 +724,12 @@ func (a *App) nativeRemoveTitle(ctx context.Context, kind media.Kind, id int, de
 	for _, h := range forget {
 		n.Remove(h)
 	}
-	if err := n.store.RemoveTitle(key); err != nil {
-		return err
-	}
 	if deleteFiles {
+		// A partial deletion must not trigger a missing search for the files
+		// that were successfully removed.
+		if _, err := n.store.UpdateTitle(key, func(x *importer.Title) { x.Unmonitored = true }); err != nil {
+			return err
+		}
 		n.libMu.Lock() // an import that is running finishes first
 		var paths []string
 		for _, f := range n.store.Files(key) {
@@ -735,12 +737,30 @@ func (a *App) nativeRemoveTitle(ctx context.Context, kind media.Kind, id int, de
 		}
 		var res importer.DeleteResult
 		res, err = n.Importer().Delete(paths)
-		n.libMu.Unlock()
-		for p, why := range res.Refused {
-			slog.Warn("native library: file not deleted", "path", p, "reason", why)
+		if err == nil {
+			var gone []string
+			for p, why := range res.Refused {
+				// A former root may be outside the current library. Never
+				// delete there, but allow a retry after manual removal.
+				if _, statErr := os.Lstat(p); errors.Is(statErr, os.ErrNotExist) {
+					gone = append(gone, p)
+					continue
+				}
+				err = errors.Join(err, fmt.Errorf("could not delete %s: %s", p, why))
+			}
+			if len(gone) > 0 {
+				err = errors.Join(err, n.store.Forget(gone...))
+			}
 		}
+		n.libMu.Unlock()
 	}
-	slog.Info("native library: title removed", "title", t.Title, "deleteFiles", deleteFiles, "removeTorrent", removeTorrent)
+	// Keep the title reachable for a retry if any file was refused.
+	if err == nil {
+		err = n.store.RemoveTitle(key)
+	}
+	if err == nil {
+		slog.Info("native library: title removed", "title", t.Title, "deleteFiles", deleteFiles, "removeTorrent", removeTorrent)
+	}
 	n.forgetShows()
 	n.refreshTitle(t, 0, deleteFiles)
 	a.touched(ctx, kind, id)
@@ -748,7 +768,7 @@ func (a *App) nativeRemoveTitle(ctx context.Context, kind media.Kind, id int, de
 		a.Library.Load(ctx)
 	}
 	if err != nil {
-		return fmt.Errorf("title removed but files kept: %w", err)
+		return fmt.Errorf("title still tracked: %w", err)
 	}
 	return nil
 }

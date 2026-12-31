@@ -330,6 +330,19 @@ func TestNativeLibraryShowFlow(t *testing.T) {
 		t.Fatal("a file outside the library was deleted")
 	}
 
+	if err := a.RemoveTitle(ctx, media.TV, 7, DeleteOptions{DeleteFiles: true}); err == nil || !strings.Contains(err.Error(), "outside") {
+		t.Fatalf("title removal hid a refused file: %v", err)
+	}
+	if _, ok := n.Store().Title(show.Key()); !ok {
+		t.Fatal("cannot retry a title whose file was refused")
+	}
+	if !fileExists(outside) {
+		t.Fatal("refused file was deleted")
+	}
+	if err := os.Remove(outside); err != nil {
+		t.Fatal(err)
+	}
+
 	// Removing the show stops its unfinished downloads.
 	n.Track(NativeJob{Hash: "active", Kind: media.TV, TitleKey: show.Key(), TitleName: show.Title})
 	n.Track(NativeJob{Hash: "other", Kind: media.TV, TitleKey: "tv:tmdb:99"})
@@ -348,8 +361,8 @@ func TestNativeLibraryShowFlow(t *testing.T) {
 	if _, ok := a.Library.Find("tv:7"); ok {
 		t.Fatal("removed show still listed")
 	}
-	if !fileExists(outside) {
-		t.Fatal("removing the show deleted a file outside the library")
+	if _, ok := n.Store().Record(outside); ok {
+		t.Fatal("retry retained the record of a manually removed file")
 	}
 }
 
@@ -1310,5 +1323,29 @@ func TestNativeInvalidFileRecordPreservesLibrary(t *testing.T) {
 	}
 	if b, err := os.ReadFile(path); err != nil || string(b) != invalid {
 		t.Fatalf("invalid library overwritten: %q, %v", b, err)
+	}
+}
+
+func TestPartialTitleRemovalStopsMissingSearch(t *testing.T) {
+	a, _, dir := nativeLibraryApp(t)
+	st := a.Native.Store()
+	show := importer.Title{Kind: media.TV, Title: "Show", TmdbID: 7, Monitor: []int{10001, 10002},
+		MetaAt:   time.Now().UTC().Format(time.RFC3339),
+		Episodes: []importer.Episode{{Season: 1, Number: 1, AirDate: "2020-01-01"}, {Season: 1, Number: 2, AirDate: "2020-01-02"}}}
+	if err := st.PutTitle(show); err != nil {
+		t.Fatal(err)
+	}
+	video := filepath.Join(dir, "tv", "Show", "S01E01.mkv")
+	writeLib(t, video)
+	writeLib(t, filepath.Join(filepath.Dir(video), "keep.txt"))
+	if err := st.Put(importer.FileRecord{TitleKey: show.Key(), Path: video, Season: 1, Episodes: []int{1}},
+		importer.FileRecord{TitleKey: show.Key(), Path: filepath.Dir(video), Season: 1, Episodes: []int{2}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.RemoveTitle(t.Context(), media.TV, 7, DeleteOptions{DeleteFiles: true}); err == nil || fileExists(video) {
+		t.Fatalf("expected partial removal, got %v", err)
+	}
+	if _, count, err := a.missingRequest(t.Context(), show, false); err != nil || count != 0 {
+		t.Fatalf("missing search after partial removal: count=%d err=%v", count, err)
 	}
 }
