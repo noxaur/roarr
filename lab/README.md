@@ -84,9 +84,9 @@ The first swarm run builds ten 55-minute 720p H.264/AAC episodes (about
 850 MB total) with FFmpeg in Docker. The moving test pattern flips halfway
 through so samples from the two halves always differ. The duration matches
 the catalogue. The actual file sizes also pass default scoring when a
-preview assumes 45 minutes. Make uses
-`uv` to build the torrent and index together and restarts the mock indexer
-if either is missing. The old mislabeled 1080p pack stays on disk but is
+preview assumes 45 minutes. If the torrent or index is missing, Make
+rebuilds both with `uv` and restarts the mock indexer.
+The old mislabeled 1080p pack stays on disk but is
 omitted from the new index. If the generator changes under an existing
 pack, Make stops before overwriting files that may still be seeding.
 
@@ -101,8 +101,8 @@ audio/video decode through Jellyfin separately.
 Run `python3 -B -m unittest discover -s lab` from the repository root to
 check the setup and swarm scripts without starting containers. With local
 FFmpeg (libx264) and ffprobe, `go test -tags swarm -count=1 ./lab/swarm`
-generates a fresh pack in a temporary directory and checks it with roarr's
-release scorer and media verifier.
+generates a fresh pack in a temporary directory, scores it with roarr's
+defaults and runs the media verifier on every episode.
 
 Results: [../docs/experiments.md](../docs/experiments.md).
 

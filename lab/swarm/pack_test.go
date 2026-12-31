@@ -43,6 +43,7 @@ func TestGeneratedPack(t *testing.T) {
 	show := release.Show{Titles: []string{"Severance"}}
 	prefs := release.DefaultPrefs()
 	target := verify.Target{Kind: media.TV, Release: title, RuntimeMin: 55, Languages: prefs.Languages}
+	verifier := verify.New(verify.FindTools())
 	for i, entry := range entries {
 		stat, err := entry.Info()
 		if err != nil {
@@ -55,7 +56,16 @@ func TestGeneratedPack(t *testing.T) {
 		}
 		show.Episodes = append(show.Episodes, release.Episode{ID: i + 1, Season: 2, Number: i + 1})
 		candidate.Size += stat.Size()
-		target.Files = append(target.Files, verify.File{Name: entry.Name(), Path: filepath.Join(cmd.Dir, entry.Name()), Size: stat.Size()})
+		target.Files = []verify.File{{Name: entry.Name(), Path: filepath.Join(cmd.Dir, entry.Name()), Size: stat.Size()}}
+		v := verifier.Verify(t.Context(), target)
+		if v.Level != verify.Pass {
+			t.Fatalf("%s: %s, %+v", entry.Name(), v.Level, v.Checks)
+		}
+		m := v.Media
+		if m.Width != 1280 || m.Height != 720 || m.VideoCodec != "h264" || !slices.Equal(m.Audio, []string{"eng aac 1ch"}) ||
+			math.Abs(m.Duration-float64(target.RuntimeMin*60)) > 1 {
+			t.Fatalf("%s: unexpected media: %+v", entry.Name(), m)
+		}
 	}
 	info := candidate.Info
 	if info.Title != "Severance" || info.Resolution != 720 || info.Codec != "x264" || info.Audio != "AAC" || len(release.Covers(info, show)) != 10 {
@@ -66,13 +76,5 @@ func TestGeneratedPack(t *testing.T) {
 		if v := release.Score(candidate, prefs, float64(minutes*len(entries))); v.Rejected {
 			t.Errorf("%d min/episode: %v", minutes, v.Reasons)
 		}
-	}
-	v := verify.New(verify.FindTools()).Verify(t.Context(), target)
-	if v.Level != verify.Pass {
-		t.Fatalf("verification: %s, %+v", v.Level, v.Checks)
-	}
-	m := v.Media
-	if m.Width != 1280 || m.Height != 720 || m.VideoCodec != "h264" || !slices.Equal(m.Audio, []string{"eng aac 1ch"}) || math.Abs(m.Duration-3300) > 1 {
-		t.Fatalf("unexpected media: %+v", m)
 	}
 }
