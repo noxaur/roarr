@@ -563,7 +563,7 @@ func (w *WatchFirst) setMsg(j *WatchJob, msg string) bool {
 
 // plan maps torrent files to episodes and decides which to skip.
 func (w *WatchFirst) plan(ctx context.Context, c *Clients, j *WatchJob, files []qbit.File) error {
-	d, err := w.app.sonarrSeries(ctx, j.SeriesID, false)
+	d, err := w.app.sonarrSeries(ctx, j.SeriesID, seriesGrab)
 	if err != nil {
 		return fmt.Errorf("cannot read the series from Sonarr yet: %w", err)
 	}

@@ -67,10 +67,23 @@ and import tests.
   sees cached answers. Restart the `roarr` service before a second run. The
   lab roarr must run with `AUTH_MODE=none`, its default there.
   Between independent trials the bench waits two seconds for Prowlarr's
-  per-host rate limit. This wait is outside the timer. First and 90% use
-  only runs with results. A dash means no results arrived. Completion time,
-  result counts and requests include every run. For an even sample count,
-  medians average the middle pair.
+  per-host rate limit. This wait is outside the timer. A dash means the
+  milestone was never observed. Interrupted streams have no completion or
+  90% time. Medians use observed samples and average the middle pair for
+  an even count.
+- To isolate the first search, restart roarr and Prowlarr, wait for both
+  services, then run `go run ./lab/bench -s roarr -n 1 -json /tmp/episode.json`.
+  Repeat the restart with `-s roarr-pack` for a whole season. These searches
+  share a season query. Restart only roarr to measure with Prowlarr still
+  warm. Check the cached batch and mock request counts on each pair.
+  `schedule` is the indexer list event, `first` the first release even if
+  rejected, `pick` the first eligible choice and `full` the first plan
+  covering every requested episode. These are arrival times from HTTP
+  start. The bench replays the production planner after the stream, replacing
+  each cross-post by key. The JSON also gives the first source and its
+  server-reported query duration in milliseconds (`FirstUpstreamMS`, zero
+  on cache hits). That interval includes Prowlarr and response decoding.
+  It excludes the time spent waiting in roarr's indexer queue.
 - With the lab running, `make swarm` compares download order on three
   throttled seeders. `swarm/experiment.py` sets priorities directly in
   qBittorrent, starts the timer just before the start request and polls

@@ -177,9 +177,9 @@ func (a *App) ensureSeries(ctx context.Context, g *GrabRequest) (*SeriesDetail, 
 		// Matching the release before that sees no episodes, so a pack
 		// would get no watch-first job and nothing would track it.
 		id := g.SeriesID
-		return awaitEpisodes(ctx, func(ctx context.Context) (*SeriesDetail, error) { return a.sonarrSeries(ctx, id, false) })
+		return awaitEpisodes(ctx, func(ctx context.Context) (*SeriesDetail, error) { return a.sonarrSeries(ctx, id, seriesGrab) })
 	}
-	return a.sonarrSeries(ctx, g.SeriesID, false)
+	return a.sonarrSeries(ctx, g.SeriesID, seriesGrab)
 }
 
 // How long a grab waits for an *arr app to fill in a title it just added.
