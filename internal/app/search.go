@@ -184,48 +184,60 @@ func buildRequest(t Target, sc Scope, movie *MovieDetail) search.Request {
 // service tags. Keep a FIFO so hits never need the write lock.
 type titleCache struct {
 	mu      sync.RWMutex
-	byTitle map[string]release.Info
+	byTitle map[string]*cachedTitle
 	order   []string
 	next    int
+}
+
+type cachedTitle struct {
+	info     release.Info
+	subsOnce sync.Once
+	subs     []string
 }
 
 const maxParsedTitles = 4096
 
 func (c *titleCache) parse(title string) release.Info {
+	info, _ := c.lookup(title)
+	return info
+}
+
+func (c *titleCache) lookup(title string) (release.Info, *cachedTitle) {
 	if c == nil || len(title) > 512 {
-		return release.Parse(title)
+		return release.Parse(title), nil
 	}
 	c.mu.RLock()
-	info, ok := c.byTitle[title]
+	entry := c.byTitle[title]
 	c.mu.RUnlock()
-	if !ok {
+	if entry == nil {
 		// Never hold the lock while parsing. Separate searches can
 		// occasionally parse the same new title in parallel.
-		info = release.Parse(title)
+		info := release.Parse(title)
 		// A short title can expand to thousands of episode numbers.
 		if len(info.Seasons)+len(info.Episodes)+len(info.Absolute) > 128 {
-			return info
+			return info, nil
 		}
-		c.add(title, info)
+		entry = c.add(title, info)
 	}
 
 	// Each result owns its slices, including the first one to use a title.
+	info := entry.info
 	info.Seasons = slices.Clone(info.Seasons)
 	info.Episodes = slices.Clone(info.Episodes)
 	info.Absolute = slices.Clone(info.Absolute)
 	info.Languages = slices.Clone(info.Languages)
 	info.Subtitles = slices.Clone(info.Subtitles)
-	return info
+	return info, entry
 }
 
-func (c *titleCache) add(title string, info release.Info) {
+func (c *titleCache) add(title string, info release.Info) *cachedTitle {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if _, exists := c.byTitle[title]; exists {
-		return
+	if entry := c.byTitle[title]; entry != nil {
+		return entry
 	}
 	if c.byTitle == nil {
-		c.byTitle = make(map[string]release.Info)
+		c.byTitle = make(map[string]*cachedTitle)
 	}
 	if len(c.order) < maxParsedTitles {
 		c.order = append(c.order, title)
@@ -234,7 +246,9 @@ func (c *titleCache) add(title string, info release.Info) {
 		c.order[c.next] = title
 		c.next = (c.next + 1) % maxParsedTitles
 	}
-	c.byTitle[title] = info
+	entry := &cachedTitle{info: info}
+	c.byTitle[title] = entry
+	return entry
 }
 
 // annotator scores raw results for one target.
@@ -329,7 +343,8 @@ func (an *annotator) annotate(r arr.SearchResult, movie *MovieDetail) Release {
 	if !r.PublishDate.IsZero() {
 		rel.AgeHours = math.Round(time.Since(r.PublishDate).Hours()*10) / 10
 	}
-	rel.Info = an.parsed.parse(r.Title)
+	var entry *cachedTitle
+	rel.Info, entry = an.parsed.lookup(r.Title)
 	cand := release.Candidate{Title: r.Title, Size: r.Size, Seeders: rel.Seeders, Protocol: r.Protocol, Info: rel.Info}
 
 	if movie != nil {
@@ -345,7 +360,7 @@ func (an *annotator) annotate(r arr.SearchResult, movie *MovieDetail) Release {
 		v := release.Score(cand, p, rt)
 		rel.audioRejected = v.AudioRejected
 		rel.Score, rel.Rejected, rel.Reasons, rel.Notes = v.Score, v.Rejected, v.Reasons, v.Notes
-		rejectSubtitles(&rel, p.SubtitleLanguages)
+		entry.rejectSubtitles(&rel, p.SubtitleLanguages)
 		if !rel.Match {
 			rel.Rejected = true
 			rel.Reasons = append(rel.Reasons, "different title")
@@ -366,7 +381,7 @@ func (an *annotator) annotate(r arr.SearchResult, movie *MovieDetail) Release {
 	v := release.Score(cand, an.prefs, an.runtime*eps)
 	rel.audioRejected = v.AudioRejected
 	rel.Score, rel.Rejected, rel.Reasons, rel.Notes = v.Score, v.Rejected, v.Reasons, v.Notes
-	rejectSubtitles(&rel, an.prefs.SubtitleLanguages)
+	entry.rejectSubtitles(&rel, an.prefs.SubtitleLanguages)
 	switch {
 	case !rel.Match:
 		rel.Rejected = true
@@ -381,21 +396,29 @@ func (an *annotator) annotate(r arr.SearchResult, movie *MovieDetail) Release {
 // rejectSubtitles rejects a release whose name tags subtitles, none of them
 // in a needed language. It reads the name with the verifier's parser, so a
 // release is never skipped for subtitles the verifier would accept.
-func rejectSubtitles(rel *Release, need []string) {
+func (entry *cachedTitle) rejectSubtitles(rel *Release, need []string) {
 	if len(need) == 0 {
 		return
 	}
-	cl := verify.ParseClaims(rel.Title)
-	if len(cl.Subs) == 0 || cl.MultiSubs {
+	if entry == nil {
+		entry = &cachedTitle{}
+	}
+	entry.subsOnce.Do(func() {
+		cl := verify.ParseClaimsWithInfo(rel.Title, &rel.Info)
+		if !cl.MultiSubs {
+			entry.subs = cl.Subs
+		}
+	})
+	if len(entry.subs) == 0 {
 		return
 	}
 	for _, l := range need {
-		if slices.Contains(cl.Subs, verify.NormLang(l)) {
+		if slices.Contains(entry.subs, verify.NormLang(l)) {
 			return
 		}
 	}
-	names := make([]string, len(cl.Subs))
-	for i, l := range cl.Subs {
+	names := make([]string, len(entry.subs))
+	for i, l := range entry.subs {
 		names[i] = verify.LangName(l)
 	}
 	rel.Rejected = true
