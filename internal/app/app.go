@@ -193,6 +193,10 @@ func (a *App) C() *Clients {
 	return a.clients
 }
 
+func (c *Clients) waitingForLibrary(s config.Settings) bool {
+	return c.Prowlarr != nil && c.Sonarr == nil && c.Radarr == nil && !s.Import.Native()
+}
+
 // discover fills gaps from what other services already know: Sonarr/Radarr
 // URLs from Prowlarr's app links, and the qBittorrent host from either app's
 // download client settings (the password must still come from config).
@@ -201,8 +205,13 @@ func (a *App) C() *Clients {
 func (a *App) discover(cur *Clients, s config.Settings) {
 	for attempt, wait := 0, 3*time.Second; ; attempt++ {
 		next, retry := discoverInStages(cur, s, a.publishDiscovered)
-		if next != cur && a.Library != nil && a.C() == next {
-			a.Library.retryFailedLoad()
+		if a.Library != nil && a.C() == next {
+			if next != cur {
+				a.Library.retryFailedLoad()
+			} else if attempt == 0 && cur.waitingForLibrary(s) {
+				// No linked servers. Release the initial load even for an empty library.
+				a.Library.Refresh(context.Background())
+			}
 		}
 		if !retry || attempt >= 8 {
 			return
