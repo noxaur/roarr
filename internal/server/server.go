@@ -561,6 +561,7 @@ func ints(s string) []int {
 // search streams results as Server-Sent Events.
 //
 //	/api/search?kind=tv&id=12&show=1&seasons=1,2&episodes=101,102
+//	/api/search?kind=tv&id=12&show=open&seasons=3
 //	/api/search?kind=tv&tvdb=371980&tmdb=95396&show=1
 //	/api/search?kind=movie&tmdb=603,604,605
 func (s *Server) search(w http.ResponseWriter, r *http.Request) {
@@ -679,7 +680,10 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 			tmdb, _ := strconv.Atoi(q.Get("tmdb"))
 			t.Series, err = s.app.SeriesByTvdb(ctx, tvdb, tmdb)
 		}
-		sc = app.Scope{Show: q.Get("show") == "1", Seasons: ints(q.Get("seasons")), Episodes: ints(q.Get("episodes"))}
+		sc = app.Scope{
+			Show: q.Get("show") == "1", FollowShow: q.Get("show") == "open",
+			Seasons: ints(q.Get("seasons")), Episodes: ints(q.Get("episodes")),
+		}
 	default:
 		err = fmt.Errorf("unknown kind %q", q.Get("kind"))
 	}

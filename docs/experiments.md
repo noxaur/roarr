@@ -76,6 +76,17 @@ the search engine:
 The queue rules are covered by `internal/search/engine_test.go`. The
 per-episode rule lives in `internal/app`.
 
+The browser sends the initial selection and show coverage in one request.
+Opening separate streams lets the show take the first slot before the
+indexer knows about the selection. Exact episodes outrank their season
+fallback because a previously queued season would win a tie by age.
+
+When a show-only stream already has a plan, a later selection joins its
+pending seasons with a cancellable priority boost (`show=open`). The show
+keeps delivering those batches and counting them once. Restarting it
+would replay every completed batch. Exact episodes and specials still
+need their own results because show prefetch skips those queries.
+
 ## 2. End-to-end through roarr
 
 Server-sent events from `/api/search`, The Expanse (6 seasons), 7 indexers:

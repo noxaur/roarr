@@ -84,6 +84,7 @@ type Scope struct {
 	Seasons     []int
 	Episodes    []int // episode IDs
 	Show        bool
+	FollowShow  bool // the open show stream already delivers season and broad results
 }
 
 // buildRequest turns a target + scope into the indexer request. The exact
@@ -128,7 +129,8 @@ func buildRequest(t Target, sc Scope, movie *MovieDetail) search.Request {
 			req.Episodes = eps
 		}
 	}
-	if sc.Show || d.Anime {
+	req.PromoteSeasons = sc.FollowShow
+	if sc.Show || (d.Anime && !sc.FollowShow) {
 		req.Broad = true
 		req.BroadPriority = search.PShow
 		if len(focus) == 0 && len(req.Episodes) == 0 {

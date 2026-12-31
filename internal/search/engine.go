@@ -29,6 +29,7 @@ type Priority int
 
 const (
 	PFocus    Priority = iota // what the user is looking at right now
+	PPack                     // season fallback for exact episode searches
 	PShow                     // show-wide context (complete packs, broad hits)
 	PPrefetch                 // seasons the user may click next
 	PFeed                     // RSS sync: never ahead of anything a person waits for
@@ -48,6 +49,7 @@ type Request struct {
 	Broad           bool     // title/id-level query (complete packs, movies)
 	BroadPriority   Priority // priority of the broad query
 	Seasons         []int    // focus seasons
+	PromoteSeasons  bool     // only boost pending season queries, already streamed elsewhere
 	PrefetchSeasons []int    // other seasons, fetched in the background
 	Episodes        []EpQuery
 }
@@ -213,10 +215,11 @@ func (e *Engine) refreshIndexers(r *ixRefresh) {
 }
 
 type job struct {
-	ix    arr.Indexer
-	q     arr.Query
-	label string
-	prio  Priority
+	ix      arr.Indexer
+	q       arr.Query
+	label   string
+	prio    Priority
+	promote bool
 }
 
 // plan builds the per-indexer queries for a request.
@@ -242,7 +245,7 @@ func (e *Engine) plan(req Request, indexers []arr.Indexer) []job {
 					q.Term += " " + fmt.Sprint(req.Year)
 				}
 			}
-			jobs = append(jobs, job{ix, q, "movie", PFocus})
+			jobs = append(jobs, job{ix: ix, q: q, label: "movie", prio: PFocus})
 		case media.TV:
 			jobs = append(jobs, tvJobs(req, ix, cats)...)
 		}
@@ -274,8 +277,10 @@ func tvJobs(req Request, ix arr.Indexer, cats []int) []job {
 			}
 		}
 	}
-	add := func(typ, term, label string, p Priority) {
-		jobs = append(jobs, job{ix, arr.Query{IndexerID: ix.ID, Type: typ, Term: term, Categories: cats, Limit: limit(ix)}, label, p})
+	add := func(typ, term, label string, p Priority) *job {
+		q := arr.Query{IndexerID: ix.ID, Type: typ, Term: term, Categories: cats, Limit: limit(ix)}
+		jobs = append(jobs, job{ix: ix, q: q, label: label, prio: p})
+		return &jobs[len(jobs)-1]
 	}
 	tvType := "tvsearch"
 	if !ix.SupportsTV() {
@@ -299,10 +304,16 @@ func tvJobs(req Request, ix arr.Indexer, cats []int) []job {
 			if req.Anime && byID == "" {
 				continue // anime trackers rarely tag seasons; the broad query covers it
 			}
-			add(tvType, fmt.Sprintf("%s{Season:%02d}", base, s), fmt.Sprintf("S%02d", s), p)
+			j := add(tvType, fmt.Sprintf("%s{Season:%02d}", base, s), fmt.Sprintf("S%02d", s), p)
+			j.promote = req.PromoteSeasons && s > 0
 		}
 	}
-	seasonJobs(req.Seasons, PFocus)
+	// A season already queued by prefetch wins a FIFO tie with a new episode.
+	if len(req.Episodes) > 0 {
+		seasonJobs(req.Seasons, PPack)
+	} else {
+		seasonJobs(req.Seasons, PFocus)
+	}
 	if req.Broad {
 		if byID != "" {
 			add(tvType, byID, "show", req.BroadPriority)
@@ -345,7 +356,7 @@ func (e *Engine) Run(ctx context.Context, req Request, onPlan func([]IndexerPlan
 	now := time.Now()
 	counts := map[int]int{}
 	for _, j := range jobs {
-		if !disabled[j.ix.ID].After(now) {
+		if !j.promote && !disabled[j.ix.ID].After(now) {
 			counts[j.ix.ID]++
 		}
 	}
@@ -371,7 +382,11 @@ func (e *Engine) Run(ctx context.Context, req Request, onPlan func([]IndexerPlan
 	}
 
 	// Register the whole plan before a worker can choose its first job.
-	results := make(chan Batch, len(jobs))
+	type result struct {
+		batch   Batch
+		promote bool
+	}
+	results := make(chan result, len(jobs))
 	pending := 0
 	e.mu.Lock()
 	for i := range jobs {
@@ -379,10 +394,13 @@ func (e *Engine) Run(ctx context.Context, req Request, onPlan func([]IndexerPlan
 		if disabled[j.ix.ID].After(now) {
 			continue
 		}
-		pending++
 		en, cached := e.lookup(j, req.RetryErrors)
+		if en == nil {
+			continue
+		}
+		pending++
 		if cached {
-			results <- en.batch(j, true)
+			results <- result{batch: en.batch(j, true)}
 			continue
 		}
 		en.waiters[j.prio]++
@@ -390,39 +408,46 @@ func (e *Engine) Run(ctx context.Context, req Request, onPlan func([]IndexerPlan
 			var b Batch
 			select {
 			case <-en.done:
-				b = en.batch(j, false)
+				if !j.promote {
+					b = en.batch(j, false)
+				}
 			case <-ctx.Done():
 			case <-e.ctx.Done():
 			}
 			e.mu.Lock()
 			en.waiters[j.prio]--
 			e.mu.Unlock()
-			results <- b
+			results <- result{batch: b, promote: j.promote}
 		}()
 	}
 	e.mu.Unlock()
 	for range pending {
-		b := <-results
-		if ctx.Err() == nil && e.ctx.Err() == nil {
-			emit(b)
+		r := <-results
+		if !r.promote && ctx.Err() == nil && e.ctx.Err() == nil {
+			emit(r.batch)
 		}
 	}
 	return e.ctx.Err()
 }
 
-// lookup joins a pending query or returns a finished result. The caller holds e.mu.
+// A promotion only joins pending work. The show owns delivery and retries.
+// The caller holds e.mu.
 func (e *Engine) lookup(j *job, retryErrors bool) (*entry, bool) {
 	key := j.q.Key()
-	if en := e.cache[key]; en != nil {
-		if !isClosed(en.done) {
-			return en, false
-		}
+	en := e.cache[key]
+	if en != nil && !isClosed(en.done) {
+		return en, false
+	}
+	if j.promote {
+		return nil, false
+	}
+	if en != nil {
 		age := time.Since(en.at)
 		if age <= e.TTL && (en.err == nil || !retryErrors && age <= errTTL) {
 			return en, true
 		}
 	}
-	en := &entry{j: *j, done: make(chan struct{})}
+	en = &entry{j: *j, done: make(chan struct{})}
 	e.cache[key] = en
 	e.enqueue(en)
 	return en, false

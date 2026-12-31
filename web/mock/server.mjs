@@ -909,7 +909,20 @@ async function handle(req, res) {
     } else {
       const s = showFor(+q.get("id"), +q.get("tvdb"));
       if (!s) return fail("series not found");
-      all = releasesFor(s, ints(q.get("episodes")), ints(q.get("seasons")));
+      const episodes = ints(q.get("episodes"));
+      const seasons = (q.get("seasons") || "").split(",").filter(Boolean).map(Number);
+      if (q.get("show") === "open" && !episodes.length && !seasons.includes(0)) {
+        send({ type: "plan" });
+        send({ type: "done" });
+        return res.end();
+      }
+      if (q.get("show") === "1") {
+        const aired = s.seasons.flatMap((season) => season.episodes.filter((e) => e.aired).map((e) => e.id));
+        all = releasesFor(s, aired, seasons);
+      } else {
+        all = releasesFor(s, episodes, seasons);
+        if (q.get("show") === "open") all = all.filter((r) => r.kind === "episode" || r.info.seasons.includes(0));
+      }
     }
     send({ type: "plan", indexers });
     let failed = false;

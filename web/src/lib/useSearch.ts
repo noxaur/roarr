@@ -65,12 +65,19 @@ export function streamProgress(streams: Iterable<Pick<Stream, "indexers" | "erro
   return { indexers, error };
 }
 
-/**
- * Streams searches for one title. Several streams (the show-wide prefetch,
- * then narrower season/episode queries as the user picks a scope) merge into
- * one result set. Changing `key` starts over; streams that disappear from
- * the list are closed, new ones are opened, unchanged ones keep running.
- */
+// Keep the show delivering its original batches. A separate waiter can then
+// change priority or disappear without restarting prefetch or counting it twice.
+export function searchStreams(streams: Record<string, string>[], active: ReadonlyMap<string, Pick<Stream, "end" | "indexers">>) {
+  return streams.flatMap((params) => {
+    if (params.show !== "1" || (!params.seasons && !params.episodes)) return [params];
+    const { seasons, episodes, ...show } = params;
+    const base = active.get(JSON.stringify(show));
+    if (!base?.indexers.size || base.end === "error") return [params];
+    if (base.end === "done" && !episodes && !seasons.split(",").includes("0")) return [show];
+    return [show, { ...params, show: "open" }];
+  });
+}
+
 export function useSearch(key: string, streams: Record<string, string>[]) {
   const [attempt, setAttempt] = useState(0);
   const searchKey = JSON.stringify([key, attempt]);
@@ -106,7 +113,7 @@ export function useSearch(key: string, streams: Record<string, string>[]) {
       ref.current = { ...empty(), retrying: retrying.current };
       setState(ref.current);
     }
-    const want = new Map(streams.map((p) => [JSON.stringify(p), p]));
+    const want = new Map(searchStreams(streams, active.current).map((p) => [JSON.stringify(p), p]));
     for (const [k, st] of active.current) {
       if (!want.has(k)) {
         st.cancel();
