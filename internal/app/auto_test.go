@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"sync/atomic"
@@ -541,5 +542,80 @@ func TestGrabPlanPackAssignments(t *testing.T) {
 				t.Fatalf("submitted %+v, missing %v", got, res.Missing)
 			}
 		})
+	}
+}
+
+func TestGrabPlanSkippedPackDoesNotUseLastAttempt(t *testing.T) {
+	rels := []Release{
+		{Key: "first", Score: 100, Covers: []int{2, 3}},
+		{Key: "second", Score: 99, Covers: []int{2, 3}},
+		{Key: "third", Score: 98, Covers: []int{2, 3}},
+		{Key: "two", Score: 75, Covers: []int{2}},
+		{Key: "overlap", Score: 60, Covers: []int{2, 3}},
+		{Key: "three", Score: 40, Covers: []int{3}},
+	}
+	var calls []string
+	res := newSession().grabPlan(t.Context(), media.TV, []int{2, 3}, rels, 0, func(r Release, ids []int) (GrabResult, error) {
+		calls = append(calls, r.Key)
+		return GrabResult{OK: len(calls) > 3, Retryable: len(calls) <= 3}, nil
+	})
+	if !slices.Equal(calls, []string{"first", "second", "third", "two", "three"}) || len(res.Missing) != 0 {
+		t.Fatalf("submitted %v, missing %v", calls, res.Missing)
+	}
+}
+
+func TestAutoSkipsActiveReplacementAndDirectWatchAssignments(t *testing.T) {
+	a, _, show := replaceApp(t)
+	writeLib(t, filepath.Join(a.Native.Importer().TitleFolder(show), "Season 01", "Show.S01E01.mkv"))
+	a.Native.Track(NativeJob{Hash: "active", TitleKey: show.Key(), Kind: media.TV, Wanted: [][2]int{{1, 1}}})
+	d, err := a.Series(t.Context(), NativeID(show), true)
+	if err != nil || !episode(d, 1, 1).HasFile || !episode(d, 1, 1).Queued {
+		t.Fatalf("replacement not queued: %+v %v", d, err)
+	}
+	sonarr := sonarrPackApp(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v3/queue":
+			w.Write([]byte(`{"totalRecords":0,"records":[]}`))
+		case "/api/v3/episodefile":
+			w.Write([]byte("[]"))
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	sonarr.Watch.Track(WatchJob{Hash: goodHash, SeriesID: 7, Wanted: []int{70}, Covers: []int{70, 71}})
+	d, err = sonarr.Series(t.Context(), 7, true)
+	if err != nil || !episode(d, 1, 1).Queued || episode(d, 1, 2).Queued {
+		t.Fatalf("wrong watch assignments: %+v %v", d, err)
+	}
+	for app, req := range map[*App]AutoRequest{
+		a:      {Kind: media.TV, SeriesID: NativeID(show), EpisodeIDs: []int{10001}},
+		sonarr: {Kind: media.TV, SeriesID: 7, EpisodeIDs: []int{70}},
+	} {
+		res, err := app.Auto(t.Context(), req)
+		if err != nil || res.Message != "Nothing is missing." || len(res.Grabs) != 0 {
+			t.Fatalf("repeated auto: %+v, %v", res, err)
+		}
+	}
+}
+
+func TestQueuedAssignmentsExpirePerImportedEpisode(t *testing.T) {
+	a, _, show := replaceApp(t)
+	j := &NativeJob{TitleKey: show.Key(), Kind: media.TV, Wanted: [][2]int{{1, 1}, {1, 2}},
+		Files: []NativeFile{{Imported: true, Placement: importer.Placement{Season: 1, Episodes: []int{1}}}}}
+	a.Native.jobs["pack"] = j
+	if got := a.Native.queued(show.Key()); !reflect.DeepEqual(got, map[[2]int]bool{{1, 2}: true}) {
+		t.Errorf("queued native assignments: %v", got)
+	}
+	a.Native.jobs["replacement"] = &NativeJob{TitleKey: show.Key(), Kind: media.TV, Wanted: [][2]int{{1, 1}}}
+	if got := a.Native.queued(show.Key()); !got[[2]int{1, 1}] {
+		t.Errorf("missing active replacement: %v", got)
+	}
+	watch := &WatchFirst{jobs: map[string]*WatchJob{
+		goodHash: {SeriesID: 7, Wanted: []int{70, 71}, Files: []WatchFile{{EpisodeIDs: []int{70}, Imported: true}}},
+	}}
+	queued := map[int]bool{}
+	watch.addQueued(7, queued)
+	if !reflect.DeepEqual(queued, map[int]bool{71: true}) {
+		t.Errorf("queued watch assignments: %v", queued)
 	}
 }

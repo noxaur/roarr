@@ -231,7 +231,7 @@ func (n *Native) markOnDisk(d *SeriesDetail) {
 				e.HasFile = true
 				d.Have++
 			}
-			if !e.HasFile && queued[[2]int{e.Season, e.Number}] {
+			if queued[[2]int{e.Season, e.Number}] {
 				e.Queued = true
 			}
 		}
@@ -336,13 +336,24 @@ func (n *Native) Track(j NativeJob) error {
 	n.mu.Lock()
 	// qBittorrent can return an active pack for a second assignment.
 	// Keep its imports and re-enable any newly requested files on the next poll.
-	if old := n.jobs[j.Hash]; old != nil && !old.final() && !old.replacing && old.TitleKey == j.TitleKey && len(j.Wanted) > 0 {
-		wanted := slices.Clone(old.Wanted)
-		for _, ep := range j.Wanted {
-			if !slices.Contains(wanted, ep) {
-				wanted = append(wanted, ep)
+	old := n.jobs[j.Hash]
+	if old == nil && len(j.Wanted) > 0 {
+		// A pending hybrid may be listed under its alternate ID by the
+		// time the next add resolves. Keep a single job before rekeying.
+		if j.AlternateID != "" {
+			old = n.jobs[j.AlternateID]
+		}
+		if old == nil {
+			for _, active := range n.jobs {
+				if active.AlternateID == j.Hash {
+					old = active
+					break
+				}
 			}
 		}
+	}
+	if old != nil && !old.final() && !old.replacing && old.TitleKey == j.TitleKey && len(j.Wanted) > 0 {
+		wanted := mergeAssignments(old.Wanted, j.Wanted)
 		if len(wanted) == len(old.Wanted) {
 			n.mu.Unlock()
 			return n.save()

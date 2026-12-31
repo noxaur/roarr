@@ -183,7 +183,7 @@ list, re-ranked for your selection so a 60-episode pack drops below the
 single episode you asked for.
 
 If a link fails or a client refuses a release, roarr automatically tries
-the next best match for just the missing items, up to four rounds in all.
+the next best match for just the missing items, up to four attempts per item.
 A manual pick goes first. Its alternatives follow your usual preferences.
 A lost response after submission stops retries because the download may
 already be running. Failed attempts are skipped for this request only.
@@ -191,7 +191,7 @@ already be running. Failed attempts are skipped for this request only.
 **Watch-first packs.** When a pack goes to qBittorrent, roarr:
 1. Downloads its files in episode order: a rolling priority window plus
    sequential pieces.
-2. Skips episodes you already have.
+2. Skips files outside your selection and keeps requested replacements.
 3. Imports each finished episode into Sonarr right away, by copy/hardlink so
    the torrent keeps seeding.
 4. Has Jellyfin refresh that show.

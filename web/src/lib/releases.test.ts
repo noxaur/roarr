@@ -281,3 +281,31 @@ describe("episode assignments across Get attempts", () => {
     expect(out.error?.unconfirmed).toBe(true);
   });
 });
+
+it("retains pack assignments when a different sheet row is changed", async () => {
+  const [a, pack, three, other] = [[1], [1, 2], [3], [3]].map((ids, i) => ({ ...rel(ids), key: String(i), score: [100, 75, 65, 60][i] }));
+  const all = [a, pack, three, other];
+  const plan = planFor(all, [1, 2, 3], "tv");
+  const history = new Map([[a.key, { ok: true, message: "queued", fills: [1] }]]);
+  const { picksToGrab } = sheetSelection(plan, all, new Set([a.key, pack.key, other.key]), history);
+  const calls: unknown[] = [];
+  await grabWithRetries(picksToGrab, all, [1, 2, 3], "tv", {}, async (r, opts) => {
+    calls.push([r.key, opts.fills]);
+    return { ok: true, message: "queued" };
+  }, history);
+  expect(calls).toEqual([[pack.key, [2]], [other.key, [3]]]);
+  const onlyPack = sheetSelection(plan, all, new Set([pack.key]), new Map());
+  expect(onlyPack.picksToGrab).toEqual([{ release: pack, fills: [2, 1] }]);
+});
+
+it("does not count skipping an overlapping pack as the last attempt for its target", async () => {
+  const all = [[2, 3], [2, 3], [2, 3], [2], [2, 3], [3]].map((ids, i) =>
+    ({ ...rel(ids), key: String(i), score: [100, 99, 98, 75, 60, 40][i] }));
+  const calls: string[] = [];
+  const out = await grabWithRetries(planFor(all, [2, 3], "tv").picks, all, [2, 3], "tv", {}, async (r) => {
+    calls.push(r.key);
+    return { ok: calls.length > 3, retryable: calls.length <= 3, message: r.key };
+  });
+  expect(calls).toEqual(["0", "1", "2", "3", "5"]);
+  expect(out.error).toBeUndefined();
+});

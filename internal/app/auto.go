@@ -145,6 +145,14 @@ func (a *App) autoEpisodes(ctx context.Context, r AutoRequest, d *SeriesDetail, 
 	if err != nil {
 		return AutoResult{}, err
 	}
+	var queued []int
+	for _, season := range d.Seasons {
+		for _, e := range season.Episodes {
+			if e.Queued {
+				queued = append(queued, e.ID)
+			}
+		}
+	}
 	return sess.grabPlan(ctx, r.Kind, wanted, a.cutoff(r, sess.All()), waited, func(rel Release, ids []int) (GrabResult, error) {
 		if r.Monitored {
 			ids = a.Native.stillMonitored(media.TV, d.ID, ids)
@@ -163,7 +171,7 @@ func (a *App) autoEpisodes(ctx context.Context, r AutoRequest, d *SeriesDetail, 
 			}
 		}
 		return gr, err
-	}), nil
+	}, queued...), nil
 }
 
 // A library movie needs two parallel Radarr requests. Count both against
@@ -262,15 +270,18 @@ func (a *App) autoMovies(ctx context.Context, r AutoRequest, movies []*MovieDeta
 var errUnmonitored = errors.New("selection is no longer monitored")
 
 // Replan only failed items. A pack may split into singles or vice versa.
-func (s *Session) grabPlan(ctx context.Context, kind media.Kind, wanted []int, rels []Release, waited int, grab func(Release, []int) (GrabResult, error)) AutoResult {
+func (s *Session) grabPlan(ctx context.Context, kind media.Kind, wanted []int, rels []Release, waited int, grab func(Release, []int) (GrabResult, error), queued ...int) AutoResult {
 	res := AutoResult{Waited: waited}
 	byKey := make(map[string]int, len(rels))
 	for i, rel := range rels {
 		byKey[rel.Key] = i
 	}
 	requested := set(wanted)
-	blocked := make(map[int]bool)
-	for round := 0; round < 4 && len(wanted) > 0; round++ {
+	blocked := set(queued)
+	// A skipped overlap costs no attempt. Count actual submissions per
+	// target so a split can still use its last safe alternative.
+	attempts := make(map[int]int)
+	for round := 0; len(wanted) > 0; round++ {
 		var plan release.Plan
 		if kind == media.Movie {
 			best := pickMovies(len(wanted), rels).best
@@ -283,9 +294,11 @@ func (s *Session) grabPlan(ctx context.Context, kind media.Kind, wanted []int, r
 			}
 		} else {
 			opts := options(rels)
-			for i, opt := range opts {
-				if slices.ContainsFunc(opt.Covers, func(id int) bool { return blocked[id] }) {
-					opts[i].Rejected = true
+			if round > 0 {
+				for i, opt := range opts {
+					if slices.ContainsFunc(opt.Covers, func(id int) bool { return blocked[id] }) {
+						opts[i].Rejected = true
+					}
 				}
 			}
 			plan = release.PlanEpisodes(wanted, opts)
@@ -316,7 +329,14 @@ func (s *Session) grabPlan(ctx context.Context, kind media.Kind, wanted []int, r
 			}
 			res.Grabs = append(res.Grabs, ag)
 			if gr.Retryable {
-				wanted = append(wanted, p.Fills...)
+				for _, id := range p.Fills {
+					attempts[id]++
+					if attempts[id] < 4 {
+						wanted = append(wanted, id)
+					} else {
+						res.Missing = append(res.Missing, id)
+					}
+				}
 			} else {
 				for _, id := range p.Fills {
 					blocked[id] = true
@@ -336,7 +356,6 @@ func (s *Session) grabPlan(ctx context.Context, kind media.Kind, wanted []int, r
 			}
 		}
 	}
-	res.Missing = append(res.Missing, wanted...)
 	if len(res.Missing) > 0 {
 		s.mu.Lock()
 		res.IndexerErrors = len(s.indexerErrors)

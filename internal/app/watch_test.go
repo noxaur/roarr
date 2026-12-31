@@ -861,9 +861,17 @@ func TestWatchFirstSelectsAssignedFilesOnly(t *testing.T) {
 	a.Watch.Track(WatchJob{Hash: goodHash, Title: "Show.S01", SeriesID: 7, Wanted: []int{71}, Covers: []int{70, 71}})
 	a.Watch.tick(t.Context())
 	mu.Lock()
-	defer mu.Unlock()
 	if !reflect.DeepEqual(calls, []string{goodHash + ":0=0", goodHash + ":1=7"}) {
-		t.Fatalf("priorities %v, jobs %+v", calls, a.Watch.Jobs())
+		t.Errorf("priorities %v, jobs %+v", calls, a.Watch.Jobs())
+	}
+	calls = nil
+	mu.Unlock()
+	a.Watch.Track(WatchJob{Hash: goodHash, Title: "Show.S01", SeriesID: 7, Wanted: []int{70}, Covers: []int{70, 71}})
+	a.Watch.tick(t.Context())
+	mu.Lock()
+	defer mu.Unlock()
+	if !reflect.DeepEqual(calls, []string{goodHash + ":0=7", goodHash + ":1=6"}) {
+		t.Fatalf("expanded priorities %v, jobs %+v", calls, a.Watch.Jobs())
 	}
 }
 

@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useState } from "react";
 import { toast } from "sonner";
-import type { GrabResult, Kind, MovieDetail, Release, SeriesDetail } from "./api";
+import type { FileInfo, GrabResult, Kind, MovieDetail, Release, SeriesDetail } from "./api";
 import { errText, grabFailure } from "./actions";
 import { PER_GRAB, WASTE_FACTOR, planEpisodes } from "./plan";
 import type { SearchState } from "./useSearch";
@@ -95,9 +95,22 @@ export function sheetSelection(
   const hidden = visible.length === plan.all.length ? 0 : selected.length - visible.filter(pending).length;
   if (hidden) return { selected, hidden, picksToGrab: [] };
 
-  // Keep the planner's episode assignments until the user changes the picks.
-  const unchanged = selected.length === planned.length && planned.every((p) => chosen.has(p.release.key));
-  return { selected, hidden, picksToGrab: unchanged ? planned : selected };
+  // Editing one row must not turn every retained pack into a manual
+  // grab of all its advertised episodes. A deselected single can still
+  // fall back to a retained pack if no other choice takes its place.
+  const kept = new Map(planned.filter((p) => chosen.has(p.release.key)).map((p) => [p.release.key, p]));
+  if (kept.size === planned.length && selected.length === planned.length) return { selected, hidden, picksToGrab: planned };
+  const unassigned = new Set(planned.filter((p) => !chosen.has(p.release.key)).flatMap((p) => p.fills));
+  for (const r of selected) {
+    if (!kept.has(r.key)) for (const id of r.covers ?? []) unassigned.delete(id);
+  }
+  const picksToGrab = selected.map((release) => {
+    const pick = kept.get(release.key);
+    if (!pick) return release;
+    const extra = (release.covers ?? []).filter((id) => unassigned.delete(id));
+    return extra.length ? { release, fills: [...pick.fills, ...extra] } : pick;
+  });
+  return { selected, hidden, picksToGrab };
 }
 
 /** "Best" for this selection: a 60-episode pack is a poor answer to "just episode 5". */
@@ -119,21 +132,23 @@ function manualPick(release: Release, wanted: number[], kind: Kind): PlanPick {
 }
 
 export async function grabWithRetries(
-  first: PlanPick[] | Release[], all: Release[], wanted: number[], kind: Kind, opts: GrabOpts, submit: Submit,
+  first: (PlanPick | Release)[], all: Release[], wanted: number[], kind: Kind, opts: GrabOpts, submit: Submit,
   previous: Iterable<Attempt> = [], queued = new Set<number>(),
 ) {
   const tried = new Set<string>();
+  const attempts = new Map<number, number>();
   const settled = new Set(queued);
   const uncertain = new Map<number, GrabResult>();
   const failed = new Map<number, GrabResult>();
   const requested = new Set(wanted);
   const blocked = new Set(queued);
   const reserve = (result: GrabResult, fills: number[], covers: number[]) => {
+    const unknown = uncertainSubmission(result);
     for (const id of fills) {
       settled.add(id);
       blocked.add(id);
+      if (unknown) uncertain.set(id, result);
     }
-    const unknown = uncertainSubmission(result);
     for (const id of covers) {
       if (unknown) {
         uncertain.set(id, result);
@@ -163,7 +178,7 @@ export async function grabWithRetries(
   });
   let sent = 0;
   let last: GrabResult | undefined;
-  for (let round = 0; round < 4 && picks.length; round++) {
+  for (let round = 0; picks.length; round++) {
     const retry = new Set<number>();
     for (const { release, fills } of picks) {
       const covers = kind === "tv" && release.covers?.length ? release.covers : fills;
@@ -187,13 +202,17 @@ export async function grabWithRetries(
         if (confirmed) failed.delete(id);
         else if (!settled.has(id)) {
           failed.set(id, result);
-          if (result.retryable) retry.add(id);
+          if (result.retryable) {
+            const count = (attempts.get(id) ?? 0) + 1;
+            attempts.set(id, count);
+            if (count < 4) retry.add(id);
+          }
         }
       }
       if (!result.retryable) reserve(result, fills, covers);
     }
     const remaining = [...retry].filter((id) => !settled.has(id));
-    if (!remaining.length || round === 3) break;
+    if (!remaining.length) break;
     const eligible = all.filter((r) => !tried.has(r.key) && !r.covers?.some((id) => blocked.has(id)));
     picks = planFor(eligible, remaining, kind).picks;
   }
@@ -206,28 +225,32 @@ export interface Grabber {
   busy: Set<string>;
   results: Map<string, GrabResult>;
   grab: (r: Release, opts?: GrabOpts) => Promise<number>;
-  grabAll: (rs: PlanPick[] | Release[], opts?: GrabOpts) => Promise<number>;
+  grabAll: (rs: (PlanPick | Release)[], opts?: GrabOpts) => Promise<number>;
+}
+
+function fileIdentity(file?: FileInfo) {
+  return file?.downloadId || file?.id || file?.added || file?.path || "";
 }
 
 /** Tracks in-flight grabs and their outcomes, shared by the card and the sheet. */
 export function useGrabber(plan: LivePlan, wanted: number[], detail: MovieDetail | SeriesDetail, onGrab: Submit, review: () => void): Grabber {
   const [busy, setBusy] = useState<Set<string>>(new Set());
-  const [history, setHistory] = useState({ detail, grabs: [] as Attempt[] });
   const { queued, owned } = useMemo(() => {
     const queued = new Set<number>();
-    const owned = new Set<number>();
+    const owned = new Map<number, string | number>();
     if ("seasons" in detail) {
       for (const season of detail.seasons) for (const e of season.episodes) {
         if (e.queued) queued.add(e.id);
-        if (e.hasFile) owned.add(e.id);
+        if (e.hasFile) owned.set(e.id, fileIdentity(e.file));
       }
     } else {
       if (detail.queued) queued.add(detail.tmdbId!);
-      if (detail.hasFile) owned.add(detail.tmdbId!);
-      for (const m of detail.collection?.movies ?? []) if (m.hasFile) owned.add(m.tmdbId);
+      if (detail.hasFile) owned.set(detail.tmdbId!, fileIdentity(detail.file));
+      for (const m of detail.collection?.movies ?? []) if (m.hasFile && !owned.has(m.tmdbId)) owned.set(m.tmdbId, "");
     }
     return { queued, owned };
   }, [detail]);
+  const [history, setHistory] = useState({ detail, owned, grabs: [] as Attempt[] });
   if (history.detail !== detail) {
     // Keep submissions across a refresh that hasn't caught up yet. Once
     // the queue or library takes over, its state governs future choices.
@@ -235,11 +258,11 @@ export function useGrabber(plan: LivePlan, wanted: number[], detail: MovieDetail
     const grabs: Attempt[] = [];
     if (same) {
       for (const [key, result] of history.grabs) {
-        const fills = result.fills.filter((id) => !queued.has(id) && !owned.has(id));
+        const fills = result.fills.filter((id) => !queued.has(id) && (!owned.has(id) || history.owned.get(id) === owned.get(id)));
         if (fills.length) grabs.push([key, { ...result, fills }]);
       }
     }
-    setHistory({ detail, grabs });
+    setHistory({ detail, owned, grabs });
   }
   const results = useMemo(() => {
     const current = new Map<string, PreviousGrab>();
@@ -261,7 +284,7 @@ export function useGrabber(plan: LivePlan, wanted: number[], detail: MovieDetail
   );
 
   const grabAll = useCallback(
-    async (rs: PlanPick[] | Release[], opts: GrabOpts = {}) => {
+    async (rs: (PlanPick | Release)[], opts: GrabOpts = {}) => {
       const { sent, last, error } = await grabWithRetries(rs, plan.all, wanted, detail.kind, opts, async (r, attempt) => {
         setBusy((s) => new Set(s).add(r.key));
         let out: GrabResult;
@@ -277,7 +300,7 @@ export function useGrabber(plan: LivePlan, wanted: number[], detail: MovieDetail
           });
         }
         setHistory((prev) => ({
-          detail: prev.detail,
+          ...prev,
           grabs: [...prev.grabs, [r.key, { ...out, fills: attempt.fills, covers: r.covers }]],
         }));
         return out;

@@ -132,17 +132,28 @@ func (n *Native) queued(key string) map[[2]int]bool {
 			continue
 		}
 		if j.Kind == media.Movie {
-			out[[2]int{}] = true
+			if !slices.ContainsFunc(j.Files, func(f NativeFile) bool { return f.Imported }) {
+				out[[2]int{}] = true
+			}
 			continue
 		}
-		for _, w := range j.Wanted {
-			out[w] = true
-		}
+		imported := map[[2]int]bool{}
 		for _, f := range j.Files {
-			if !f.Skipped && !f.Imported {
-				for _, e := range f.Placement.Episodes {
-					out[[2]int{f.Placement.Season, e}] = true
+			if f.Skipped {
+				continue
+			}
+			for _, e := range f.Placement.Episodes {
+				ep := [2]int{f.Placement.Season, e}
+				if f.Imported {
+					imported[ep] = true
+				} else {
+					out[ep] = true
 				}
+			}
+		}
+		for _, w := range j.Wanted {
+			if !imported[w] {
+				out[w] = true
 			}
 		}
 	}
@@ -234,7 +245,7 @@ func (n *Native) scanShow(t importer.Title, files []importer.LibraryFile, view s
 			continue
 		}
 		d := EpisodeDetail{ID: importer.EpisodeID(se[0], se[1]), Season: se[0], Number: se[1], Absolute: e.Absolute, AirDate: e.AirDate,
-			Aired: isAired, HasFile: has, Monitored: monitored, Queued: !has && queued[se]}
+			Aired: isAired, HasFile: has, Monitored: monitored, Queued: queued[se]}
 		if view == showDetails {
 			d.Title = e.Title
 			if d.Title == "" {
@@ -518,7 +529,7 @@ func (a *App) nativeMovieDetail(ctx context.Context, id int, withCollection bool
 	if d.HasFile {
 		d.File = nativeFileInfo(f)
 	}
-	d.Queued = !d.HasFile && n.queued(t.Key())[[2]int{}]
+	d.Queued = n.queued(t.Key())[[2]int{}]
 	return d, nil
 }
 
