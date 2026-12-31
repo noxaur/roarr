@@ -50,7 +50,7 @@ type Release struct {
 	Rejected      bool     `json:"rejected"`
 	Reasons       []string `json:"reasons,omitempty"`
 	Notes         []string `json:"notes,omitempty"`
-	SourceRank    int      `json:"sourceRank"`
+	MergeRank     int      `json:"mergeRank"`
 	audioRejected bool
 }
 
@@ -65,23 +65,34 @@ func (r Release) downloadLink() string {
 // hybrid magnet. A hash alone isn't a download link.
 func (a *App) checkDownload(rel Release) Release {
 	var ids []string
-	link := rel.downloadLink()
-	if scheme, _, _ := strings.Cut(link, ":"); strings.EqualFold(scheme, "magnet") {
-		ids = magnetIDs(link)
-		if len(ids) == 0 || rel.Protocol == "usenet" {
-			rel.Rejected = true
-			rel.Reasons = append(rel.Reasons, "invalid magnet link")
-		} else if rel.InfoHash == "" {
-			rel.InfoHash = ids[0]
-			rel.Key = releaseKey(rel)
+	valid := func(link string) bool {
+		if scheme, _, _ := strings.Cut(link, ":"); strings.EqualFold(scheme, "magnet") {
+			ids = magnetIDs(link)
+			return len(ids) > 0 && rel.Protocol != "usenet"
 		}
-		ids = slices.DeleteFunc(ids, func(id string) bool { return id == rel.InfoHash })
-	} else if link == "" {
+		u, err := url.Parse(link)
+		return err == nil && u.Hostname() != "" && (u.Scheme == "http" || u.Scheme == "https")
+	}
+	if rel.downloadLink() == "" {
 		rel.Rejected = true
 		rel.Reasons = append(rel.Reasons, "no download link")
-	} else if u, err := url.Parse(link); err != nil || u.Hostname() == "" || u.Scheme != "http" && u.Scheme != "https" {
-		rel.Rejected = true
-		rel.Reasons = append(rel.Reasons, "invalid download link")
+	} else if !valid(rel.downloadLink()) {
+		if rel.DownloadURL != "" && rel.MagnetURL != "" && valid(rel.MagnetURL) {
+			rel.DownloadURL = ""
+		} else {
+			rel.Rejected = true
+			rel.Reasons = append(rel.Reasons, "invalid download link")
+		}
+	}
+	if len(ids) > 0 {
+		if rel.InfoHash == "" {
+			rel.InfoHash = ids[0]
+			rel.Key = releaseKey(rel)
+		} else if len(rel.InfoHash) == 40 && !slices.Contains(ids, rel.InfoHash) {
+			rel.Rejected = true
+			rel.Reasons = append(rel.Reasons, "magnet and indexer hashes disagree")
+		}
+		ids = slices.DeleteFunc(ids, func(id string) bool { return id == rel.InfoHash })
 	}
 	rel = a.Verify.annotate(rel, ids...)
 	return a.Blocklist().annotate(rel, ids...)
@@ -283,40 +294,49 @@ func newAnnotator(t Target, prefs release.Prefs, langs func(kind media.Kind, id 
 }
 
 // A bare "complete" can also describe a movie edition.
-var tvPack = regexp.MustCompile(`(?i)\b(?:complete[ ._-]+series|all[ ._-]+seasons)\b`)
+var tvPack = regexp.MustCompile(`(?i)(?:\b|_)(?:complete[ ._-]+series|all[ ._-]+seasons)(?:\b|_)`)
 
-func matchesTitle(r *arr.SearchResult, info *release.Info, target *LibraryItem, titles []string, movie bool) bool {
-	if movie && (len(info.Seasons)+len(info.Episodes)+len(info.Absolute) > 0 || tvPack.MatchString(r.Title)) {
+func (an *annotator) matchesTitle(r *arr.SearchResult, info *release.Info, movie *MovieDetail) bool {
+	var target *LibraryItem
+	if movie != nil {
+		if len(info.Seasons)+len(info.Episodes)+len(info.Absolute) > 0 || tvPack.MatchString(r.Title) {
+			return false
+		}
+		target = &movie.LibraryItem
+	} else {
+		target = &an.t.Series.LibraryItem
+	}
+
+	// A shared ID can establish an unfamiliar alias but cannot erase
+	// another shared ID's disagreement. Ignore IDs missing on either side.
+	shared := false
+	agrees := func(a, b int) bool {
+		if a <= 0 || b <= 0 {
+			return true
+		}
+		shared = true
+		return a == b
+	}
+	if movie == nil && !agrees(r.TvdbID, target.TvdbID) || !agrees(r.TmdbID, target.TmdbID) {
 		return false
 	}
-	// An ID present on only one side says nothing. A shared ID can
-	// establish an unfamiliar alias, but cannot erase a conflicting ID.
-	shared := false
-	if !movie && r.TvdbID > 0 && target.TvdbID > 0 {
-		if r.TvdbID != target.TvdbID {
-			return false
-		}
-		shared = true
-	}
-	if r.TmdbID > 0 && target.TmdbID > 0 {
-		if r.TmdbID != target.TmdbID {
-			return false
-		}
-		shared = true
-	}
 	if r.ImdbID > 0 && target.ImdbID != "" {
-		if id, err := strconv.Atoi(strings.TrimPrefix(target.ImdbID, "tt")); err == nil && id > 0 {
-			if id != r.ImdbID {
-				return false
-			}
-			shared = true
+		if id, err := strconv.Atoi(strings.TrimPrefix(target.ImdbID, "tt")); err == nil && !agrees(r.ImdbID, id) {
+			return false
 		}
 	}
 	if info.Year > 0 && target.Year > 0 && info.Year != target.Year {
 		// Movie premieres and local release dates can straddle New Year.
-		return movie && shared && math.Abs(float64(info.Year-target.Year)) == 1
+		return movie != nil && shared && math.Abs(float64(info.Year-target.Year)) == 1
 	}
-	return shared || release.TitleMatches(info.Title, titles, target.Year)
+	if shared {
+		return true
+	}
+	titles := an.show.Titles
+	if movie != nil {
+		titles = append([]string{target.Title}, target.Aliases...)
+	}
+	return release.TitleMatches(info.Title, titles, target.Year)
 }
 
 func (an *annotator) annotate(r arr.SearchResult, movie *MovieDetail) Release {
@@ -328,7 +348,7 @@ func (an *annotator) annotate(r arr.SearchResult, movie *MovieDetail) Release {
 	// Prowlarr fills magnetUrl with its own http proxy link for some
 	// indexers. Sonarr and Radarr reject a pushed magnetUrl that is not a
 	// magnet, so only a real one stays a magnet.
-	if !strings.HasPrefix(rel.MagnetURL, "magnet:") {
+	if scheme, _, _ := strings.Cut(rel.MagnetURL, ":"); !strings.EqualFold(scheme, "magnet") {
 		if rel.DownloadURL == "" {
 			rel.DownloadURL = rel.MagnetURL
 		}
@@ -345,48 +365,38 @@ func (an *annotator) annotate(r arr.SearchResult, movie *MovieDetail) Release {
 	}
 	var entry *cachedTitle
 	rel.Info, entry = an.parsed.lookup(r.Title)
-	cand := release.Candidate{Title: r.Title, Size: r.Size, Seeders: rel.Seeders, Protocol: r.Protocol, Info: rel.Info}
-
+	rel.Match = an.matchesTitle(&r, &rel.Info, movie)
+	prefs, runtime := an.prefs, an.runtime
 	if movie != nil {
 		rel.Kind = string(release.KindMovie)
 		rel.MovieID = movie.TmdbID
-		rel.Match = matchesTitle(&r, &rel.Info, &movie.LibraryItem, append([]string{movie.Title}, movie.Aliases...), true)
-		rel.Key = releaseKey(rel)
-		rt := float64(movie.Runtime)
-		if rt == 0 {
-			rt = 115
+		prefs = an.movieLangs[movie.TmdbID].apply(prefs)
+		runtime = float64(movie.Runtime)
+		if runtime == 0 {
+			runtime = 115
 		}
-		p := an.movieLangs[movie.TmdbID].apply(an.prefs)
-		v := release.Score(cand, p, rt)
-		rel.audioRejected = v.AudioRejected
-		rel.Score, rel.Rejected, rel.Reasons, rel.Notes = v.Score, v.Rejected, v.Reasons, v.Notes
-		entry.rejectSubtitles(&rel, p.SubtitleLanguages)
-		if !rel.Match {
-			rel.Rejected = true
-			rel.Reasons = append(rel.Reasons, "different title")
+	} else {
+		rel.Kind = string(release.Classify(rel.Info))
+		if rel.Match {
+			rel.Covers = release.Covers(rel.Info, an.show)
 		}
-		return rel
-	}
-
-	rel.Kind = string(release.Classify(rel.Info))
-	rel.Match = matchesTitle(&r, &rel.Info, &an.t.Series.LibraryItem, an.show.Titles, false)
-	if rel.Match {
-		rel.Covers = release.Covers(rel.Info, an.show)
+		runtime *= float64(max(1, len(rel.Covers)))
 	}
 	rel.Key = releaseKey(rel)
-	eps := float64(len(rel.Covers))
-	if eps == 0 {
-		eps = 1
-	}
-	v := release.Score(cand, an.prefs, an.runtime*eps)
+	cand := release.Candidate{Title: r.Title, Size: r.Size, Seeders: rel.Seeders, Protocol: r.Protocol, Info: rel.Info}
+	v := release.Score(cand, prefs, runtime)
 	rel.audioRejected = v.AudioRejected
 	rel.Score, rel.Rejected, rel.Reasons, rel.Notes = v.Score, v.Rejected, v.Reasons, v.Notes
-	entry.rejectSubtitles(&rel, an.prefs.SubtitleLanguages)
+	entry.rejectSubtitles(&rel, prefs.SubtitleLanguages)
 	switch {
 	case !rel.Match:
+		reason := "different show"
+		if movie != nil {
+			reason = "different title"
+		}
 		rel.Rejected = true
-		rel.Reasons = append(rel.Reasons, "different show")
-	case len(rel.Covers) == 0 && !an.t.Series.Synthetic:
+		rel.Reasons = append(rel.Reasons, reason)
+	case movie == nil && len(rel.Covers) == 0 && !an.t.Series.Synthetic:
 		rel.Rejected = true
 		rel.Reasons = append(rel.Reasons, "episodes not recognised")
 	}
@@ -430,6 +440,7 @@ func (entry *cachedTitle) rejectSubtitles(rel *Release, need []string) {
 func releaseKey(r Release) string {
 	var key strings.Builder
 	if r.InfoHash != "" {
+		key.Grow(5 + len(r.InfoHash) + 8*len(r.Covers))
 		key.WriteString("hash:")
 		key.WriteString(r.InfoHash)
 	} else {
@@ -472,7 +483,7 @@ func newSession() *Session { return &Session{seen: map[string]*Release{}} }
 // Send this ordering with the result so independent browser streams
 // agree with the session. On the very same torrent an explicit audio
 // claim beats silence. A broken source cannot veto a working one.
-func (r *Release) sourceRank() int {
+func (r *Release) mergeRank() int {
 	switch {
 	case r.Rejected:
 		if r.InfoHash != "" && r.audioRejected && len(r.Reasons) == 1 {
@@ -489,8 +500,8 @@ func (r *Release) sourceRank() int {
 }
 
 func (r *Release) betterSource(cur *Release) bool {
-	if r.SourceRank != cur.SourceRank {
-		return r.SourceRank > cur.SourceRank
+	if r.MergeRank != cur.MergeRank {
+		return r.MergeRank > cur.MergeRank
 	}
 	if r.Seeders != cur.Seeders {
 		return r.Seeders > cur.Seeders
@@ -507,7 +518,7 @@ func (r *Release) betterSource(cur *Release) bool {
 // merge folds a release into the session. It returns the release to send
 // (new, or the updated existing one) and whether anything changed.
 func (s *Session) merge(r Release) (Release, bool) {
-	r.SourceRank = r.sourceRank()
+	r.MergeRank = r.mergeRank()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cur, ok := s.seen[r.Key]

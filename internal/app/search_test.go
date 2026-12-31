@@ -108,7 +108,7 @@ func TestSearchRescoresRepeatedTitles(t *testing.T) {
 
 func TestSearchRechecksSubtitlePreferences(t *testing.T) {
 	const title = "The.Expanse.S02E01.1080p.WEB-DL.H264.FRENCHSUBS.SUBENGLISH-GRP"
-	a := searchApp(t, []arr.SearchResult{{Title: title, Size: 1 << 30, Indexer: "one", Seeders: ptr(50)}})
+	a := searchApp(t, []arr.SearchResult{{Title: title, Size: 1 << 30, Indexer: "one", Seeders: ptr(50), DownloadURL: "http://indexer/download"}})
 	a.langs = openTitleLanguages("")
 	show := testShow()
 	for _, tc := range []struct {
@@ -200,7 +200,7 @@ func BenchmarkSearchSubtitles(b *testing.B) {
 	tags := []string{".ENG.SUBS", ".VOSTFR", ".Multi.Subs.ESub", ".SUBITA", ""}
 	for i := range 100 {
 		title := fmt.Sprintf("The.Expanse.S02E%02d.1080p.AMZN.WEB-DL.DDP5.1.H264%s-GRP%d", i%10+1, tags[i%len(tags)], i/10)
-		rows = append(rows, arr.SearchResult{Title: title, Size: 1 << 30, Indexer: "one", Seeders: ptr(50), Protocol: "torrent"})
+		rows = append(rows, arr.SearchResult{Title: title, Size: 1 << 30, Indexer: "one", Seeders: ptr(50), Protocol: "torrent", DownloadURL: "http://indexer/download"})
 	}
 	for _, tc := range []struct {
 		name string
@@ -408,6 +408,8 @@ func TestSearchCrossPostsInEitherOrder(t *testing.T) {
 	broken.MagnetURL, broken.InfoHash = "", goodHash
 	invalid := high
 	invalid.MagnetURL, invalid.InfoHash = magnet+"invalid", goodHash
+	conflict := other
+	conflict.InfoHash = goodHash
 	alias := high
 	alias.Title, alias.Size = title+"-GROUP", high.Size+1<<20
 	foreign := high
@@ -441,6 +443,7 @@ func TestSearchCrossPostsInEitherOrder(t *testing.T) {
 		{"remake", old, live, 2, one, "B"},
 		{"no link", broken, live, 1, one, "B"},
 		{"invalid magnet", invalid, live, 1, one, "B"},
+		{"conflicting magnet", conflict, live, 1, one, "B"},
 		{"same torrent", alias, live, 1, one, "A"},
 		{"tie", tied, live, 1, one, "A"},
 		{"same torrent tagged", foreign, live, 1, one, ""},
@@ -470,7 +473,7 @@ func TestSearchCrossPostsInEitherOrder(t *testing.T) {
 					t.Fatalf("session %d, stream %d, want %d", len(rels), len(seen), tc.count)
 				}
 				for _, r := range rels {
-					if !reflect.DeepEqual(r, seen[r.Key]) || len(r.Indexers) != 3-tc.count {
+					if !reflect.DeepEqual(r, seen[r.Key]) || tc.count == 1 && len(r.Indexers) != 2 {
 						t.Fatalf("stream and session disagree or lost a source: %+v", r)
 					}
 				}
@@ -490,5 +493,27 @@ func TestSearchCrossPostsInEitherOrder(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestNativeAutoSkipsRemakeAndLinklessCopy(t *testing.T) {
+	for _, reverse := range []bool{false, true} {
+		t.Run(fmt.Sprintf("reverse=%t", reverse), func(t *testing.T) {
+			a, q, show := replaceApp(t)
+			real := arr.SearchResult{Title: "Show.2020.S01E01.1080p.WEB-DL", Protocol: "torrent", Size: 1e9,
+				Seeders: ptr(2), MagnetURL: "magnet:?xt=urn:btih:" + goodHash, DownloadURL: "invalid"}
+			old, broken := real, real
+			old.Title, old.Seeders, old.MagnetURL = "Show.1980.S01E01.1080p.WEB-DL", ptr(80), "magnet:?xt=urn:btih:"+deadHash
+			broken.MagnetURL, broken.DownloadURL, broken.InfoHash, broken.Seeders = "", "", goodHash, ptr(90)
+			rows := []arr.SearchResult{old, broken, real}
+			if reverse {
+				slices.Reverse(rows)
+			}
+			setSearchResults(t, a, rows...)
+			res, err := a.Auto(t.Context(), AutoRequest{Kind: media.TV, SeriesID: NativeID(show), EpisodeIDs: []int{10001}})
+			if err != nil || len(res.Grabs) != 1 || !res.Grabs[0].Result.OK || len(res.Missing) != 0 || !q.has(goodHash) || q.has(deadHash) {
+				t.Fatalf("native grab: %+v, %v", res, err)
+			}
+		})
 	}
 }

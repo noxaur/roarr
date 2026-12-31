@@ -73,7 +73,7 @@ export function mergeRelease(releases: Map<string, Release>, next: Release) {
     releases.set(next.key, next);
     return;
   }
-  const order = next.sourceRank - cur.sourceRank || next.seeders - cur.seeders ||
+  const order = next.mergeRank - cur.mergeRank || next.seeders - cur.seeders ||
     next.score - cur.score || cur.indexerId - next.indexerId;
   const better = order > 0 || (order === 0 && next.guid < cur.guid);
   const indexers = Array.from(new Set([...cur.indexers, ...next.indexers]));

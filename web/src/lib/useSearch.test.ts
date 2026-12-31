@@ -6,7 +6,7 @@ import { finalReleases, mergeRelease, settleStreams, streamProgress } from "./us
 describe.each([false, true])("independent search streams, reversed=%s", (reverse) => {
   const a = {
     key: "hash:a:1", indexer: "A", indexerId: 1, indexers: ["A"], downloadUrl: "https://a/post",
-    seeders: 2, score: 60, sourceRank: 2, rejected: false, covers: [1],
+    seeders: 2, score: 60, mergeRank: 2, rejected: false, covers: [1],
   } as Release;
   const b = { ...a, indexer: "B", indexerId: 2, indexers: ["B"], downloadUrl: "https://b/post" };
 
@@ -17,7 +17,7 @@ describe.each([false, true])("independent search streams, reversed=%s", (reverse
   }
 
   it("keeps all indexers and the usable link, even against a higher seed count", () => {
-    const broken = { ...b, rejected: true, sourceRank: 0, seeders: 80, score: 73, downloadUrl: undefined };
+    const broken = { ...b, rejected: true, mergeRank: 0, seeders: 80, score: 73, downloadUrl: undefined };
     const rows = streamed(a, broken);
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ ...a, indexers: expect.arrayContaining(["A", "B"]) });
@@ -26,7 +26,7 @@ describe.each([false, true])("independent search streams, reversed=%s", (reverse
   });
 
   it("respects an explicit audio rejection for the same torrent", () => {
-    const rows = streamed(a, { ...b, sourceRank: 3, rejected: true, reasons: ["French audio"] });
+    const rows = streamed(a, { ...b, mergeRank: 3, rejected: true, reasons: ["French audio"] });
     expect(planFor(rows, [1], "tv").missing).toEqual([1]);
   });
 
