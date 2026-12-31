@@ -894,9 +894,15 @@ func TestPendingHybridSurvivesRestart(t *testing.T) {
 	}
 	online.Store(true)
 	n := newNative(a, a.DataDir)
+	// Another add found the same torrent under its second ID before
+	// the pending job's first poll.
+	if err := n.Track(NativeJob{Hash: goodHash, Kind: media.TV, TitleKey: show.Key(), Wanted: [][2]int{{1, 2}}}); err != nil {
+		t.Fatal(err)
+	}
 	n.tick(t.Context())
 	got := newNative(a, a.DataDir).Jobs()
-	if len(got) != 1 || got[0].Hash != goodHash || got[0].AlternateID != "" || !got[0].Seen {
+	if len(got) != 1 || got[0].Hash != goodHash || got[0].AlternateID != "" || !got[0].Seen ||
+		!reflect.DeepEqual(got[0].Wanted, [][2]int{{1, 1}, {1, 2}}) {
 		t.Fatalf("restored %+v", got)
 	}
 }
