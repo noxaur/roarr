@@ -29,8 +29,7 @@ type Title struct {
 	// a TVDB key that files and active downloads already reference.
 	LinkedTmdbID int `json:"linkedTmdbId,omitempty"`
 	// Partial means the episode list may miss whole seasons (a metadata
-	// lookup failed). Absolute numbers are then not derived from it, and
-	// files named only by an absolute number match nothing.
+	// lookup failed). Only explicit absolute numbers can then be used.
 	Partial bool `json:"partial,omitempty"`
 
 	// Library management (native mode). PutTitle keeps these from the
@@ -267,7 +266,7 @@ func EpisodesOf(rel string, pack release.Info, show release.Show, anime bool) (s
 		verified = true
 		seen := map[int]bool{}
 		for _, e := range info.Episodes {
-			if seen[e] || info.Excludes(season, e) || pack.Excludes(season, e) {
+			if seen[e] || info.Excludes(show, season, e) || pack.Excludes(show, season, e) {
 				continue
 			}
 			seen[e] = true
@@ -288,7 +287,7 @@ func EpisodesOf(rel string, pack release.Info, show release.Show, anime bool) (s
 	season = byID[ids[0]].Season
 	for _, id := range ids {
 		e := byID[id]
-		if e.Season != season || pack.Excludes(e.Season, e.Number) {
+		if e.Season != season || pack.Excludes(show, e.Season, e.Number) {
 			return 0, nil, false
 		}
 		eps = append(eps, e.Number)

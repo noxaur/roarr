@@ -1398,6 +1398,10 @@ func TestPlanTVCoverageConstraints(t *testing.T) {
 		t.Fatalf("placements %v", got)
 	}
 	title.Anime = true
+	ps, _ = PlanTV(rels("[Grp] Show - 03 [1080p].mkv", "The.Show.S01E04.mkv", "The.Show.S01E05.mkv"), "[Grp] Show (01-05) except #03-04 [1080p]", title)
+	if got := placements(ps); !slices.Equal(got, []string{"S01E05"}) {
+		t.Fatalf("absolute exceptions %v", got)
+	}
 	title.Episodes[5].Absolute = 6
 	ps, _ = PlanTV(rels("[Grp] Show - 03 [1080p].mkv", "[Grp] Show 06 [1080p].mkv", "[Grp] Show (04-07).mkv", "[Grp] Show - 06 (S02E02).mkv"), "Show", title)
 	if got := placements(ps); !slices.Equal(got, []string{"S01E03", "S02E01"}) {

@@ -86,13 +86,25 @@ func Covers(i Info, s Show) []int {
 					continue
 				}
 			}
-			if !i.Excludes(e.Season, e.Number) {
+			if !i.excludesEpisode(e.Season, e.Number) {
 				out = append(out, e.ID)
 			}
 		}
 	}
 	sort.Ints(out)
 	return slices.Compact(out)
+}
+
+// Excludes checks a file against a pack's explicit exceptions, even
+// when the pack and the file use different numbering systems.
+func (i *Info) Excludes(s Show, season, number int) bool {
+	if len(i.exceptAbsolute) == 0 {
+		return i.excludesEpisode(season, number)
+	}
+	ids := absoluteIDs(Info{Seasons: i.Seasons, Absolute: i.exceptAbsolute}, s)
+	return slices.ContainsFunc(s.Episodes, func(e Episode) bool {
+		return e.Season == season && e.Number == number && slices.Contains(ids, e.ID)
+	})
 }
 
 // UsesAbsolute includes names carrying both a leading absolute number
@@ -144,7 +156,7 @@ func absoluteIDs(i Info, s Show) []int {
 		}) {
 			continue
 		}
-		if !i.Excludes(e.Season, e.Number) {
+		if !i.excludesEpisode(e.Season, e.Number) {
 			out = append(out, e.ID)
 		}
 	}

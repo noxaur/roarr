@@ -143,9 +143,7 @@ func (i *Info) episodesIn(sn int) []int {
 	return i.other[sn]
 }
 
-// Excludes reports only an explicit exception. A pack without an
-// enumeration says nothing about other files found in the download.
-func (i *Info) Excludes(season, number int) bool {
+func (i *Info) excludesEpisode(season, number int) bool {
 	episodes, ok := i.except[season]
 	return ok && (episodes == nil || slices.Contains(episodes, number))
 }
@@ -158,6 +156,10 @@ func (i *Info) parseExceptions(s string) bool {
 			if m[2] != "" {
 				last = atoi(m[2])
 			}
+			if last < first || last-first >= 2000 {
+				return false
+			}
+			i.exceptAbsolute = rangeInts(first, last)
 			i.Absolute = slices.DeleteFunc(i.Absolute, func(n int) bool { return first <= n && n <= last })
 			return len(i.Absolute) > 0
 		}
@@ -182,7 +184,7 @@ func (i *Info) parseExceptions(s string) bool {
 
 // NumberCount bounds the storage used by the parsed title cache.
 func (i *Info) NumberCount() int {
-	n := len(i.Seasons) + len(i.Episodes) + len(i.Absolute)
+	n := len(i.Seasons) + len(i.Episodes) + len(i.Absolute) + len(i.exceptAbsolute)
 	for _, eps := range i.other {
 		n += len(eps)
 	}

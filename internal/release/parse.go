@@ -25,7 +25,8 @@ type Info struct {
 	Special    bool   `json:"special,omitempty"`
 	seasonDash bool   // "S02 - 06" can also mean season-local E06
 
-	other, except seasonSet
+	other, except  seasonSet
+	exceptAbsolute []int
 
 	Resolution int    `json:"resolution,omitempty"` // 2160, 1080, 720, 576, 480
 	Source     Source `json:"source,omitempty"`
