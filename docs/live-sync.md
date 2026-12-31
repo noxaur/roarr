@@ -51,19 +51,17 @@ discards the partial copy and any edits to its preview.
 
 ## Shelf rendering
 
-The browser keeps the full matching order for filtering, shortcuts and
-selection. Mounting every link made even switching views or selecting all
-proportional to the number of posters and episode cells. The shelf keeps
-nearby rows, both ends and neighbours of the keyboard cursor and focused
-link mounted so Tab and arrow keys can still reach every title.
+After the preview, every match has one native link in shelf order.
+Replacing distant rows with spacers breaks browser Find and screen-reader
+link navigation. Both views keep the same anchors so switching layouts
+preserves focus. The title stays selectable for Find. The fallback poster
+prints it as decoration so there is only one text match.
 
-The page owns scrolling, including history restoration. Spacers preserve
-its height without a nested scroller. A single estimated row height would
-drift because episode strips wrap and CSS grid tracks can differ by a
-fraction of a pixel. Measuring a full row gives each column's dimensions.
-The same row offsets place the spacers and hit-test a drag across titles
-that have scrolled out of the DOM. Browser Find can only see mounted links.
-The library filter searches every title received so far.
+A shared IntersectionObserver defers artwork, check marks and list details.
+Each link carries its type, year and status even before those details render.
+The grid keeps wrapping episode strips in the layout because their height
+depends on the column width. Stable row heights let the browser restore
+scroll positions and keep drag selection aligned without measuring rows.
 
 ## Recovery
 

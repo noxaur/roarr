@@ -12,7 +12,7 @@ const ready = extract(({ document, window }) => {
     case "/": {
       const titles = [...document.querySelectorAll("main a[data-sel]")];
       return heading === "Library" && ["tv:1", "movie:12"].every(key => document.querySelector(`main a[data-sel="${key}"]`)) &&
-        titles.every((title, i) => title.textContent?.endsWith(", selected") === [0, 2, 3].includes(i));
+        titles.every((title, i) => title.getAttribute("aria-label")?.endsWith(", selected") === [0, 2, 3].includes(i));
     }
     case "/tv/1":
       return heading === "Severance" && [...document.querySelectorAll("main button")].some(b =>
