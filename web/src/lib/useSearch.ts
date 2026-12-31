@@ -27,6 +27,7 @@ const empty = (): SearchState => ({ releases: new Map(), indexers: new Map(), do
 export type StreamEnd = "done" | "error";
 
 interface Stream {
+  params: Record<string, string>;
   cancel: () => void;
   end?: StreamEnd;
   error?: string;
@@ -139,7 +140,7 @@ export function useSearch(key: string, streams: Record<string, string>[]) {
       ref.current = { ...empty(), retrying: retrying.current };
       setState(ref.current);
     }
-    const want = new Map(streams.map((p) => [JSON.stringify(p), p]));
+    const want = new Map(searchStreams(streams, active.current).map((p) => [JSON.stringify(p), p]));
     for (const [k, st] of active.current) {
       if (!want.has(k)) {
         st.cancel();
@@ -148,7 +149,7 @@ export function useSearch(key: string, streams: Record<string, string>[]) {
     }
     for (const [k, params] of want) {
       if (active.current.has(k)) continue;
-      const st: Stream = { cancel: () => {}, indexers: new Map() };
+      const st: Stream = { params, cancel: () => {}, indexers: new Map() };
       active.current.set(k, st);
       st.cancel = streamSearch(retrying.current ? { ...params, retry: "1" } : params, (ev) => {
         if (active.current.get(k) !== st) return;
@@ -215,4 +216,31 @@ function applyBatch(s: Stream, b: Batch) {
   }
   cur.answered++;
   if (b.error) cur.errors.push(b.error);
+}
+
+// Keep the original show delivering its batches. Changing the selection only
+// replaces the priority boost and any additional exact queries.
+export function searchStreams(streams: Record<string, string>[], active: ReadonlyMap<string, Pick<Stream, "params" | "end" | "indexers">>) {
+  return streams.flatMap((params) => {
+    if (params.show !== "1") return [params];
+    const base = [...active.values()].find(({ params: p }) =>
+      p.show === "1" && p.id === params.id && p.tvdb === params.tvdb && p.tmdb === params.tmdb);
+    if (!base?.indexers.size || base.end === "error") return [params];
+
+    const show = base.params;
+    if (show.episodes === params.episodes && show.seasons === params.seasons) return [show];
+    const { episodes, seasons, ...target } = params;
+    const original = show.episodes?.split(",");
+    const extra = episodes?.split(",").filter((id) => !original?.includes(id));
+    const focus = seasons?.split(",").filter((s) => {
+      if (s === "0") return !show.seasons?.split(",").includes(s);
+      return base.end !== "done" || extra?.length;
+    });
+    if (!extra?.length && !focus?.length) return [show];
+
+    const follow: Record<string, string> = { ...target, show: "open" };
+    if (extra?.length) follow.episodes = extra.join(",");
+    if (focus?.length) follow.seasons = focus.join(",");
+    return [show, follow];
+  });
 }
