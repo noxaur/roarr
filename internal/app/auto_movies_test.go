@@ -46,7 +46,7 @@ func BenchmarkAutoMovies(b *testing.B) {
 				results[j] = arr.SearchResult{
 					Title:  fmt.Sprintf("Film.%d.2024.720p.WEB-DL.H264-GRP%d", tmdb, id*rows+j),
 					TmdbID: tmdb, IndexerID: id, Indexer: strconv.Itoa(id),
-					Size: 1 << 30, Seeders: ptr(10 + j), Protocol: "torrent",
+					Size: 1 << 30, Seeders: ptr(10 + j), Protocol: "torrent", DownloadURL: "http://indexer/download",
 				}
 			}
 			json.NewEncoder(w).Encode(results)
