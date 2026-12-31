@@ -59,6 +59,15 @@ type Patch struct {
 	Errors map[string]string `json:"errors"`
 }
 
+const LibraryFirstBatch = 64
+
+// LibraryUpdate carries either a patch or a temporary screen of titles.
+// A non-nil, empty preview withdraws the screen after a source change.
+type LibraryUpdate struct {
+	Patch
+	Preview []LibraryItem
+}
+
 type Library struct {
 	app *App
 
@@ -76,7 +85,8 @@ type Library struct {
 	errors             map[string]string
 	coldTV, coldMovies bool
 	kick               chan struct{}
-	subs               map[chan Patch]struct{}
+	subs               map[chan LibraryUpdate]struct{}
+	preview            []LibraryItem
 	last               Patch
 }
 
@@ -84,7 +94,7 @@ func newLibrary(a *App) *Library {
 	return &Library{
 		app: a, errors: map[string]string{},
 		coldTV: true, coldMovies: true,
-		kick: make(chan struct{}, 1), subs: map[chan Patch]struct{}{},
+		kick: make(chan struct{}, 1), subs: map[chan LibraryUpdate]struct{}{},
 	}
 }
 
@@ -92,10 +102,13 @@ func newLibrary(a *App) *Library {
 // available) and registration under one lock, so no patch falls between them.
 // cancel may be called more than once; a subscriber that falls behind is
 // dropped (its channel closes) and must resync.
-func (l *Library) Subscribe() (LibrarySnapshot, Patch, <-chan Patch, func()) {
+func (l *Library) Subscribe() (LibrarySnapshot, Patch, <-chan LibraryUpdate, func()) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	s := make(chan Patch, 8)
+	s := make(chan LibraryUpdate, 8)
+	if l.preview != nil {
+		s <- LibraryUpdate{Preview: l.preview}
+	}
 	l.subs[s] = struct{}{}
 	cancel := func() {
 		l.mu.Lock()
@@ -168,6 +181,10 @@ func (l *Library) changeSources(old, next *Clients) {
 	defer l.mu.Unlock()
 	l.published = l.started // discard loads still running against the old clients
 	if l.etag == "" {
+		if l.preview != nil {
+			l.preview = nil
+			l.sendLocked(LibraryUpdate{Preview: []LibraryItem{}})
+		}
 		return
 	}
 	errs := maps.Clone(l.errors)
@@ -250,20 +267,45 @@ func (l *Library) load(ctx context.Context, retry bool) bool {
 	}
 	l.started++
 	load := l.started
+	canPreview := l.etag == "" && l.preview == nil
 	l.mu.Unlock()
 
 	c := l.app.C()
 	var (
 		wg                  sync.WaitGroup
+		first               sync.Once
 		series              []arr.Series
 		movies              []arr.Movie
 		seriesErr, movieErr error
 	)
+	preview := func(shows []arr.Series, films []arr.Movie) {
+		if !canPreview || c.Sonarr == nil || c.Radarr == nil {
+			return
+		}
+		first.Do(func() {
+			if len(shows)+len(films) == 0 {
+				return
+			}
+			items := c.libraryItems(shows[:min(len(shows), LibraryFirstBatch)], films[:min(len(films), LibraryFirstBatch)])
+			l.mu.Lock()
+			defer l.mu.Unlock()
+			if load > l.published && l.etag == "" && l.preview == nil {
+				l.preview = items
+				l.sendLocked(LibraryUpdate{Preview: items})
+			}
+		})
+	}
 	if loadTV && c.Sonarr != nil {
-		wg.Go(func() { series, seriesErr = requireList(c.Sonarr.AllSeries(ctx)) })
+		wg.Go(func() {
+			series, seriesErr = requireList(c.Sonarr.AllSeries(ctx))
+			preview(series, nil)
+		})
 	}
 	if loadMovies && c.Radarr != nil {
-		wg.Go(func() { movies, movieErr = requireList(c.Radarr.Movies(ctx)) })
+		wg.Go(func() {
+			movies, movieErr = requireList(c.Radarr.Movies(ctx))
+			preview(nil, movies)
+		})
 	}
 	wg.Wait()
 
@@ -275,18 +317,7 @@ func (l *Library) load(ctx context.Context, retry bool) bool {
 		errs["radarr"] = movieErr.Error()
 	}
 
-	items := make([]LibraryItem, 0, len(series)+len(movies))
-	tv, movie := c.librarySource(media.TV), c.librarySource(media.Movie)
-	for _, s := range series {
-		it := seriesItem(s)
-		it.Source = tv
-		items = append(items, it)
-	}
-	for _, m := range movies {
-		it := movieItem(m)
-		it.Source = movie
-		items = append(items, it)
-	}
+	items := c.libraryItems(series, movies)
 	if !retry {
 		items = l.app.appendNativeItems(items)
 	}
@@ -321,6 +352,22 @@ func (l *Library) load(ctx context.Context, retry bool) bool {
 		slog.Warn("library refresh failed", "service", k, "err", v)
 	}
 	return coldTV || coldMovies
+}
+
+func (c *Clients) libraryItems(series []arr.Series, movies []arr.Movie) []LibraryItem {
+	items := make([]LibraryItem, 0, len(series)+len(movies))
+	tv, movie := c.librarySource(media.TV), c.librarySource(media.Movie)
+	for _, s := range series {
+		it := seriesItem(s)
+		it.Source = tv
+		items = append(items, it)
+	}
+	for _, m := range movies {
+		it := movieItem(m)
+		it.Source = movie
+		items = append(items, it)
+	}
+	return items
 }
 
 // applyLocked installs a freshly loaded library and delivers the change to
@@ -374,6 +421,7 @@ func (l *Library) installLocked(items []LibraryItem, errs map[string]string) {
 		}
 	}
 	l.items, l.byKey, l.etag, l.errors = items, byKey, etag, errs
+	l.preview = nil
 	l.publishLocked(p)
 }
 
@@ -401,16 +449,19 @@ func (l *Library) diffLocked(items []LibraryItem, byKey map[string]int, errs map
 	return p
 }
 
-// publishLocked drops a subscriber whose buffer is full instead of blocking
-// the load; the client reconnects with its etag and resyncs.
 func (l *Library) publishLocked(p Patch) {
 	l.last = Patch{}
 	if p.From != "" && len(p.Upsert)+len(p.Remove) <= 32 {
 		l.last = p
 	}
+	l.sendLocked(LibraryUpdate{Patch: p})
+}
+
+// A full subscriber buffer drops the connection so it can resync.
+func (l *Library) sendLocked(update LibraryUpdate) {
 	for s := range l.subs {
 		select {
-		case s <- p:
+		case s <- update:
 		default:
 			delete(l.subs, s)
 			close(s)
