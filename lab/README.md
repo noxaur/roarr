@@ -71,17 +71,38 @@ and import tests.
   only runs with results. A dash means no results arrived. Completion time,
   result counts and requests include every run. For an even sample count,
   medians average the middle pair.
-- `make swarm`, with the lab running: download-order strategies for season
-  packs on a local throttled swarm (3 seeders, `swarm/experiment.py`). The
-  first run builds the pack with ffmpeg in Docker and its torrent with
-  `swarm/maketorrent.py`, which needs `uv`. If either the torrent or its index
-  is missing, Make rebuilds both and restarts the mock indexer. The experiment
-  deletes its own pack under `/data/downloads/exp` between runs. It stops if
-  the same torrent is already downloading elsewhere. In `/tmp/swarm-results.json`,
-  stalled trials have `null` timings.
+- With the lab running, `make swarm` compares download order on three
+  throttled seeders. `swarm/experiment.py` sets priorities directly in
+  qBittorrent, starts the timer just before the start request and polls
+  every 250 ms until each file reports 100%. It deletes its own download
+  under `/data/downloads/exp` between runs and refuses to delete the same
+  torrent elsewhere. Stalls have `null` timings in `/tmp/swarm-results.json`.
+
+### Season pack
+
+The first swarm run builds ten 55-minute 720p H.264/AAC episodes (about
+850 MB total) with FFmpeg in Docker. The moving test pattern flips halfway
+through so samples from the two halves always differ. The duration matches
+the catalogue. The actual file sizes also pass default scoring when a
+preview assumes 45 minutes. Make uses
+`uv` to build the torrent and index together and restarts the mock indexer
+if either is missing. The old mislabeled 1080p pack stays on disk but is
+omitted from the new index. If the generator changes under an existing
+pack, Make stops before overwriting files that may still be seeding.
+
+The swarm timer measures file completion only. The standard Compose stack
+uses Sonarr and Radarr. To measure native playback separately, use
+`IMPORT_MODE=native`, shared download and library paths, and a metadata
+source for the series. Limit the feed to the seeded release so Auto cannot
+pick a catalogue entry without a payload. Time from **Get** and record
+qBittorrent file completion, verified import, Jellyfin listing and successful
+audio/video decode through Jellyfin separately.
 
 Run `python3 -B -m unittest discover -s lab` from the repository root to
-check the setup and swarm scripts without starting containers.
+check the setup and swarm scripts without starting containers. With local
+FFmpeg (libx264) and ffprobe, `go test -tags swarm -count=1 ./lab/swarm`
+generates a fresh pack in a temporary directory and checks it with roarr's
+release scorer and media verifier.
 
 Results: [../docs/experiments.md](../docs/experiments.md).
 

@@ -100,14 +100,16 @@ Two follow-ups came out of this:
 ## 3. Watch-first: the download order for a season pack
 
 **Setup.**
-- The pack: 10 synthetic 11-minute episodes, 30 MB each, made with ffmpeg.
-  They are long enough that Sonarr does not treat them as samples.
+- These measurements used the original ten 11-minute episodes, 30 MB each.
+  The current [lab pack](../lab/README.md#season-pack) is larger, so its
+  absolute timings are not comparable.
 - Three qBittorrent seeders capped at 2 MB/s each, with qBittorrent's
   embedded tracker.
-- The lab qBittorrent downloads the pack once per strategy
-  (`lab/swarm/experiment.py`), polling per-file progress every 250 ms.
+- `lab/swarm/experiment.py` controlled qBittorrent directly. Times start
+  at the start request and end at the first 250 ms poll showing each file
+  complete. They exclude Get, verification, import and playback.
 
-| strategy | episode 1 ready | episode 2 ready | mean wait per episode | whole pack |
+| strategy | file 1 complete | file 2 complete | mean wait per file | all files complete |
 |---|---|---|---|---|
 | qBittorrent default (rarest first) | 104.6 s | 100.7 s | 101.4 s | 104.6 s |
 | sequential | 47.9 / 61.5 s | 36.0 / 61.5 s | 83.5 / 76.0 s | 132.7 / 102.7 s |
@@ -137,8 +139,10 @@ read these as ranges.
 
 ### End to end (roarr → qBittorrent → Sonarr → Jellyfin)
 
-The same pack grabbed through roarr ("download anyway", because Sonarr
-refused it as too small), with watch-first:
+In a separate watch-first run, roarr sent the original pack to Sonarr
+with "download anyway" because Sonarr refused it as too small. This run
+tracked library visibility. It did not exercise native import or decode a
+Jellyfin stream.
 
 ```
   6.1s  E01 99%                             sonarr: ··········
