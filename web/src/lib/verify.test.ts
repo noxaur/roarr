@@ -140,6 +140,8 @@ describe("matching", () => {
     expect(checks.get(2)?.verdict).toBe(warn);
     expect(checks.get(2)?.fileName).toBe("Show - S01E02-E03.mkv");
     expect(outcome(checks.get(3)!)).toBe("warn");
+    const replaced = { ...pack, rejected: true, verdict: { ...verdict("fail"), file: "E01.mkv" } };
+    expect(outcome(forEpisodes([replaced], { id: 1 }, [{ id: 2, file: combined }]).get(2)!)).toBe("warn");
   });
   it("keeps movie warnings separate across library and download changes", () => {
     const film = rec({ source: "roarr", kind: "movie", tmdbId: 42, hash: "ab34", verdict: verdict("warn") });

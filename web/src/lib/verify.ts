@@ -114,7 +114,8 @@ export function forEpisodes(records: VerifyRecord[], show: Title, episodes: Pick
       const name = e.file.path.split(/[\\/]/).pop()!;
       const verdict = r.fileVerdicts[name];
       if (!verdict) continue;
-      r = { ...r, fileName: name, verdict, state: verdict.level === "skip" ? "pending" : "done" };
+      const rejected = r.rejected && r.verdict?.file === verdict.file;
+      r = { ...r, fileName: name, verdict, rejected, state: verdict.level === "skip" ? "pending" : "done" };
     }
     if (r && isFlagged(r)) checks.set(e.id, r);
   }

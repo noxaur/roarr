@@ -227,6 +227,26 @@ func TestNativeProbeSettings(t *testing.T) {
 			} else if err != nil || ok {
 				t.Fatalf("verification disabled: %+v, %v", rec, err)
 			}
+			// Restore the probe without restarting roarr.
+			exe, err := os.Executable()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(exe, filepath.Join(dir, "ffprobe")); err != nil {
+				t.Fatal(err)
+			}
+			v.runner = silentVideo
+			if err := v.beforeImport(t.Context(), c); err != nil {
+				t.Fatal(err)
+			}
+			got, ok := v.Record(goodHash)
+			if tc.enabled != nil && !*tc.enabled {
+				if ok {
+					t.Fatal("explicit off ignored after probe returned")
+				}
+			} else if !ok || got.State != "done" || got.Verdict.Level != verify.Warn {
+				t.Fatalf("probe did not recover: %+v", got)
+			}
 		})
 	}
 }
@@ -352,6 +372,12 @@ func TestNativePendingWithFailedSibling(t *testing.T) {
 	if err := v.beforeImport(t.Context(), c); !errors.Is(err, importer.ErrBadRelease) {
 		t.Fatal(err)
 	}
+	v.update(goodHash, func(r *VerifyRecord) {
+		r.Rejected, r.Regrab = true, &VerifyRegrab{Auto: true, Message: "replaced"}
+	})
+	if err := v.save(); err != nil {
+		t.Fatal(err)
+	}
 	v = newVerification(a, a.DataDir)
 	v.tools, v.runner = verify.Tools{FFprobe: "test"}, silentVideo
 	v.tick(t.Context())
@@ -360,7 +386,7 @@ func TestNativePendingWithFailedSibling(t *testing.T) {
 	if !r.Failed() || r.Verdict.File != c.Source || warn == nil || warn.Level != verify.Warn {
 		t.Fatalf("pending check did not recover independently: %+v", r)
 	}
-	if r, err := v.DismissFile(goodHash, filepath.Base(first.Path)); err != nil || !r.Failed() || len(r.FileVerdicts) != 1 {
+	if r, err := v.DismissFile(goodHash, filepath.Base(first.Path)); err != nil || !r.Failed() || !r.Rejected || r.Regrab == nil || len(r.FileVerdicts) != 1 {
 		t.Fatalf("keeping E01 cleared E02's failure: %+v, %v", r, err)
 	}
 }

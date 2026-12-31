@@ -158,8 +158,11 @@ func (v *Verification) Enabled() bool {
 	if s.Verify.Enabled != nil && !*s.Verify.Enabled {
 		return false
 	}
+	if !s.Import.Native() {
+		return v.tools.FFprobe != ""
+	}
 	// A configured native probe may be absent while its mount is down.
-	return v.tools.FFprobe != "" || s.Import.Native() && (s.Verify.Enabled != nil || strings.TrimSpace(os.Getenv("FFPROBE_PATH")) != "")
+	return s.Verify.Enabled != nil || strings.TrimSpace(os.Getenv("FFPROBE_PATH")) != "" || v.Tools().FFprobe != ""
 }
 
 func (v *Verification) revision() uint64 {
@@ -286,7 +289,9 @@ func (v *Verification) DismissFile(hash, filename string) (VerifyRecord, error) 
 		f.Dismissed = true
 		apply = func(rec *VerifyRecord) {
 			if rec.native[i].Verdict == f.Verdict {
-				rec.Rejected = false
+				if filename == "" {
+					rec.Rejected = false
+				}
 				rec.setNative(f)
 			}
 		}
@@ -427,9 +432,7 @@ func (v *Verification) tick(ctx context.Context) {
 			return
 		}
 		if r.Source == "roarr" {
-			if !r.Dismissed && !r.Rejected {
-				v.recheckNative(ctx, r, true)
-			}
+			v.recheckNative(ctx, r, true)
 			continue
 		}
 		if listFailed && len(r.Hash) == 40 {
