@@ -1048,7 +1048,7 @@ func (n *Native) importReady(ctx context.Context, j *NativeJob, t qbit.Torrent, 
 			}
 			s := f.Placement.Subtitles[k]
 			s.File.Path = n.resolve(t, s.File.Rel, s.File.Size)
-			if !fileExists(s.File.Path) && fileExists(s.File.Path+".!qB") {
+			if fileExists(s.File.Path + ".!qB") {
 				continue
 			}
 			out = append(out, s)

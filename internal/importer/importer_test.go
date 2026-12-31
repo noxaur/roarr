@@ -1353,7 +1353,7 @@ func TestImportReplayChecksFileIdentity(t *testing.T) {
 	if _, err := im.Import(t.Context(), req); err == nil || count != 1 {
 		t.Fatalf("adopted changed video: %v, hooks %d", err, count)
 	}
-	if _, _, err := im.AddSubtitles(res.Path, req.Hash, req.Release, tracks); !errors.Is(err, ErrVideoReplaced) {
+	if _, _, err := im.AddSubtitles(res.Path, req.Hash, req.Release, tracks); err == nil {
 		t.Fatalf("added subtitles to changed video: %v", err)
 	}
 	for _, path := range []string{res.Path, paths[0]} {

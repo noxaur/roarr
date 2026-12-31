@@ -555,10 +555,11 @@ Jellyfin never sees part of a file.
 ## Interrupted imports
 
 The library, the files and the download job cannot share one atomic save.
-Before changing any visible names, roarr stages the video and ready
-subtitles in their destination directory. A small journal beside
-`library.json` names the staged files, the sidecars that follow an upgrade
-and the originals to move aside. A move keeps the download until the
+Before copying, roarr records a private staging directory on the library
+filesystem so it can reclaim space from an interrupted copy. Before any
+visible rename, a small journal beside `library.json` names the staged
+files, the sidecars that follow an upgrade and the originals to move
+aside. A move keeps the download until the
 library save succeeds so a failed save can restore the original files
 without copying data back across filesystems. If source removal fails,
 the record retains the actual hardlink or copy method.
@@ -567,7 +568,9 @@ The importer saves video and subtitle ownership together. A returned
 error reverses the renames. After a process interruption the same
 placement can finish the renames and discard its own backups. Device,
 inode, size and modification time distinguish those files from another
-file that took the same name. A changed file stops recovery.
+file that took the same name. A changed file stops recovery. Native AV1
+conversion supplies both file identities so the record can follow a
+verified conversion and still accept late subtitles.
 
 When only `native.json` is behind, the library record identifies the title,
 release, torrent and relative paths that supplied the video and each new

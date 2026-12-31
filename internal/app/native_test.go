@@ -1006,6 +1006,7 @@ func TestNativeWaitsForFinalNameInActiveFolder(t *testing.T) {
 	dl := filepath.Join(dir, "downloads")
 	src := filepath.Join(dl, "temp", video)
 	writeLib(t, src+".!qB")
+	check(os.WriteFile(src, []byte("stale"), 0o644))
 	writeLib(t, filepath.Join(dl, "temp", sub))
 	for _, name := range []string{video, sub} {
 		check(os.WriteFile(filepath.Join(dl, name), []byte("stale"), 0o644))

@@ -287,7 +287,7 @@ func (im *Importer) Import(ctx context.Context, req Request) (Result, error) {
 			return Result{}, fmt.Errorf("another import is pending for %s", dest)
 		}
 		cand.Source, cand.Replacing = tx.Record.Source, tx.Replaced
-		if err := im.commit(tx, true); err != nil {
+		if err := im.commit(tx, &p); err != nil {
 			return Result{}, err
 		}
 	}
@@ -312,6 +312,9 @@ func (im *Importer) Import(ctx context.Context, req Request) (Result, error) {
 		}
 	}
 	src := p.Video.Path
+	if _, err := os.Stat(src + ".!qB"); err == nil {
+		return Result{}, fmt.Errorf("%w: waiting for the final name of %s", ErrRetryLater, src)
+	}
 	si, err := os.Stat(src)
 	if err != nil {
 		err = fmt.Errorf("download file is not readable from roarr (check QBIT_PATH_MAP): %w", err)
@@ -383,7 +386,7 @@ func (im *Importer) Import(ctx context.Context, req Request) (Result, error) {
 		return Result{}, err
 	}
 
-	tx = &pendingImport{Replaced: replace}
+	tx = &pendingImport{Replaced: replace, journal: im.journal(dest)}
 	for _, old := range replace {
 		if err := tx.backup(old); err != nil {
 			return Result{}, err
@@ -399,7 +402,7 @@ func (im *Importer) Import(ctx context.Context, req Request) (Result, error) {
 	}
 	method, id, err := tx.stage(p.Video, dest, im.cfg.Mode)
 	if err != nil {
-		return Result{}, err
+		return Result{}, errors.Join(err, tx.discard(filepath.Dir(dest)))
 	}
 	var follow []FileRecord
 	for _, old := range replace {
@@ -425,7 +428,7 @@ func (im *Importer) Import(ctx context.Context, req Request) (Result, error) {
 	res := Result{Path: dest, Replaced: replace, ImportedAt: tx.Record.ImportedAt}
 	res.Subtitles, res.SubtitleErrors = tx.stageSubtitles(p.Subtitles, im.cfg.Mode)
 	tx.keepSidecars(follow, strings.TrimSuffix(dest, filepath.Ext(dest)))
-	if err := im.commit(tx, false); err != nil {
+	if err := im.commit(tx, nil); err != nil {
 		return Result{}, err
 	}
 	im.afterImport(ctx, cand, tx, &res)
@@ -456,7 +459,8 @@ func (im *Importer) AddSubtitles(video, hash, release string, subs []SubtitleRef
 	}
 	if rec.Origin != nil {
 		if err := (placedFile{video, rec.Origin.Video}).check(); err != nil {
-			return nil, nil, ErrVideoReplaced
+			// The conversion callback can still be saving the new identity.
+			return nil, nil, err
 		}
 	}
 	tx, err := im.pending(video)
@@ -467,7 +471,7 @@ func (im *Importer) AddSubtitles(video, hash, release string, subs []SubtitleRef
 		if !tx.Record.ImportedAt.Equal(rec.ImportedAt) || tx.Record.Hash != rec.Hash {
 			return nil, nil, ErrVideoReplaced
 		}
-		if err := im.commit(tx, true); err != nil {
+		if err := im.commit(tx, &Placement{Subtitles: subs}); err != nil {
 			return nil, nil, err
 		}
 		rec = tx.Record
@@ -491,12 +495,14 @@ func (im *Importer) addSubtitles(rec FileRecord, subs []SubtitleRef) ([]string, 
 		rec.Origin = &origin
 	}
 	rec.Subtitles = slices.Clone(rec.Subtitles)
-	tx := &pendingImport{Record: rec}
+	tx := &pendingImport{Record: rec, journal: im.journal(rec.Path)}
 	placed, errs := tx.stageSubtitles(subs, im.cfg.Mode)
 	if len(tx.Install) > 0 {
-		if err := im.commit(tx, false); err != nil {
+		if err := im.commit(tx, nil); err != nil {
 			return nil, nil, err
 		}
+	} else if err := tx.discard(filepath.Dir(rec.Path)); err != nil {
+		return nil, nil, err
 	}
 	return placed, errs, nil
 }

@@ -30,8 +30,29 @@ func identify(path string) (fileIdentity, error) {
 	if !st.Mode().IsRegular() {
 		return fileIdentity{}, fmt.Errorf("%s is not a regular file", path)
 	}
+	return identityOf(st), nil
+}
+
+func identityOf(st os.FileInfo) fileIdentity {
 	stat := st.Sys().(*syscall.Stat_t)
-	return fileIdentity{uint64(stat.Dev), uint64(stat.Ino), st.Size(), st.ModTime().UnixNano()}, nil
+	return fileIdentity{uint64(stat.Dev), uint64(stat.Ino), st.Size(), st.ModTime().UnixNano()}
+}
+
+// Converted follows the exact input and output of a successful native
+// conversion, even when a subtitle arrives after the video changed inode.
+func (s *Store) Converted(path string, before, after os.FileInfo) error {
+	r, ok := s.Record(path)
+	if !ok || r.Path != path || r.Origin == nil || r.Origin.Video != identityOf(before) {
+		return nil
+	}
+	id := identityOf(after)
+	if err := (placedFile{path, id}).check(); err != nil {
+		return err
+	}
+	origin := *r.Origin
+	origin.Video = id
+	r.Origin, r.Size = &origin, id.Size
+	return s.Put(r)
 }
 
 type placedFile struct {
@@ -101,7 +122,10 @@ type pendingImport struct {
 	Record                 FileRecord
 	Replaced               []string
 	Backup, Carry, Install []fileRename
-	Sources                []placedFile // move mode keeps the source until ownership is saved
+	Sources                map[string]placedFile // move sources by torrent path
+
+	journal string
+	scratch placedFile
 }
 
 func (im *Importer) journal(dest string) string {
@@ -123,7 +147,7 @@ func (im *Importer) pending(dest string) (*pendingImport, error) {
 	if err != nil {
 		return nil, err
 	}
-	var tx pendingImport
+	tx := pendingImport{journal: path}
 	if err := json.Unmarshal(data, &tx); err != nil {
 		return nil, err
 	}
@@ -143,6 +167,44 @@ func (tx *pendingImport) backup(path string) error {
 	return nil
 }
 
+// A crash during a long copy must not strand a payload. Register the
+// private directory before copying and keep it registered through rollback.
+func (tx *pendingImport) prepare(dest string) error {
+	if tx.scratch.Path != "" {
+		return nil
+	}
+	dir := filepath.Dir(dest)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	if tx.journal != "" {
+		old := pendingImport{journal: tx.journal}
+		if err := old.loadStage(); err == nil {
+			if err := old.discard(dir); err != nil {
+				return err
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	path, err := os.MkdirTemp(dir, ".roarr-stage-")
+	if err != nil {
+		return err
+	}
+	st, err := os.Lstat(path)
+	if err == nil {
+		tx.scratch = placedFile{path, identityOf(st)}
+		if tx.journal != "" {
+			err = writeJournal(tx.journal+".stage", tx.scratch)
+		}
+	}
+	if err != nil {
+		_ = os.Remove(path)
+		tx.scratch = placedFile{}
+	}
+	return err
+}
+
 func (tx *pendingImport) stage(src SourceFile, dest string, mode Mode) (string, fileIdentity, error) {
 	id, err := identify(src.Path)
 	if err != nil {
@@ -151,7 +213,10 @@ func (tx *pendingImport) stage(src SourceFile, dest string, mode Mode) (string, 
 	if src.Size > 0 && src.Size != id.Size {
 		return "", fileIdentity{}, fmt.Errorf("%s has %d bytes, expected %d", src.Path, id.Size, src.Size)
 	}
-	tmp := filepath.Join(filepath.Dir(dest), ".roarr-new-"+rand.Text())
+	if err := tx.prepare(dest); err != nil {
+		return "", fileIdentity{}, err
+	}
+	tmp := filepath.Join(tx.scratch.Path, rand.Text())
 	transfer := mode
 	if mode == ModeMove {
 		transfer = ModeHardlink
@@ -167,25 +232,53 @@ func (tx *pendingImport) stage(src SourceFile, dest string, mode Mode) (string, 
 	}
 	tx.Install = append(tx.Install, fileRename{tmp, dest, staged})
 	if mode == ModeMove && filepath.Clean(src.Path) != filepath.Clean(dest) {
-		tx.Sources = append(tx.Sources, placedFile{src.Path, id})
+		if tx.Sources == nil {
+			tx.Sources = map[string]placedFile{}
+		}
+		tx.Sources[src.Rel] = placedFile{src.Path, id}
 		method = "move"
 	}
 	return method, staged, nil
 }
 
-func (tx *pendingImport) discard() {
-	for _, m := range tx.Install {
-		if (placedFile{m.From, m.ID}).check() == nil {
-			_ = os.Remove(m.From)
-		}
+func (tx *pendingImport) loadStage() error {
+	data, err := os.ReadFile(tx.journal + ".stage")
+	if err != nil {
+		return err
 	}
+	return json.Unmarshal(data, &tx.scratch)
 }
 
-func (tx *pendingImport) save(path string) error {
+func (tx *pendingImport) discard(dir string) error {
+	stage := tx.scratch
+	if stage.Path == "" {
+		return nil
+	}
+	if filepath.Dir(stage.Path) != dir || !strings.HasPrefix(filepath.Base(stage.Path), ".roarr-stage-") {
+		return fmt.Errorf("unexpected staging directory %s", stage.Path)
+	}
+	if st, err := os.Lstat(stage.Path); err == nil {
+		if id := identityOf(st); !st.IsDir() || id.Device != stage.ID.Device || id.Inode != stage.ID.Inode {
+			return fmt.Errorf("staging directory changed: %s", stage.Path)
+		}
+		if err := os.RemoveAll(stage.Path); err != nil {
+			return err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	tx.scratch = placedFile{}
+	if tx.journal != "" {
+		return os.Remove(tx.journal + ".stage")
+	}
+	return nil
+}
+
+func writeJournal(path string, value any) error {
 	if path == "" {
 		return nil
 	}
-	data, err := json.Marshal(tx)
+	data, err := json.Marshal(value)
 	if err != nil {
 		return err
 	}
@@ -200,16 +293,14 @@ func (tx *pendingImport) save(path string) error {
 	return os.Rename(tmp, path)
 }
 
-func (im *Importer) commit(tx *pendingImport, replay bool) error {
-	path := im.journal(tx.Record.Path)
-	if !replay {
-		if err := tx.save(path); err != nil {
-			tx.discard()
-			return err
+func (im *Importer) commit(tx *pendingImport, replay *Placement) error {
+	if replay == nil {
+		if err := writeJournal(tx.journal, tx); err != nil {
+			return errors.Join(err, tx.discard(filepath.Dir(tx.Record.Path)))
 		}
 	}
 	moves := slices.Concat(tx.Backup, tx.Carry, tx.Install)
-	if replay {
+	if replay != nil {
 		root := im.rootOf(tx.Record.TitleKey)
 		for _, m := range moves {
 			for _, p := range []string{m.From, m.To} {
@@ -217,6 +308,37 @@ func (im *Importer) commit(tx *pendingImport, replay bool) error {
 					return err
 				}
 			}
+		}
+		// Check the replacement before touching a restored original.
+		for _, m := range tx.Install {
+			if (placedFile{m.From, m.ID}).check() != nil {
+				if err := (placedFile{m.To, m.ID}).check(); err != nil {
+					return err
+				}
+			}
+		}
+		if tx.Install[0].To != tx.Record.Path {
+			if err := (placedFile{tx.Record.Path, tx.Record.Origin.Video}).check(); err != nil {
+				return ErrVideoReplaced
+			}
+		}
+		if err := tx.loadStage(); err != nil {
+			return err
+		}
+		// qBittorrent can finish the pack and rename the download while
+		// roarr is stopped. A matching name isn't enough to remove it.
+		relocate := func(f SourceFile) {
+			src, ok := tx.Sources[f.Rel]
+			if !ok || src.Path == f.Path || !errors.Is(src.check(), os.ErrNotExist) {
+				return
+			}
+			if current := (placedFile{f.Path, src.ID}); current.check() == nil {
+				tx.Sources[f.Rel] = current
+			}
+		}
+		relocate(replay.Video)
+		for _, sub := range replay.Subtitles {
+			relocate(sub.File)
 		}
 		// The save can finish before any or all backups are discarded.
 		// Never move the new video back into an already cleared backup.
@@ -229,24 +351,24 @@ func (im *Importer) commit(tx *pendingImport, replay bool) error {
 				}
 			}
 			tx.Record = r
-			return im.cleanup(tx, path)
+			return im.cleanup(tx)
 		}
 	}
 	for i, m := range moves {
 		if err := m.apply(); err != nil {
-			if replay {
+			if replay != nil {
 				return err
 			}
-			return tx.rollback(path, moves[:i], err)
+			return tx.rollback(moves[:i], err)
 		}
 	}
 	if err := im.store.replaceVideo(tx.Record, tx.Replaced); err != nil {
-		return tx.rollback(path, moves, fmt.Errorf("saving library.json: %w", err))
+		return tx.rollback(moves, fmt.Errorf("saving library.json: %w", err))
 	}
-	return im.cleanup(tx, path)
+	return im.cleanup(tx)
 }
 
-func (im *Importer) cleanup(tx *pendingImport, path string) error {
+func (im *Importer) cleanup(tx *pendingImport) error {
 	for _, m := range tx.Backup {
 		if (placedFile{m.To, m.ID}).check() == nil {
 			if err := os.Remove(m.To); err != nil {
@@ -254,13 +376,13 @@ func (im *Importer) cleanup(tx *pendingImport, path string) error {
 			}
 		}
 	}
-	for _, src := range tx.Sources {
+	for rel, src := range tx.Sources {
 		if src.check() != nil {
 			continue
 		}
 		if err := os.Remove(src.Path); err != nil {
 			slog.Warn("import: could not remove the source", "path", src.Path, "err", err)
-			if src.Path == tx.Record.Source {
+			if rel == tx.Record.Origin.Rel {
 				tx.Record.Method = "copy"
 				if src.ID == tx.Record.Origin.Video {
 					tx.Record.Method = "hardlink"
@@ -271,21 +393,25 @@ func (im *Importer) cleanup(tx *pendingImport, path string) error {
 			}
 		}
 	}
-	if path != "" {
-		return os.Remove(path)
-	}
-	return nil
+	return tx.retire()
 }
 
-func (tx *pendingImport) rollback(path string, moves []fileRename, cause error) error {
+// Unpublish the rename list before deleting staged files. Otherwise a
+// restart could back up a restored original with no replacement left.
+func (tx *pendingImport) retire() error {
+	if tx.journal != "" {
+		if err := os.Remove(tx.journal); err != nil {
+			return err
+		}
+	}
+	return tx.discard(filepath.Dir(tx.Record.Path))
+}
+
+func (tx *pendingImport) rollback(moves []fileRename, cause error) error {
 	for _, m := range slices.Backward(moves) {
 		if err := (fileRename{m.To, m.From, m.ID}).apply(); err != nil {
 			return errors.Join(cause, fmt.Errorf("undoing import: %w", err))
 		}
 	}
-	tx.discard()
-	if path != "" {
-		return errors.Join(cause, os.Remove(path))
-	}
-	return cause
+	return errors.Join(cause, tx.retire())
 }
