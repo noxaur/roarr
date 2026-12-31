@@ -210,13 +210,13 @@ const activity = {
   errors: {},
 };
 
-const seerr = process.env.MOCK_REQUESTS === "1";
+const withRequests = process.env.MOCK_REQUESTS === "1";
 const settings = {
   settings: {
     sonarr: { url: "http://sonarr:8989", apiKey: "xxx" },
     radarr: { url: "http://radarr:7878", apiKey: "xxx" },
     prowlarr: { url: "http://prowlarr:9696", apiKey: "xxx" },
-    seerr: seerr ? { url: "http://seerr:5055", apiKey: "xxx" } : { url: "", apiKey: "" },
+    seerr: withRequests ? { url: "http://seerr:5055", apiKey: "xxx" } : { url: "", apiKey: "" },
     jellyfin: { url: "", apiKey: "" },
     qbittorrent: { url: "http://qbit:8080", username: "admin", password: "x" },
     authMode: "none",
@@ -299,10 +299,11 @@ const verifyMessage = () => ({
 const standaloneMode = () => settings.settings.import.mode === "native" && !!settings.settings.import.standalone;
 const appStatus = () => ({ version: "mock", importMode: settings.settings.import.mode, standalone: standaloneMode(), library: keepers(), seerrAutoFetch: settings.settings.behaviour.seerrAutoFetch || standaloneMode(), languages: LANGUAGES });
 const statusMessage = () => ({ type: "status", ...appStatus() });
-const requests = seerr ? [
+const seerrConfigured = () => !!settings.settings.seerr?.url?.trim();
+const requests = withRequests ? [
   { id: 1, status: "pending", kind: "movie", title: "Dune", year: 2021, tmdbId: 438631, requestedBy: "Sam", createdAt: ago(25), available: "pending", inLibrary: false },
 ] : [];
-const requestsMessage = () => ({ type: "requests", pending: seerr ? requests.filter(r => r.status === "pending").length : null });
+const requestsMessage = () => ({ type: "requests", pending: seerrConfigured() ? requests.filter(r => r.status === "pending").length : null });
 const publishFeed = (message) => {
   for (const socket of liveSockets) wsSend(socket, message);
 };
@@ -712,6 +713,7 @@ async function handle(req, res) {
     json(res, settings);
     publishFeed(verifyMessage());
     publishFeed(statusMessage());
+    publishFeed(requestsMessage());
     return;
   }
   if (route === "GET /api/settings") return json(res, settings);
@@ -794,10 +796,11 @@ async function handle(req, res) {
     startTakeover();
     return json(res, takeoverPlan(), 202);
   }
+  const seerr = seerrConfigured();
   if (route === "GET /api/status") return json(res, { ...appStatus(), services: { prowlarr: { configured: true, ok: true, version: "2.0", ms: 12 }, sonarr: { configured: true, ok: true, version: "4.0", ms: 20 }, radarr: { configured: true, ok: true, version: "6.0", ms: 18 }, seerr: { configured: seerr, ok: seerr }, jellyfin: { configured: false, ok: false }, qbittorrent: { configured: true, ok: false, error: "connection refused" } } });
   if (route === "GET /api/requests") {
     const filter = u.searchParams.get("filter") || "all";
-    const items = requests.filter(r => filter === "all" || r.status === filter);
+    const items = seerr ? requests.filter(r => filter === "all" || r.status === filter) : [];
     return json(res, { items, configured: seerr, autoFetch: appStatus().seerrAutoFetch });
   }
   if ((m = route.match(/^POST \/api\/requests\/(\d+)\/(approve|decline)$/))) {

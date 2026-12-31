@@ -45,8 +45,16 @@ export function checkPage(name, large) {
     return evidence;
   }
 
+  if (name === "tv") {
+    const seasons = [...main.querySelectorAll("section button[aria-expanded]")].filter(button => button.innerText.startsWith("Season "));
+    const complete = seasons.length === 2 && seasons.every((button, i) =>
+      button.checkVisibility() && button.innerText.includes(`Season ${i + 1}`) &&
+      button.closest("section").querySelectorAll("button.cell").length === 10);
+    if (!complete) throw new Error("Expected two seasons of ten episodes each");
+    return `${title}, 2 seasons and 20 episodes`;
+  }
+
   const [selector, value] = {
-    tv: ["section button[aria-expanded]", "Season 1"],
     movie: ["section dl", "Bluray-2160p"],
     downloads: ['section a[href="/tv/1"]', "Severance"],
   }[name] ?? [];

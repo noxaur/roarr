@@ -62,6 +62,12 @@ test("large fixture streams the whole library and keeps the request badge in syn
   expect(await next("requests")).toMatchObject({ pending: 0 });
   expect((await api("/requests?filter=pending")).items).toHaveLength(0);
   expect((await api("/requests?filter=approved")).items).toMatchObject([{ id: request.id }]);
+
+  const { settings } = await api("/settings");
+  await api("/settings", { ...settings, seerr: { url: "", apiKey: "" } }, "PUT");
+  expect(await next("requests")).toMatchObject({ pending: null });
+  expect((await api("/status")).services.seerr.configured).toBe(false);
+  expect(await api("/requests")).toMatchObject({ configured: false, items: [] });
 });
 
 test("re-grab publishes a pending check before the confirmed result", async () => {

@@ -22,7 +22,7 @@ export function pageEvidence({ audits, runtimeError }) {
 
 export function summarize(reports) {
   const issues = new Set();
-  const unavailable = new Set();
+  const coverage = new Set();
   for (const report of reports) {
     pageEvidence(report);
     const { audits, categories, runWarnings } = report;
@@ -31,9 +31,9 @@ export function summarize(reports) {
       if (a.scoreDisplayMode === "error") issues.add(`${a.id} unavailable (${a.errorMessage})`);
       if (a.score === 0 && a.scoreDisplayMode === "binary") issues.add(a.id);
     }
-    for (const { id } of categories["agentic-browsing"]?.auditRefs ?? []) {
-      if (audits[id]?.score == null) unavailable.add(id);
-    }
+    const refs = categories["agentic-browsing"]?.auditRefs ?? [];
+    const scored = refs.filter(({ id }) => Number.isFinite(audits[id]?.score));
+    coverage.add(scored.length ? `${scored.length}/${refs.length} (${scored.map(ref => ref.id).join(", ")})` : "N/A");
   }
   const scores = categories.map(id => {
     const samples = reports.map(r => {
@@ -53,13 +53,13 @@ export function summarize(reports) {
     if (id === "cumulative-layout-shift") return value.toFixed(4);
     return Math.round(id === "total-byte-weight" ? value / 1024 : value);
   });
-  return { scores, values, issues: [...issues], unavailable: [...unavailable] };
+  return { scores, values, issues: [...issues], coverage: [...coverage].join(" or ") };
 }
 
 export function report(dir) {
   const read = file => JSON.parse(readFileSync(join(dir, file), "utf8"));
   const { builds, runs, chrome, node } = read("run.json");
-  const rows = [], findings = [], sources = [], agentic = new Set();
+  const rows = [], findings = [], sources = [];
   let version;
   for (const { name, mobile, large, id: scenario } of scenarios) {
     const title = `${mobile ? "Mobile" : "Desktop"} \`${routes[name]}\`${large ? " (2,000)" : ""}`;
@@ -75,9 +75,8 @@ export function report(dir) {
       const summary = summarize(reports);
       const label = `${title} · ${i + 1}`;
       const links = files.map((f, j) => `[${j + 1}](${f})`).join(" ");
-      sources.push(`| ${label} | ${reports[0].audits["roarr-page"].displayValue} | ${links} |`);
+      sources.push(`| ${label} | ${pageEvidence(reports[0])} | ${summary.coverage} | ${links} |`);
       if (summary.issues.length) findings.push(`- ${label} — ${summary.issues.join(", ")}`);
-      for (const id of summary.unavailable) agentic.add(id);
       return summary;
     });
     const compare = key => summaries[0][key].map((_, n) => summaries.map(s => s[key][n]).join(" → ")).join(" | ");
@@ -99,9 +98,8 @@ export function report(dir) {
     ...rows.map(r => `| ${r.title} | ${r.values} |`), "",
     "## Failed binary audits, audit errors and run warnings", "",
     ...(findings.length ? findings : ["None."]), "",
-    ...(agentic.size ? [`Lighthouse left ${[...agentic].join(", ")} unscored for Agentic Browsing in one or more runs.`] : []),
-    "See the JSON reports for individual audit applicability and performance diagnostics.", "",
     "## Page evidence and raw reports", "",
-    "| Route · build | Verified content | Runs |", "|---|---|---|", ...sources, "",
+    "Compare Agentic Browsing scores only where the same checks were scored. See each JSON for unscored checks and performance diagnostics.", "",
+    "| Route · build | Verified content | Agentic checks scored | Runs |", "|---|---|---|---|", ...sources, "",
   ].join("\n"));
 }
