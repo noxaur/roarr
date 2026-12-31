@@ -72,6 +72,7 @@ type Library struct {
 
 	etag               string
 	started, published uint64
+	retryOnError       uint64
 	errors             map[string]string
 	kick               chan struct{}
 	subs               map[chan Patch]struct{}
@@ -191,6 +192,18 @@ func (l *Library) Refresh(ctx context.Context) {
 	}
 }
 
+// The early load can reach an app still starting up. When discovery finishes,
+// give that load one more chance, even if its response is still in flight.
+func (l *Library) retryFailedLoad() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.started > l.published {
+		l.retryOnError = l.started
+	} else if len(l.errors) > 0 {
+		l.Refresh(context.Background())
+	}
+}
+
 // Only an explicit [] means the library is empty. On a decode error
 // even a nonempty slice may contain incomplete rows.
 func requireList[T any](items []T, err error) ([]T, error) {
@@ -250,6 +263,9 @@ func (l *Library) Load(ctx context.Context) {
 	if load > l.published {
 		l.published = load
 		l.applyLocked(items, errs)
+		if load == l.retryOnError && len(errs) > 0 {
+			l.Refresh(ctx)
+		}
 	}
 	l.mu.Unlock()
 	for k, v := range errs {

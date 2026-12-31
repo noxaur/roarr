@@ -88,6 +88,39 @@ func TestAutoMoviesCompleteNeedsEveryMovie(t *testing.T) {
 	}
 }
 
+func TestAutoMoviePicksMatchGrabAfterMerge(t *testing.T) {
+	a := testApp(t, &Clients{})
+	s := newSession()
+	hd := release.Parse("Movie.2024.1080p.WEB-DL")
+	s.merge(Release{Key: "blocked", MovieID: 1, Score: 120, Rejected: true, Info: hd})
+	s.merge(Release{Key: "below", MovieID: 1, Score: 110, Info: release.Parse("Movie.2024.720p.WEB-DL")})
+	s.merge(Release{Key: "backup", MovieID: 1, Score: 90, Info: hd})
+	s.merge(Release{Key: "winner", MovieID: 1, Score: 100, Info: hd})
+	s.merge(Release{Key: "zero", MovieID: 2, Info: hd})
+	s.merge(Release{Key: "unknown", Score: 100, Info: hd})
+
+	check := func(upgrade bool) moviePicks {
+		t.Helper()
+		got := a.liveMoviePicks(s, 2, upgrade)
+		want := pickMovies(2, a.cutoff(AutoRequest{Upgrade: upgrade}, s.All()))
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("upgrade=%t: got %+v, want %+v", upgrade, got, want)
+		}
+		return got
+	}
+	check(false)
+	before := check(true)
+	s.merge(Release{Key: "winner", MovieID: 1, Score: 105, Seeders: 1, Info: hd})
+	if !reflect.DeepEqual(before, check(true)) {
+		t.Fatal("a score change alone reset the stable decision")
+	}
+	s.merge(Release{Key: "winner", MovieID: 2, Score: 105, Seeders: 2, Info: hd})
+	after := check(true)
+	if complete(before) || before.best[1] != "winner" || !complete(after) || after.best[1] != "backup" {
+		t.Fatalf("before %+v, after %+v", before, after)
+	}
+}
+
 // fakeQueueArr is a Sonarr and Radarr with one aired episode and one movie,
 // both missing and both already in the queue.
 type fakeQueueArr struct {
@@ -387,6 +420,9 @@ func TestAutoBreaksScoreTiesConsistently(t *testing.T) {
 	for range 10 {
 		if got := pickMovies(1, s.All()).best[5]; got != "a" {
 			t.Fatalf("movie pick: %s", got)
+		}
+		if got := a.liveMoviePicks(s, 1, false).best[5]; got != "a" {
+			t.Fatalf("live movie pick: %s", got)
 		}
 		if got := a.episodeOptions(s, false, nil); len(got) != 3 || got[0].Key != "a" {
 			t.Fatalf("episode order: %+v", got)
