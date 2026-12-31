@@ -207,7 +207,7 @@ func TestNativeImportsSeasonPackEpisodeByEpisode(t *testing.T) {
 	}
 }
 
-func TestNativePackSkipsOnlyCompleteUnrequestedFiles(t *testing.T) {
+func TestNativePackWithAndWithoutAssignments(t *testing.T) {
 	a, _, dir := nativeLibraryApp(t)
 	n := a.Native
 	title := importer.Title{Kind: media.TV, Title: "The Show", TmdbID: 7, Folder: "My Show"}
@@ -228,12 +228,12 @@ func TestNativePackSkipsOnlyCompleteUnrequestedFiles(t *testing.T) {
 	); err != nil {
 		t.Fatal(err)
 	}
-	j := &NativeJob{Kind: media.TV, Wanted: [][2]int{{1, 6}}}
+	j := &NativeJob{Kind: media.TV}
 	src := []importer.SourceFile{
 		{Rel: "Show.S00E01.mkv", Size: 10},
 		{Rel: "Show.S01E01E02.mkv", Size: 20}, // E01 is only in the name, the record covers E02
 		{Rel: "Show.S01E03E04.mkv", Size: 30}, // only E03 exists
-		{Rel: "Show.S01E05E06.mkv", Size: 40}, // E06 requested
+		{Rel: "Show.S01E05E06.mkv", Size: 40}, // both exist
 		{Rel: "Show.S02E01.mkv", Size: 50},
 		{Rel: "Show.S02E02E03.mkv", Size: 60},
 		{Rel: "Show.S02E01.mp4", Size: 1},
@@ -244,7 +244,7 @@ func TestNativePackSkipsOnlyCompleteUnrequestedFiles(t *testing.T) {
 		index[f.Rel] = i
 	}
 	files, skips := n.placements(j, title, src, index)
-	want := []bool{true, false, false, false, false, true}
+	want := []bool{true, false, false, true, false, true}
 	if len(files) != len(want) || len(skips) != 1 || !strings.HasPrefix(skips[0], "Show.S02E01.mp4: ") {
 		t.Fatalf("files %+v, skips %v", files, skips)
 	}
@@ -255,6 +255,16 @@ func TestNativePackSkipsOnlyCompleteUnrequestedFiles(t *testing.T) {
 	}
 	if subs := files[4].SubIndexes; len(subs) != 1 || subs[0] != 7 {
 		t.Errorf("subtitle indexes %v", subs)
+	}
+
+	// E06 is an explicit replacement. Its file is indivisible, even
+	// though E05 was not selected. Missing files elsewhere stay off.
+	j.Wanted = [][2]int{{1, 6}}
+	files, _ = n.placements(j, title, src, index)
+	for _, f := range files {
+		if f.Skipped != (f.Index != 3) {
+			t.Errorf("assigned E06, got %+v", f)
+		}
 	}
 }
 
@@ -1155,5 +1165,86 @@ func TestNativeWaitsForFinalNameInActiveFolder(t *testing.T) {
 	n.tick(t.Context())
 	if j := n.Jobs()[0]; j.State != "done" || !reflect.DeepEqual(checked, []string{src, filepath.Join(dl, next)}) {
 		t.Fatalf("finished pack: %+v, checked %q", j, checked)
+	}
+}
+
+func TestNativeExtendsActivePackAssignments(t *testing.T) {
+	for _, watch := range []bool{true, false} {
+		t.Run(map[bool]string{true: "watch-first", false: "normal"}[watch], func(t *testing.T) {
+			fq := &swarmQBit{state: "downloading", torrents: map[string]qbit.Torrent{}, files: map[string][]qbit.File{goodHash: {
+				{Index: 0, Name: "Show.S01E01.mkv", Priority: 1},
+				{Index: 1, Name: "Show.S01E02.mkv", Priority: 1},
+				{Index: 2, Name: "Show.S01E03.mkv", Priority: 1},
+			}}}
+			var calls []string
+			a := nativeTestApp(t, t.TempDir(), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v2/app/webapiVersion":
+					w.Write([]byte("2.11.0"))
+					return
+				case "/api/v2/torrents/add":
+					if r.FormValue("stopped") != "true" || magnetHash(r.FormValue("urls")) != goodHash {
+						t.Error("pack should start stopped with the expected hash")
+					}
+					if fq.has(goodHash) {
+						http.Error(w, "already added", http.StatusConflict)
+						return
+					}
+				case "/api/v2/torrents/filePrio":
+					if r.FormValue("hash") != goodHash {
+						t.Error("wrong torrent")
+					}
+					fq.mu.Lock()
+					calls = append(calls, r.FormValue("id")+"="+r.FormValue("priority"))
+					fq.mu.Unlock()
+					return
+				}
+				fq.ServeHTTP(w, r)
+			}))
+			show := importer.Title{Kind: media.TV, Title: "Show", TmdbID: 7, Episodes: []importer.Episode{
+				{Season: 1, Number: 1}, {Season: 1, Number: 2}, {Season: 1, Number: 3},
+			}}
+			if err := a.Native.Store().PutTitle(show); err != nil {
+				t.Fatal(err)
+			}
+			grab := func(id int) {
+				t.Helper()
+				res, err := a.Grab(t.Context(), GrabRequest{Kind: media.TV, SeriesID: 7, EpisodeIDs: []int{id}, WatchFirst: &watch,
+					Release: Release{Title: "Show.S01.1080p.WEB-DL", MagnetURL: "magnet:?xt=urn:btih:" + goodHash}})
+				if err != nil || !res.OK || res.Hash != goodHash {
+					t.Fatal(res, err)
+				}
+				a.Native.tick(t.Context())
+			}
+			grab(10001)
+			fq.mu.Lock()
+			want := []string{"1|2=0"}
+			if watch {
+				want = append(want, "0=7")
+				fq.files[goodHash][0].Priority = qbit.PrioMax
+			}
+			fq.files[goodHash][1].Priority, fq.files[goodHash][2].Priority = 0, 0
+			if !reflect.DeepEqual(calls, want) {
+				t.Errorf("initial priorities %v, want %v", calls, want)
+			}
+			calls = nil
+			fq.mu.Unlock()
+
+			grab(10002)
+			fq.mu.Lock()
+			defer fq.mu.Unlock()
+			want = []string{"2=0", "1=1"}
+			if watch {
+				want[1] = "1=6"
+			}
+			if !reflect.DeepEqual(calls, want) {
+				t.Errorf("expanded priorities %v, want %v", calls, want)
+			}
+			jobs := newNative(a, a.DataDir).Jobs()
+			if len(jobs) != 1 || !reflect.DeepEqual(jobs[0].Wanted, [][2]int{{1, 1}, {1, 2}}) ||
+				len(jobs[0].Files) != 3 || jobs[0].Files[0].Skipped || jobs[0].Files[1].Skipped || !jobs[0].Files[2].Skipped {
+				t.Fatalf("after restart: %+v", jobs)
+			}
+		})
 	}
 }

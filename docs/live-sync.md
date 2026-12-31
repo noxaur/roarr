@@ -34,6 +34,19 @@ and older clients omit it.
 The first 64 titles fill a screen quickly. Subsequent batches grow fourfold
 up to 4,096 titles to share compression work while keeping each write bounded.
 
+On a server's first load, a streaming client with an empty `since` can
+also request `preview=1`. If Sonarr and Radarr are both configured, the
+first to answer can supply a `preview` of up to 64 titles while the other
+is pending. Taking them in upstream order avoids sorting a whole service
+twice. The server replays this screen to late subscribers and withdraws it
+with empty `items` if the library servers change. Older streaming clients
+omit the flag because they only understand consecutive batches.
+
+The preview has no etag and contributes nothing to batch offsets or server
+lookups. The combined sort can put those titles anywhere. The browser
+keeps their local edits visible and skips repeats while showing the growing
+prefix, then replaces the entire preview with the complete server copy.
+
 Each batch carries `items` and their zero-based `offset`. Only the last
 carries `etag` and `errors`. A nonempty `from` and a `remove` list on that
 batch make the collected items upserts for one patch. Otherwise they form a
@@ -106,6 +119,12 @@ answering, which hides Requests.
 Each subscriber keeps only the newest full value. A slow socket can skip
 an intermediate update without losing any state or needing a patch history.
 
+In the browser, activity has its own subscription. Putting each speed change
+in the shared React context made React walk even the unchanged download rows
+to find consumers. The feed reuses rows by ID when their full JSON matches.
+Comparing just progress and status could hide a file error or leave a retry
+pointing at the wrong episodes.
+
 Verification can hold a month of checks. Comparing JSON alone would still
 copy, sort and encode that history every two seconds. The feed reuses its
 last value while the record revision and enabled setting match. Only a
@@ -119,7 +138,7 @@ socket goes to `backoff` (1 s doubling to 30 s, reset once live) and back to
 `connecting`. Going online or making the tab visible skips the wait. A patch
 whose `from` differs from the held etag triggers an immediate reconnect.
 
-Before its first load the server has no etag. It withholds the library because an
+Before its first load the server has no etag. It withholds snapshots because an
 empty snapshot would blank a cached shelf. If the first patch (`from: ""`)
 arrives in one message, a client holding an etag reconnects to resync.
 A client without an etag treats its upserts as the whole shelf. The server

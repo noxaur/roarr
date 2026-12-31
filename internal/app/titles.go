@@ -282,7 +282,8 @@ func (a *App) sonarrSeries(ctx context.Context, id int, read seriesRead) (*Serie
 	wg.Add(2)
 	go func() { defer wg.Done(); s, errS = c.Sonarr.Series(ctx, id) }()
 	go func() { defer wg.Done(); eps, errE = c.Sonarr.Episodes(ctx, id) }()
-	if read == seriesPage || read == seriesRefresh {
+	full := read == seriesPage || read == seriesRefresh
+	if full {
 		wg.Add(2)
 		go func() { defer wg.Done(); files, errF = c.Sonarr.EpisodeFiles(ctx, id) }()
 		go func() { defer wg.Done(); queue, errQ = c.Sonarr.SeriesQueue(ctx, id) }()
@@ -299,6 +300,10 @@ func (a *App) sonarrSeries(ctx context.Context, id int, read seriesRead) (*Serie
 		if q.SeriesID == id && q.EpisodeID != 0 {
 			queued[q.EpisodeID] = true
 		}
+	}
+	// A pack sent straight to qBittorrent can be absent from Sonarr.
+	if full && a.Watch != nil {
+		a.Watch.addQueued(id, queued)
 	}
 	byFile := map[int]*arr.MediaFile{}
 	for i := range files {

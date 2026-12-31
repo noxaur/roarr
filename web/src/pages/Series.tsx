@@ -7,9 +7,9 @@ import { autoGet, run } from "@/lib/actions";
 import { bytes, plural, epCode, pad, pct } from "@/lib/format";
 import { useGrabber, useLivePlan } from "@/lib/releases";
 import { usePointerSelect } from "@/lib/select";
-import { useKeeper, useStore } from "@/lib/store";
+import { useKeeper, useActivity, useStore } from "@/lib/store";
 import { baseName, jobTag, useConverting } from "@/lib/transcode";
-import { forEpisodes, isBlocking, tag } from "@/lib/verify";
+import { forEpisodes, isBlocking, probePending, tag } from "@/lib/verify";
 import { useSearch } from "@/lib/useSearch";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -90,7 +90,8 @@ export function episodeFiles(episodes: EpisodeDetail[], all?: EpisodeDetail[]) {
 }
 
 function SeriesView({ d, reload, prefetch, watchFirst }: { d: SeriesDetail; reload: () => void; prefetch: boolean; watchFirst: boolean }) {
-  const { reloadLibrary, verify, activity } = useStore();
+  const { reloadLibrary, verify } = useStore();
+  const { activity } = useActivity();
   const { app, roarr } = useKeeper("tv");
   const seasons = useMemo(() => d.seasons.filter((s) => s.episodes.length > 0 || d.synthetic), [d]);
   const allEps = useMemo(() => seasons.flatMap((s) => s.episodes), [seasons]);
@@ -415,17 +416,21 @@ function SeriesView({ d, reload, prefetch, watchFirst }: { d: SeriesDetail; relo
         </C.Label>
         {record && (
           <>
-            <C.Item onSelect={() => verdict.regrab(record)}>
-              <RotateCcw /> Re-grab
-            </C.Item>
+            {!probePending(record) && (
+              <C.Item onSelect={() => verdict.regrab(record)}>
+                <RotateCcw /> Re-grab
+              </C.Item>
+            )}
             {!record.rejected && (
               <C.Item onSelect={() => verdict.recheck(record)}>
                 <RefreshCw /> Re-check
               </C.Item>
             )}
-            <C.Item onSelect={() => verdict.keep(record)}>
-              <ShieldCheck /> {record.rejected ? "Dismiss" : "Keep anyway"}
-            </C.Item>
+            {!probePending(record) && (
+              <C.Item onSelect={() => verdict.keep(record)}>
+                <ShieldCheck /> {record.rejected ? "Dismiss" : "Keep anyway"}
+              </C.Item>
+            )}
             <C.Sep />
           </>
         )}

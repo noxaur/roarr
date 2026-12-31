@@ -27,6 +27,11 @@ type libraryPatch struct {
 	app.Patch
 }
 
+type libraryPreview struct {
+	Type  string            `json:"type"`
+	Items []app.LibraryItem `json:"items"`
+}
+
 const (
 	livePing      = 30 * time.Second
 	liveWriteTime = 10 * time.Second
@@ -44,7 +49,7 @@ func (s *Server) live(w http.ResponseWriter, r *http.Request) {
 	}
 	defer conn.Close(websocket.StatusNormalClosure, "")
 
-	snap, last, patches, unsubscribe := s.app.Library.Subscribe()
+	snap, last, updates, unsubscribe := s.app.Library.Subscribe()
 	defer unsubscribe()
 	activity, activityCh, cancelActivity := s.app.ActivityLive.Subscribe()
 	defer cancelActivity()
@@ -59,8 +64,12 @@ func (s *Server) live(w http.ResponseWriter, r *http.Request) {
 	// cancels ctx when the socket goes away.
 	ctx := conn.CloseRead(r.Context())
 
+	q := r.URL.Query()
+	stream := q.Get("stream") == "1"
+	since := q.Get("since")
+	preview := stream && since == "" && q.Get("preview") == "1"
 	writeWS := writeLiveJSON
-	if r.URL.Query().Get("stream") == "1" {
+	if stream {
 		// Preview actions need to know who manages each title. The status
 		// feed reads local settings, even on its first poll.
 		if status == nil {
@@ -77,9 +86,8 @@ func (s *Server) live(w http.ResponseWriter, r *http.Request) {
 		writeWS = writeLibraryStream
 	}
 
-	// Before the first load there is nothing to say: an empty snapshot would
-	// blank a cached shelf. The first patch (from "") makes the client resync.
-	if first := firstLibrary(r.URL.Query().Get("since"), snap, last); first != nil && !writeWS(ctx, conn, first) {
+	// An empty snapshot before the first load would blank a cached shelf.
+	if first := firstLibrary(since, snap, last); first != nil && !writeWS(ctx, conn, first) {
 		return
 	}
 	for _, v := range []json.RawMessage{activity, verify, status, requests} {
@@ -96,11 +104,15 @@ func (s *Server) live(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-ctx.Done():
 			return
-		case p, ok := <-patches:
+		case update, ok := <-updates:
 			if !ok {
 				return
 			}
-			if !writeWS(ctx, conn, libraryPatch{Type: "patch", Patch: p}) {
+			if update.Preview != nil {
+				if preview && !writeLiveJSON(ctx, conn, libraryPreview{Type: "preview", Items: update.Preview}) {
+					return
+				}
+			} else if !writeWS(ctx, conn, libraryPatch{Type: "patch", Patch: update.Patch}) {
 				return
 			}
 			continue
@@ -159,7 +171,7 @@ func writeLibraryStream(ctx context.Context, conn *websocket.Conn, msg any) bool
 			last.From, last.Remove = m.From, m.Remove
 		}
 	}
-	const first = 64
+	const first = app.LibraryFirstBatch
 	if len(items) <= first {
 		return writeLiveJSON(ctx, conn, msg)
 	}

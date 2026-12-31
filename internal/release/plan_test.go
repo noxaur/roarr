@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"slices"
 	"strconv"
 	"testing"
 )
@@ -76,8 +77,12 @@ func TestPlanParity(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.Name, func(t *testing.T) {
-			if got := PlanEpisodes(tc.Wanted, tc.Options); !reflect.DeepEqual(got, tc.Expected) {
-				t.Fatalf("got %+v, want %+v", got, tc.Expected)
+			for range 2 {
+				if got := PlanEpisodes(tc.Wanted, tc.Options); !reflect.DeepEqual(got, tc.Expected) {
+					t.Fatalf("got %+v, want %+v", got, tc.Expected)
+				}
+				slices.Reverse(tc.Wanted)
+				slices.Reverse(tc.Options)
 			}
 		})
 	}

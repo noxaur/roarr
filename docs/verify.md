@@ -6,9 +6,8 @@ the downloads Sonarr and Radarr queue and acts on the verdict. Direct
 watch-first packs can bypass the Sonarr queue, so the verifier also uses
 the planned episode files. It keeps their qBittorrent indices so a
 recheck after the watch job expires still ignores unselected videos.
-Executable files count even when deselected. A native download is
-verified when its first file is imported for the reasons in
-[native-import.md](native-import.md#hook-points).
+Executable files count even when deselected. Native downloads use a
+[before-import hook](native-import.md#hook-points) for each video.
 
 ## What each check decides
 
@@ -24,9 +23,9 @@ verified when its first file is imported for the reasons in
 
 - The payload check runs first and alone because it needs no access to the
   files. An executable is a failure even when roarr cannot see the disk.
-- One file stands for the download: the first episode of a pack, the largest
-  file of a movie. A pack is judged as soon as that episode is complete, so
-  a fake is caught long before the rest has downloaded.
+- For Sonarr and Radarr, one file stands for the download, either the first
+  episode of a pack or the largest movie file. Checking the first episode
+  catches a fake long before the rest has downloaded.
 - Duration: a known runtime decides alone, by ratio, so a one-minute short
   that runs its length passes. The flat floors (under two minutes is a
   sample) apply only when the runtime is unknown.
@@ -49,11 +48,14 @@ verified when its first file is imported for the reasons in
   tracks is not judged, because the burned-in subtitles may be the wanted
   ones.
 
-A native warning stays with the files that download imported after it
-leaves the queue. A pack can supply several episodes and a later grab can
-replace just one. Title pages therefore use the download ID on each
-current file. In a Sonarr or Radarr library, both the mapped path and the
-title must match the native import record.
+A native pack has one download row because replacement and blocklisting
+act on the torrent. Its summary shows a failure first, then an unresolved
+probe, a warning, an optional skip or a pass. Episode pages use both the
+download ID and the library filename so a warning follows only the
+affected file, including every episode it covers. In a Sonarr or Radarr
+library the mapped path and title must match the native import record.
+Keeping a warning accepts only that video. A pending probe cannot be
+dismissed, even if another episode in the same pack can.
 
 ## Audio and subtitle languages
 
@@ -79,17 +81,23 @@ on a title page while Admin was open.
 
 ## A failed download is replaced at once
 
-A `fail` blocklists the release, removes the download and anything it
-imported, and grabs the next best, with no one asked. The switch that made
-this optional (`VERIFY_AUTO_REGRAB`) is gone: a fake or a download in the
-wrong language is never what was asked for, and waiting for a person only
-delays the right file. A recheck someone starts by hand does not re-grab;
-they decide what to do with its verdict.
+A `fail` blocklists the release, removes the download and grabs the
+next best. Sonarr and Radarr imports linked to the failed download are
+removed. Previously imported native files stay because each video is
+judged separately. A manual recheck leaves the decision to the person
+who requested it.
 
 A qBittorrent lookup failure defers verification. Falling back to the
 download folder on an API error could judge a partial download and trigger
 a replacement. A successful lookup that finds no torrent still allows the
 folder check for other clients.
+
+Search indexes blocked downloads by hash and release name. Rebuilding
+once per verification revision keeps repeated searches fast and lets a
+recheck or dismissal take effect even on cached results. A matching hash
+identifies a download more precisely than a shared name, so its reason
+wins. If only the name matches, search shows the first blocked download
+in the history's newest-first order.
 
 ## A check that could not run is not a pass
 
@@ -112,9 +120,17 @@ That verdict stays pending on disk so a restart preserves the final check.
 Canceling a manual recheck restores the previous state so a finished job
 stays out of the automatic replacement queue.
 
-Native rechecks use the original video and its matched subtitles. If the
-original has moved, the existing verdict stands. Other clients can leave
-the queue before a recheck, so roarr keeps the completed output path in
+Native rechecks keep each source name and its matched subtitles because
+library names omit release claims. After a move or seed cleanup, only a
+library record with the same title, hash and original source can supply
+the video. If both copies are gone the verdict stands. The import loop
+retries outstanding probes before placement. The verifier retries those
+already in the library, including skips saved by earlier versions, without
+starting automatic replacement. An outstanding probe survives queue
+expiry and a failure on a different video in the pack.
+
+Other clients can leave the queue before a recheck, so roarr keeps the
+completed output path in
 `verify.json`. A dismissal takes effect only after its write succeeds,
 so a failed write keeps the same release blocked in memory and on disk.
 

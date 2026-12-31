@@ -153,7 +153,7 @@ export function ReleaseSheet(p: ReleaseSheetProps) {
   const live = indexers.filter((i) => !i.disabled);
   const answered = live.filter((i) => i.answered >= i.queries).length;
   const failed = live.filter((i) => i.answered >= i.queries && i.errors.length > 0 && i.errors.length >= i.answered);
-  const { selected, hidden, picksToGrab } = sheetSelection(plan, list, chosen, grabber.results);
+  const { selected, hidden, picksToGrab } = sheetSelection(plan, list, chosen, grabber.results, grabber.pendingPicks);
   const missing = plan.missing;
   const missingLabel = p.kind === "movie" ? p.movieLabel : p.epLabel;
   const unit = p.kind === "movie" ? "movie" : "episode";

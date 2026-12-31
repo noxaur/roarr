@@ -11,7 +11,7 @@ Get ─► Prowlarr link ─► qBittorrent (category QBIT_CATEGORY)
                                │
           roarr native loop ◄──┘ every 2 s
           1. plan: map torrent files to episodes / main movie file
-             skip samples, extras, episodes already in the library
+             skip samples, extras and files outside the assignment
           2. watch-first packs: sequential, rolling file priority
           3. per finished file: before-import hooks
              ─► hardlink | copy | move into TV_ROOT / MOVIES_ROOT
@@ -250,6 +250,15 @@ A stopped magnet with an empty file list has to start first to fetch metadata.
 Client and storage errors stay on the job while polling continues. A failed
 delete stops replacement before library files are removed or another grab
 starts.
+
+Native and watch-first jobs select a video if it contains an assigned
+episode, including a requested replacement. A multi-episode video is
+indivisible. Only grabs without assignments take every missing episode.
+Checking the library alone would select a queued single again as a pack
+extra. Conversely, a pack title cannot prove that an unassigned episode
+will arrive, so it cannot satisfy a failed single. When qBittorrent reuses
+an active native torrent, its job keeps the earlier assignments and import
+progress while enabling the additional files.
 
 qBittorrent reports a full disk as `error` and does not resume just because
 space returns. Its torrent list provides no more specific cause. Once a
@@ -625,22 +634,19 @@ hooks can refuse or postpone it, after-import hooks see it once it is in
 import loop starts. They give native imports what arr mode gets from
 polling Sonarr and Radarr, which see nothing of a native import.
 
-- **Verification, before the import.** The first file of a download that
-  reaches the importer is verified, and its verdict counts for the whole
-  download, as in arr mode. A `fail` keeps every file of the download out
-  of the library, stops the download, and replaces it with another release
-  (see [Failed downloads](#failed-downloads-and-the-blocklist)). `warn` and `skip` do not hold a file back, and
-  nothing is checked when verification is off. A dismissed verdict lets a
-  later import of the download through.
-  - Arr mode cannot hold a file back, because Sonarr and Radarr import it
-    themselves. Native mode can, so the fake never reaches Jellyfin.
-  - Only the file that is imported is checked, not the torrent's file
-    list. roarr imports only the videos it planned, so an executable in
-    the torrent never reaches the library. The importer already knows the
-    path, so `VERIFY_PATH_MAP` is not necessary.
-  - The check runs in the import loop, like a copy or an unpack. A check
-    in the background, with the file kept pending until it is done, was
-    rejected: it adds state for a wait of one check per download.
+- **Verification, before the import.** Each finished video is checked
+  before the importer can move an existing file aside. One pack can hold
+  both a playable episode and an audio-only file. Checking on placement
+  lets the first episode play while the others download and keeps an
+  unchecked sibling from inheriting its verdict. Only planned videos
+  reach this hook, so it uses their local paths and matched subtitles.
+  - A failure stops the release and starts [replacement](#failed-downloads-and-the-blocklist).
+    Previously imported episodes stay. Warnings and optional picture
+    skips allow import. A dismissal covers only the selected video.
+  - A skipped stream probe leaves the file pending. This wait is visible
+    in Downloads and survives the import timeout because a missing tool
+    says nothing about the media. See [verification](verify.md) for
+    rechecks after cleanup.
 - **Conversion, after the import.** The library file goes to the same
   transcode queue as an import from the Sonarr/Radarr history, so the
   same rules decide if it is converted. The converter keeps the path, so

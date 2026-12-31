@@ -1,8 +1,8 @@
-import { createContext, startTransition, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, startTransition, useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { api, type ActivityItem, type AppStatus, type Kind, type LibraryItem, type VerifyRecord } from "./api";
 import { LiveSync } from "./liveSync";
 import { ARR_KEEPERS, appName } from "./keeper";
-import { downloadGroups } from "./activity";
+import { createActivityFeed, downloadGroups } from "./activity";
 import { forgetTitles } from "./cache";
 
 export { isActive, needsYou } from "./activity";
@@ -19,9 +19,7 @@ interface Store {
   reloadLibrary: (hard?: boolean, opts?: { throwOnError: boolean }) => Promise<void>;
   /** Changes titles in the browser at once, before the server confirms. */
   patchLibrary: (keys: Iterable<string>, patch: Partial<LibraryItem>) => void;
-  activity: ActivityItem[];
-  /** Upstreams whose queue could not be read. */
-  activityErrors: Record<string, string>;
+  activityFeed: ReturnType<typeof createActivityFeed>;
   reloadActivity: () => void;
   /** Download check records, newest first. */
   verify: VerifyRecord[];
@@ -140,8 +138,7 @@ export function StoreProvider({ children, user }: { children: ReactNode; user?: 
   const [libraryLoaded, setLoaded] = useState(!!snapshot);
   const [libraryFailure, setLibraryFailure] = useState("");
   const [disconnected, setDisconnected] = useState(false);
-  const [activity, setActivity] = useState<ActivityItem[]>([]);
-  const [activityErrors, setActivityErrors] = useState<Record<string, string>>({});
+  const [activityFeed] = useState(createActivityFeed);
   const [verifyEnabled, setVerifyEnabled] = useState<boolean>();
   const [verify, setVerify] = useState<VerifyRecord[]>([]);
   const [pendingRequests, setPending] = useState<number | null>(null);
@@ -209,10 +206,7 @@ export function StoreProvider({ children, user }: { children: ReactNode; user?: 
         setLoaded(true);
         setLibraryFailure("");
       },
-      onActivity: (items, errors) => {
-        setActivity(items);
-        setActivityErrors(errors);
-      },
+      onActivity: activityFeed.update,
       onVerify: (items, enabled) => {
         setVerify(items);
         setVerifyEnabled(enabled);
@@ -234,12 +228,12 @@ export function StoreProvider({ children, user }: { children: ReactNode; user?: 
       machine.destroy();
       sync.current = null;
     };
-  }, []);
+  }, [activityFeed]);
 
   const failure = disconnected ? "The live library connection is down. Retrying…" : libraryFailure;
   const errors = failure ? { ...libraryErrors, library: failure } : libraryErrors;
   return (
-    <Ctx.Provider value={{ user, library, pinned, setPinned, libraryErrors: errors, libraryLoaded, reloadLibrary, patchLibrary, activity, activityErrors, reloadActivity, verify, verifyEnabled, reloadVerify, pendingRequests, appStatus }}>
+    <Ctx.Provider value={{ user, library, pinned, setPinned, libraryErrors: errors, libraryLoaded, reloadLibrary, patchLibrary, activityFeed, reloadActivity, verify, verifyEnabled, reloadVerify, pendingRequests, appStatus }}>
       {children}
     </Ctx.Provider>
   );
@@ -249,6 +243,11 @@ export function useStore(): Store {
   const s = useContext(Ctx);
   if (!s) throw new Error("useStore outside provider");
   return s;
+}
+
+export function useActivity() {
+  const { activityFeed } = useStore();
+  return useSyncExternalStore(activityFeed.subscribe, activityFeed.snapshot, activityFeed.snapshot);
 }
 
 /** The app that keeps titles of this kind ("Sonarr", "Radarr" or "roarr"), and whether that is roarr. */
