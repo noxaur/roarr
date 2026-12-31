@@ -137,7 +137,7 @@ func (n *Native) queued(key string) map[[2]int]bool {
 		}
 		// Until we can see the videos, the assignment is our only
 		// evidence. A mapped pack can omit an episode it promised.
-		if !j.Planned || len(j.Archives) > 0 && !j.Unpacked {
+		if !j.Planned && len(j.Files) == 0 || len(j.Archives) > 0 && !j.Unpacked {
 			for _, w := range j.Wanted {
 				out[w] = true
 			}
@@ -238,7 +238,7 @@ func (n *Native) scanShow(t importer.Title, files []importer.LibraryFile, view s
 			continue
 		}
 		d := EpisodeDetail{ID: importer.EpisodeID(se[0], se[1]), Season: se[0], Number: se[1], Absolute: e.Absolute, AirDate: e.AirDate,
-			Aired: isAired, HasFile: has, Monitored: monitored, Queued: !has && queued[se]}
+			Aired: isAired, HasFile: has, Monitored: monitored, Queued: queued[se]}
 		if view == showDetails {
 			d.Title = e.Title
 			if d.Title == "" {

@@ -7,7 +7,7 @@ import { autoGet, run } from "@/lib/actions";
 import { bytes, plural, epCode, pad, pct } from "@/lib/format";
 import { useGrabber, useLivePlan } from "@/lib/releases";
 import { usePointerSelect } from "@/lib/select";
-import { useKeeper, useStore } from "@/lib/store";
+import { useKeeper, useActivity, useStore } from "@/lib/store";
 import { baseName, jobTag, useConverting } from "@/lib/transcode";
 import { forEpisodes, isBlocking, probePending, tag } from "@/lib/verify";
 import { useSearch } from "@/lib/useSearch";
@@ -91,7 +91,8 @@ export function episodeFiles(episodes: EpisodeDetail[], all?: EpisodeDetail[]) {
 }
 
 function SeriesView({ d, reload, prefetch, watchFirst }: { d: SeriesDetail; reload: () => void; prefetch: boolean; watchFirst: boolean }) {
-  const { reloadLibrary, verify, activity } = useStore();
+  const { reloadLibrary, verify } = useStore();
+  const { activity } = useActivity();
   const { app, roarr } = useKeeper("tv");
   const seasons = useMemo(() => d.seasons.filter((s) => s.episodes.length > 0 || d.synthetic), [d]);
   const allEps = useMemo(() => seasons.flatMap((s) => s.episodes), [seasons]);
