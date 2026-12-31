@@ -126,7 +126,7 @@ export interface LiveSyncOptions {
   initial: SyncState;
   onState: (state: SyncState) => void;
   /** A cold shelf can display partial results, but only a complete copy goes to onState. */
-  onPreview?: (items: LibraryItem[]) => void;
+  onPreview?: (items: LibraryItem[], singleSource?: boolean) => void;
   /** A server answer that confirms or replaces the held copy. */
   onSync?: (state: SyncState) => void;
   onActivity?: (items: ActivityItem[], errors: Record<string, string>) => void;
@@ -244,7 +244,7 @@ export class LiveSync {
       if (!msg.items.length) forgetTitles();
       this.earlyKeys = new Set(msg.items.map((i) => i.key));
       this.preview = sortLibrary(msg.items);
-      this.opts.onPreview?.(this.preview);
+      this.opts.onPreview?.(this.preview, true);
       return;
     }
     if (msg.type === "batch") {
