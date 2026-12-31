@@ -696,17 +696,36 @@ type DiscoverItem struct {
 	Requested bool       `json:"requested,omitempty"`
 }
 
-// Discover searches for any title that exists. Seerr (TMDB) answers in a
-// few hundred ms with posters for both movies and shows; without Seerr,
-// Sonarr and Radarr lookups run in parallel.
+// Discover gives Seerr a head start for its ranking, ratings and request
+// status. Only a successful search of both Arr services can beat it.
 func (a *App) Discover(ctx context.Context, q string) ([]DiscoverItem, error) {
 	q = strings.TrimSpace(q)
 	if q == "" {
 		return nil, nil
 	}
 	c := a.C()
+	var items []DiscoverItem
+	var lookupErr error
+	var ready chan struct{}
 	if c.Seerr != nil {
-		res, err := c.Seerr.Search(ctx, q)
+		searchCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		var timer *time.Timer
+		if c.Sonarr != nil && c.Radarr != nil {
+			ready = make(chan struct{})
+			timer = time.AfterFunc(350*time.Millisecond, func() {
+				items, lookupErr = a.discoverArr(searchCtx, c, q)
+				close(ready)
+				if lookupErr == nil && len(items) > 0 {
+					cancel()
+				}
+			})
+		}
+		res, err := c.Seerr.Search(searchCtx, q)
+		// If the timer already fired, reuse that lookup on Seerr failure.
+		if timer != nil && timer.Stop() {
+			ready = nil
+		}
 		if err == nil {
 			out := make([]DiscoverItem, 0, len(res))
 			for _, r := range res {
@@ -724,10 +743,23 @@ func (a *App) Discover(ctx context.Context, q string) ([]DiscoverItem, error) {
 			}
 			return out, nil
 		}
-		if c.Sonarr == nil && c.Radarr == nil {
+		if ctx.Err() != nil || (c.Sonarr == nil && c.Radarr == nil) {
 			return nil, err
 		}
 	}
+	if ready != nil {
+		<-ready
+	} else {
+		items, lookupErr = a.discoverArr(ctx, c, q)
+	}
+	// Without Seerr, keep any hits even if one lookup failed.
+	if len(items) > 0 {
+		return items, nil
+	}
+	return nil, lookupErr
+}
+
+func (a *App) discoverArr(ctx context.Context, c *Clients, q string) ([]DiscoverItem, error) {
 	var (
 		wg     sync.WaitGroup
 		mu     sync.Mutex
@@ -774,8 +806,8 @@ func (a *App) Discover(ctx context.Context, q string) ([]DiscoverItem, error) {
 			out = append(out, it)
 		}
 	}
-	if len(out) == 0 && len(errs) > 0 {
-		return nil, errs[0]
+	if len(errs) > 0 {
+		return out, errs[0]
 	}
 	return out, nil
 }
