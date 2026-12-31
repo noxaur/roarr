@@ -294,7 +294,7 @@ func (b arrBackend) GrabEpisodes(ctx context.Context, g GrabRequest) (res GrabRe
 	// imports every episode itself.
 	info := release.Parse(g.Release.Title)
 	multiSeason := len(info.Seasons) > 1 || info.Complete
-	if multiSeason && !g.Force && c.QBit != nil && g.Release.Protocol != "usenet" {
+	if multiSeason && !g.Force && a.canUseQBit(c.Sonarr.Client, g.Release.Protocol) {
 		g.Force = true
 		watch = true
 		// Sonarr never queues these, so the watch-first job is the only
@@ -303,8 +303,9 @@ func (b arrBackend) GrabEpisodes(ctx context.Context, g GrabRequest) (res GrabRe
 	}
 
 	var warning, alternate string
+	var track bool
 	if g.Force {
-		track := watch && isPack && g.Release.Protocol != "usenet"
+		track = watch && isPack && g.Release.Protocol != "usenet"
 		hash, hasClient, err := a.directAdd(ctx, c.Sonarr.Client, "tvCategory", g.Release, track)
 		if err != nil && hash == "" {
 			return GrabResult{}, err
@@ -335,8 +336,9 @@ func (b arrBackend) GrabEpisodes(ctx context.Context, g GrabRequest) (res GrabRe
 		if err != nil || !res.OK {
 			return res, err
 		}
+		track = watch && isPack && a.canUseQBit(c.Sonarr.Client, g.Release.Protocol)
 	}
-	if watch && isPack && g.Release.Protocol != "usenet" && c.QBit != nil {
+	if track {
 		a.Watch.Track(WatchJob{Hash: res.Hash, AlternateID: alternate, Message: warning, Title: g.Release.Title, Kind: media.TV, SeriesID: d.ID, TvdbID: d.TvdbID, SeriesTitle: d.Title, Wanted: wanted, Covers: covers, AddedPaused: g.Force})
 		res.WatchFirst = true
 		res.Message += " Episodes will be imported one by one as they finish."
@@ -423,7 +425,6 @@ type arrPush struct {
 // After a decline, retry under the permissive profile. If that still
 // fails, try the same release from the app's own search cache.
 func (a *App) pushGrab(ctx context.Context, p arrPush, r *Release, res GrabResult) (out GrabResult, err error) {
-	c := a.C()
 	a.pushTarget(ctx, p.cl, p.app, *r, &p.push)
 	grabbed := confirmGrab(ctx, p.cl, r.Title)
 	decisions, err := p.cl.Push(ctx, p.push)
@@ -451,14 +452,14 @@ func (a *App) pushGrab(ctx context.Context, p arrPush, r *Release, res GrabResul
 	if ok, rej := approved(decisions); !ok {
 		q, extra := p.anyway()
 		if q == nil {
-			return a.declined(res, p.app+" declined this release", rej, r, c), nil
+			return a.declined(res, p.app+" declined this release", rej, r, p.cl), nil
 		}
 		if err := a.grabAnyway(ctx, p.cl, q, extra, r); err != nil {
 			var uncertain uncertainGrab
 			if errors.As(err, &uncertain) {
 				return GrabResult{}, err
 			}
-			return a.declined(res, p.app+" declined this release and could not be made to take it ("+err.Error()+")", rej, r, c), nil
+			return a.declined(res, p.app+" declined this release and could not be made to take it ("+err.Error()+")", rej, r, p.cl), nil
 		}
 		forced = true
 	}
@@ -466,7 +467,7 @@ func (a *App) pushGrab(ctx context.Context, p arrPush, r *Release, res GrabResul
 	if !forced {
 		ok, err := grabbed()
 		if err == nil && !ok {
-			return a.declined(res, p.app+" accepted the release but its download client did not take it (see "+p.app+" → System → Logs)", nil, r, c), nil
+			return a.declined(res, p.app+" accepted the release but its download client did not take it (see "+p.app+" → System → Logs)", nil, r, p.cl), nil
 		}
 		unknown = err
 	}
@@ -485,10 +486,16 @@ func (a *App) pushGrab(ctx context.Context, p arrPush, r *Release, res GrabResul
 	return res, nil
 }
 
-func (a *App) declined(res GrabResult, msg string, rej []string, r *Release, c *Clients) GrabResult {
+// Discovery can finish during a grab. Only use the client for the same source.
+func (a *App) canUseQBit(src *arr.Client, protocol string) bool {
+	c := a.C()
+	return protocol != "usenet" && c.QBit != nil && c.App(src.Service) == src
+}
+
+func (a *App) declined(res GrabResult, msg string, rej []string, r *Release, src *arr.Client) GrabResult {
 	res.Message = msg
 	res.Rejections = rej
-	res.CanForce = c.QBit != nil && r.Protocol != "usenet"
+	res.CanForce = a.canUseQBit(src, r.Protocol)
 	return res
 }
 
