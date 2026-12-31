@@ -126,9 +126,13 @@ Safety rules:
   added) stay.
 - Folders that are empty after the delete are removed, up to the library
   folder. The library folder itself stays.
-- `removeTorrent` removes a torrent only when no other library file came
-  from it and it is not downloading. If qBittorrent refuses cleanup after
-  library deletion, a failed job retains the hash for an explicit retry.
+- `removeTorrent` keeps a torrent if any other library file still uses it.
+  Cleanup checks only matching paths and treats only a definite absence
+  as missing. Active jobs protect both possible IDs of a hybrid torrent.
+  A failed pack is still in use while a finished video awaits import or
+  a stall awaits a progress check.
+  If qBittorrent refuses cleanup after library deletion, a failed job
+  retains the hash for an explicit retry.
 - A file that holds more than one episode (`S01E01-E02`) is deleted when
   you delete one of its episodes.
 - There is no recycle bin. A deleted file is gone.

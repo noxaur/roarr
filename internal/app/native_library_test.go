@@ -1223,22 +1223,63 @@ func TestRemoveTorrentsChecksRemainingReferences(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, job := range []NativeJob{
-		{Kind: media.TV, TitleKey: other, Hash: "Active"},
+		{Kind: media.TV, TitleKey: other, Hash: "Active", AlternateID: "hybrid"},
 		{Kind: media.TV, TitleKey: retiring, Hash: "own"},
 	} {
 		if err := n.Track(job); err != nil {
 			t.Fatal(err)
 		}
 	}
-	deleted := []importer.FileRecord{{Hash: "PACK"}, {Hash: "blocked"}, {Hash: "ACTIVE"}, {Hash: "Own"}, {Hash: "own"}, {}}
-	if removed, kept, err := n.removeTorrents(t.Context(), deleted, ""); err != nil || removed != 0 || kept != 4 {
+	deleted := []importer.FileRecord{{Hash: "PACK"}, {Hash: "blocked"}, {Hash: "ACTIVE"}, {Hash: "HYBRID"}, {Hash: "Own"}, {Hash: "own"}, {}}
+	if removed, kept, err := n.removeTorrents(t.Context(), deleted, ""); err != nil || removed != 0 || kept != 5 {
 		t.Fatalf("file cleanup removed %d, kept %d: %v", removed, kept, err)
 	}
-	if removed, kept, err := n.removeTorrents(t.Context(), deleted, retiring); err != nil || removed != 1 || kept != 3 {
+	if removed, kept, err := n.removeTorrents(t.Context(), deleted, retiring); err != nil || removed != 1 || kept != 4 {
 		t.Fatalf("title cleanup removed %d, kept %d: %v", removed, kept, err)
 	}
 	if got := qb.got(); !slices.Equal(got, []string{"own:true"}) {
 		t.Fatalf("torrent deletions %v", got)
+	}
+}
+
+func TestEpisodeCleanupKeepsPackWithUnfinishedImport(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		file NativeFile
+		bad  bool
+	}{
+		{"finished video failed to import", NativeFile{Progress: 1, Error: "could not place video"}, false},
+		{"stall awaiting progress recheck", NativeFile{Progress: 0.9}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, qb, dir := nativeLibraryApp(t)
+			n := a.Native
+			show := importer.Title{Kind: media.TV, TmdbID: 7, Title: "Show"}
+			path := filepath.Join(dir, "tv", "Show", "Season 01", "Show - S01E01.mkv")
+			writeLib(t, path)
+			if err := n.Store().Adopt([]importer.Title{show}, []importer.FileRecord{
+				{TitleKey: show.Key(), Path: path, Hash: deadHash, Season: 1, Episodes: []int{1}},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := n.Track(NativeJob{Kind: media.TV, TitleKey: show.Key(), Hash: deadHash, Planned: true,
+				Files: []NativeFile{{Imported: true, Dest: path, Progress: 1}, tc.file}}); err != nil {
+				t.Fatal(err)
+			}
+			if tc.bad {
+				n.failRelease(n.jobs[deadHash], stallReason())
+			} else {
+				n.fail(n.jobs[deadHash], tc.file.Error)
+			}
+			if err := n.save(); err != nil {
+				t.Fatal(err)
+			}
+			a.Native = newNative(a, a.DataDir)
+			res, err := a.SeriesEpisodes(t.Context(), 7, EpisodeAction{Action: "delete", EpisodeIDs: []int{10001}, RemoveTorrent: true})
+			if err != nil || res.Count != 1 || fileExists(path) || len(qb.got()) != 0 || len(a.Native.Jobs()) != 1 {
+				t.Fatalf("delete %+v, %v, torrent deletions %v, jobs %+v", res, err, qb.got(), a.Native.Jobs())
+			}
+		})
 	}
 }
 
@@ -1261,6 +1302,9 @@ func TestRemoveTorrentsSkipsUnrelatedFileAllocations(t *testing.T) {
 		files[i] = importer.FileRecord{Path: filepath.Join(dir, fmt.Sprintf("%d.mkv", i)), Hash: fmt.Sprint(i)}
 	}
 	if err := a.Native.Store().Put(files...); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Native.Track(NativeJob{Hash: "unrelated", Kind: media.TV, Files: make([]NativeFile, 100)}); err != nil {
 		t.Fatal(err)
 	}
 	if got := testing.AllocsPerRun(10, cleanup); got > before {

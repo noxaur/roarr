@@ -892,8 +892,7 @@ func (n *Native) retryCleanup(ctx context.Context, t importer.Title, want map[in
 }
 
 // removeTorrents removes the torrents the given files came from, with
-// their data, unless the torrent is still downloading or other library
-// files came from it.
+// their data, unless another library file or job still needs them.
 func (n *Native) removeTorrents(ctx context.Context, deleted []importer.FileRecord, retiringTitle string) (removed, kept int, err error) {
 	hashes := map[string]bool{}
 	for _, r := range deleted {
@@ -916,11 +915,24 @@ func (n *Native) removeTorrents(ctx context.Context, deleted []importer.FileReco
 			inUse[r.Hash] = true
 		}
 	}
-	for _, j := range n.Jobs() {
-		if !j.final() && (retiringTitle == "" || j.TitleKey != retiringTitle) {
+	n.mu.Lock()
+	for _, j := range n.jobs {
+		if retiringTitle != "" && j.TitleKey == retiringTitle {
+			continue
+		}
+		if !hashes[j.Hash] && !hashes[j.AlternateID] {
+			continue
+		}
+		// A failed pack can still hold the only copy of a finished
+		// episode, including one awaiting the stall worker's recheck.
+		if !j.final() || j.unresolvedStall() || j.hasPendingImport() {
 			inUse[j.Hash] = true
+			if j.AlternateID != "" {
+				inUse[j.AlternateID] = true
+			}
 		}
 	}
+	n.mu.Unlock()
 	for h := range hashes {
 		if inUse[h] {
 			kept++
