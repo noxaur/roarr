@@ -24,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -111,7 +112,6 @@ type release struct {
 	IMDB     string
 	Movie    bool
 	Torrent  string // real .torrent served for the lab swarm, if any
-	sortKey  int64
 }
 
 type variant struct {
@@ -175,8 +175,7 @@ func jitter(title string, lo, span float64) float64 {
 }
 
 // infohash is per title: the same torrent is cross-posted to several trackers.
-func infohash(title, indexer string) string {
-	_ = indexer
+func infohash(title string) string {
 	sum := sha1.Sum([]byte(title))
 	return hex.EncodeToString(sum[:])
 }
@@ -236,7 +235,7 @@ func buildCatalogue(p profile, labTorrents map[string]labTorrent) []release {
 					if s.Year >= 2025 || strings.Contains(s.Title, ":") {
 						t = fmt.Sprintf("%s.%d.S%02dE%02d.%s-%s", dotted(s.Title), s.Year, sn, ep, v.tag, v.group)
 					}
-					size := int64(v.gbHr * 1e9 * float64(s.Runtime) / 60 * (0.85 + rng.Float64()*0.3))
+					size := int64(v.gbHr * 1e9 * float64(s.Runtime) / 60 * jitter(t, 0.85, 0.3))
 					out = append(out, release{Title: t, Size: size, Seeders: seed(v.pop, ageYears), Cat: v.cat, Pub: aired.Add(time.Duration(3+vi) * time.Hour), Seasons: []int{sn}, Episode: ep, TVDB: s.TVDB, TMDB: s.TMDB, IMDB: s.IMDB})
 				}
 			}
@@ -259,7 +258,7 @@ func buildCatalogue(p profile, labTorrents map[string]labTorrent) []release {
 				if s.Anime {
 					t = fmt.Sprintf("[Judas] %s (Season %d) [1080p][HEVC x265 10bit][Multi-Subs] (Batch)", s.Romaji, sn)
 				}
-				size := int64(v.gbHr * 1e9 * float64(s.Runtime*count) / 60 * (0.9 + rng.Float64()*0.2))
+				size := int64(v.gbHr * 1e9 * float64(s.Runtime*count) / 60 * jitter(t, 0.9, 0.2))
 				out = append(out, release{Title: t, Size: size, Seeders: seed(v.pop*1.5, ageYears), Cat: v.cat, Pub: last.AddDate(0, 0, 1+vi), Seasons: []int{sn}, TVDB: s.TVDB, TMDB: s.TMDB, IMDB: s.IMDB})
 			}
 		}
@@ -303,7 +302,7 @@ func buildCatalogue(p profile, labTorrents map[string]labTorrent) []release {
 			if v.group == "YTS" {
 				t = fmt.Sprintf("%s (%d) [1080p] [BluRay] [x265] [10bit] [5.1] [YTS.MX]", m.Title, m.Year)
 			}
-			size := int64(v.gbHr * 1e9 * (0.85 + rng.Float64()*0.3))
+			size := int64(v.gbHr * 1e9 * jitter(t, 0.85, 0.3))
 			out = append(out, release{Title: t, Size: size, Seeders: seed(v.pop*2, ageYears), Cat: v.cat, Pub: released.AddDate(0, 3, vi), TMDB: m.TMDB, IMDB: m.IMDB, Movie: true})
 		}
 	}
@@ -329,12 +328,11 @@ func buildCatalogue(p profile, labTorrents map[string]labTorrent) []release {
 
 	for i := range out {
 		if out[i].Hash == "" {
-			out[i].Hash = infohash(out[i].Title, p.Name)
+			out[i].Hash = infohash(out[i].Title)
 		}
 		out[i].Peers = out[i].Seeders + rng.Intn(10)
-		out[i].sortKey = out[i].Pub.UnixNano()
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].sortKey > out[j].sortKey })
+	sort.Slice(out, func(i, j int) bool { return out[i].Pub.After(out[j].Pub) })
 	return out
 }
 
@@ -369,16 +367,8 @@ type query struct {
 }
 
 func (r release) matches(q query) bool {
-	if len(q.Cats) > 0 {
-		ok := false
-		for _, c := range q.Cats {
-			if c == r.Cat || c == r.Cat/1000*1000 {
-				ok = true
-			}
-		}
-		if !ok {
-			return false
-		}
+	if len(q.Cats) > 0 && !slices.Contains(q.Cats, r.Cat) && !slices.Contains(q.Cats, r.Cat/1000*1000) {
+		return false
 	}
 	switch q.T {
 	case "movie":
@@ -413,36 +403,25 @@ func (r release) matches(q query) bool {
 	if !idMatched && text != "" {
 		// Trackers do a dumb token AND match on the title. Strip an inline
 		// SxxEyy token the way a real tracker would match it textually.
-		season, episode := q.Season, q.Episode
 		if m := sxxRe.FindStringSubmatch(text); m != nil {
-			season, _ = strconv.Atoi(m[1])
+			q.Season, _ = strconv.Atoi(m[1])
 			if m[2] != "" {
-				episode, _ = strconv.Atoi(m[2])
+				q.Episode, _ = strconv.Atoi(m[2])
 			}
 			text = sxxRe.ReplaceAllString(text, " ")
 		}
-		q.Season, q.Episode = season, episode
 		title := " " + norm(r.Title) + " "
 		for _, tok := range strings.Fields(norm(text)) {
 			if !strings.Contains(title, " "+tok+" ") {
 				return false
 			}
 		}
-	} else if !idMatched && q.T != "" && q.Season == 0 {
-		// empty query = RSS feed
-		return true
 	}
 	if q.Season != 0 {
 		if r.Complete {
 			return false
 		}
-		covers := false
-		for _, s := range r.Seasons {
-			if s == q.Season {
-				covers = true
-			}
-		}
-		if !covers {
+		if !slices.Contains(r.Seasons, q.Season) {
 			return false
 		}
 		if q.Episode != 0 && r.Episode != q.Episode {
@@ -532,10 +511,9 @@ type stat struct {
 type server struct {
 	profiles  map[string]profile
 	catalogue map[string][]release
-	torrents  map[string]labTorrent
 	public    string
 	mu        sync.Mutex
-	log       []stat
+	log       []*stat
 	rng       *rand.Rand
 	speed     float64 // latency multiplier, 0 disables delays
 }
@@ -544,11 +522,12 @@ func (s *server) delay(p profile) (time.Duration, int) {
 	s.mu.Lock()
 	r := s.rng.Float64()
 	n := s.rng.NormFloat64()
+	speed := s.speed
 	s.mu.Unlock()
 	if r < p.HangRate {
-		return time.Duration(p.HangFor * float64(time.Second) * s.speed), http.StatusGatewayTimeout
+		return time.Duration(p.HangFor * float64(time.Second) * speed), http.StatusGatewayTimeout
 	}
-	d := time.Duration(p.MedianMS*math.Exp(n*p.Sigma)*s.speed) * time.Millisecond
+	d := time.Duration(p.MedianMS*math.Exp(n*p.Sigma)*speed) * time.Millisecond
 	if r < p.HangRate+p.FailRate {
 		return d, http.StatusServiceUnavailable
 	}
@@ -566,6 +545,12 @@ func (s *server) handleAPI(w http.ResponseWriter, r *http.Request, p profile) {
 		return
 	}
 	start := time.Now()
+	// A reset drops the slice. Late completions only update their own entry.
+	st := &stat{Indexer: p.Name, T: t, Params: r.URL.RawQuery, At: start.UTC().Format(time.RFC3339Nano)}
+	s.mu.Lock()
+	s.log = append(s.log, st)
+	s.mu.Unlock()
+
 	q := query{T: t, Q: v.Get("q"), Season: atoi(v.Get("season")), Episode: atoi(v.Get("ep")), TVDB: atoi(v.Get("tvdbid")), TMDB: atoi(v.Get("tmdbid")), IMDB: v.Get("imdbid"), Limit: atoi(v.Get("limit")), Offset: atoi(v.Get("offset"))}
 	for _, c := range strings.Split(v.Get("cat"), ",") {
 		if c != "" {
@@ -582,11 +567,11 @@ func (s *server) handleAPI(w http.ResponseWriter, r *http.Request, p profile) {
 	select {
 	case <-time.After(d):
 	case <-r.Context().Done():
-		s.record(stat{Indexer: p.Name, T: t, Params: r.URL.RawQuery, MS: ms(start), Status: 499})
+		s.finish(st, start, 499, 0)
 		return
 	}
 	if status != http.StatusOK {
-		s.record(stat{Indexer: p.Name, T: t, Params: r.URL.RawQuery, MS: ms(start), Status: status})
+		s.finish(st, start, status, 0)
 		http.Error(w, "upstream unavailable", status)
 		return
 	}
@@ -629,15 +614,13 @@ func (s *server) handleAPI(w http.ResponseWriter, r *http.Request, p profile) {
 	fmt.Fprint(w, xml.Header)
 	enc := xml.NewEncoder(w)
 	_ = enc.Encode(doc)
-	s.record(stat{Indexer: p.Name, T: t, Params: r.URL.RawQuery, Results: len(hits), MS: ms(start), Status: 200})
+	s.finish(st, start, status, len(hits))
 }
 
-func ms(start time.Time) float64 { return float64(time.Since(start).Microseconds()) / 1000 }
-
-func (s *server) record(st stat) {
-	st.At = time.Now().UTC().Format(time.RFC3339Nano)
+func (s *server) finish(st *stat, start time.Time, status, results int) {
+	ms := float64(time.Since(start).Microseconds()) / 1000
 	s.mu.Lock()
-	s.log = append(s.log, st)
+	st.MS, st.Status, st.Results = ms, status, results
 	s.mu.Unlock()
 	log.Printf("%-12s t=%-8s status=%d results=%-3d %7.0fms %s", st.Indexer, st.T, st.Status, st.Results, st.MS, st.Params)
 }
@@ -677,12 +660,13 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	case len(parts) == 2 && parts[0] == "speed":
 		f, err := strconv.ParseFloat(parts[1], 64)
+		s.mu.Lock()
 		if err == nil {
-			s.mu.Lock()
 			s.speed = f
-			s.mu.Unlock()
 		}
-		fmt.Fprintln(w, s.speed)
+		speed := s.speed
+		s.mu.Unlock()
+		fmt.Fprintln(w, speed)
 		return
 	}
 	if len(parts) < 2 {
@@ -717,11 +701,7 @@ func loadLabTorrents(dir string) map[string]labTorrent {
 	if err != nil {
 		return out
 	}
-	var raw map[string]struct {
-		File string `json:"file"`
-		Size int64  `json:"size"`
-		Hash string `json:"hash"`
-	}
+	var raw map[string]labTorrent
 	if err := json.Unmarshal(b, &raw); err != nil {
 		log.Printf("bad lab index: %v", err)
 		return out
@@ -740,13 +720,13 @@ func main() {
 	flag.Parse()
 
 	s := &server{profiles: map[string]profile{}, catalogue: map[string][]release{}, public: strings.TrimRight(*public, "/"), rng: rand.New(rand.NewSource(time.Now().UnixNano())), speed: *speed}
-	s.torrents = loadLabTorrents(*torrents)
+	labTorrents := loadLabTorrents(*torrents)
 	total := 0
 	for _, p := range defaultProfiles {
 		s.profiles[p.Name] = p
-		s.catalogue[p.Name] = buildCatalogue(p, s.torrents)
+		s.catalogue[p.Name] = buildCatalogue(p, labTorrents)
 		total += len(s.catalogue[p.Name])
 	}
-	log.Printf("mockindexer: %d indexers, %d releases, %d lab torrents, listening on %s", len(s.profiles), total, len(s.torrents), *addr)
+	log.Printf("mockindexer: %d indexers, %d releases, %d lab torrents, listening on %s", len(s.profiles), total, len(labTorrents), *addr)
 	log.Fatal(http.ListenAndServe(*addr, s))
 }

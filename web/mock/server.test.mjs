@@ -3,12 +3,16 @@ import { request } from "node:http";
 import { beforeEach, expect, onTestFinished, test, vi } from "vitest";
 
 let server, base;
-beforeEach(async () => {
+async function startServer() {
   vi.resetModules();
   ({ server } = await import("./server.mjs"));
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   base = `http://127.0.0.1:${server.address().port}/api`;
+}
+
+beforeEach(async () => {
+  await startServer();
   return () => server.close();
 });
 
@@ -18,9 +22,9 @@ async function api(path, body, method = body ? "POST" : "GET") {
   return res.json();
 }
 
-async function live() {
+async function live(query = "") {
   const upgrade = once(server, "upgrade");
-  const ws = new WebSocket(base.replace("http:", "ws:") + "/live");
+  const ws = new WebSocket(base.replace("http:", "ws:") + "/live" + query);
   const messages = on(ws, "message");
   const [, socket] = await upgrade;
   onTestFinished(() => socket.destroy());
@@ -32,6 +36,53 @@ async function live() {
     }
   };
 }
+
+test("large fixture streams the whole library and keeps the request badge in sync", async () => {
+  expect(await api("/requests")).toMatchObject({ configured: false, items: [] });
+  server.close();
+  vi.stubEnv("MOCK_LIBRARY_SIZE", "2000");
+  vi.stubEnv("MOCK_REQUESTS", "1");
+  onTestFinished(() => vi.unstubAllEnvs());
+  await startServer();
+  const next = await live("?stream=1");
+  const items = [];
+  for (const count of [64, 256, 1024, 656]) {
+    const batch = await next("batch");
+    expect(batch.offset).toBe(items.length);
+    expect(batch.items).toHaveLength(count);
+    items.push(...batch.items);
+    expect(!!batch.etag).toBe(items.length === 2000);
+  }
+  expect(new Set(items.map(i => i.key)).size).toBe(2000);
+  expect(items.filter(i => i.kind === "tv")).toHaveLength(1000);
+  expect(await next("requests")).toMatchObject({ pending: 1 });
+  const { items: [request] } = await api("/requests?filter=pending");
+  expect(request.title).toBe("Dune");
+  await api(`/requests/${request.id}/approve`, {});
+  expect(await next("requests")).toMatchObject({ pending: 0 });
+  expect((await api("/requests?filter=pending")).items).toHaveLength(0);
+  expect((await api("/requests?filter=approved")).items).toMatchObject([{ id: request.id }]);
+
+  const { settings } = await api("/settings");
+  await api("/settings", { ...settings, seerr: { url: "", apiKey: "" } }, "PUT");
+  expect(await next("requests")).toMatchObject({ pending: null });
+  expect((await api("/status")).services.seerr.configured).toBe(false);
+  expect(await api("/requests")).toMatchObject({ configured: false, items: [] });
+});
+
+test("re-grab publishes a pending check before the confirmed result", async () => {
+  const next = await live();
+  const hash = "c0ffee06";
+  const record = async () => (await next("verify")).items.find(r => r.hash === hash);
+  await record();
+  const response = api(`/verify/${hash}/regrab`, {});
+  const pending = await record();
+  expect(pending.rejected).toBe(true);
+  expect(pending.regrab).toBeUndefined();
+  const done = await record();
+  expect(done).toEqual(await response);
+  expect(done.regrab.result.grabs).toMatchObject([{ fills: 1, result: { ok: true, seriesId: 1 } }]);
+});
 
 test("deleting files updates detail and live sizes without losing transcode job paths", async () => {
   const next = await live();
@@ -80,6 +131,21 @@ test("removing a title invalidates pending updates and its discovery link", asyn
   expect(show.libraryId).toBeUndefined();
   const detail = await fetch(base + "/tv/tvdb/" + show.tvdbId);
   expect((await detail.json()).inLibrary).toBe(false);
+});
+
+test("saving Checks updates the live feed and the verification summary", async () => {
+  const next = await live();
+  const { settings } = await api("/settings");
+  expect((await next("verify")).enabled).toBe(true);
+  for (const enabled of [false, undefined]) {
+    settings.verify.enabled = enabled;
+    await api("/settings", settings, "PUT");
+    const summary = await api("/verify?summary=1");
+    expect(summary).toMatchObject({ enabled: enabled ?? true, items: [] });
+    const feed = await next("verify");
+    expect(feed.enabled).toBe(summary.enabled);
+    expect(feed.items).toEqual((await api("/verify")).items);
+  }
 });
 
 test("Admin respects locked and omitted settings and rejects unusable sign-in", async () => {
@@ -272,4 +338,18 @@ test("Get missing respects episode monitoring without limiting a manual search",
   const [gaps, manual] = await Promise.all([api("/auto", { ...show, missingOnly: true }), api("/auto", show)]);
   expect(gaps.grabs).toEqual([]);
   expect(manual.grabs).toMatchObject([{ fills: 1 }]);
+});
+
+test("native files retain the verification link after leaving the queue", async () => {
+  const { settings } = await api("/settings");
+  settings.import.mode = "native";
+  settings.import.standalone = true;
+  await api("/settings", settings, "PUT");
+  const { items } = await api("/verify");
+  const movie = await api("/movie/13");
+  const record = items.find((r) => r.hash === movie.file.downloadId);
+  expect(record).toMatchObject({ source: "roarr", tmdbId: movie.tmdbId });
+  expect(record.movieId).toBeUndefined();
+  expect((await api(`/movie/tmdb/${movie.tmdbId}`)).file).toEqual(movie.file);
+  expect(await api(`/verify/${record.hash}/dismiss`, {})).toEqual({ ...record, dismissed: true, rejected: false });
 });

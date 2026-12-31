@@ -1,53 +1,28 @@
+import { memo, useCallback } from "react";
 import { Ban, ExternalLink, ListChecks, MoreHorizontal, RefreshCw, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { api, type ActivityItem, type VerifyRecord, type WatchJob } from "@/lib/api";
-import { autoGet, errText } from "@/lib/actions";
+import { autoGet, errText, withPick } from "@/lib/actions";
 import { bytes, epCode, pct, speed } from "@/lib/format";
 import { Link, useRouter } from "@/lib/router";
 import { downloadGroups, downloadMessages, retryRequest, statusText } from "@/lib/activity";
-import { useStore } from "@/lib/store";
+import { useActivity, useStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
-import { headline, hrefOf, isBlocking, isFlagged } from "@/lib/verify";
+import { headline, hrefOf, isBlocking, isFlagged, tag } from "@/lib/verify";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { useConfirm } from "@/components/Confirm";
 import { Bar, Empty, Notice, PageHeader, SectionHead } from "@/components/kit";
 import { VerdictActions, VerdictBadge, VerdictChecks } from "@/components/Verdict";
+import { useRemoveDownload } from "@/components/Downloads";
 
-const withPick = (href: string) => `${href}${href.includes("?") ? "&" : "?"}pick=1`;
-
-/**
- * Everything in flight, with the ones that need a decision first. For a
- * stuck or failed download the choices are: pick another release, let roarr
- * pick again, remove it, or remove it and blocklist that release.
- */
 export function ActivityPage() {
-  const { activity, activityErrors, library, reloadActivity, reloadLibrary, verify } = useStore();
+  const { library, reloadActivity, reloadLibrary, verify } = useStore();
+  const { activity, activityErrors } = useActivity();
   const confirm = useConfirm();
+  const remove = useRemoveDownload();
 
-  const remove = async (item: ActivityItem, blocklist: boolean) => {
-    const a = await confirm({
-      title: blocklist ? `Remove and blocklist ${item.title}?` : `Remove ${item.title}?`,
-      body: (
-        <>
-          <p>{blocklist ? "The download is removed from the client and this release is blocklisted, so it is never picked again." : "The download is removed from the client."}</p>
-          <p className="font-mono text-xs break-all text-foreground/70">{item.release}</p>
-        </>
-      ),
-      confirm: blocklist ? "Remove and blocklist" : "Remove",
-      danger: true,
-    });
-    if (!a) return;
-    try {
-      await api.removeActivity(item.id, blocklist);
-      toast.success(blocklist ? `Removed and blocklisted ${item.title}` : `Removed ${item.title}`);
-      reloadActivity();
-    } catch (e) {
-      toast.error(errText(e));
-    }
-  };
-
-  const retry = async (item: ActivityItem) => {
+  const retry = useCallback(async (item: ActivityItem) => {
     const request = retryRequest(item, library);
     if (!request) {
       toast.error("Couldn’t identify the download. Pick a release manually from the menu.");
@@ -71,7 +46,7 @@ export function ActivityPage() {
     const res = await autoGet(request, item.title);
     reloadActivity();
     if (res) setTimeout(() => reloadLibrary(), 1500);
-  };
+  }, [confirm, library, reloadActivity, reloadLibrary]);
 
   const { attention, rest, done, recOf, needs } = downloadGroups(activity, verify);
 
@@ -91,7 +66,7 @@ export function ActivityPage() {
         <section>
           <SectionHead title="Action needed" className="mb-2" />
           {attention.map((a) => (
-            <Row key={a.id} a={a} rec={recOf(a)} attention onRemove={(b) => remove(a, b)} onRetry={() => retry(a)} />
+            <Row key={a.id} a={a} rec={recOf(a)} attention onRemove={remove} onRetry={retry} />
           ))}
           {done.map((r) => (
             <CheckRow key={r.hash} r={r} />
@@ -103,7 +78,7 @@ export function ActivityPage() {
         <section>
           <SectionHead title="In flight" className="mb-2" />
           {rest.map((a) => (
-            <Row key={a.id} a={a} rec={recOf(a)} onRemove={(b) => remove(a, b)} onRetry={() => retry(a)} />
+            <Row key={a.id} a={a} rec={recOf(a)} onRemove={remove} onRetry={retry} />
           ))}
         </section>
       )}
@@ -111,13 +86,21 @@ export function ActivityPage() {
   );
 }
 
-function Row({ a, rec, attention, onRemove, onRetry }: { a: ActivityItem; rec?: VerifyRecord; attention?: boolean; onRemove: (blocklist: boolean) => void; onRetry: () => void }) {
+interface RowProps {
+  a: ActivityItem;
+  rec?: VerifyRecord;
+  attention?: boolean;
+  onRemove: (item: ActivityItem, blocklist: boolean) => void;
+  onRetry: (item: ActivityItem) => void;
+}
+
+const Row = memo(function Row({ a, rec, attention, onRemove, onRetry }: RowProps) {
   const { navigate } = useRouter();
   // A failed check decides the row: its reasons and actions replace the
   // generic stuck-download ones.
   const failed = !!rec && isBlocking(rec);
   const label = [a.title, a.subtitle].filter(Boolean).join(" ");
-  const status = failed ? (rec.rejected ? "Replacement failed" : "Failed check") : statusText(a.status);
+  const status = failed ? tag(rec) : statusText(a.status);
   const title = a.href ? (
     <Link to={a.href} title={a.release} className="rounded-[2px] outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/60">
       {a.title}
@@ -144,15 +127,15 @@ function Row({ a, rec, attention, onRemove, onRetry }: { a: ActivityItem; rec?: 
           </DropdownMenuItem>
         )}
         {a.href && !attention && a.status !== "replacing" && (
-          <DropdownMenuItem onSelect={onRetry}>
+          <DropdownMenuItem onSelect={() => onRetry(a)}>
             <RefreshCw /> Blocklist and pick again
           </DropdownMenuItem>
         )}
         <DropdownMenuSeparator />
-        <DropdownMenuItem onSelect={() => onRemove(false)}>
+        <DropdownMenuItem onSelect={() => onRemove(a, false)}>
           <Trash2 /> Remove
         </DropdownMenuItem>
-        <DropdownMenuItem variant="destructive" onSelect={() => onRemove(true)}>
+        <DropdownMenuItem variant="destructive" onSelect={() => onRemove(a, true)}>
           <Ban /> Remove and blocklist
         </DropdownMenuItem>
       </DropdownMenuContent>
@@ -185,11 +168,11 @@ function Row({ a, rec, attention, onRemove, onRetry }: { a: ActivityItem; rec?: 
           {failed ? (
             <VerdictActions r={rec} />
           ) : a.href ? (
-            <Button size="sm" variant="outline" onClick={onRetry} aria-label={`Try another release for ${label}`}>
+            <Button size="sm" variant="outline" onClick={() => onRetry(a)} aria-label={`Try another release for ${label}`}>
               Try another release
             </Button>
           ) : (
-            <Button size="sm" variant="outline" onClick={() => onRemove(false)}>Remove download</Button>
+            <Button size="sm" variant="outline" onClick={() => onRemove(a, false)}>Remove download</Button>
           )}
         </div>
       ) : a.status !== "replacing" && (
@@ -210,10 +193,10 @@ function Row({ a, rec, attention, onRemove, onRetry }: { a: ActivityItem; rec?: 
       <div className="col-start-2 row-start-1 self-start md:col-start-3 md:self-center">{menu}</div>
     </div>
   );
-}
+});
 
 /** A finished download that failed its check: same row shape, verdict actions. */
-function CheckRow({ r }: { r: VerifyRecord }) {
+const CheckRow = memo(function CheckRow({ r }: { r: VerifyRecord }) {
   const href = hrefOf(r);
   return (
     <div className="flex flex-col gap-3 border-t py-4 lg:flex-row lg:items-center lg:pr-13">
@@ -229,7 +212,7 @@ function CheckRow({ r }: { r: VerifyRecord }) {
             )}
           </span>
           <span className="text-[12px] text-bad" title={headline(r)}>
-            {r.rejected ? "Replacement failed" : "Failed check"}
+            {tag(r)}
           </span>
         </div>
         <VerdictChecks r={r} className="mt-2" />
@@ -237,7 +220,7 @@ function CheckRow({ r }: { r: VerifyRecord }) {
       <VerdictActions r={r} />
     </div>
   );
-}
+});
 
 function WatchStrip({ w }: { w: WatchJob }) {
   const files = w.files ?? [];

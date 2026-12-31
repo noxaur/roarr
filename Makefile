@@ -42,24 +42,25 @@ lab-down:
 bench:
 	go run ./lab/bench -n 5
 
-PACK := Severance.S02.1080p.WEB-DL.DDP5.1.H.264-LABPACK
+PACK := $(file <lab/swarm/pack.txt)
 PAYLOAD := lab/state/swarm/payload/$(PACK)
+TORRENTS := lab/state/torrents/$(PACK).torrent lab/state/torrents/index.json
 
 ## swarm: watch-first download-order experiment on the running lab (see lab/README.md)
-swarm: lab/state/torrents/$(PACK).torrent
+swarm: $(TORRENTS)
 	docker compose -f lab/docker-compose.yml --profile swarm up -d
 	python3 lab/swarm/experiment.py 2
 
-lab/state/torrents/$(PACK).torrent: | $(PAYLOAD)
+$(TORRENTS) &: $(PAYLOAD) lab/swarm/maketorrent.py
 	uv run --with torf python lab/swarm/maketorrent.py
+	docker compose -f lab/docker-compose.yml restart mockindexer
 
-# Ten 11-minute episodes, long enough that Sonarr does not treat them as samples.
-$(PAYLOAD):
-	mkdir -p $@.tmp
-	for i in 01 02 03 04 05 06 07 08 09 10; do \
-	  docker run --rm -v "$(CURDIR)/$@.tmp":/out lscr.io/linuxserver/ffmpeg -loglevel error \
-	    -f lavfi -i testsrc=size=320x180:rate=25 -f lavfi -i sine=frequency=440:sample_rate=22050 \
-	    -t 660 -c:v libx264 -preset ultrafast -b:v 330k -c:a aac -b:a 32k \
-	    /out/Severance.S02E$$i.1080p.WEB-DL.DDP5.1.H.264-LABPACK.mkv || exit 1; \
-	done
-	mv $@.tmp $@
+$(PAYLOAD): lab/swarm/generate.sh
+	@if [ -e "$@" ]; then \
+	  echo "Generator changed. Stop seeding the old pack and move $@ out of the payload directory before rebuilding." >&2; \
+	  exit 1; \
+	fi
+	mkdir -p "$@.tmp"
+	docker run --rm -i --network none -v "$(CURDIR)/$@.tmp:/out" -w /out \
+	  --entrypoint sh lscr.io/linuxserver/ffmpeg -s "$(PACK)" < lab/swarm/generate.sh
+	mv "$@.tmp" "$@"

@@ -135,11 +135,15 @@ func (n *Native) queued(key string) map[[2]int]bool {
 			out[[2]int{}] = true
 			continue
 		}
-		for _, w := range j.Wanted {
-			out[w] = true
+		// Until we can see the videos, the assignment is our only
+		// evidence. A mapped pack can omit an episode it promised.
+		if !j.Planned && len(j.Files) == 0 || len(j.Archives) > 0 && !j.Unpacked {
+			for _, w := range j.Wanted {
+				out[w] = true
+			}
 		}
 		for _, f := range j.Files {
-			if !f.Skipped && !f.Imported {
+			if !f.Skipped && !f.Imported && f.Error == "" {
 				for _, e := range f.Placement.Episodes {
 					out[[2]int{f.Placement.Season, e}] = true
 				}
@@ -157,6 +161,7 @@ func nativeFileInfo(f importer.LibraryFile) *FileInfo {
 		if f.Record.Release != "" {
 			name = f.Record.Release
 		}
+		fi.DownloadID = f.Record.Hash
 		fi.Added = f.Record.ImportedAt.Format(time.RFC3339)
 	}
 	i := release.Parse(name)
@@ -233,7 +238,7 @@ func (n *Native) scanShow(t importer.Title, files []importer.LibraryFile, view s
 			continue
 		}
 		d := EpisodeDetail{ID: importer.EpisodeID(se[0], se[1]), Season: se[0], Number: se[1], Absolute: e.Absolute, AirDate: e.AirDate,
-			Aired: isAired, HasFile: has, Monitored: monitored, Queued: !has && queued[se]}
+			Aired: isAired, HasFile: has, Monitored: monitored, Queued: queued[se]}
 		if view == showDetails {
 			d.Title = e.Title
 			if d.Title == "" {
@@ -379,7 +384,7 @@ func (a *App) nativeSeriesDetail(ctx context.Context, id int, fresh bool) (*Seri
 	t, tv := a.nativeSeriesMeta(ctx, t, fresh)
 	im := n.Importer()
 	st := n.scanShow(t, im.OnDisk(t), showDetails)
-	d := &SeriesDetail{LibraryItem: st.libraryItem(t), InLibrary: true, Seasons: st.seasons, Path: im.TitleFolder(t)}
+	d := &SeriesDetail{LibraryItem: st.libraryItem(t), InLibrary: true, Seasons: st.seasons, Path: im.TitleFolder(t), incompleteSeasons: t.Partial}
 	if tv != nil {
 		d.Overview, d.Fanart, d.Status = tv.Overview, seerr.Poster(tv.BackdropPath, "w1280"), tv.Status
 		if d.Poster == "" {
@@ -723,10 +728,12 @@ func (a *App) nativeRemoveTitle(ctx context.Context, kind media.Kind, id int, de
 	for _, h := range forget {
 		n.Remove(h)
 	}
-	if err := n.store.RemoveTitle(key); err != nil {
-		return err
-	}
 	if deleteFiles {
+		// A partial deletion must not trigger a missing search for the files
+		// that were successfully removed.
+		if _, err := n.store.UpdateTitle(key, func(x *importer.Title) { x.Unmonitored = true }); err != nil {
+			return err
+		}
 		n.libMu.Lock() // an import that is running finishes first
 		var paths []string
 		for _, f := range n.store.Files(key) {
@@ -734,12 +741,30 @@ func (a *App) nativeRemoveTitle(ctx context.Context, kind media.Kind, id int, de
 		}
 		var res importer.DeleteResult
 		res, err = n.Importer().Delete(paths)
-		n.libMu.Unlock()
-		for p, why := range res.Refused {
-			slog.Warn("native library: file not deleted", "path", p, "reason", why)
+		if err == nil {
+			var gone []string
+			for p, why := range res.Refused {
+				// A former root may be outside the current library. Never
+				// delete there, but allow a retry after manual removal.
+				if _, statErr := os.Lstat(p); errors.Is(statErr, os.ErrNotExist) {
+					gone = append(gone, p)
+					continue
+				}
+				err = errors.Join(err, fmt.Errorf("could not delete %s: %s", p, why))
+			}
+			if len(gone) > 0 {
+				err = errors.Join(err, n.store.Forget(gone...))
+			}
 		}
+		n.libMu.Unlock()
 	}
-	slog.Info("native library: title removed", "title", t.Title, "deleteFiles", deleteFiles, "removeTorrent", removeTorrent)
+	// Keep the title reachable for a retry if any file was refused.
+	if err == nil {
+		err = n.store.RemoveTitle(key)
+	}
+	if err == nil {
+		slog.Info("native library: title removed", "title", t.Title, "deleteFiles", deleteFiles, "removeTorrent", removeTorrent)
+	}
 	n.forgetShows()
 	n.refreshTitle(t, 0, deleteFiles)
 	a.touched(ctx, kind, id)
@@ -747,7 +772,7 @@ func (a *App) nativeRemoveTitle(ctx context.Context, kind media.Kind, id int, de
 		a.Library.Load(ctx)
 	}
 	if err != nil {
-		return fmt.Errorf("title removed but files kept: %w", err)
+		return fmt.Errorf("title still tracked: %w", err)
 	}
 	return nil
 }
@@ -871,36 +896,47 @@ func (n *Native) retryCleanup(ctx context.Context, t importer.Title, want map[in
 }
 
 // removeTorrents removes the torrents the given files came from, with
-// their data, unless the torrent is still downloading or other library
-// files came from it.
+// their data, unless another library file or job still needs them.
 func (n *Native) removeTorrents(ctx context.Context, deleted []importer.FileRecord, retiringTitle string) (removed, kept int, err error) {
-	if len(deleted) == 0 {
-		return 0, 0, nil
-	}
-	c := n.app.C()
 	hashes := map[string]bool{}
 	for _, r := range deleted {
 		if r.Hash != "" {
 			hashes[strings.ToLower(r.Hash)] = true
 		}
 	}
+	if len(hashes) == 0 {
+		return 0, 0, nil
+	}
+	c := n.app.C()
 	inUse := map[string]bool{}
-	for _, r := range n.store.Files("") {
-		h := strings.ToLower(r.Hash)
-		if !hashes[h] || (retiringTitle != "" && r.TitleKey == retiringTitle) {
+	for _, r := range n.store.TorrentRefs(hashes, retiringTitle) {
+		if inUse[r.Hash] {
 			continue
 		}
 		// Only definite absence releases a reference. An inaccessible
 		// library must not turn a permission failure into data loss.
 		if _, statErr := os.Stat(r.Path); !errors.Is(statErr, os.ErrNotExist) {
-			inUse[h] = true
+			inUse[r.Hash] = true
 		}
 	}
-	for _, j := range n.Jobs() {
-		if !j.final() && (retiringTitle == "" || j.TitleKey != retiringTitle) {
+	n.mu.Lock()
+	for _, j := range n.jobs {
+		if retiringTitle != "" && j.TitleKey == retiringTitle {
+			continue
+		}
+		if !hashes[j.Hash] && !hashes[j.AlternateID] {
+			continue
+		}
+		// A failed pack can still hold the only copy of a finished
+		// episode, including one awaiting the stall worker's recheck.
+		if !j.final() || j.unresolvedStall() || j.hasPendingImport() {
 			inUse[j.Hash] = true
+			if j.AlternateID != "" {
+				inUse[j.AlternateID] = true
+			}
 		}
 	}
+	n.mu.Unlock()
 	for h := range hashes {
 		if inUse[h] {
 			kept++
@@ -1014,7 +1050,7 @@ func (n *Native) startSearch(key string, fn func(ctx context.Context)) bool {
 }
 
 func (a *App) logAuto(ctx context.Context, t importer.Title, req AutoRequest) {
-	res, err := a.Auto(ctx, req)
+	res, err := a.runAuto(ctx, req)
 	if err != nil {
 		slog.Warn("missing search failed", "title", t.Title, "err", err)
 		return

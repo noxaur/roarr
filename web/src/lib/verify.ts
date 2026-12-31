@@ -1,20 +1,18 @@
-import type { ActivityItem, VerifyCheck, VerifyRecord } from "./api";
+import { discoverHref } from "./rank";
+import type { ActivityItem, EpisodeDetail, LibraryItem, MovieDetail, VerifyCheck, VerifyRecord } from "./api";
 
-// Verdicts from the download checks (internal/verify), reduced to what a
-// person decides on: re-check, re-grab, or keep it anyway.
-
-/**
- * What a record means for the person looking at it:
- *   fail     — failed a check, nobody kept it: decide
- *   warn     — passed with doubts: decide if it matters
- *   regrabFailed — thrown away, but the re-grab did not go through: decide
- *   checking — not judged yet
- *   ok       — passed, could not run, kept anyway, or re-grabbed
- */
-export type Outcome = "fail" | "warn" | "regrabFailed" | "checking" | "ok";
+/** "ok" means no decision is needed, including skipped checks and nothing missing. */
+export type Outcome = "fail" | "warn" | "regrabFailed" | "unconfirmed" | "regrabbed" | "checking" | "ok";
 
 export function outcome(r: VerifyRecord): Outcome {
-  if (r.rejected) return r.regrab?.error ? "regrabFailed" : "ok";
+  if (r.rejected) {
+    const g = r.regrab;
+    if (!g) return "checking";
+    if (g.error) return "regrabFailed";
+    if (g.result?.grabs?.some((x) => x.result.unconfirmed)) return "unconfirmed";
+    if (g.result?.missing?.length) return "regrabFailed";
+    return g.result?.grabs?.some((x) => x.result.ok) ? "regrabbed" : "ok";
+  }
   if (r.dismissed) return "ok";
   if (r.state !== "done" || !r.verdict) return "checking";
   if (r.verdict.level === "fail") return "fail";
@@ -25,46 +23,49 @@ export function outcome(r: VerifyRecord): Outcome {
 /** Records that wait for a decision and belong with stuck downloads. */
 export const isBlocking = (r: VerifyRecord) => {
   const o = outcome(r);
-  return o === "fail" || o === "regrabFailed";
+  return o === "fail" || o === "regrabFailed" || o === "unconfirmed";
 };
+
+export const probePending = (r: VerifyRecord) =>
+  r.source === "roarr" && r.state === "pending" && r.verdict?.level === "skip" && !r.dismissed && !r.rejected;
 
 /** Records worth a badge: anything a person may want to act on. */
 export const isFlagged = (r: VerifyRecord) => {
   const o = outcome(r);
-  return o === "fail" || o === "warn" || o === "regrabFailed";
+  return probePending(r) || (o !== "ok" && o !== "checking" && o !== "regrabbed");
 };
 
-const RANK: Record<string, number> = { fail: 0, warn: 1, skip: 2, pass: 3 };
-
-/** The checks that did not pass, worst first. Order within a level is kept. */
+/** Keep the original order within each level. */
 export function problems(r: VerifyRecord): VerifyCheck[] {
   const checks = r.verdict?.checks ?? [];
-  return checks
-    .map((c, i) => ({ c, i }))
-    .filter(({ c }) => c.level === "fail" || c.level === "warn")
-    .sort((a, b) => RANK[a.c.level] - RANK[b.c.level] || a.i - b.i)
-    .map(({ c }) => c);
+  return checks.filter((c) => c.level === "fail").concat(checks.filter((c) => c.level === "warn"));
 }
 
 /** One line for a row: the reason a person reads first. Pair it with tag(). */
 export function headline(r: VerifyRecord): string {
-  if (outcome(r) === "regrabFailed") return r.regrab?.error ?? "";
-  return r.verdict?.summary ?? "";
+  if (!r.rejected) return r.verdict?.summary ?? "";
+  if (!r.regrab) return "Finding a replacement";
+  if (outcome(r) === "unconfirmed") return "Check your download client before trying again.";
+  return r.regrab.error || r.regrab.result?.message || r.regrab.message;
 }
 
 /** Short tag text for a badge. */
 export function tag(r: VerifyRecord): string {
   switch (outcome(r)) {
     case "fail":
-      return "fails check";
+      return "Failed check";
     case "warn":
-      return "check warns";
+      return "Check warns";
     case "regrabFailed":
-      return "re-grab failed";
+      return "Replacement failed";
+    case "unconfirmed":
+      return "Replacement unconfirmed";
+    case "regrabbed":
+      return "Re-grabbed";
     case "checking":
-      return "checking";
+      return probePending(r) ? "Check pending" : "Checking";
   }
-  return "checked";
+  return "Checked";
 }
 
 const lower = (s?: string) => (s ?? "").toLowerCase();
@@ -81,22 +82,57 @@ export function forActivity(index: Map<string, VerifyRecord>, a: ActivityItem): 
   return a.downloadId ? index.get(lower(a.downloadId)) : undefined;
 }
 
-/**
- * The newest record that covers an episode. Records come newest first from
- * the API, but sort again so the answer does not depend on it.
- */
-export function forEpisode(records: VerifyRecord[], seriesId: number, episodeId: number): VerifyRecord | undefined {
-  return newest(records.filter((r) => r.seriesId === seriesId && r.episodeIds?.includes(episodeId)));
+type Title = Pick<LibraryItem, "id" | "source" | "tmdbId" | "tvdbId">;
+
+function sameTitle(r: VerifyRecord, title: Title) {
+  if (r.tvdbId && title.tvdbId) return r.tvdbId === title.tvdbId;
+  return !r.tmdbId || !title.tmdbId || r.tmdbId === title.tmdbId;
 }
 
-/** The newest record for a movie. */
-export function forMovie(records: VerifyRecord[], movieId: number): VerifyRecord | undefined {
-  return newest(records.filter((r) => r.kind === "movie" && r.movieId === movieId));
+// A native download can cover several files. A different download may
+// already have replaced just one of them.
+export type EpisodeCheck = VerifyRecord & { fileName?: string };
+
+export function forEpisodes(records: VerifyRecord[], show: Title, episodes: Pick<EpisodeDetail, "id" | "file">[]) {
+  const native = new Map<string, VerifyRecord>();
+  const sonarr = new Map<number, VerifyRecord>();
+  for (const r of records) {
+    if (r.kind !== "tv" || !sameTitle(r, show)) continue;
+    if (r.source === "roarr") native.set(lower(r.hash), r);
+    else if (show.source !== "roarr" && r.seriesId === show.id) {
+      for (const id of r.episodeIds ?? []) {
+        const prev = sonarr.get(id);
+        if (!prev || Date.parse(r.added) > Date.parse(prev.added)) sonarr.set(id, r);
+      }
+    }
+  }
+  const checks = new Map<number, EpisodeCheck>();
+  for (const e of episodes) {
+    const hash = e.file?.downloadId;
+    let r: EpisodeCheck | undefined = hash ? native.get(lower(hash)) : sonarr.get(e.id);
+    if (r?.fileVerdicts && e.file) {
+      const name = e.file.path.split(/[\\/]/).pop()!;
+      const verdict = r.fileVerdicts[name];
+      if (!verdict) continue;
+      const rejected = r.rejected && r.verdict?.file === verdict.file;
+      r = { ...r, fileName: name, verdict, rejected, state: verdict.level === "skip" ? "pending" : "done" };
+    }
+    if (r && isFlagged(r)) checks.set(e.id, r);
+  }
+  return checks;
 }
 
-function newest(rs: VerifyRecord[]): VerifyRecord | undefined {
+export function forMovie(records: VerifyRecord[], movie: Title & Pick<MovieDetail, "file">) {
+  const hash = lower(movie.file?.downloadId);
   let best: VerifyRecord | undefined;
-  for (const r of rs) if (!best || Date.parse(r.added) > Date.parse(best.added)) best = r;
+  for (const r of records) {
+    if (r.kind !== "movie" || !sameTitle(r, movie)) continue;
+    if (hash) {
+      if (r.source === "roarr" && lower(r.hash) === hash) return r;
+    } else if (movie.source !== "roarr" && r.movieId === movie.id) {
+      if (!best || Date.parse(r.added) > Date.parse(best.added)) best = r;
+    }
+  }
   return best;
 }
 
@@ -113,5 +149,6 @@ export function orphans(records: VerifyRecord[], activity: ActivityItem[]): Veri
 export function hrefOf(r: VerifyRecord): string | undefined {
   if (r.kind === "tv" && r.seriesId) return `/tv/${r.seriesId}`;
   if (r.kind === "movie" && r.movieId) return `/movie/${r.movieId}`;
+  if (r.tmdbId || (r.kind === "tv" && r.tvdbId)) return discoverHref({ ...r, inLibrary: false });
   return undefined;
 }

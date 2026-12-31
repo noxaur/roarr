@@ -6,37 +6,31 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
-	"time"
 )
 
 // Radarr is a Radarr v5+ (API v3) client.
 type Radarr struct{ *Client }
 
-// NewRadarr returns a Radarr client.
 func NewRadarr(base, key string) *Radarr { return &Radarr{newClient("radarr", base, key, "/api/v3")} }
 
-// Movie is a Radarr movie.
 type Movie struct {
-	ID               int       `json:"id"`
-	Title            string    `json:"title"`
-	OriginalTitle    string    `json:"originalTitle"`
-	Year             int       `json:"year"`
-	TmdbID           int       `json:"tmdbId"`
-	ImdbID           string    `json:"imdbId"`
-	Overview         string    `json:"overview"`
-	Studio           string    `json:"studio"`
-	Status           string    `json:"status"`
-	Runtime          int       `json:"runtime"`
-	HasFile          bool      `json:"hasFile"`
-	Monitored        bool      `json:"monitored"`
-	IsAvailable      bool      `json:"isAvailable"`
-	SizeOnDisk       int64     `json:"sizeOnDisk"`
-	Path             string    `json:"path"`
-	QualityProfileID int       `json:"qualityProfileId"`
-	Images           []Image   `json:"images"`
-	Genres           []string  `json:"genres"`
-	InCinemas        time.Time `json:"inCinemas"`
-	DigitalRelease   time.Time `json:"digitalRelease"`
+	ID               int      `json:"id"`
+	Title            string   `json:"title"`
+	OriginalTitle    string   `json:"originalTitle"`
+	Year             int      `json:"year"`
+	TmdbID           int      `json:"tmdbId"`
+	ImdbID           string   `json:"imdbId"`
+	Overview         string   `json:"overview"`
+	Studio           string   `json:"studio"`
+	Status           string   `json:"status"`
+	Runtime          int      `json:"runtime"`
+	HasFile          bool     `json:"hasFile"`
+	Monitored        bool     `json:"monitored"`
+	SizeOnDisk       int64    `json:"sizeOnDisk"`
+	Path             string   `json:"path"`
+	QualityProfileID int      `json:"qualityProfileId"`
+	Images           []Image  `json:"images"`
+	Genres           []string `json:"genres"`
 	Collection       *struct {
 		TmdbID int    `json:"tmdbId"`
 		Title  string `json:"title"`
@@ -45,11 +39,6 @@ type Movie struct {
 		Title string `json:"title"`
 	} `json:"alternateTitles"`
 	MovieFile *MediaFile `json:"movieFile"`
-	Ratings   *struct {
-		Tmdb *struct {
-			Value float64 `json:"value"`
-		} `json:"tmdb"`
-	} `json:"ratings"`
 }
 
 // Movies lists the library.
@@ -59,7 +48,6 @@ func (r *Radarr) Movies(ctx context.Context) ([]Movie, error) {
 	return out, err
 }
 
-// Movie fetches one movie.
 func (r *Radarr) Movie(ctx context.Context, id int) (Movie, error) {
 	var out Movie
 	err := r.get(ctx, "/movie/"+strconv.Itoa(id), nil, &out)
@@ -104,19 +92,15 @@ func (r *Radarr) AddMovie(ctx context.Context, tmdbID, profileID int, root strin
 
 // Collection is a TMDB collection as Radarr knows it.
 type Collection struct {
-	ID       int     `json:"id"`
-	Title    string  `json:"title"`
-	TmdbID   int     `json:"tmdbId"`
-	Overview string  `json:"overview"`
-	Images   []Image `json:"images"`
-	Movies   []struct {
-		TmdbID   int     `json:"tmdbId"`
-		ImdbID   string  `json:"imdbId"`
-		Title    string  `json:"title"`
-		Year     int     `json:"year"`
-		Runtime  int     `json:"runtime"`
-		Overview string  `json:"overview"`
-		Images   []Image `json:"images"`
+	Title  string `json:"title"`
+	TmdbID int    `json:"tmdbId"`
+	Movies []struct {
+		TmdbID  int     `json:"tmdbId"`
+		ImdbID  string  `json:"imdbId"`
+		Title   string  `json:"title"`
+		Year    int     `json:"year"`
+		Runtime int     `json:"runtime"`
+		Images  []Image `json:"images"`
 	} `json:"movies"`
 }
 
@@ -134,9 +118,6 @@ func (r *Radarr) Collection(ctx context.Context, tmdbID int) (*Collection, error
 	}
 	return nil, nil
 }
-
-// Monitor sets a movie monitored.
-func (r *Radarr) Monitor(ctx context.Context, id int) error { return r.SetMonitored(ctx, id, true) }
 
 // SetMonitored sets a movie's monitored flag.
 func (r *Radarr) SetMonitored(ctx context.Context, id int, monitored bool) error {

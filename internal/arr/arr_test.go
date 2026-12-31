@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"testing"
 )
@@ -141,4 +142,40 @@ func TestEmptyResponsesAndMissingTitles(t *testing.T) {
 			t.Error("updated null series")
 		}
 	})
+}
+
+func TestPushDecisionPreservesDelayAndRejectionDetails(t *testing.T) {
+	decisions, err := decodeDecisions(json.RawMessage(`{
+		"temporarilyRejected":true, "downloadAllowed":true,
+		"rejections":["one", {"message":"two","reason":"fallback"}, {"reason":"three"}]
+	}`))
+	if err != nil || len(decisions) != 1 {
+		t.Fatalf("decisions=%+v err=%v", decisions, err)
+	}
+	d := decisions[0]
+	if d.Approved || d.Rejected || !d.TemporarilyRejected || !d.DownloadAllowed || !slices.Equal(d.Rejections, []string{"one", "two", "three"}) {
+		t.Fatalf("lost decision fields: %+v", d)
+	}
+	decisions, err = decodeDecisions(json.RawMessage(`[{"approved":true},{"rejected":true}]`))
+	if err != nil || len(decisions) != 2 || !decisions[0].Approved || !decisions[1].Rejected {
+		t.Fatalf("decisions=%+v err=%v", decisions, err)
+	}
+}
+
+func TestArtworkUsesTheFirstMatchingCover(t *testing.T) {
+	imgs := []Image{
+		{CoverType: "fanart", URL: "local"},
+		{CoverType: "poster", URL: "poster", RemoteURL: "https://image.tmdb.org/t/p/original/a.jpg"},
+		{CoverType: "fanart", RemoteURL: "other"},
+	}
+	if got := Poster(imgs); got != "https://image.tmdb.org/t/p/w342/a.jpg" {
+		t.Errorf("poster %q", got)
+	}
+	if got := Fanart(imgs); got != "local" {
+		t.Errorf("fanart %q", got)
+	}
+	imgs[0].RemoteURL = imgs[1].RemoteURL
+	if got := Fanart(imgs); got != "https://image.tmdb.org/t/p/w1280/a.jpg" {
+		t.Errorf("fanart %q", got)
+	}
 }

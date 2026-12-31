@@ -36,7 +36,7 @@ describe("badPathPairs", () => {
     expect(badPathPairs("/downloads=/data/downloads, D:\\Torrents=/torrents,")).toEqual([]);
   });
   it("names the entries the server ignores", () => {
-    expect(badPathPairs("/a=/b,/c,=/d,/e=")).toEqual(["/c", "=/d", "/e="]);
+    expect(badPathPairs("/a=/b,/c;=/d\n/e=;/f=/g=h")).toEqual(["/c", "=/d", "/e="]);
   });
 });
 

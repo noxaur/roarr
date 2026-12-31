@@ -30,6 +30,8 @@ type FileRecord struct {
 	Rank       int       `json:"rank"`
 	Method     string    `json:"method,omitempty"`
 	ImportedAt time.Time `json:"importedAt"`
+
+	Origin *importOrigin `json:"origin,omitempty"`
 }
 
 type storeData struct {
@@ -58,12 +60,17 @@ type Store struct {
 	mu   sync.RWMutex
 	d    storeData
 
+	filesByTitle         map[string]map[string]*FileRecord
 	upgradeChecksPending bool
 }
 
 // OpenStore loads (or starts) the store at path.
 func OpenStore(path string) (*Store, error) {
-	s := &Store{path: path, d: storeData{Version: 1, Titles: map[string]Title{}, Files: map[string]*FileRecord{}, linkedShows: map[string]int{}}}
+	s := &Store{
+		path:         path,
+		d:            storeData{Version: 1, Titles: map[string]Title{}, Files: map[string]*FileRecord{}, linkedShows: map[string]int{}},
+		filesByTitle: make(map[string]map[string]*FileRecord),
+	}
 	b, err := os.ReadFile(path)
 	switch {
 	case err == nil:
@@ -83,7 +90,9 @@ func OpenStore(path string) (*Store, error) {
 			kind, _, _ := strings.Cut(file.TitleKey, ":")
 			if _, ok := media.Parse(kind); !ok {
 				delete(s.d.Files, name)
+				continue
 			}
+			s.indexFile(name, nil)
 		}
 		for key, title := range s.d.Titles {
 			if !title.Kind.Valid() {
@@ -96,6 +105,25 @@ func OpenStore(path string) (*Store, error) {
 		return nil, err
 	}
 	return s, nil
+}
+
+// Index the current record by its owner, even if the title is no longer
+// tracked. Writes that can roll back update the index only after saving.
+func (s *Store) indexFile(path string, old *FileRecord) {
+	f := s.d.Files[path]
+	if old != nil && (f == nil || old.TitleKey != f.TitleKey) {
+		files := s.filesByTitle[old.TitleKey]
+		delete(files, path)
+		if len(files) == 0 {
+			delete(s.filesByTitle, old.TitleKey)
+		}
+	}
+	if f != nil {
+		if s.filesByTitle[f.TitleKey] == nil {
+			s.filesByTitle[f.TitleKey] = make(map[string]*FileRecord)
+		}
+		s.filesByTitle[f.TitleKey][path] = f
+	}
 }
 
 func (s *Store) saveLocked() error {
@@ -135,17 +163,19 @@ func (s *Store) PutTitle(t Title) error {
 
 // PutGrabbedTitle applies the grab's monitoring choices after merging the
 // title. A failed save gets one retry and never stops the download.
-func (s *Store) PutGrabbedTitle(t Title, monitor func(*Title)) {
+func (s *Store) PutGrabbedTitle(t Title, monitor func(*Title)) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.putTitleLocked(t, false, monitor)
+	var err error
 	for range 2 {
-		err := s.saveLocked()
+		err = s.saveLocked()
 		if err == nil {
-			return
+			return nil
 		}
 		slog.Warn("native import: could not save library.json", "err", err)
 	}
+	return err
 }
 
 func (s *Store) putTitleLocked(t Title, takeover bool, update func(*Title)) {
@@ -209,6 +239,9 @@ func (s *Store) Adopt(titles []Title, files []FileRecord) error {
 	if err := s.saveLocked(); err != nil {
 		s.d = old
 		return err
+	}
+	for _, r := range files {
+		s.indexFile(r.Path, old.Files[r.Path])
 	}
 	return nil
 }
@@ -340,13 +373,20 @@ func (s *Store) FileCount() int {
 func (s *Store) Files(titleKey string) []FileRecord {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	var out []FileRecord
-	for _, f := range s.d.Files {
-		if titleKey == "" || f.TitleKey == titleKey {
-			out = append(out, *f)
-		}
+	files := s.d.Files
+	if titleKey != "" {
+		files = s.filesByTitle[titleKey]
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
+	if len(files) == 0 {
+		return nil
+	}
+	out := make([]FileRecord, 0, len(files))
+	for _, f := range files {
+		out = append(out, *f)
+	}
+	if len(out) > 1 {
+		sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
+	}
 	return out
 }
 
@@ -355,8 +395,8 @@ func (s *Store) ForEpisode(titleKey string, season, episode int) []FileRecord {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	var out []FileRecord
-	for _, f := range s.d.Files {
-		if f.TitleKey == titleKey && f.Season == season && slices.Contains(f.Episodes, episode) {
+	for _, f := range s.filesByTitle[titleKey] {
+		if f.Season == season && slices.Contains(f.Episodes, episode) {
 			out = append(out, *f)
 		}
 	}
@@ -379,7 +419,9 @@ func (s *Store) Put(rs ...FileRecord) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, r := range rs {
+		old := s.d.Files[r.Path]
 		s.d.Files[r.Path] = &r
+		s.indexFile(r.Path, old)
 	}
 	return s.saveLocked()
 }
@@ -392,6 +434,8 @@ func (s *Store) replaceVideo(rec FileRecord, old []string) error {
 	previous := map[string]*FileRecord{rec.Path: s.d.Files[rec.Path]}
 	for _, p := range old {
 		previous[p] = s.d.Files[p]
+	}
+	for p := range previous {
 		delete(s.d.Files, p)
 	}
 	s.d.Files[rec.Path] = &rec
@@ -404,6 +448,9 @@ func (s *Store) replaceVideo(rec FileRecord, old []string) error {
 			}
 		}
 		return err
+	}
+	for p, r := range previous {
+		s.indexFile(p, r)
 	}
 	return nil
 }
@@ -424,5 +471,30 @@ func (s *Store) Forget(paths ...string) error {
 		s.d.Files = previous
 		return err
 	}
+	for _, p := range paths {
+		s.indexFile(p, previous[p])
+	}
 	return nil
+}
+
+type TorrentRef struct {
+	Hash string
+	Path string
+}
+
+// TorrentRefs snapshots matching paths so cleanup can check the filesystem
+// without holding the store lock. Hashes are lowercase.
+func (s *Store) TorrentRefs(hashes map[string]bool, excludeTitle string) []TorrentRef {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var refs []TorrentRef
+	for _, f := range s.d.Files {
+		if f.Hash == "" || (excludeTitle != "" && f.TitleKey == excludeTitle) {
+			continue
+		}
+		if h := strings.ToLower(f.Hash); hashes[h] {
+			refs = append(refs, TorrentRef{Hash: h, Path: f.Path})
+		}
+	}
+	return refs
 }

@@ -35,6 +35,8 @@ type AutoRequest struct {
 	// keeps only what is still monitored: a delete or an unmonitor can land
 	// while the search runs.
 	Monitored bool `json:"-"`
+
+	maxGrabTime time.Duration // how much search time interactive Get may reserve for grabs
 }
 
 // cutoff marks releases below the quality cutoff rejected for an upgrade
@@ -75,12 +77,20 @@ type AutoGrab struct {
 // see what is already downloading: it would grab those titles again.
 var errQueueUnknown = errors.New("the download queue could not be loaded, so nothing was grabbed")
 
-// Auto searches, waits until the best plan is stable, and grabs it.
-//
-// It does not wait for the slowest indexer when it does not have to: once
-// every wanted episode is covered and the plan has not changed for a short
-// quiet period, the plan is taken. Slow indexers keep filling the cache.
+const autoMinWait = 2500 * time.Millisecond
+
+// Auto handles interactive Get. Background searches call runAuto directly
+// so they can spend their full budget waiting for coverage.
 func (a *App) Auto(ctx context.Context, r AutoRequest) (AutoResult, error) {
+	if deadline, ok := ctx.Deadline(); ok {
+		// Even a long list of singles must leave at least half the
+		// budget after the initial wait for late coverage and packs.
+		r.maxGrabTime = (time.Until(deadline) - autoMinWait) / 2
+	}
+	return a.runAuto(ctx, r)
+}
+
+func (a *App) runAuto(ctx context.Context, r AutoRequest) (AutoResult, error) {
 	switch r.Kind {
 	case media.Movie:
 		movies, err := a.autoMovieTargets(ctx, r)
@@ -138,12 +148,24 @@ func (a *App) Auto(ctx context.Context, r AutoRequest) (AutoResult, error) {
 func (a *App) autoEpisodes(ctx context.Context, r AutoRequest, d *SeriesDetail, wanted []int) (AutoResult, error) {
 	sc := scopeFor(d, wanted)
 	var opts []release.Option
-	sess, waited, err := a.searchUntilStable(ctx, Target{Kind: media.TV, Series: d}, sc, func(s *Session) any {
+	sess, waited, err := a.searchUntilStable(ctx, Target{Kind: media.TV, Series: d}, sc, r.maxGrabTime, func(s *Session) (any, int) {
 		opts = a.episodeOptions(s, r.Upgrade, opts)
-		return release.PlanEpisodes(wanted, opts)
+		plan := release.PlanEpisodes(wanted, opts)
+		// A healthier copy can reorder picks without changing their fills.
+		// Only compare in key order. grabPlan replans in rank order.
+		slices.SortFunc(plan.Picks, func(a, b release.Pick) int { return strings.Compare(a.Key, b.Key) })
+		return plan, len(plan.Picks)
 	})
 	if err != nil {
 		return AutoResult{}, err
+	}
+	var queued []int
+	for _, season := range d.Seasons {
+		for _, e := range season.Episodes {
+			if e.Queued {
+				queued = append(queued, e.ID)
+			}
+		}
 	}
 	return sess.grabPlan(ctx, r.Kind, wanted, a.cutoff(r, sess.All()), waited, func(rel Release, ids []int) (GrabResult, error) {
 		if r.Monitored {
@@ -163,7 +185,7 @@ func (a *App) autoEpisodes(ctx context.Context, r AutoRequest, d *SeriesDetail, 
 			}
 		}
 		return gr, err
-	}), nil
+	}, queued...), nil
 }
 
 // A library movie needs two parallel Radarr requests. Count both against
@@ -237,8 +259,9 @@ func (a *App) autoMovies(ctx context.Context, r AutoRequest, movies []*MovieDeta
 	if len(movies) == 0 {
 		return AutoResult{Message: "Nothing is missing."}, nil
 	}
-	sess, waited, err := a.searchUntilStable(ctx, Target{Kind: media.Movie, Movies: movies}, Scope{}, func(s *Session) any {
-		return pickMovies(len(movies), a.cutoff(r, s.All()))
+	sess, waited, err := a.searchUntilStable(ctx, Target{Kind: media.Movie, Movies: movies}, Scope{}, r.maxGrabTime, func(s *Session) (any, int) {
+		picks := a.liveMoviePicks(s, len(movies), r.Upgrade)
+		return picks, len(picks.best)
 	})
 	if err != nil {
 		return AutoResult{}, err
@@ -262,14 +285,18 @@ func (a *App) autoMovies(ctx context.Context, r AutoRequest, movies []*MovieDeta
 var errUnmonitored = errors.New("selection is no longer monitored")
 
 // Replan only failed items. A pack may split into singles or vice versa.
-func (s *Session) grabPlan(ctx context.Context, kind media.Kind, wanted []int, rels []Release, waited int, grab func(Release, []int) (GrabResult, error)) AutoResult {
+func (s *Session) grabPlan(ctx context.Context, kind media.Kind, wanted []int, rels []Release, waited int, grab func(Release, []int) (GrabResult, error), queued ...int) AutoResult {
 	res := AutoResult{Waited: waited}
 	byKey := make(map[string]int, len(rels))
 	for i, rel := range rels {
 		byKey[rel.Key] = i
 	}
-	settled := make(map[int]bool)
-	for round := 0; round < 4 && len(wanted) > 0; round++ {
+	requested := set(wanted)
+	blocked := set(queued)
+	// A skipped overlap costs no attempt. Count actual submissions per
+	// target so a split can still use its last safe alternative.
+	attempts := make(map[int]int)
+	for round := 0; len(wanted) > 0; round++ {
 		var plan release.Plan
 		if kind == media.Movie {
 			best := pickMovies(len(wanted), rels).best
@@ -282,9 +309,11 @@ func (s *Session) grabPlan(ctx context.Context, kind media.Kind, wanted []int, r
 			}
 		} else {
 			opts := options(rels)
-			for i, opt := range opts {
-				if slices.ContainsFunc(opt.Covers, func(id int) bool { return settled[id] }) {
-					opts[i].Rejected = true
+			if round > 0 {
+				for i, opt := range opts {
+					if slices.ContainsFunc(opt.Covers, func(id int) bool { return blocked[id] }) {
+						opts[i].Rejected = true
+					}
 				}
 			}
 			plan = release.PlanEpisodes(wanted, opts)
@@ -298,9 +327,9 @@ func (s *Session) grabPlan(ctx context.Context, kind media.Kind, wanted []int, r
 				res.Missing = append(res.Missing, p.Fills...)
 				continue
 			}
-			// Picks have disjoint fills, but a pack can still download
-			// episodes from a pick whose submission we couldn't confirm.
-			if len(uncertain) > 0 && slices.ContainsFunc(rels[i].Covers, func(id int) bool { return uncertain[id] }) {
+			// Keep the initial assignments, but recheck alternatives as
+			// each submission settles, including within a split retry.
+			if slices.ContainsFunc(rels[i].Covers, func(id int) bool { return uncertain[id] || round > 0 && blocked[id] }) {
 				wanted = append(wanted, p.Fills...)
 				continue
 			}
@@ -315,25 +344,33 @@ func (s *Session) grabPlan(ctx context.Context, kind media.Kind, wanted []int, r
 			}
 			res.Grabs = append(res.Grabs, ag)
 			if gr.Retryable {
-				wanted = append(wanted, p.Fills...)
-			} else {
-				// A replacement pack also downloads its extras. Keep it
-				// away from successful and uncertain submissions.
 				for _, id := range p.Fills {
-					settled[id] = true
-				}
-				if err != nil || gr.Unconfirmed {
-					for _, id := range rels[i].Covers {
-						uncertain[id], settled[id] = true, true
+					attempts[id]++
+					if attempts[id] < 4 {
+						wanted = append(wanted, id)
+					} else {
+						res.Missing = append(res.Missing, id)
 					}
 				}
-				if !gr.OK {
+			} else {
+				for _, id := range p.Fills {
+					blocked[id] = true
+				}
+				for _, id := range rels[i].Covers {
+					if err != nil || gr.Unconfirmed {
+						uncertain[id], blocked[id] = true, true
+					} else if gr.OK && !requested[id] {
+						// Avoid sharing extras between packs. A requested
+						// episode only counts if it was actually assigned.
+						blocked[id] = true
+					}
+				}
+				if !gr.OK && !gr.Unconfirmed {
 					res.Missing = append(res.Missing, p.Fills...)
 				}
 			}
 		}
 	}
-	res.Missing = append(res.Missing, wanted...)
 	if len(res.Missing) > 0 {
 		s.mu.Lock()
 		res.IndexerErrors = len(s.indexerErrors)
@@ -360,6 +397,27 @@ func (s *Session) grabPlan(ctx context.Context, kind media.Kind, wanted []int, r
 type moviePicks struct {
 	wanted int
 	best   map[int]string
+}
+
+// While waiting, only the winning keys matter. A merge can replace a
+// release in place, so reconsider the current rows on every batch.
+func (a *App) liveMoviePicks(s *Session, wanted int, upgrade bool) moviePicks {
+	var prefs release.Prefs
+	if upgrade {
+		prefs = a.Settings.Get().Prefs
+	}
+	best := make(map[int]string, wanted)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, r := range s.seen {
+		if r.Rejected || r.MovieID == 0 || r.Score <= 0 || upgrade && !prefs.AtCutoff(r.Info) {
+			continue
+		}
+		if key, ok := best[r.MovieID]; !ok || r.ranksBefore(s.seen[key]) {
+			best[r.MovieID] = r.Key
+		}
+	}
+	return moviePicks{wanted: wanted, best: best}
 }
 
 func pickMovies(wanted int, rels []Release) moviePicks {
@@ -405,16 +463,18 @@ func summarize(r AutoResult) string {
 			return "No suitable release found for this selection."
 		}
 	}
-	ok := 0
+	ok, pending := 0, 0
 	reason := ""
 	var warnings []string
 	for _, g := range r.Grabs {
-		if w := g.Result.warning; w != "" && !slices.Contains(warnings, w) {
-			warnings = append(warnings, w)
-		}
-		if g.Result.OK {
+		w := g.Result.Warning
+		switch {
+		case g.Result.Unconfirmed:
+			pending++
+			w = g.Result.Message
+		case g.Result.OK:
 			ok++
-		} else if reason == "" {
+		case reason == "":
 			reason = g.Error
 			if len(g.Result.Rejections) > 0 {
 				reason = g.Result.Rejections[0]
@@ -422,16 +482,24 @@ func summarize(r AutoResult) string {
 				reason = g.Result.Message
 			}
 		}
+		if w != "" && !slices.Contains(warnings, w) {
+			warnings = append(warnings, w)
+		}
 	}
 	var msg string
-	if ok == 0 && reason != "" {
+	if ok == 0 && pending == 0 && reason != "" {
 		msg = "Nothing grabbed: " + reason
 	} else {
-		msg = fmt.Sprintf("Grabbed %d release(s) in %d attempt(s)", ok, len(r.Grabs))
-		if len(r.Missing) > 0 {
-			msg += fmt.Sprintf("; nothing suitable for %d item(s)", len(r.Missing))
+		if ok > 0 || pending == 0 {
+			msg = fmt.Sprintf("Grabbed %d release(s) in %d attempt(s). ", ok, len(r.Grabs))
 		}
-		msg += "."
+		if pending > 0 {
+			msg += fmt.Sprintf("%d unconfirmed. ", pending)
+		}
+		if len(r.Missing) > 0 {
+			msg += fmt.Sprintf("Nothing suitable for %d item(s).", len(r.Missing))
+		}
+		msg = strings.TrimSpace(msg)
 	}
 	for _, w := range warnings {
 		if !strings.Contains(msg, w) {
@@ -453,8 +521,8 @@ func options(rels []Release) []release.Option {
 	return out
 }
 
-// While Auto waits, copy only what the planner reads. As for the final
-// grab, rank before applying the cutoff since input order breaks ties.
+// While Auto waits, copy only what the planner reads, in the same order
+// as the final grab.
 func (a *App) episodeOptions(s *Session, upgrade bool, dst []release.Option) []release.Option {
 	var prefs release.Prefs
 	if upgrade {
@@ -510,19 +578,19 @@ func scopeFor(d *SeriesDetail, wanted []int) Scope {
 	return sc
 }
 
-// searchUntilStable returns after the minimum wait if the plan covers
-// the selection and has stayed unchanged for the quiet period.
-func (a *App) searchUntilStable(ctx context.Context, t Target, sc Scope, decide func(*Session) any) (*Session, int, error) {
-	const (
-		minWait = 2500 * time.Millisecond
-		quiet   = 2 * time.Second
-	)
+// searchUntilStable waits for a complete, quiet plan or search exhaustion.
+// Near the caller's deadline, take a partial plan too. decide returns
+// the plan and the number of releases it would submit.
+func (a *App) searchUntilStable(ctx context.Context, t Target, sc Scope, maxGrabTime time.Duration, decide func(*Session) (any, int)) (*Session, int, error) {
+	const quiet = 2 * time.Second
 	start := time.Now()
+	deadline, _ := ctx.Deadline()
 	sctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var (
 		mu        sync.Mutex
 		last      any
+		reserve   time.Duration
 		changedAt = time.Now()
 		live      = newSession()
 	)
@@ -542,10 +610,12 @@ func (a *App) searchUntilStable(ctx context.Context, t Target, sc Scope, decide 
 				live.indexerErrors[ev.Batch.IndexerID] = true
 			}
 			live.mu.Unlock()
-			d := decide(live)
+			d, picks := decide(live)
 			mu.Lock()
 			if !reflect.DeepEqual(d, last) {
 				last, changedAt = d, time.Now()
+				// Pushes and their history checks run one at a time.
+				reserve = min(maxGrabTime, time.Duration(picks)*(2*time.Second+grabConfirmWait))
 			}
 			mu.Unlock()
 		})
@@ -556,19 +626,22 @@ func (a *App) searchUntilStable(ctx context.Context, t Target, sc Scope, decide 
 	for {
 		select {
 		case err := <-done:
+			if ctx.Err() != nil {
+				return nil, 0, ctx.Err()
+			}
 			if err != nil && !errors.Is(err, context.Canceled) {
 				return nil, 0, err
 			}
 			return live, int(time.Since(start).Milliseconds()), nil
 		case <-tick.C:
 			mu.Lock()
-			stable := last != nil && time.Since(start) > minWait && time.Since(changedAt) > quiet && complete(last)
+			stable := last != nil && time.Since(start) > autoMinWait && time.Since(changedAt) > quiet && complete(last)
+			due := reserve > 0 && time.Until(deadline) <= reserve
 			mu.Unlock()
-			if stable {
+			if stable || due {
+				tick.Stop()
 				cancel()
-				<-done
-				slog.Info("auto: plan stable, not waiting for slow indexers", "waited", time.Since(start).Round(time.Millisecond))
-				return live, int(time.Since(start).Milliseconds()), nil
+				slog.Info("auto: stopped waiting for slow indexers", "stable", stable, "waited", time.Since(start).Round(time.Millisecond))
 			}
 		case <-ctx.Done():
 			return nil, 0, ctx.Err()

@@ -23,6 +23,10 @@ type Info struct {
 	FullSeason bool   `json:"fullSeason,omitempty"`
 	Complete   bool   `json:"complete,omitempty"` // "complete series" without explicit seasons
 	Special    bool   `json:"special,omitempty"`
+	seasonDash bool   // "S02 - 06" can also mean season-local E06
+
+	other, except  seasonSet
+	exceptAbsolute []int
 
 	Resolution int    `json:"resolution,omitempty"` // 2160, 1080, 720, 576, 480
 	Source     Source `json:"source,omitempty"`
@@ -68,34 +72,20 @@ const (
 
 // IsPack reports whether the release covers more than one episode.
 func (i *Info) IsPack() bool {
-	return i.FullSeason || i.Complete || len(i.Seasons) > 1 || len(i.Episodes) > 1 || len(i.Absolute) > 1
+	return i.FullSeason || i.Complete || len(i.Seasons) > 1 || len(i.Episodes) > 1 || len(i.Absolute) > 1 ||
+		i.except != nil && i.Episodes == nil
 }
-
-const (
-	seasonNumber = `(\d{1,2})`
-	seasonRange  = `\s*(?:-|~|to)\s*S?` + seasonNumber
-	seasonItem   = seasonNumber + `(?:` + seasonRange + `)?`
-	seasonJoin   = `(?:\s+|\s*\+\s*(?:(?:movies?|ovas?|oads?)\s*\+\s*)*)`
-)
 
 var (
 	// Separators are normalised to spaces before matching.
 	sepRe = regexp.MustCompile(`[._]+`)
 
-	// S01E02, S01E02E03, S01E02-E05, S01E02-05, S1E2
-	sxeRe = regexp.MustCompile(`(?i)\bS(?:eason\s*)?(\d{1,2})[ -]*E(?:p(?:isode)?s?)?\s*(\d{1,4})((?:(?:\s*E|\s*-\s*E?)\d{1,4})*)\b`)
-	// 1x02, 1x02-1x03
-	nxnRe = regexp.MustCompile(`(?i)\b(\d{1,2})x(\d{2,3})(?:-(?:\d{1,2}x)?(\d{2,3}))?\b`)
-	// A list can mix ranges and individual seasons, with extras between them.
-	multiSRe     = regexp.MustCompile(`(?i)\bS(?:` + seasonItem + `(?:` + seasonJoin + "S" + seasonItem + `)+|` + seasonNumber + seasonRange + `)\b`)
-	seasonItemRe = regexp.MustCompile(`(?i)\bS?` + seasonItem + `\b`)
-	singleSRe    = regexp.MustCompile(`(?i)\bS` + seasonNumber + `\b`)
-	seasonWordRe = regexp.MustCompile(`(?i)\bSeasons?\s*(` + seasonItem + `(?:\s*(?:&|and|\+|,)\s*` + seasonItem + `)*)\b`)
-	completeRe   = regexp.MustCompile(`(?i)\b((?:the\s+)?complete(?:\s+series)?|integrale|all\s+seasons)\b`)
+	completeRe = regexp.MustCompile(`(?i)\b((?:the\s+)?complete(?:\s+series)?|integrale|all\s+seasons)\b`)
 
 	// Anime: "[Group] Title - 05 (1080p)", "Title - 05v2", "Title - 01-28", "Title 01~12"
 	animeTildeRe = regexp.MustCompile(`\b(\d{1,4})\s*~\s*(\d{1,4})\b`)
-	animeEpRe    = regexp.MustCompile(`(?:\s-\s|\s#|\sE|\sEp\s?)(\d{1,4})(?:v\d)?(?:\s*[-~]\s*(\d{1,4})(?:v\d)?)?(?:\s|$|\[|\()`)
+	animeBareRe  = regexp.MustCompile(`\s(\d{2,4})(?:v\d)?(?:\s*[\[(]|$)`)
+	animeEpRe    = regexp.MustCompile(`(?i)(?:\s-\s|\s#|\sE|\sEp\s?)(\d{1,4})(?:v\d)?(?:\s*[-~]\s*(\d{1,4})(?:v\d)?)?(?:\s|$|\[|\()`)
 	animeBatchRe = regexp.MustCompile(`[\[(](\d{1,4})\s*[-~]\s*(\d{1,4})[\])]`)
 	leadingGroup = regexp.MustCompile(`^\s*\[([^\]]+)\]\s*`)
 	hashSuffix   = regexp.MustCompile(`\[[0-9A-Fa-f]{8}\]`)
@@ -176,7 +166,7 @@ var languageTokens = map[string]string{
 	"swedish": "Swedish", "swe": "Swedish", "danish": "Danish", "norwegian": "Norwegian", "nor": "Norwegian", "finnish": "Finnish",
 	"hindi": "Hindi", "tamil": "Tamil", "telugu": "Telugu", "korean": "Korean", "kor": "Korean",
 	"chinese": "Chinese", "chs": "Chinese", "cht": "Chinese", "mandarin": "Chinese",
-	"japanese": "Japanese", "turkish": "Turkish", "tur": "Turkish", "hungarian": "Hungarian", "hun": "Hungarian",
+	"japanese": "Japanese", "jpn": "Japanese", "turkish": "Turkish", "tur": "Turkish", "hungarian": "Hungarian", "hun": "Hungarian",
 	"czech": "Czech", "cz": "Czech", "greek": "Greek", "arabic": "Arabic", "hebrew": "Hebrew", "ukrainian": "Ukrainian", "ukr": "Ukrainian",
 }
 
@@ -235,6 +225,12 @@ var subLangNames = map[string]string{
 
 // Parse extracts structured information from a release title.
 func Parse(raw string) Info {
+	return ParseInSeason(raw, -1)
+}
+
+// ParseInSeason lets a folder or pack supply the season in "E01+E03.mkv".
+// A negative season means there is no such context.
+func ParseInSeason(raw string, season int) Info {
 	var info Info
 	s := strings.TrimSpace(raw)
 	for _, ext := range []string{".mkv", ".mp4", ".avi", ".torrent", ".nzb"} {
@@ -294,103 +290,70 @@ func Parse(raw string) Info {
 		info.Multi = false // "Multi-Subs" is about subtitles, not audio
 	}
 
-	titleEnd := len(flat)
-	// In anime titles "S02 - 12" names absolute episode 12 in season 2.
-	// Keep the episode suffix out of the season range parser.
-	seasonText := flat
+	if season >= 0 && !animeStyle {
+		if loc := episodeOnlyTag.FindStringIndex(flat); loc != nil && !firstTag.MatchString(flat) && !exceptTag.MatchString(flat[:loc[0]]) {
+			flat = flat[:loc[0]] + "S" + strconv.Itoa(season) + flat[loc[0]:]
+		}
+	}
+	positive := flat
+	exception := exceptTag.FindStringIndex(flat)
+	if exception != nil {
+		before := flat[:exception[0]]
+		if firstTag.MatchString(before) || completeRe.MatchString(before) ||
+			animeBatchRe.MatchString(before) || animeEpRe.MatchString(before) || animeStyle && animeTildeRe.MatchString(before) {
+			positive = before
+		} else {
+			exception = nil
+		}
+	}
+	seasonText := positive
 	var animeEp []int
 	if animeStyle {
-		animeEp = animeEpRe.FindStringSubmatchIndex(flat)
-		if animeEp != nil && strings.HasPrefix(flat[animeEp[0]:], " - ") {
-			seasonText = flat[:animeEp[0]]
+		animeEp = animeEpRe.FindStringSubmatchIndex(positive)
+		if animeEp != nil && strings.HasPrefix(positive[animeEp[0]:], " - ") && firstTag.MatchString(positive[:animeEp[0]]) {
+			seasonText = positive[:animeEp[0]]
 		}
 	}
-	seasonEnd := 0
+	titleEnd, seasonEnd := info.parseSeasons(seasonText, animeStyle)
+	info.FullSeason = len(info.Seasons) > 0 && info.Episodes == nil && len(info.other) == 0 && exception == nil
+	cut := func(idx int) { titleEnd = min(titleEnd, idx) }
 
-	// Episode structure.
-	cut := func(idx int) {
-		if idx < titleEnd {
-			titleEnd = idx
-		}
-	}
-	if loc := sxeRe.FindStringSubmatchIndex(flat); loc != nil {
-		season := atoi(flat[loc[2]:loc[3]])
-		first := atoi(flat[loc[4]:loc[5]])
-		info.Seasons = []int{season}
-		info.Episodes = []int{first}
-		if loc[7] > loc[6] {
-			info.Episodes = expandEpisodes(first, flat[loc[6]:loc[7]])
-		}
-		cut(loc[0])
-	} else if loc := nxnRe.FindStringSubmatchIndex(flat); loc != nil {
-		season := atoi(flat[loc[2]:loc[3]])
-		first := atoi(flat[loc[4]:loc[5]])
-		info.Seasons = []int{season}
-		info.Episodes = []int{first}
-		if loc[6] >= 0 {
-			info.Episodes = rangeInts(first, atoi(flat[loc[6]:loc[7]]))
-		}
-		cut(loc[0])
-	} else {
-		// Prefer the detailed list in "Season 1-3 S01-S03", but cut the title
-		// at the first season marker.
-		list := multiSRe.FindStringIndex(seasonText)
-		if words := seasonWordRe.FindStringSubmatchIndex(seasonText); words != nil {
-			cut(words[0])
-			if list == nil {
-				list = words[2:4]
-			}
-		}
-		if list != nil {
-			for _, item := range seasonItemRe.FindAllStringSubmatch(flat[list[0]:list[1]], -1) {
-				a := atoi(item[1])
-				if item[2] != "" {
-					info.Seasons = append(info.Seasons, rangeInts(a, atoi(item[2]))...)
-				} else {
-					info.Seasons = append(info.Seasons, a)
-				}
-			}
-			info.Seasons = slices.Compact(info.Seasons)
-			seasonEnd = list[1]
-			cut(list[0])
-		} else if loc := singleSRe.FindStringSubmatchIndex(seasonText); loc != nil {
-			info.Seasons = []int{atoi(flat[loc[2]:loc[3]])}
-			seasonEnd = loc[1]
-			cut(loc[0])
-		}
-		info.FullSeason = len(info.Seasons) > 0
-	}
-
-	if len(info.Seasons) == 0 || animeStyle {
+	if seasonEnd == 0 || animeStyle {
 		// Anime absolute numbering.
-		loc := animeBatchRe.FindStringSubmatchIndex(flat)
+		loc := animeBatchRe.FindStringSubmatchIndex(positive)
 		if loc == nil && animeStyle && len(info.Episodes) == 0 {
-			loc = animeTildeRe.FindStringSubmatchIndex(flat)
+			loc = animeTildeRe.FindStringSubmatchIndex(positive)
 			if loc != nil && loc[0] < seasonEnd {
 				loc = nil
 			}
 		}
-		if loc == nil && len(info.Episodes) == 0 {
+		if loc == nil && (len(info.Episodes) == 0 || animeEp != nil && animeEp[0] < titleEnd) {
 			if !animeStyle {
-				animeEp = animeEpRe.FindStringSubmatchIndex(flat)
+				animeEp = animeEpRe.FindStringSubmatchIndex(positive)
 			}
 			loc = animeEp
+			if loc == nil && animeStyle && seasonEnd == 0 {
+				loc = animeBareRe.FindStringSubmatchIndex(positive)
+			}
 		}
 		if loc != nil {
 			a := atoi(flat[loc[2]:loc[3]])
 			b := a
-			if loc[4] >= 0 {
+			if len(loc) > 4 && loc[4] >= 0 {
 				b = atoi(flat[loc[4]:loc[5]])
 			}
-			if b >= a && b-a < 2000 && !isYear(a) && !isYear(b) && !isResolution(a) && !isResolution(b) {
+			// "[Grp] Show - 720 [1080p]" has a separate resolution tag.
+			numbered := animeStyle && a == b && strings.HasPrefix(flat[loc[0]:], " - ") && resRe.MatchString(flat[loc[3]:])
+			if b >= a && b-a < 2000 && !isYear(a) && !isYear(b) && (numbered || !isResolution(a) && !isResolution(b)) {
 				info.Absolute = rangeInts(a, b)
+				info.seasonDash = len(info.Seasons) == 1 && strings.HasPrefix(flat[loc[0]:], " - ")
 				cut(loc[0])
 			}
 		}
 		if len(info.Absolute) > 0 {
 			info.FullSeason = false
 		}
-		if animeStyle && len(info.Absolute) == 0 && len(info.Seasons) == 0 && strings.Contains(strings.ToLower(flat), "batch") {
+		if animeStyle && len(info.Absolute) == 0 && seasonEnd == 0 && strings.Contains(strings.ToLower(flat), "batch") {
 			info.Complete = true
 		}
 	}
@@ -404,10 +367,14 @@ func Parse(raw string) Info {
 		if loc := completeRe.FindStringIndex(flat[:titleEnd]); loc != nil {
 			// "Complete Series" is a tag even before a year. "A Complete Unknown" is a title.
 			if year == 0 || at < loc[0] || strings.HasSuffix(strings.ToLower(flat[loc[0]:loc[1]]), "series") {
-				info.Complete = len(info.Seasons) == 0
+				info.Complete = seasonEnd == 0
 				cut(loc[0])
 			}
 		}
+	}
+	if exception != nil && !info.parseExceptions(flat[exception[1]:]) {
+		info.Seasons, info.Episodes, info.Absolute = nil, nil, nil
+		info.Complete, info.FullSeason = false, false
 	}
 	if year != 0 {
 		info.Year = year
@@ -480,6 +447,13 @@ func parseTags(info *Info, tags string, titleEnd int) {
 			if end <= titleEnd {
 				continue
 			}
+			// An explicit capture tag after the title outweighs a WEB label.
+			switch t {
+			case "hdcam", "camrip":
+				info.Source = SourceCam
+			case "hdts", "telesync", "tsrip":
+				info.Source = SourceTS
+			}
 			audio := languageTokens[t]
 			// An isolated FR can be a group. ENG&FR and FR+ENG name both tracks.
 			if audio == "" && lang != "" && lang != "Multi" && (languageTokens[token(i-1)] != "" || languageTokens[token(i+1)] != "") {
@@ -488,7 +462,11 @@ func parseTags(info *Info, tags string, titleEnd int) {
 			if audio == "German" && token(i+1) == "dl" {
 				info.DualAudio, info.Multi = true, true
 			}
-			if audio != "" && (isUpper(raw) || len(raw) > 3) && !slices.Contains(info.Languages, audio) {
+			// A short lower-case group suffix (-jpn) is not a track label.
+			if len(raw) == 3 && raw == info.Group && !isUpper(raw) && subLangNames[token(i-1)] == "" {
+				continue
+			}
+			if audio != "" && (isUpper(raw) || len(raw) >= 3) && !slices.Contains(info.Languages, audio) {
 				info.Languages = append(info.Languages, audio)
 			}
 		}
@@ -544,27 +522,6 @@ func looksLikeTag(s string) bool {
 		return true
 	}
 	return false
-}
-
-var episodeNumberRe = regexp.MustCompile(`\d{1,4}`)
-
-func expandEpisodes(first int, rest string) []int {
-	nums := episodeNumberRe.FindAllString(rest, -1)
-	out := []int{first}
-	isRange := strings.Contains(rest, "-")
-	prev := first
-	for _, n := range nums {
-		v := atoi(n)
-		if isRange && v > prev && v-prev < 200 {
-			for e := prev + 1; e <= v; e++ {
-				out = append(out, e)
-			}
-		} else if v != prev {
-			out = append(out, v)
-		}
-		prev = v
-	}
-	return out
 }
 
 func rangeInts(a, b int) []int {

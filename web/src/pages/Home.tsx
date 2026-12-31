@@ -2,15 +2,15 @@ import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMem
 import { Check, ChevronDown, Copy, Download, ExternalLink, Eye, FolderSync, LayoutGrid, List, ListChecks, Pin, Radar, Search, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
 import { api, type LibraryItem } from "@/lib/api";
-import { autoGet, run } from "@/lib/actions";
+import { autoGet, run, withPick } from "@/lib/actions";
 import { copyText } from "@/lib/copy";
-import { bytes, fold } from "@/lib/format";
-import { libraryHref } from "@/lib/rank";
+import { bytes, plural, fold } from "@/lib/format";
+import { foldedTitles, libraryHref } from "@/lib/rank";
 import { Link, useRouter } from "@/lib/router";
 import { usePointerSelect } from "@/lib/select";
 import { ARR_KEEPERS, appNames, titleKeepers } from "@/lib/keeper";
-import { keyIsBusy, useShell } from "@/lib/shell";
-import { isActive, useStore } from "@/lib/store";
+import { keyIsBusy, LIBRARY_FILTERS as FILTERS, useShell } from "@/lib/shell";
+import { isActive, useActivity, useStore } from "@/lib/store";
 import { done } from "@/lib/undo";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -37,19 +37,12 @@ import { Bar, CellStrip, Dot, Empty, Kbd, Notice, SameWidth, libraryCells, type 
 import { removeTitlePrompt, SelectionBar } from "@/components/Manage";
 import { PosterImg } from "@/components/Poster";
 
-type Filter = "all" | "missing" | "downloading" | "unmonitored" | "pinned";
+type Filter = (typeof FILTERS)[number][0];
 type Kind = LibraryItem["kind"];
 type Sort = "title" | "year" | "missing" | "size";
 type View = "grid" | "list";
 type Size = "s" | "m" | "l";
 
-const FILTERS: [Filter, string][] = [
-  ["all", "Everything"],
-  ["missing", "Missing"],
-  ["downloading", "Downloading"],
-  ["unmonitored", "Not monitored"],
-  ["pinned", "Pinned"],
-];
 const SORTS: [Sort, string][] = [
   ["title", "Title A–Z"],
   ["year", "Newest first"],
@@ -59,7 +52,6 @@ const SORTS: [Sort, string][] = [
 const MIN: Record<Size, number> = { s: 124, m: 164, l: 224 };
 
 const missingOf = (it: LibraryItem) => Math.max(0, it.total - it.have);
-const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
 
 export function missingRequest(it: LibraryItem, downloading: boolean): Parameters<typeof api.auto>[0] | undefined {
   if (!missingOf(it)) return;
@@ -91,27 +83,9 @@ function useStored<T extends string>(key: string, initial: T, allowed: readonly 
   return [v, set];
 }
 
-function usePinned(): [Set<string>, (next: Set<string>) => void] {
-  const [p, setP] = useState<Set<string>>(() => {
-    try {
-      return new Set(JSON.parse(localStorage.getItem("roarr.pinned") ?? "[]"));
-    } catch {
-      return new Set();
-    }
-  });
-  const set = useCallback((next: Set<string>) => {
-    try {
-      localStorage.setItem("roarr.pinned", JSON.stringify([...next]));
-    } catch {
-      /* private mode */
-    }
-    setP(next);
-  }, []);
-  return [p, set];
-}
-
 export function Home({ kind }: { kind?: Kind }) {
-  const { library, libraryLoaded: complete, libraryErrors, activity, reloadLibrary, patchLibrary, reloadActivity, appStatus } = useStore();
+  const { library, pinned, setPinned, libraryLoaded: complete, libraryErrors, reloadLibrary, patchLibrary, reloadActivity, appStatus } = useStore();
+  const { activity } = useActivity();
   const keepers = appStatus?.library ?? ARR_KEEPERS;
   const appsOf = (xs: LibraryItem[]) => appNames(titleKeepers(xs, keepers), xs.map((i) => i.kind));
   const { navigate, search } = useRouter();
@@ -122,11 +96,10 @@ export function Home({ kind }: { kind?: Kind }) {
   const [sort, setSort] = useStored<Sort>("roarr.sort", "title", SORTS.map((s) => s[0]));
   const [view, setView] = useStored<View>("roarr.view", "grid", ["grid", "list"]);
   const [size, setSize] = useStored<Size>("roarr.size", "m", ["s", "m", "l"]);
-  const [pinned, setPinned] = usePinned();
   const [find, setFind] = useState("");
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [cursor, setCursor] = useState<string | null>(null);
-  const [peek, setPeek] = useState<LibraryItem | null>(null);
+  const [peekKey, setPeekKey] = useState<string | null>(null);
   const [menuFor, setMenuFor] = useState<string | null>(null);
   const anchor = useRef<string | null>(null);
   const findRef = useRef<HTMLInputElement>(null);
@@ -141,7 +114,6 @@ export function Home({ kind }: { kind?: Kind }) {
     }
   }, [search, setFilter, navigate]);
 
-  // Progress of every title that is downloading right now.
   const progress = useMemo(() => {
     const m = new Map<string, number>();
     for (const a of activity) if (a.href && isActive(a)) m.set(a.href, Math.max(m.get(a.href) ?? 0, a.progress));
@@ -168,7 +140,7 @@ export function Home({ kind }: { kind?: Kind }) {
     const q = fold(findLater);
     const keep = (it: LibraryItem) => {
       if (kind && it.kind !== kind) return false;
-      if (q && ![it.title, ...(it.aliases ?? []), String(it.year ?? "")].some((t) => fold(t).includes(q))) return false;
+      if (q && !foldedTitles(it).some((t) => t.includes(q)) && !String(it.year ?? "").includes(q)) return false;
       switch (filter) {
         case "missing":
           return missingOf(it) > 0;
@@ -195,8 +167,10 @@ export function Home({ kind }: { kind?: Kind }) {
   const libraryLoaded = complete || items.length > 0;
 
   const byKey = useMemo(() => new Map(library.map((i) => [i.key, i])), [library]);
+  const peek = peekKey ? byKey.get(peekKey) ?? null : null;
   // Selection survives filtering but never points at titles that are gone.
   useEffect(() => {
+    setPeekKey((key) => (key && byKey.has(key) ? key : null));
     setSelected((s) => {
       const n = new Set([...s].filter((k) => byKey.has(k)));
       return n.size === s.size ? s : n;
@@ -236,31 +210,39 @@ export function Home({ kind }: { kind?: Kind }) {
 
   // The shelf changes at once; titles the server refuses flip back.
   const setMonitored = async (xs: LibraryItem[], on: boolean, quiet = false) => {
-    const was = new Map(xs.map((it) => [it.key, it.monitored]));
-    patchLibrary(was.keys(), { monitored: on });
-    if (!quiet) {
-      const what = xs.length === 1 ? xs[0].title : plural(xs.length, "title");
-      done(on ? `Monitoring ${what}` : `Stopped monitoring ${what}`, () => setMonitored(xs, !on, true));
-    }
+    patchLibrary(xs.map((it) => it.key), { monitored: on });
     const ok = await Promise.all(xs.map((it) => api.patchTitle(it, { monitored: on }).then(() => true, () => false)));
     const failed = xs.filter((_, i) => !ok[i]);
-    for (const it of failed) patchLibrary([it.key], { monitored: was.get(it.key) });
-    if (failed.length) toast.error(`${failed.length} of ${xs.length} could not be changed`);
+    if (failed.length) {
+      patchLibrary(failed.map((it) => it.key), { monitored: !on });
+      toast.error(`${failed.length} of ${xs.length} could not be changed`);
+    }
+    if (!quiet && failed.length < xs.length) {
+      const changed = xs.filter((_, i) => ok[i]);
+      const what = changed.length === 1 ? changed[0].title : plural(changed.length, "title");
+      done(on ? `Monitoring ${what}` : `Stopped monitoring ${what}`, () => setMonitored(changed, !on, true));
+    }
     reloadLibrary(true);
+    return failed.length === 0;
   };
   const toggleMonitor = (xs: LibraryItem[]) => {
     if (!xs.length) return;
-    setMonitored(xs, !xs.every((i) => i.monitored));
+    const on = !xs.every((i) => i.monitored);
+    setMonitored(xs.filter((i) => i.monitored !== on), on);
   };
 
   const togglePin = (xs: LibraryItem[]) => {
     if (!xs.length) return;
-    const before = new Set(pinned);
     const unpin = xs.every((i) => pinned.has(i.key));
-    const n = new Set(pinned);
-    xs.forEach((i) => (unpin ? n.delete(i.key) : n.add(i.key)));
-    setPinned(n);
-    done(`${unpin ? "Unpinned" : "Pinned"} ${xs.length === 1 ? xs[0].title : plural(xs.length, "title")}`, () => setPinned(before));
+    const changed = xs.filter((i) => pinned.has(i.key) === unpin);
+    const apply = (remove: boolean) => setPinned((current) => {
+      const next = new Set(current);
+      for (const { key } of changed) remove ? next.delete(key) : next.add(key);
+      return next;
+    });
+    apply(unpin);
+    const what = changed.length === 1 ? changed[0].title : plural(changed.length, "title");
+    done(`${unpin ? "Unpinned" : "Pinned"} ${what}`, () => apply(!unpin));
   };
 
   const command = (xs: LibraryItem[], name: "search" | "refresh") => {
@@ -315,6 +297,12 @@ export function Home({ kind }: { kind?: Kind }) {
     setCursor(key);
     shelf.current?.querySelector<HTMLElement>(`[data-sel="${CSS.escape(key)}"]`)?.focus({ preventScroll: false });
   };
+  const keepInView = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    keepInView.current?.scrollIntoView({ block: "nearest" });
+    keepInView.current = null;
+  });
+
   const columns = () => {
     if (view === "list") return 1;
     const els = shelf.current?.querySelectorAll<HTMLElement>("[data-sel]");
@@ -329,7 +317,7 @@ export function Home({ kind }: { kind?: Kind }) {
   };
 
   // Stable row handlers and keyboard shortcuts need the order and selection on screen.
-  const state = { items, cursor, selected, peek, getMissing, toggleMonitor, togglePin, remove, copyTitle, toggle, selectAll, invert, focusKey, columns, targetsOf };
+  const state = { items, cursor, selected, getMissing, toggleMonitor, togglePin, remove, copyTitle, toggle, selectAll, invert, focusKey, columns, targetsOf };
   const latest = useRef(state);
   useLayoutEffect(() => {
     latest.current = state;
@@ -349,7 +337,7 @@ export function Home({ kind }: { kind?: Kind }) {
   useEffect(() => {
     const on = (e: KeyboardEvent) => {
       const A = latest.current;
-      const { items, cursor, selected, peek } = A;
+      const { items, cursor, selected } = A;
       if (e.key === "Escape" && !e.defaultPrevented && !document.querySelector("[role=dialog],[role=alertdialog],[role=menu]")) {
         if (document.activeElement === findRef.current) {
           setFind("");
@@ -359,9 +347,10 @@ export function Home({ kind }: { kind?: Kind }) {
       }
       // A key a focused control already used (arrows in a segmented control) is not a library shortcut.
       if (keyIsBusy(e) || e.altKey || e.defaultPrevented) return;
+      if (e.key === " " && e.target instanceof HTMLElement && e.target.closest("button, a:not([data-sel])")) return;
       const mod = e.metaKey || e.ctrlKey;
       const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
-      let i = items.findIndex((x) => x.key === cursor);
+      const i = items.findIndex((x) => x.key === cursor);
       const cur = i >= 0 ? items[i] : undefined;
       if (mod) {
         if (k === "a") {
@@ -373,7 +362,6 @@ export function Home({ kind }: { kind?: Kind }) {
         }
         return;
       }
-      if (i < 0) i = -1;
       const move = (d: number) => {
         const n = items[Math.max(0, Math.min(items.length - 1, i < 0 ? 0 : i + d))];
         if (n) A.focusKey(n.key);
@@ -389,7 +377,7 @@ export function Home({ kind }: { kind?: Kind }) {
         ArrowUp: () => move(-A.columns()),
         k: () => move(-A.columns()),
         x: () => cur && A.toggle(cur.key),
-        " ": () => cur && setPeek(peek ? null : cur),
+        " ": () => cur && setPeekKey(cur.key),
         g: () => A.getMissing(targets()),
         m: () => A.toggleMonitor(targets()),
         p: () => A.togglePin(targets()),
@@ -406,6 +394,11 @@ export function Home({ kind }: { kind?: Kind }) {
       const fn = map[k];
       if (fn) {
         e.preventDefault();
+        const link = e.target;
+        if (["v", "-", "=", "+"].includes(k) && link instanceof HTMLElement && link.dataset.sel) {
+          const rect = link.getBoundingClientRect();
+          if (rect.bottom > 0 && rect.top < innerHeight) keepInView.current = link;
+        }
         fn();
       }
     };
@@ -432,7 +425,7 @@ export function Home({ kind }: { kind?: Kind }) {
           <ContextMenuItem onSelect={() => navigate(libraryHref(menuOne))}>
             <ExternalLink /> Open <ContextMenuShortcut>↵</ContextMenuShortcut>
           </ContextMenuItem>
-          <ContextMenuItem onSelect={() => setPeek(menuOne)}>
+          <ContextMenuItem onSelect={() => setPeekKey(menuOne.key)}>
             <Eye /> Quick look <ContextMenuShortcut>Space</ContextMenuShortcut>
           </ContextMenuItem>
           <ContextMenuItem onSelect={() => open(libraryHref(menuOne), "_blank")}>
@@ -448,7 +441,7 @@ export function Home({ kind }: { kind?: Kind }) {
         </ContextMenuItem>
       )}
       {menuOne && (
-        <ContextMenuItem onSelect={() => navigate(`${libraryHref(menuOne)}?pick=1`)}>
+        <ContextMenuItem onSelect={() => navigate(withPick(libraryHref(menuOne)))}>
           <ListChecks /> {menuOne.have > 0 && missingOf(menuOne) === 0 ? "Pick a replacement manually…" : menuOne.kind === "movie" ? "Pick release manually…" : "Pick releases manually…"}
         </ContextMenuItem>
       )}
@@ -486,7 +479,7 @@ export function Home({ kind }: { kind?: Kind }) {
       <ContextMenuItem onSelect={openSearch}>
         <Search /> Find a title <ContextMenuShortcut>⌘K</ContextMenuShortcut>
       </ContextMenuItem>
-      <ContextMenuItem onSelect={() => run(`Refreshing from ${appNames(keepers)}…`, () => reloadLibrary(true), "Library is up to date")}>
+      <ContextMenuItem onSelect={() => run(`Refreshing from ${appNames(keepers)}…`, () => reloadLibrary(true, { throwOnError: true }), "Refresh complete")}>
         <FolderSync /> Refresh library
       </ContextMenuItem>
       <ContextMenuSeparator />
@@ -547,11 +540,12 @@ export function Home({ kind }: { kind?: Kind }) {
   );
 
   // ---------- render ----------
-  const titles = items.map((it) => (
+  const titles = items.map((it, index) => (
     <ShelfItem
       key={it.key}
       it={it}
       view={view}
+      eager={index < 32}
       active={cursor === it.key}
       selected={selected.has(it.key)}
       pinned={pinned.has(it.key)}
@@ -639,7 +633,7 @@ export function Home({ kind }: { kind?: Kind }) {
       ))}
 
       <div className="flex flex-wrap gap-1">
-        {FILTERS.filter(([k]) => k === "all" || counts[k] > 0 || k === filter).map(([k, l], n) => (
+        {FILTERS.map(([k, l], n) => (k === "all" || counts[k] > 0 || k === filter) && (
           <button
             key={k}
             onClick={() => setFilter(k)}
@@ -654,7 +648,7 @@ export function Home({ kind }: { kind?: Kind }) {
           </button>
         ))}
         {!complete && library.length > 0 && (
-          <span role="status" className="ml-2 self-center text-[13px] text-muted-foreground">
+          <span role="status" className="ml-2 flex min-h-8 items-center text-[13px] text-muted-foreground">
             Loading titles… {library.length.toLocaleString()}
           </span>
         )}
@@ -662,16 +656,16 @@ export function Home({ kind }: { kind?: Kind }) {
 
       <ContextMenu onOpenChange={(o) => !o && setMenuFor(null)}>
         <ContextMenuTrigger asChild>
-          <div ref={shelf} onMouseDown={onMouseDown} onContextMenuCapture={onMenuCapture} className="min-h-[50vh] select-none">
+          <div ref={shelf} onMouseDown={onMouseDown} onContextMenuCapture={onMenuCapture} className="min-h-[50vh]">
             {!libraryLoaded ? (
-              <Grid min={MIN[size]}>
+              <Shelf min={MIN[size]}>
                 {Array.from({ length: 12 }, (_, i) => (
                   <div key={i}>
                     <Skeleton className="aspect-[2/3]" />
                     <Skeleton className="mt-3 h-4 w-3/4" />
                   </div>
                 ))}
-              </Grid>
+              </Shelf>
             ) : items.length === 0 ? (
               <Empty>
                 {libraryErrors.library ? (
@@ -695,22 +689,10 @@ export function Home({ kind }: { kind?: Kind }) {
                   </>
                 )}
               </Empty>
-            ) : view === "grid" ? (
-              <Grid min={MIN[size]} selecting={selected.size > 0}>
-                {titles}
-              </Grid>
             ) : (
-              <div role="table" className="border-t">
-                <div role="row" className="meta hidden h-9 grid-cols-[minmax(0,1fr)_80px_60px_200px_100px_148px] items-center gap-4 border-b px-3 sm:grid">
-                  <span>Title</span>
-                  <span>Type</span>
-                  <span>Year</span>
-                  <span>Have</span>
-                  <span>Size</span>
-                  <span>Status</span>
-                </div>
+              <Shelf min={view === "grid" ? MIN[size] : undefined} selecting={selected.size > 0}>
                 {titles}
-              </div>
+              </Shelf>
             )}
           </div>
         </ContextMenuTrigger>
@@ -742,11 +724,11 @@ export function Home({ kind }: { kind?: Kind }) {
 
       <QuickLook
         item={peek}
-        onClose={() => setPeek(null)}
+        onClose={() => setPeekKey(null)}
         status={peek ? statusOf(peek, isDownloading(peek)) : undefined}
         getLabel={peek && canGet(peek) ? getLabel(peek) : undefined}
         onGet={(it) => {
-          setPeek(null);
+          setPeekKey(null);
           getMissing([it]);
         }}
       />
@@ -758,12 +740,13 @@ function statusOf(it: LibraryItem, downloading: boolean): [string, Tone] {
   if (downloading) return ["Downloading", "live"];
   const miss = missingOf(it);
   if (miss > 0) return [it.kind === "movie" ? "Missing" : `${miss} missing`, it.monitored ? "miss" : "none"];
-  return ["On disk", "have"];
+  return it.have > 0 ? ["On disk", "have"] : ["No files", "none"];
 }
 
 interface ShelfItemProps {
   it: LibraryItem;
   view: View;
+  eager: boolean;
   active: boolean;
   selected: boolean;
   pinned: boolean;
@@ -772,15 +755,54 @@ interface ShelfItemProps {
   onFocus: (key: string) => void;
 }
 
-const ShelfItem = memo(function ShelfItem({ it, view, active, selected, pinned, progress, onClick, onFocus }: ShelfItemProps) {
+// Keep native Find, link navigation and focus independent of the viewport.
+// One observer updates just the titles entering or leaving the buffer.
+const visibility = new WeakMap<Element, (near: boolean) => void>();
+let observer: IntersectionObserver | undefined;
+
+const ShelfItem = memo(function ShelfItem({ it, view, eager, active, selected, pinned, progress, onClick, onFocus }: ShelfItemProps) {
+  const [near, setNear] = useState(eager);
+  const observe = useCallback((link: HTMLAnchorElement) => {
+    const shared = observer ??= new IntersectionObserver((entries) => {
+      for (const entry of entries) visibility.get(entry.target)?.(entry.isIntersecting);
+    }, { rootMargin: "800px 0px" });
+    visibility.set(link, setNear);
+    shared.observe(link);
+    return () => {
+      shared.unobserve(link);
+      visibility.delete(link);
+    };
+  }, []);
+  const downloading = progress !== undefined;
+  const [label, dot] = statusOf(it, downloading);
+  const type = it.kind === "tv" ? "Show" : "Movie";
+  const size = view === "list" && it.sizeOnDisk ? bytes(it.sizeOnDisk) : undefined;
   const link = {
+    ref: observe,
     to: libraryHref(it),
     "data-sel": it.key,
+    "aria-label": [it.title, type, it.year, label, pinned && "Pinned", selected && "selected"].filter(Boolean).join(", "),
+    "aria-description": size,
     draggable: false,
     onClick: (e: MouseEvent) => onClick(e, it.key),
     onFocus: () => onFocus(it.key),
   };
-  const downloading = progress !== undefined;
+  // Find can scroll to a word past the ellipsis. Exposing the scroller
+  // separately takes the browse cursor off the named link in Orca.
+  const title = (
+    <span
+      title={it.title}
+      aria-hidden
+      tabIndex={-1}
+      onScroll={({ currentTarget }) => { currentTarget.style.textOverflow = currentTarget.scrollLeft ? "clip" : ""; }}
+      className={cn(
+        "block overflow-x-auto text-ellipsis font-medium whitespace-nowrap [scrollbar-width:none]",
+        view === "grid" ? "mt-2 text-[14px]" : "text-sm",
+      )}
+    >
+      {it.title}
+    </span>
+  );
   if (view === "grid") {
     return (
       <Link
@@ -788,7 +810,7 @@ const ShelfItem = memo(function ShelfItem({ it, view, active, selected, pinned, 
         className={cn("group -m-2 block min-w-0 rounded-[2px] p-2 outline-none focus-visible:ring-2 focus-visible:ring-ring/60", active && "bg-card")}
       >
         <div className={cn("relative aspect-[2/3] overflow-hidden rounded-[2px] bg-muted", selected && "ring-2 ring-white ring-offset-2 ring-offset-background")}>
-          <PosterImg src={it.poster} title={it.title} year={it.year} />
+          {near && <PosterImg src={it.poster} title={it.title} />}
           <span
             data-tick
             aria-hidden
@@ -797,7 +819,7 @@ const ShelfItem = memo(function ShelfItem({ it, view, active, selected, pinned, 
               selected && "border-white bg-white text-black opacity-100",
             )}
           >
-            <Check className="size-3" strokeWidth={3} />
+            {near && selected && <Check className="size-3" strokeWidth={3} />}
           </span>
           {pinned && (
             <span className="absolute top-2 left-2 grid size-5 place-items-center rounded-[2px] bg-black/60 text-white" title="Pinned">
@@ -806,21 +828,15 @@ const ShelfItem = memo(function ShelfItem({ it, view, active, selected, pinned, 
           )}
           {downloading && <Bar label="Downloading" value={Math.max(0.05, progress)} segments={12} stretch className="absolute inset-x-2 bottom-2" />}
         </div>
-        <div className="mt-2 truncate text-[14px] font-medium" title={it.title}>
-          {it.title}
-        </div>
-        <CellStrip cells={libraryCells(it, downloading, 26)} className="mt-2" />
-        {selected && <span className="sr-only">, selected</span>}
+        {title}
+        {near || it.total > 1 ? <PosterCells it={it} downloading={downloading} /> : <div className="mt-2 h-2" />}
       </Link>
     );
   }
 
-  const [label, dot] = statusOf(it, downloading);
   return (
     <Link
       {...link}
-      aria-selected={selected}
-      role="row"
       className={cn(
         "grid h-12 grid-cols-[minmax(0,1fr)_112px] items-center gap-4 border-b px-3 outline-none hover:bg-card focus-visible:bg-accent sm:grid-cols-[minmax(0,1fr)_80px_60px_200px_100px_148px]",
         active && "bg-accent",
@@ -833,32 +849,51 @@ const ShelfItem = memo(function ShelfItem({ it, view, active, selected, pinned, 
           aria-hidden
           className={cn("grid size-4 shrink-0 place-items-center rounded-[2px] border border-muted-foreground/70 text-transparent", selected && "border-white bg-white text-black")}
         >
-          <Check className="size-3" strokeWidth={3} />
+          {near && selected && <Check className="size-3" strokeWidth={3} />}
         </span>
         <span className="h-8 w-5 shrink-0 overflow-hidden rounded-[2px] bg-muted">
-          <PosterImg src={it.poster} title={it.title} />
+          {near && <PosterImg src={it.poster} title={it.title} />}
         </span>
-        <span className="truncate text-sm font-medium">{it.title}</span>
+        {title}
         {pinned && <Pin className="size-3 shrink-0 text-muted-foreground" fill="currentColor" />}
       </span>
-      <span className="hidden text-[13px] text-muted-foreground sm:block">{it.kind === "tv" ? "Show" : "Movie"}</span>
-      <span className="hidden font-mono text-xs text-muted-foreground sm:block">{it.year ?? ""}</span>
-      <CellStrip cells={libraryCells(it, downloading, 16)} className="hidden sm:flex" />
-      <span className="hidden font-mono text-xs text-muted-foreground tabular sm:block">{bytes(it.sizeOnDisk ?? 0)}</span>
-      <span className="flex items-center gap-2 text-[13px] text-muted-foreground">
-        <Dot tone={dot} />
-        <span className="truncate">{label}</span>
-      </span>
+      {near && (
+        <span aria-hidden className="contents">
+          <span className="hidden text-[13px] text-muted-foreground sm:block">{type}</span>
+          <span className="hidden font-mono text-xs text-muted-foreground sm:block">{it.year ?? ""}</span>
+          <CellStrip cells={libraryCells(it, downloading, 16)} className="hidden sm:flex" />
+          <span className="hidden font-mono text-xs text-muted-foreground tabular sm:block">{size ?? "—"}</span>
+          <span className="flex items-center gap-2 text-[13px] text-muted-foreground">
+            <Dot tone={dot} />
+            <span className="truncate">{label}</span>
+          </span>
+        </span>
+      )}
     </Link>
   );
 });
 
-function Grid({ min, selecting, children }: { min: number; selecting?: boolean; children: ReactNode }) {
+// Multi-cell strips wrap. Keep their real height even before the art loads.
+const PosterCells = memo(function PosterCells({ it, downloading }: { it: LibraryItem; downloading: boolean }) {
+  return <CellStrip cells={libraryCells(it, downloading, 26)} className="mt-2" />;
+});
+
+function Shelf({ min, selecting, children }: { min?: number; selecting?: boolean; children: ReactNode }) {
   return (
     <div
-      className={cn("grid gap-x-6 gap-y-8", selecting && "[&_[data-tick]]:opacity-100")}
-      style={{ gridTemplateColumns: `repeat(auto-fill, minmax(min(${min}px, 42vw), 1fr))` }}
+      className={min ? cn("grid gap-x-6 gap-y-8", selecting && "[&_[data-tick]]:opacity-100") : "border-t"}
+      style={min ? { gridTemplateColumns: `repeat(auto-fill, minmax(min(${min}px, 42vw), 1fr))` } : undefined}
     >
+      {!min && (
+        <div aria-hidden className="meta hidden h-9 grid-cols-[minmax(0,1fr)_80px_60px_200px_100px_148px] items-center gap-4 border-b px-3 sm:grid">
+          <span>Title</span>
+          <span>Type</span>
+          <span>Year</span>
+          <span>Have</span>
+          <span>Size</span>
+          <span>Status</span>
+        </div>
+      )}
       {children}
     </div>
   );
@@ -888,16 +923,16 @@ function QuickLook({
   const { navigate } = useRouter();
   return (
     <Dialog open={!!item} onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="gap-0 overflow-hidden p-0 sm:max-w-[560px]">
+      <DialogContent className="max-h-[calc(100dvh-2rem)] gap-0 overflow-y-auto p-0 sm:max-w-[560px]">
         {item && (
-          <div className="flex flex-col sm:flex-row">
-            <div className="aspect-[2/3] w-full shrink-0 bg-muted sm:w-[180px]">
-              <PosterImg src={item.poster} title={item.title} year={item.year} />
+          <div className="flex min-w-0 flex-col sm:flex-row">
+            <div className="aspect-[2/3] w-full shrink-0 bg-muted max-sm:max-w-[28dvh] max-sm:self-center sm:w-[180px]">
+              <PosterImg src={item.poster} title={item.title} />
             </div>
             <div className="flex min-w-0 flex-1 flex-col gap-5 p-6">
               <div>
-                <DialogTitle className="text-[22px] leading-tight font-medium">{item.title}</DialogTitle>
-                <div className="meta mt-1 flex gap-x-2">
+                <DialogTitle className="text-[22px] leading-tight font-medium wrap-anywhere">{item.title}</DialogTitle>
+                <div className="meta mt-1 flex flex-wrap gap-x-2 wrap-anywhere">
                   <span>{item.kind === "tv" ? "Show" : "Movie"}</span>
                   {item.year ? <span>{item.year}</span> : null}
                   {item.network ? <span>{item.network}</span> : null}
@@ -943,7 +978,7 @@ function QuickLook({
                   variant="outline"
                   onClick={() => {
                     onClose();
-                    navigate(`${libraryHref(item)}?pick=1`);
+                    navigate(withPick(libraryHref(item)));
                   }}
                 >
                   <ListChecks /> {item.kind === "movie" ? "Pick release manually" : "Pick releases manually"}

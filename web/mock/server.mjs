@@ -22,6 +22,19 @@ const movies = [
   { id: 14, title: "Perfect Days", year: 2023, hasFile: false, tmdbId: 976893, queued: true },
 ];
 
+const size = Number(process.env.MOCK_LIBRARY_SIZE || 9);
+if (!Number.isSafeInteger(size) || size < 9) throw new Error("MOCK_LIBRARY_SIZE must be an integer of at least 9");
+while (shows.length + movies.length < size) {
+  const id = 100 + shows.length + movies.length;
+  const title = `Title ${id}`;
+  const year = 1980 + id % 45;
+  if (shows.length > movies.length) {
+    movies.push({ id, title, year, tmdbId: 1_000_000 + id, hasFile: id % 3 !== 0, size: id % 3 ? 5e9 : 0 });
+  } else {
+    shows.push({ id, title, year, status: "ended", seasons: [10], have: [id % 11], queued: [] });
+  }
+}
+
 const pad = (n) => String(n).padStart(2, "0");
 const episodeTotal = (episodes) => episodes.filter((e) => e.hasFile || (e.aired && e.monitored)).length;
 let epId = 1000;
@@ -137,13 +150,19 @@ function wsFrame(text) {
 function wsSend(socket, message) {
   if (socket.destroyed || !socket.writable) return;
   if (socket.streamLibrary && (message.type === "snapshot" || message.type === "patch")) {
-    // A small first batch lets the nine-title fixture exercise the live protocol.
+    // Keep the nine-title fixture streaming too.
     const { items, upsert, etag, errors, from, remove } = message;
     const titles = items ?? upsert;
-    if (titles.length > 4) {
+    let batch = titles.length > 64 ? 64 : 4;
+    if (titles.length > batch) {
       const ordered = [...titles].sort((a, b) => (a.title < b.title ? -1 : a.title > b.title ? 1 : 0));
-      socket.write(wsFrame(JSON.stringify({ type: "batch", offset: 0, items: ordered.slice(0, 4) })));
-      message = { type: "batch", offset: 4, items: ordered.slice(4), etag, errors, from, remove };
+      let offset = 0;
+      while (offset + batch < ordered.length) {
+        socket.write(wsFrame(JSON.stringify({ type: "batch", offset, items: ordered.slice(offset, offset + batch) })));
+        offset += batch;
+        batch = Math.min(4096, batch * 4);
+      }
+      message = { type: "batch", offset, items: ordered.slice(offset), etag, errors, from, remove };
     }
   }
   socket.write(wsFrame(JSON.stringify(message)));
@@ -161,12 +180,7 @@ function publish({ upsert = [], remove = [] } = {}) {
 // changed upstream here, so it publishes no patch.
 let refreshing = null;
 function nudgeLibrary(res, wait) {
-  refreshing ??= new Promise((resolve) => {
-    setTimeout(() => {
-      refreshing = null;
-      resolve();
-    }, 300);
-  });
+  refreshing ??= delay(300).finally(() => { refreshing = null; });
   if (wait) refreshing.then(() => json(res, { ok: true }));
   else json(res, { ok: true });
 }
@@ -196,12 +210,13 @@ const activity = {
   errors: {},
 };
 
+const withRequests = process.env.MOCK_REQUESTS === "1";
 const settings = {
   settings: {
     sonarr: { url: "http://sonarr:8989", apiKey: "xxx" },
     radarr: { url: "http://radarr:7878", apiKey: "xxx" },
     prowlarr: { url: "http://prowlarr:9696", apiKey: "xxx" },
-    seerr: { url: "", apiKey: "" },
+    seerr: withRequests ? { url: "http://seerr:5055", apiKey: "xxx" } : { url: "", apiKey: "" },
     jellyfin: { url: "", apiKey: "" },
     qbittorrent: { url: "http://qbit:8080", username: "admin", password: "x" },
     authMode: "none",
@@ -267,15 +282,37 @@ const verifyRecs = [
     regrab: { at: ago(60 * 5), auto: true, message: "", error: "no release left that passes your rules" },
   },
 ];
+const movieCheck = verifyRecs.find((r) => r.movieId === 13);
+const checkedMovie = movieDetails.find((m) => m.id === movieCheck.movieId);
+const verifyRecord = (r) => {
+  if (settings.settings.import.mode !== "native") return r;
+  if (r === movieCheck) return { ...r, source: "roarr", movieId: undefined, tmdbId: checkedMovie.tmdbId };
+  if (r.hash === "f00d0021") {
+    const skip = verdict("skip", "Could not check the video stream. Retrying automatically.", [
+      { name: "streams", level: "skip", reason: "ffprobe could not start" },
+    ]);
+    return { ...r, source: "roarr", seriesId: undefined, tvdbId: 70003, verdict: r.verdict ?? skip,
+      fileVerdicts: r.verdict ? undefined : { "Sousou no Frieren - S01E21.mkv": skip } };
+  }
+  return r;
+};
 const findRec = (h) => verifyRecs.find((r) => r.hash === h.toLowerCase());
 
 // The activity, verify, status and requests feeds, sent whole on connect and on every change.
 const activityMessage = () => ({ type: "activity", items: activity.items, errors: activity.errors });
-const verifyMessage = () => ({ type: "verify", enabled: true, items: verifyRecs });
+const verifyMessage = () => ({
+  type: "verify",
+  enabled: settings.settings.verify.enabled ?? true,
+  items: verifyRecs.map(verifyRecord),
+});
 const standaloneMode = () => settings.settings.import.mode === "native" && !!settings.settings.import.standalone;
 const appStatus = () => ({ version: "mock", importMode: settings.settings.import.mode, standalone: standaloneMode(), library: keepers(), seerrAutoFetch: settings.settings.behaviour.seerrAutoFetch || standaloneMode(), languages: LANGUAGES });
 const statusMessage = () => ({ type: "status", ...appStatus() });
-const requestsMessage = () => ({ type: "requests", pending: null });
+const seerrConfigured = () => !!settings.settings.seerr?.url?.trim();
+const requests = withRequests ? [
+  { id: 1, status: "pending", kind: "movie", title: "Dune", year: 2021, tmdbId: 438631, requestedBy: "Sam", createdAt: ago(25), available: "pending", inLibrary: false },
+] : [];
+const requestsMessage = () => ({ type: "requests", pending: seerrConfigured() ? requests.filter(r => r.status === "pending").length : null });
 const publishFeed = (message) => {
   for (const socket of liveSockets) wsSend(socket, message);
 };
@@ -314,6 +351,7 @@ function transcodeStatus(summary) {
     held: transcodePaused,
     scheduled,
     nextChange,
+    nextChangeOffset: scheduled ? 3600 : 0,
     zone: "CET",
     zoneOffset: 3600,
     counts,
@@ -428,6 +466,7 @@ function torrentRelease(title, size, seeders, ageHours, indexer, info) {
     indexerId: indexers.find((x) => x.name === indexer).id,
     indexers: [indexer],
     protocol: "torrent",
+    downloadUrl: "https://example.invalid/download",
     match: true,
   };
 }
@@ -499,6 +538,7 @@ function releasesFor(s, ids = [], seasonNumbers = []) {
       covers: covered.map((e) => e.id),
       score: Math.round(score * 10) / 10,
       rejected: reasons.length > 0,
+      mergeRank: reasons.length ? 0 : 2,
       reasons: reasons.length ? reasons : undefined,
       notes,
     };
@@ -527,6 +567,7 @@ function movieReleases(m) {
       movieTmdb: m.tmdbId,
       score,
       rejected: score === 0,
+      mergeRank: score === 0 ? 0 : 2,
       reasons: score === 0 ? ["French audio"] : undefined,
       notes: ["+40 1080p", "+17 WEB-DL"],
     };
@@ -602,6 +643,10 @@ server.on("upgrade", (req, socket) => {
   socket.on("error", forget);
   if (socket.streamLibrary) wsSend(socket, statusMessage());
   const since = u.searchParams.get("since");
+  if (socket.streamLibrary && !since && u.searchParams.get("preview") === "1") {
+    const items = library.items.filter((item) => item.kind === "tv").slice(0, 4);
+    if (items.length) wsSend(socket, { type: "preview", items });
+  }
   if (since && since === etag) wsSend(socket, { type: "current", etag });
   else if (since && since === lastPatch?.from) wsSend(socket, lastPatch);
   else wsSend(socket, { type: "snapshot", etag, items: library.items, errors: library.errors });
@@ -627,7 +672,13 @@ const languagesOf = (kind, id) => {
     customSubtitles: pick.subtitles != null || undefined,
   };
 };
-const withLanguages = (kind, d) => ({ ...d, ...languagesOf(kind, kind === "tv" ? d.tvdbId : d.tmdbId) });
+function titleDetail(kind, d) {
+  const detail = { ...d, ...languagesOf(kind, kind === "tv" ? d.tvdbId : d.tmdbId) };
+  if (d === checkedMovie && d.file && settings.settings.import.mode === "native") {
+    detail.file = { ...d.file, downloadId: movieCheck.hash };
+  }
+  return detail;
+}
 
 // The routes of internal/server/server.go that the UI calls. Anything else is a 404.
 async function handle(req, res) {
@@ -676,13 +727,15 @@ async function handle(req, res) {
     if (next.authPassword) next.authPassword = "••••••••";
     settings.settings = next;
     json(res, settings);
+    publishFeed(verifyMessage());
     publishFeed(statusMessage());
+    publishFeed(requestsMessage());
     return;
   }
   if (route === "GET /api/settings") return json(res, settings);
   if (route === "GET /api/verify") {
-    const items = u.searchParams.get("summary") === "1" ? [] : verifyRecs;
-    return json(res, { enabled: true, items, tools: { ffprobe: "/usr/bin/ffprobe", ffmpeg: "/usr/bin/ffmpeg" } });
+    const { enabled, items } = verifyMessage();
+    return json(res, { enabled, items: u.searchParams.get("summary") === "1" ? [] : items, tools: { ffprobe: "/usr/bin/ffprobe", ffmpeg: "/usr/bin/ffmpeg" } });
   }
   if (route === "POST /api/verify/refresh") {
     publishFeed(verifyMessage());
@@ -691,32 +744,47 @@ async function handle(req, res) {
   if ((m = route.match(/^(?:GET \/api\/verify\/([^/]+)|POST \/api\/verify\/([^/]+)\/(recheck|regrab|dismiss))$/))) {
     const r = findRec(m[1] ?? m[2]);
     if (!r) return notFound(res, "download not verified");
-    if (!m[3]) return json(res, r);
-    if (m[3] === "recheck" && r.state === "pending") return json(res, { error: "the download is not ready to verify" }, 409);
+    if (!m[3]) return json(res, verifyRecord(r));
+    if (m[3] === "recheck" && r.state === "pending") {
+      if (verifyRecord(r).source !== "roarr") return json(res, { error: "the download is not ready to verify" }, 409);
+      r.verdict = verdict("pass", "The file has a video stream.", [pass("streams", "H.264")]);
+    }
     if (m[3] === "dismiss") {
       if (process.env.MOCK_DISMISS_ERROR) return json(res, { error: process.env.MOCK_DISMISS_ERROR }, 500);
+      const rec = verifyRecord(r);
+      const file = u.searchParams.get("file");
+      if (rec.source === "roarr" && (file ? !rec.fileVerdicts?.[file] || rec.fileVerdicts[file].level === "skip" : rec.state === "pending"))
+        return json(res, { error: "the download is not ready to verify" }, 409);
       r.dismissed = true;
       r.rejected = false;
       publishFeed(verifyMessage());
-      return json(res, r);
+      return json(res, verifyRecord(r));
+    }
+    if (m[3] === "regrab") {
+      r.rejected = true;
+      r.dismissed = false;
+      delete r.regrab;
+      publishFeed(verifyMessage());
     }
     setTimeout(() => {
       if (m[3] === "recheck") {
         if (r.verdict) r.verdict.at = new Date().toISOString();
         r.state = "done";
         publishFeed(verifyMessage());
-        return json(res, r);
+        return json(res, verifyRecord(r));
       }
-      r.rejected = true;
-      r.dismissed = false;
-      if (r.hash === "d00e0011") {
-        r.regrab = { at: new Date().toISOString(), auto: false, message: "", error: "no release left that passes your rules" };
+      const result = r.kind === "tv"
+        ? autoResult(r)
+        : autoResult({ kind: "movie", movies: [movieDetails.find((x) => x.id === r.movieId)?.tmdbId], upgrade: true });
+      const at = new Date().toISOString();
+      if (r.hash === "d00e0011" || !result) {
+        r.regrab = { at, auto: false, message: "", error: result ? "no release left that passes your rules" : "title no longer in library" };
         publishFeed(verifyMessage());
         return json(res, { error: r.regrab.error }, 424);
       }
-      r.regrab = { at: new Date().toISOString(), auto: false, message: "Grabbed 1 release for 1 episode.", note: "Deleted 1 imported file(s)." };
+      r.regrab = { at, auto: false, message: result.message, result };
       publishFeed(verifyMessage());
-      json(res, r);
+      json(res, verifyRecord(r));
     }, 900);
     return;
   }
@@ -751,9 +819,21 @@ async function handle(req, res) {
     startTakeover();
     return json(res, takeoverPlan(), 202);
   }
-  if (route === "GET /api/status") return json(res, { ...appStatus(), services: { prowlarr: { configured: true, ok: true, version: "2.0", ms: 12 }, sonarr: { configured: true, ok: true, version: "4.0", ms: 20 }, radarr: { configured: true, ok: true, version: "6.0", ms: 18 }, seerr: { configured: false, ok: false }, jellyfin: { configured: false, ok: false }, qbittorrent: { configured: true, ok: false, error: "connection refused" } } });
-  if (route === "GET /api/requests") return json(res, { items: [], configured: false, autoFetch: appStatus().seerrAutoFetch });
-  if (/^POST \/api\/requests\/\d+\/(approve|decline)$/.test(route)) return json(res, { error: "seerr is not configured" }, 424);
+  const seerr = seerrConfigured();
+  if (route === "GET /api/status") return json(res, { ...appStatus(), services: { prowlarr: { configured: true, ok: true, version: "2.0", ms: 12 }, sonarr: { configured: true, ok: true, version: "4.0", ms: 20 }, radarr: { configured: true, ok: true, version: "6.0", ms: 18 }, seerr: { configured: seerr, ok: seerr }, jellyfin: { configured: false, ok: false }, qbittorrent: { configured: true, ok: false, error: "connection refused" } } });
+  if (route === "GET /api/requests") {
+    const filter = u.searchParams.get("filter") || "all";
+    const items = seerr ? requests.filter(r => filter === "all" || r.status === filter) : [];
+    return json(res, { items, configured: seerr, autoFetch: appStatus().seerrAutoFetch });
+  }
+  if ((m = route.match(/^POST \/api\/requests\/(\d+)\/(approve|decline)$/))) {
+    if (!seerr) return json(res, { error: "seerr is not configured" }, 424);
+    const request = requests.find(r => r.id === +m[1]);
+    if (!request) return notFound(res, "request not found");
+    request.status = m[2] === "approve" ? "approved" : "declined";
+    publishFeed(requestsMessage());
+    return json(res, { ok: true });
+  }
   if ((m = route.match(/^GET \/api\/profiles\/(tv|movie)$/)) && keepers()[m[1]] === "roarr") return json(res, { error: "roarr has no quality profiles" }, 424);
   if (/^GET \/api\/profiles\/(tv|movie)$/.test(route)) return json(res, { profiles: [{ id: 1, name: "HD-1080p" }, { id: 2, name: "Ultra-HD" }] });
   if (route === "GET /api/discover") {
@@ -767,11 +847,11 @@ async function handle(req, res) {
 
   if ((m = route.match(/^GET \/api\/tv\/tvdb\/(\d+)$/))) {
     const d = showByTvdb(+m[1]);
-    return d ? json(res, withLanguages("tv", d)) : json(res, { error: `sonarr found nothing for tvdb:${m[1]}` }, 500);
+    return d ? json(res, titleDetail("tv", d)) : json(res, { error: `sonarr found nothing for tvdb:${m[1]}` }, 500);
   }
   if ((m = route.match(/^GET \/api\/movie\/tmdb\/(\d+)$/))) {
     const d = movieByTmdb(+m[1]);
-    return d ? json(res, withLanguages("movie", d)) : notFound(res, "movie not found");
+    return d ? json(res, titleDetail("movie", d)) : notFound(res, "movie not found");
   }
   if ((m = route.match(/^PUT \/api\/languages\/(tv|movie)\/(\d+)\/(audio|subtitles)$/))) {
     const key = `${m[1]}:${m[2]}`;
@@ -787,7 +867,7 @@ async function handle(req, res) {
     const d = (kind === "tv" ? series : movieDetails).find((x) => x.id === +id);
     const item = library.items.find((x) => x.key === d?.key);
     if (!item) return notFound(res, `${kind === "tv" ? "series" : "movie"} not found`);
-    if (op === "GET ") return json(res, withLanguages(kind, d));
+    if (op === "GET ") return json(res, titleDetail(kind, d));
     const source = body?.source ?? u.searchParams.get("source");
     if (source && source !== d.source) return json(res, { error: "library server changed, reload the page and try again" }, 409);
     if (op === "DELETE ") {
@@ -853,6 +933,10 @@ async function handle(req, res) {
     const g = await readBody(req);
     const id = g.kind === "movie" ? g.movieId : g.seriesId;
     if (id && !library.items.some((x) => x.kind === g.kind && x.id === id)) return notFound(res, "title not found");
+    if (g.release?.downloadUrl === "mock:unsaved") {
+      const warning = "roarr could not save native.json and will retry. Restarting now could lose this job.";
+      return json(res, { ok: true, via: "roarr", unconfirmed: true, warning, message: `Sent to qBittorrent. ${warning}` });
+    }
     return json(
       res,
       g.release?.downloadUrl === "mock:unconfirmed" ? { ok: true, unconfirmed: true, message: "Could not check download history." } :
@@ -889,7 +973,20 @@ async function handle(req, res) {
     } else {
       const s = showFor(+q.get("id"), +q.get("tvdb"));
       if (!s) return fail("series not found");
-      all = releasesFor(s, ints(q.get("episodes")), ints(q.get("seasons")));
+      const episodes = ints(q.get("episodes"));
+      const seasons = (q.get("seasons") || "").split(",").filter(Boolean).map(Number);
+      if (q.get("show") === "open" && !episodes.length && !seasons.includes(0)) {
+        send({ type: "plan" });
+        send({ type: "done" });
+        return res.end();
+      }
+      if (q.get("show") === "1") {
+        const aired = s.seasons.flatMap((season) => season.episodes.filter((e) => e.aired).map((e) => e.id));
+        all = releasesFor(s, aired, seasons);
+      } else {
+        all = releasesFor(s, episodes, seasons);
+        if (q.get("show") === "open") all = all.filter((r) => r.kind === "episode" || r.info.seasons.includes(0));
+      }
     }
     send({ type: "plan", indexers });
     let failed = false;

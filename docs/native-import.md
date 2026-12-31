@@ -11,7 +11,7 @@ Get ─► Prowlarr link ─► qBittorrent (category QBIT_CATEGORY)
                                │
           roarr native loop ◄──┘ every 2 s
           1. plan: map torrent files to episodes / main movie file
-             skip samples, extras, episodes already in the library
+             skip samples, extras and files outside the assignment
           2. watch-first packs: sequential, rolling file priority
           3. per finished file: before-import hooks
              ─► hardlink | copy | move into TV_ROOT / MOVIES_ROOT
@@ -110,6 +110,7 @@ missing when it is monitored and not on disk.
 
 Safety rules:
 
+- A title stays visible with monitoring paused until all requested video deletions succeed. Otherwise a refused path would lose its retry action while Jellyfin could still play the file.
 - roarr deletes a file only when `library.json` has a record of it.
   Videos placed by hand, by Sonarr or by Radarr stay. The result tells you
   how many stayed.
@@ -125,9 +126,13 @@ Safety rules:
   added) stay.
 - Folders that are empty after the delete are removed, up to the library
   folder. The library folder itself stays.
-- `removeTorrent` removes a torrent only when no other library file came
-  from it and it is not downloading. If qBittorrent refuses cleanup after
-  library deletion, a failed job retains the hash for an explicit retry.
+- `removeTorrent` keeps a torrent if any other library file still uses it.
+  Cleanup checks only matching paths and treats only a definite absence
+  as missing. Active jobs protect both possible IDs of a hybrid torrent.
+  A failed pack is still in use while a finished video awaits import or
+  a stall awaits a progress check.
+  If qBittorrent refuses cleanup after library deletion, a failed job
+  retains the hash for an explicit retry.
 - A file that holds more than one episode (`S01E01-E02`) is deleted when
   you delete one of its episodes.
 - There is no recycle bin. A deleted file is gone.
@@ -244,11 +249,25 @@ v2 hash on older servers. An accepted hybrid keeps both IDs across restarts
 until the first successful lookup. A magnet without a usable ID is refused before
 submission because roarr could lose track of a stopped download.
 
+An indexer's download link can expire while another copy of the same
+torrent is still available. A direct grab can try eligible cross-post
+links until it resolves the selected hash. Retries stop before submission
+because a lost reply can mean qBittorrent already accepted the torrent.
+
 Both import modes retry watch-first setup before starting a stopped pack.
 A stopped magnet with an empty file list has to start first to fetch metadata.
 Client and storage errors stay on the job while polling continues. A failed
 delete stops replacement before library files are removed or another grab
 starts.
+
+Native and watch-first jobs select a video if it contains an assigned
+episode, including a requested replacement. A multi-episode video is
+indivisible. Only grabs without assignments take every missing episode.
+Checking the library alone would select a queued single again as a pack
+extra. Conversely, a pack title cannot prove that an unassigned episode
+will arrive, so it cannot satisfy a failed single. When qBittorrent reuses
+an active native torrent, its job keeps the earlier assignments and import
+progress while enabling the additional files.
 
 qBittorrent reports a full disk as `error` and does not resume just because
 space returns. Its torrent list provides no more specific cause. Once a
@@ -266,9 +285,23 @@ qBittorrent lists the hash and tries another release when the list is
 empty. Once an add succeeds, an empty list can mean the torrent is still
 arriving. Tracking the accepted hash through the normal timeout avoids
 starting two downloads. A failed list request never proves absence.
-If roarr cannot save the job to `native.json`, the grab and Auto summary
-warn that a restart could lose it. The next poll retries the save even
-when the torrent has made no progress.
+
+A lost add reply leaves two possibilities. The client may already have
+the torrent, or the request may have failed. roarr checks the submitted
+IDs without posting again. If the result is still unknown, the native job
+reserves the selection across restarts and keeps the title metadata until
+the torrent appears. Only then does monitoring change. A torrent already
+listed before the add cannot confirm it. If that first lookup failed,
+roarr also checks the category before taking over the download. An empty
+list after the ten-minute appearance window frees the selection without
+blocklisting or replacing a release the client may never have received.
+
+If roarr cannot save a job, Get and Auto warn that a restart could lose
+it. They exclude the job from confirmed counts even though it stays in
+memory. A blocked job file can leave its directory writable, so roarr
+tries to keep a complete recovery snapshot beside it as `.pending`.
+The next poll retries the save even without torrent progress. Promoting
+the snapshot by rename prevents stale jobs from returning on restart.
 
 Queued replacements belong to the failed job. Removing it and adding the
 same hash again leaves the new download alone.
@@ -277,10 +310,12 @@ When a download fails because of the release, roarr replaces it. The
 release goes on the blocklist (`/config/blocklist.json`), the torrent and
 its data leave qBittorrent, and the planner picks again for the episodes
 (or the movie) that are still missing. The new download shows in the
-activity feed; the replaced one leaves it. When nothing else is found, the
-failed row stays with the reason. A stalled torrent and a replacement in
-progress stay in flight because roarr is still handling them. Only a
-failure that needs a decision counts toward the Downloads badge.
+activity feed. A partial replacement leaves a failed row with the missing
+episodes. Retrying checks the library and other downloads again so it
+can search just the remaining episodes. A stalled torrent
+and a replacement in progress stay in flight because roarr is still
+handling them. Only a failure that needs a decision counts toward the
+Downloads badge.
 
 | Failure | When |
 |---|---|
@@ -288,6 +323,14 @@ failure that needs a decision counts toward the Downloads badge.
 | Stalled | qBittorrent reports `stalledDL` and no data arrived for 1 hour. |
 | Fake | Verification fails (see [Hook points](#hook-points)). The download stops at once; the rest of a pack is not downloaded. |
 | Nothing usable | Nothing in the torrent or its archives matches the title. |
+
+qBittorrent deletes the whole pack, including the only copy of a video
+waiting for library space. Stall replacement therefore waits until each
+finished video has been imported or skipped. The worker checks progress
+again before deletion because a peer can return while replacement is
+queued. The stall timer keeps running for the remaining gaps. A replacement
+also checks local file records because Sonarr may still be waiting to
+rescan the new imports.
 
 Failures that are not the release's fault (the file cannot be placed, the
 torrent was removed by hand) fail the row without a replacement. Timeouts
@@ -359,23 +402,28 @@ Limits:
 
 ## Matching rules
 
-- **Video file names:** `S01E02`, `S01E02E03`, `1x02` and anime absolute
-  numbers. The parser is `internal/release`.
+- **Episode sets.** Search and import share the release parser. In
+  `S01E01-E03E05` only the dash fills a range, so E04 stays missing.
+  Explicit parts and exceptions narrow pack coverage. A release may span
+  seasons, but each video has one season folder. A video naming episodes
+  in different seasons is skipped because placing it in either folder
+  would lose the other season's numbers.
 - **Season from a folder:** if the file name has only `E05`, `Episode 5`
   or `05 - Title`, roarr uses the season from the parent folder
   (`Season 2/`). If no folder gives a season, roarr uses the pack name.
-- **Absolute numbers:** roarr calculates them from the episode order
-  when the metadata has none (TMDB has none). It does this only when the
-  episode list is complete. If one TMDB season cannot be loaded, roarr
-  uses no TMDB episode list. If the list can still miss a season, files
-  named only by an absolute number match nothing.
+- **Absolute numbers.** A unique number in the metadata identifies its
+  episode, including specials. For anime, roarr can also count regular
+  episodes from S01E01 when the list is complete and all known numbers
+  agree. A gap could shift every later episode. When `S02 - 06` could
+  name two different episodes by season and absolute number, roarr
+  leaves it unmatched.
 - **Episodes not in the metadata:** a file that names such an episode
   (for example, a new episode that TMDB does not list yet) is still
   placed. roarr keeps all episode numbers from the name. The placement
   has the flag `unverified`.
-- **Two files for one episode:** roarr keeps the larger file. A
-  multi-episode file is dropped only when every one of its episodes has a
-  larger copy.
+- **Two files for one episode:** roarr prefers a file that can be imported
+  without replacing an unrequested episode, then the larger file. Otherwise
+  a combined file could rule out the only usable single episode.
 - **Samples:** `sample` in the name, or a `Sample/` folder.
 - **Extras:** a file in a folder such as `Extras/` or `Featurettes/`, or a
   file whose name ends in a marker such as `-trailer`, `.Featurette` or
@@ -399,11 +447,17 @@ Limits:
 ## Duplicates and upgrades
 
 Before roarr places a file, it looks for existing files with the same
-episodes. It looks in two places: `library.json` and the season folder.
+episodes. It checks `library.json` and every folder for the season.
 Files that a person, Sonarr or Radarr put there also count. A recorded
 file keeps its episode assignments even if the name says otherwise. A
 path that was mapped during takeover must still be inside the library
 when it is replaced, since the configured roots can change.
+
+An episode selection allows replacement only for those episodes. If a
+file for E03 also contains E02 and the library already has an unrequested
+E02 from another release, roarr skips the whole file, even at higher
+quality. Keeping both would let the new download take over E02's warning
+on the show page. If E02 is missing, the pair can fill both gaps.
 
 | Situation | Result |
 |---|---|
@@ -413,14 +467,11 @@ when it is replaced, since the configured roots can change.
 | Quality of the existing file is not known (a renamed file) | Skipped, unless you selected the release. |
 | The existing file is a multi-episode file that also holds other episodes | Skipped. roarr never deletes episodes that you would lose. |
 
-During a replacement, roarr first moves the old video aside. If the new
-video cannot be placed, roarr puts the old video back. A move that
-finishes copying but cannot remove the source counts as a copy. Retrying
-it would leave an untracked video blocking its own destination.
-
 An upgrade carries forward deletion records only for imported subtitles
 that stayed with the video. roarr checks ownership before moving any
 sidecars, since a hand-added file can move to a missing subtitle's old path.
+Two videos can share a name apart from the extension. A new subtitle
+gets a numbered name if another video still owns the original path.
 
 A subtitle that finishes after its video is placed on a later pass, but
 only if that video is still the one from the same release. If another
@@ -514,14 +565,46 @@ asks Jellyfin to refresh. Seerr marks a request available when its Jellyfin
 scan finds the title. Setting that status through Seerr's media API could
 mark a whole show complete after importing just one season.
 
+## Finished downloads
+
+An assignment reserves episodes until the torrent or its archives reveal
+the actual files. After that, only pending videos count as queued. A pack
+can omit an episode, or the importer can skip an overlapping video to
+protect a sibling. Once imports finish, each assigned episode must be
+on disk. A queued file can still be skipped. A failure with assigned
+episodes keeps its retry action past the seven-day history window, since
+the download itself can take a week.
+
+qBittorrent can report every file finished before its torrent progress
+catches up. Episodes become playable immediately, but roarr keeps polling
+until the client confirms completion. An unfinished deselected file allows
+the import to finish without claiming that the torrent reached 100%.
+The minute poll records completion if qBittorrent reports it later.
+
+A download hardlink costs no extra space until the library replaces or
+deletes its copy. Native imports therefore keep a cleanup record until
+seeding stops, even past the seven-day history window. The minute poll
+removes the torrent and its data through qBittorrent after a successful
+import. Active seeds and unfinished packs stay. Cleanup retries client
+errors and survives restarts.
+
+A duplicate grab can recategorize an existing torrent. Only a successful
+lookup showing no matching torrent before submission enables cleanup.
+The original category and addition time distinguish that download from
+later grabs. Changing the default category leaves earlier jobs alone.
+Because qBittorrent removes the whole payload, including skipped files,
+cleanup also requires separate download and library directories.
+
 ## Path mapping and hardlinks
 
 qBittorrent reports paths from its own container. `QBIT_PATH_MAP`
 changes them to paths that roarr can read, for example
 `/downloads=/data/torrents`. The longest matching prefix applies. Windows
-paths (`D:\Torrents=/mnt/t`) also work. When qBittorrent keeps unfinished
-torrents in a separate folder, roarr also looks in that folder
-(`download_path`).
+paths (`D:\Torrents=/mnt/t`) also work. A finished episode of an unfinished
+pack can still live under `download_path` while `save_path` contains a
+different release with the same name. roarr prefers the active folder,
+checks the expected length before verification, and waits for qBittorrent
+to drop `.!qB`. A delayed rename does not spend the file's retry budget.
 
 `VERIFY_PATH_MAP`, `TRANSCODE_PATH_MAP` and the remote path mappings read
 from Sonarr and Radarr go through the same mapper (`importer.PathMap`), so
@@ -536,9 +619,35 @@ A full disk or exhausted quota during video import leaves the job pending
 for another attempt once a minute, even after a restart. A copy would need
 more space and could turn a temporary problem into a permanent duplicate.
 roarr writes a copy to a hidden temporary file and then renames it so
-Jellyfin never sees part of a file. The importer saves ownership and
-removes the replaced records in one write before discarding the original
-videos. If that write fails it undoes placement and restores the originals.
+Jellyfin never sees part of a file.
+
+## Interrupted imports
+
+The library, the files and the download job cannot share one atomic save.
+Before copying, roarr records a private staging directory on the library
+filesystem so it can reclaim space from an interrupted copy. Before any
+visible rename, a small journal beside `library.json` names the staged
+files, the sidecars that follow an upgrade and the originals to move
+aside. A move keeps the download until the
+library save succeeds so a failed save can restore the original files
+without copying data back across filesystems. If source removal fails,
+the record retains the actual hardlink or copy method.
+
+The importer saves video and subtitle ownership together. A returned
+error reverses the renames. After a process interruption the same
+placement can finish the renames and discard its own backups. Device,
+inode, size and modification time distinguish those files from another
+file that took the same name. A changed file stops recovery. Native AV1
+conversion supplies both file identities so the record can follow a
+verified conversion and still accept late subtitles.
+
+When only `native.json` is behind, the library record identifies the title,
+release, torrent and relative paths that supplied the video and each new
+subtitle. The relative paths survive a change of download folder and keep
+two English tracks distinct. Replay checks the installed files before
+looking for the download. This avoids a second copy, a second hook call or
+a dependency on an already moved source. After-import hooks run after the
+journal is cleared. A crash in that last gap can miss a notification.
 
 ## Hook points
 
@@ -548,22 +657,19 @@ hooks can refuse or postpone it, after-import hooks see it once it is in
 import loop starts. They give native imports what arr mode gets from
 polling Sonarr and Radarr, which see nothing of a native import.
 
-- **Verification, before the import.** The first file of a download that
-  reaches the importer is verified, and its verdict counts for the whole
-  download, as in arr mode. A `fail` keeps every file of the download out
-  of the library, stops the download, and replaces it with another release
-  (see [Failed downloads](#failed-downloads-and-the-blocklist)). `warn` and `skip` do not hold a file back, and
-  nothing is checked when verification is off. A dismissed verdict lets a
-  later import of the download through.
-  - Arr mode cannot hold a file back, because Sonarr and Radarr import it
-    themselves. Native mode can, so the fake never reaches Jellyfin.
-  - Only the file that is imported is checked, not the torrent's file
-    list. roarr imports only the videos it planned, so an executable in
-    the torrent never reaches the library. The importer already knows the
-    path, so `VERIFY_PATH_MAP` is not necessary.
-  - The check runs in the import loop, like a copy or an unpack. A check
-    in the background, with the file kept pending until it is done, was
-    rejected: it adds state for a wait of one check per download.
+- **Verification, before the import.** Each finished video is checked
+  before the importer can move an existing file aside. One pack can hold
+  both a playable episode and an audio-only file. Checking on placement
+  lets the first episode play while the others download and keeps an
+  unchecked sibling from inheriting its verdict. Only planned videos
+  reach this hook, so it uses their local paths and matched subtitles.
+  - A failure stops the release and starts [replacement](#failed-downloads-and-the-blocklist).
+    Previously imported episodes stay. Warnings and optional picture
+    skips allow import. A dismissal covers only the selected video.
+  - A skipped stream probe leaves the file pending. This wait is visible
+    in Downloads and survives the import timeout because a missing tool
+    says nothing about the media. See [verification](verify.md) for
+    rechecks after cleanup.
 - **Conversion, after the import.** The library file goes to the same
   transcode queue as an import from the Sonarr/Radarr history, so the
   same rules decide if it is converted. The converter keeps the path, so
@@ -618,9 +724,6 @@ Native mode does not do these things yet:
   as an answer. Separate 4K editions stay with Seerr because roarr
   cannot target a second library or quality profile for the same title.
 - **Monitoring.** roarr has no RSS sync and no calendar.
-- **Seeding.** roarr does not remove torrents after seeding. Set ratio
-  and time limits in qBittorrent. With `IMPORT_TRANSFER=move`, the torrent
-  cannot seed the files that roarr moved.
 - **Split ZIP** (`.z01`): see [Archives](#archives).
 - **Multi-part movies** (`CD1`/`CD2`): roarr imports only the largest
   part.

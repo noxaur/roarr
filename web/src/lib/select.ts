@@ -22,12 +22,11 @@ interface Options {
   paintOnDrag?: boolean;
   /** Whether a plain click on empty space clears the selection. */
   clearOnBlankClick?: boolean;
-  holdMs?: number;
 }
 
 const INTERACTIVE = "input,textarea,select,button,[role=menuitem],[role=dialog],[role=checkbox],[data-no-select]";
 
-export function usePointerSelect({ selected, onChange, paintOnDrag = false, clearOnBlankClick = true, holdMs = 320 }: Options) {
+export function usePointerSelect({ selected, onChange, paintOnDrag = false, clearOnBlankClick = true }: Options) {
   const [box, setBox] = useState<Box | null>(null);
   const swallow = useRef(false);
   const latest = useRef(selected);
@@ -42,16 +41,17 @@ export function usePointerSelect({ selected, onChange, paintOnDrag = false, clea
       const root = e.currentTarget as HTMLElement;
       const sx = e.clientX;
       const sy = e.clientY;
-      const additive = e.shiftKey || e.metaKey || e.ctrlKey || latest.current.size > 0;
-      const base = additive ? new Set(latest.current) : new Set<string>();
+      const startY = sy + window.scrollY;
+      const modified = e.shiftKey || e.metaKey || e.ctrlKey;
+      const base = latest.current;
       let mode: "pending" | "box" | "paint" = "pending";
       const startId = item?.dataset.sel;
-      const paintTo = startId ? !latest.current.has(startId) : true;
+      const paintTo = startId ? !base.has(startId) : true;
       // Stop the browser from starting a text selection or a link drag.
       e.preventDefault();
 
       // Fast moves can outrun React's re-render, so painting keeps its own copy.
-      let painted = new Set(latest.current);
+      let painted = base;
       const paint = (id: string) => {
         if (painted.has(id) === paintTo) return;
         painted = new Set(painted);
@@ -65,7 +65,7 @@ export function usePointerSelect({ selected, onChange, paintOnDrag = false, clea
         if (startId) paint(startId);
         navigator.vibrate?.(8);
       };
-      const hold = startId ? setTimeout(startPaint, holdMs) : undefined;
+      const hold = startId ? setTimeout(startPaint, 320) : undefined;
 
       const move = (ev: MouseEvent) => {
         if (mode === "pending" && Math.hypot(ev.clientX - sx, ev.clientY - sy) > 5) {
@@ -74,11 +74,19 @@ export function usePointerSelect({ selected, onChange, paintOnDrag = false, clea
           if (paintOnDrag && startId) startPaint();
           else mode = "box";
         }
+        if (mode === "pending") return;
+        if (mode === "paint") {
+          const el = document.elementFromPoint(ev.clientX, ev.clientY)?.closest<HTMLElement>("[data-sel]");
+          if (el && root.contains(el)) paint(el.dataset.sel!);
+        }
+        if (ev.clientY > innerHeight - 48) scrollBy(0, 16);
+        else if (ev.clientY < 72) scrollBy(0, -16);
         if (mode === "box") {
+          const top = startY - window.scrollY;
           const x1 = Math.min(sx, ev.clientX);
-          const y1 = Math.min(sy, ev.clientY);
+          const y1 = Math.min(top, ev.clientY);
           const x2 = Math.max(sx, ev.clientX);
-          const y2 = Math.max(sy, ev.clientY);
+          const y2 = Math.max(top, ev.clientY);
           setBox({ x: x1, y: y1, w: x2 - x1, h: y2 - y1 });
           const n = new Set(base);
           root.querySelectorAll<HTMLElement>("[data-sel]").forEach((el) => {
@@ -86,13 +94,6 @@ export function usePointerSelect({ selected, onChange, paintOnDrag = false, clea
             if (r.right > x1 && r.left < x2 && r.bottom > y1 && r.top < y2) n.add(el.dataset.sel!);
           });
           onChange(n);
-        } else if (mode === "paint") {
-          const el = document.elementFromPoint(ev.clientX, ev.clientY)?.closest<HTMLElement>("[data-sel]");
-          if (el && root.contains(el)) paint(el.dataset.sel!);
-        }
-        if (mode !== "pending") {
-          if (ev.clientY > innerHeight - 48) scrollBy(0, 16);
-          else if (ev.clientY < 72) scrollBy(0, -16);
         }
       };
       const up = () => {
@@ -100,14 +101,13 @@ export function usePointerSelect({ selected, onChange, paintOnDrag = false, clea
         removeEventListener("mousemove", move);
         removeEventListener("mouseup", up);
         setBox(null);
-        // A plain click on empty space clears the selection.
-        if (clearOnBlankClick && mode === "pending" && !startId && !additive) onChange(new Set());
+        if (clearOnBlankClick && mode === "pending" && !startId && !modified && base.size) onChange(new Set());
         setTimeout(() => (swallow.current = false), 0);
       };
       addEventListener("mousemove", move);
       addEventListener("mouseup", up);
     },
-    [onChange, paintOnDrag, clearOnBlankClick, holdMs],
+    [onChange, paintOnDrag, clearOnBlankClick],
   );
 
   /** Call first in an item's onClick; true means "this click ended a drag, ignore it". */

@@ -3,6 +3,7 @@ package qbit
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -26,16 +27,22 @@ func TestAddTorrentFails(t *testing.T) {
 // A session that expired between login and the add must be renewed, and the
 // retried upload must still carry its body.
 func TestAddTorrentRetryKeepsBody(t *testing.T) {
-	var adds int32
-	var lastBody string
+	var adds, logins atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v2/auth/login":
+			http.SetCookie(w, &http.Cookie{Name: "SID", Value: fmt.Sprint(logins.Add(1)), Path: "/"})
 			_, _ = w.Write([]byte("Ok."))
 		case "/api/v2/torrents/add":
-			b, _ := io.ReadAll(r.Body)
-			lastBody = string(b)
-			if atomic.AddInt32(&adds, 1) == 1 {
+			attempt := adds.Add(1)
+			cookie, err := r.Cookie("SID")
+			if err != nil || cookie.Value != fmt.Sprint(attempt) {
+				t.Errorf("upload %d has session %v: %v", attempt, cookie, err)
+			}
+			if r.PostFormValue("urls") != "magnet:?xt=urn:btih:abc" || r.PostFormValue("category") != "tv" {
+				t.Errorf("upload %d lost its body: %+v", attempt, r.PostForm)
+			}
+			if attempt == 1 {
 				w.WriteHeader(http.StatusForbidden)
 				return
 			}
@@ -46,8 +53,8 @@ func TestAddTorrentRetryKeepsBody(t *testing.T) {
 	if err := New(srv.URL, "u", "p").AddTorrent(context.Background(), Add{URL: "magnet:?xt=urn:btih:abc", Category: "tv"}); err != nil {
 		t.Fatal(err)
 	}
-	if adds != 2 || !strings.Contains(lastBody, "magnet:?xt=urn:btih:abc") {
-		t.Fatalf("adds=%d body=%q", adds, lastBody)
+	if adds.Load() != 2 || logins.Load() != 2 {
+		t.Fatalf("uploads=%d logins=%d", adds.Load(), logins.Load())
 	}
 }
 
@@ -169,9 +176,26 @@ func TestAddResponses(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(tc.code); io.WriteString(w, tc.body) }))
 		err := New(srv.URL, "", "").AddTorrent(t.Context(), Add{Torrent: []byte("torrent")})
 		srv.Close()
+		if errors.Is(err, ErrAddUnconfirmed) != (!tc.ok && !tc.rejected) {
+			t.Errorf("status %d body %s: unexpected add certainty: %v", tc.code, tc.body, err)
+		}
 		if (err == nil) != tc.ok || errors.Is(err, ErrRejected) != tc.rejected || (err != nil && strings.Contains(err.Error(), "private magnet")) {
 			t.Errorf("status %d body %s: %v", tc.code, tc.body, err)
 		}
+	}
+}
+
+func TestFailedLoginIsNotAnUnconfirmedAdd(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v2/auth/login" {
+			t.Errorf("unexpected request %s", r.URL)
+		}
+		http.Error(w, "offline", http.StatusGatewayTimeout)
+	}))
+	defer srv.Close()
+	err := New(srv.URL, "user", "pass").AddTorrent(t.Context(), Add{Torrent: []byte("torrent")})
+	if err == nil || errors.Is(err, ErrAddUnconfirmed) || errors.Is(err, ErrRejected) {
+		t.Fatalf("login failure: %v", err)
 	}
 }
 

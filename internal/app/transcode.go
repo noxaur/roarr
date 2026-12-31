@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -48,8 +49,57 @@ func (a *App) startTranscode(ctx context.Context) {
 	go a.transcodeImports(ctx)
 }
 
+// TitleTranscodes reports native jobs against the current file owner.
+// Only the response gets a title ID. A stored ID would trigger an Arr rescan.
+func (a *App) TitleTranscodes(kind media.Kind, id int) transcode.Status {
+	if a.Native == nil || !a.Settings.Get().Import.Native() {
+		return a.Transcode.StatusFor(kind, id)
+	}
+	var item LibraryItem
+	if a.C().Arr(kind) != nil {
+		// Sonarr or Radarr keeps the library, but roarr also imports files.
+		var ok bool
+		item, ok = a.Library.Find(string(kind) + ":" + strconv.Itoa(id))
+		if !ok {
+			return a.Transcode.StatusFor(kind, id)
+		}
+	}
+	owns := func(path string) bool {
+		file, ok := a.Native.store.Record(path)
+		if !ok {
+			return false
+		}
+		owner, ok := a.Native.store.Title(file.TitleKey)
+		if !ok || owner.Kind != kind {
+			return false
+		}
+		if item.ID == 0 {
+			return NativeID(owner) == id
+		}
+		return item.matchesNative(owner)
+	}
+	st := a.Transcode.StatusFor(kind, item.ID, 0)
+	pending := st.Jobs[:0]
+	for _, j := range st.Jobs {
+		if j.TitleID != 0 || owns(j.Path) {
+			j.TitleID = id
+			pending = append(pending, j)
+		}
+	}
+	st.Jobs = pending
+	return st
+}
+
 // afterTranscode lets Sonarr/Radarr and Jellyfin see the new file.
-func (a *App) afterTranscode(j transcode.Job) {
+func (a *App) afterTranscode(j transcode.Job, input, result os.FileInfo) {
+	if j.TitleID == 0 && a.Native != nil {
+		a.Native.libMu.Lock()
+		err := a.Native.store.Converted(j.Path, input, result)
+		a.Native.libMu.Unlock()
+		if err != nil {
+			slog.Warn("native: could not record converted video", "path", j.Path, "err", err)
+		}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	c := a.C()

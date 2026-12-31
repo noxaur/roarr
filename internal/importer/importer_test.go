@@ -149,6 +149,61 @@ func placements(ps []Placement) []string {
 	return out
 }
 
+func TestPlanTVEpisodeSets(t *testing.T) {
+	title := showTitle(5, 5)
+	for _, tc := range []struct {
+		name   string
+		season int
+		want   []int
+	}{
+		{"S01E01-E03E05", 1, []int{1, 2, 3, 5}},
+		{"S01E01+E03", 1, []int{1, 3}},
+		{"S01E02-S01E04", 1, []int{2, 3, 4}},
+		{"Season 1 Part 1 (Episodes 01-03)", 1, []int{1, 2, 3}},
+		{"Special 02", 0, []int{2}},
+		{"S01 except E03", 0, nil},
+		{"S01E05+S02E01", 0, nil},
+		{"[S01E01] [S02E01]", 0, nil},
+		{"S01 + S02E01-E02", 0, nil},
+	} {
+		name := "The Show " + tc.name + " 1080p"
+		ps, skips := PlanTV(rels(name+".mkv"), name, title)
+		if len(tc.want) == 0 {
+			if len(ps) != 0 || len(skips) != 1 {
+				t.Errorf("%q placed as %+v", name, ps)
+			}
+		} else if len(ps) != 1 || ps[0].Season != tc.season || !reflect.DeepEqual(ps[0].Episodes, tc.want) {
+			t.Errorf("%q placed as %+v, want S%d %v", name, ps, tc.season, tc.want)
+		}
+	}
+}
+
+func TestPlanTVCoverageConstraints(t *testing.T) {
+	if ps, _ := PlanTV(rels("The Show - 03 [1080p].mkv"), "The Show", showTitle(5)); !slices.Equal(placements(ps), []string{"S01E03"}) {
+		t.Fatalf("sole season %v", ps)
+	}
+	title := showTitle(5, 5)
+	ps, _ := PlanTV(rels("Season 1/E01+E03.mkv", "Season 1/E04.mkv", "Season 2/01.mkv"), "Show Complete Series except S02", title)
+	if got := placements(ps); !slices.Equal(got, []string{"S01E01E03", "S01E04"}) {
+		t.Fatalf("placements %v", got)
+	}
+	title.Anime = true
+	ps, _ = PlanTV(rels("[Grp] Show - 03 [1080p].mkv", "The.Show.S01E04.mkv", "The.Show.S01E05.mkv"), "[Grp] Show (01-05) except #03-04 [1080p]", title)
+	if got := placements(ps); !slices.Equal(got, []string{"S01E05"}) {
+		t.Fatalf("absolute exceptions %v", got)
+	}
+	title.Episodes[5].Absolute = 6
+	ps, _ = PlanTV(rels("[Grp] Show - 03 [1080p].mkv", "[Grp] Show 06 [1080p].mkv", "[Grp] Show (04-07).mkv", "[Grp] Show - 06 (S02E02).mkv"), "Show", title)
+	if got := placements(ps); !slices.Equal(got, []string{"S01E03", "S02E01"}) {
+		t.Fatalf("placements %v", got)
+	}
+	title.Partial = true
+	ps, _ = PlanTV(rels("[Grp] Show - 03 [1080p].mkv", "[Grp] Show 06 [1080p].mkv"), "Show", title)
+	if got := placements(ps); !slices.Equal(got, []string{"S02E01"}) {
+		t.Fatalf("partial metadata %v", got)
+	}
+}
+
 func TestPlanTVSingleEpisode(t *testing.T) {
 	files := rels("Season 1/The.Show.S01E02.1080p.WEB-DL.mkv", "Season 1/Subs/1_English.srt", "Season 1/The.Show.S01E03.en.srt")
 	ps, skips := PlanTV(files, "The.Show.S01E02.1080p.WEB-DL", showTitle(8))
@@ -399,6 +454,11 @@ func TestEpisodesOfWithForeignEpisodeIDs(t *testing.T) {
 		{"[Grp] The Show S02 - 15 [1080p].mkv", single, true, 2, []int{3}, true},
 		{"The.Show.S01-S02/The.Show.S02E03.1080p.mkv", multi, false, 2, []int{3}, true},
 		{"The.Show.S01-S02/The.Show.S02E03E04.1080p.m2ts", multi, false, 2, []int{3, 4}, true},
+		{"E03.mkv", release.Parse("The Show S01 Part 2"), false, 1, []int{3}, true},
+		{"Season 2/E01+E03 except E03.mkv", multi, false, 2, []int{1}, true},
+		{"Season 2/E01-E05 except E03.mkv", multi, false, 2, []int{1, 2, 4, 5}, true},
+		{"Season 2/E02 - 5.1.mkv", multi, false, 2, []int{2}, true},
+		{"Season 2/Show E02 E04.mkv", multi, false, 2, []int{2, 4}, true},
 		{"The.Show.S01-S02/Season 2/Episode 05.mkv", multi, false, 2, []int{5}, true},
 		{"The.Show.S01-S02/Season 2/05.mkv", multi, false, 2, []int{5}, true},
 		{`The.Show.S01-S02\Season 1\E07.mpg.!qB`, multi, false, 1, []int{7}, true},
@@ -713,10 +773,17 @@ func TestKeepSidecarsDoesNotAdoptManualSubtitle(t *testing.T) {
 	dir := t.TempDir()
 	old, dest := filepath.Join(dir, "Old.S01E01"), filepath.Join(dir, "Show - S01E01")
 	write(t, old+".en.srt", "by hand")
-	kept := keepSidecars([]FileRecord{
+	tx := &pendingImport{}
+	tx.keepSidecars([]FileRecord{
 		{Path: old + ".mkv"},
 		{Path: dest + ".mp4", Subtitles: []string{dest + ".en.srt"}},
 	}, dest)
+	for _, m := range tx.Carry {
+		if err := m.apply(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	kept := tx.Record.Subtitles
 	if got, err := os.ReadFile(dest + ".en.srt"); err != nil || string(got) != "by hand" || len(kept) != 0 {
 		t.Fatalf("manual subtitle after move: %q, %v, recorded %v", got, err, kept)
 	}
@@ -777,6 +844,40 @@ func TestImportMovesSidecarsOfDifferentlyNamedFile(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(filepath.Join(season, "The Show - S01E05.en.srt")); string(b) != "hand" {
 		t.Fatalf("sidecar not moved to the new name: %q", b)
+	}
+}
+
+func TestImportKeepsAnotherEpisodesSubtitleWithTheSameName(t *testing.T) {
+	im, dir, _ := newImporter(t)
+	show := showTitle(2)
+	base := filepath.Join(im.TitleFolder(show), "Season 01", "The Show - S01E01")
+	old := FileRecord{TitleKey: show.Key(), Season: 1, Episodes: []int{2}, Path: base + ".mkv", Subtitles: []string{base + ".en.srt"}}
+	write(t, old.Path, "two")
+	write(t, old.Subtitles[0], "two")
+	if err := im.Store().Put(old); err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(dir, "one.mp4")
+	write(t, src, "one")
+	write(t, src+".srt", "one")
+	p := Placement{Season: 1, Episodes: []int{1}, Video: SourceFile{Rel: "one.mp4", Path: src},
+		Subtitles: []SubtitleRef{{File: SourceFile{Rel: "one.srt", Path: src + ".srt"}, Info: SubtitleInfo{Lang: "en"}}}}
+	res, err := im.Import(t.Context(), Request{Title: show, Placement: p, ReplaceEpisodes: map[[2]int]bool{{1, 1}: true}})
+	if err != nil || !slices.Equal(res.Subtitles, []string{base + ".en.2.srt"}) {
+		t.Fatalf("placement: %+v, %v", res, err)
+	}
+	reopened, err := OpenStore(im.Store().path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for video, want := range map[string]string{old.Path: "two", res.Path: "one"} {
+		r, ok := reopened.Record(video)
+		if !ok || len(r.Subtitles) != 1 {
+			t.Fatalf("subtitle record: %+v", r)
+		}
+		if b, err := os.ReadFile(r.Subtitles[0]); err != nil || string(b) != want {
+			t.Errorf("subtitle for %s: %q, %v", video, b, err)
+		}
 	}
 }
 
@@ -943,6 +1044,62 @@ func TestImportKeepsUnknownAndMultiEpisodeFiles(t *testing.T) {
 	res, err = im.Import(context.Background(), Request{Title: ti, Placement: pl2, Release: "x", Replace: true})
 	if err != nil || !res.Skipped || !strings.Contains(res.Reason, "S01E03") {
 		t.Fatalf("multi-episode: %+v %v", res, err)
+	}
+}
+
+func TestImportReplacesOnlySelectedEpisodes(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		old    []int // recorded assignment of the old file, nil for a hand-placed video
+		wanted map[[2]int]bool
+		skip   bool
+	}{
+		{"hand-placed E02", nil, map[[2]int]bool{{1, 3}: true, {2, 2}: true}, true},
+		{"recorded pair", []int{2, 3}, map[[2]int]bool{{1, 3}: true}, true},
+		{"no selection", []int{2}, map[[2]int]bool{}, true},
+		{"both requested", []int{2, 3}, map[[2]int]bool{{1, 2}: true, {1, 3}: true}, false},
+		{"only E03 exists and was requested", []int{3}, map[[2]int]bool{{1, 3}: true}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			im, dir, hooks := newImporter(t)
+			show := showTitle(3)
+			write(t, filepath.Join(im.TitleFolder(show), "Season 01", "The.Show.S01E01.mkv"), "one")
+			old := filepath.Join(im.TitleFolder(show), "Season 1", "The.Show.S01E02.720p.HDTV.mkv")
+			write(t, old, "original")
+			if tc.old != nil {
+				if err := im.Store().Put(FileRecord{TitleKey: show.Key(), Season: 1, Episodes: tc.old, Path: old, Rank: -1}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			src := filepath.Join(dir, "The.Show.S01E02-E03.1080p.WEB-DL.mkv")
+			write(t, src, "new")
+			p := Placement{Video: SourceFile{Rel: filepath.Base(src), Path: src}, Season: 1, Episodes: []int{2, 3}}
+			checked := false
+			hooks.BeforeImport(func(context.Context, Candidate) error { checked = true; return nil })
+			res, err := im.Import(t.Context(), Request{Title: show, Placement: p, Hash: "new", ReplaceEpisodes: tc.wanted})
+			if err != nil || res.Skipped != tc.skip || checked == tc.skip {
+				t.Fatalf("import %+v, %v, before hook ran %t", res, err, checked)
+			}
+			store, err := OpenStore(im.Store().path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.skip {
+				if b, err := os.ReadFile(old); err != nil || string(b) != "original" || !strings.Contains(res.Reason, "S01E02") {
+					t.Fatalf("expected to keep E02: %q, %v, %+v", b, err, res)
+				}
+				if _, ok := store.Record(old); ok != (tc.old != nil) {
+					t.Fatalf("ownership changed: %+v", store.Files(show.Key()))
+				}
+				return
+			}
+			if _, err := os.Stat(old); !os.IsNotExist(err) {
+				t.Fatalf("requested replacement left old file: %v", err)
+			}
+			if r, ok := store.Record(res.Path); !ok || r.Hash != "new" || !slices.Equal(r.Episodes, p.Episodes) || store.FileCount() != 1 {
+				t.Fatalf("replacement ownership: %+v", store.Files(show.Key()))
+			}
+		})
 	}
 }
 
@@ -1228,7 +1385,18 @@ func TestImportRestoresOldVideoWhenRecordCannotBeSaved(t *testing.T) {
 				t.Fatal(err)
 			}
 			write(t, dst, "old")
-			if err := im.store.Put(FileRecord{TitleKey: title.Key(), Path: dst, Hash: "old"}); err != nil {
+			sub := strings.TrimSuffix(dst, ".mkv") + ".en.srt"
+			write(t, sub, "old subtitle")
+			write(t, src+".srt", "new subtitle")
+			p.Subtitles = []SubtitleRef{{File: SourceFile{Rel: "film.en.srt", Path: src + ".srt"}, Info: SubtitleInfo{Lang: "en"}}}
+			before := map[string]os.FileInfo{}
+			for _, path := range []string{dst, src, sub, src + ".srt"} {
+				before[path], err = os.Stat(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := im.store.Put(FileRecord{TitleKey: title.Key(), Path: dst, Hash: "old", Subtitles: []string{sub}}); err != nil {
 				t.Fatal(err)
 			}
 			tmp := im.store.path + ".tmp"
@@ -1239,27 +1407,127 @@ func TestImportRestoresOldVideoWhenRecordCannotBeSaved(t *testing.T) {
 			if _, err := im.Import(t.Context(), req); err == nil {
 				t.Fatal("reported successful import")
 			}
-			for path, want := range map[string]string{src: "new", dst: "old"} {
+			for path, want := range map[string]string{src: "new", dst: "old", sub: "old subtitle", src + ".srt": "new subtitle"} {
+				if now, err := os.Stat(path); err != nil || !os.SameFile(before[path], now) {
+					t.Fatalf("rollback changed %s: %v", path, err)
+				}
 				if b, err := os.ReadFile(path); err != nil || string(b) != want {
 					t.Fatalf("%s: %q %v", path, b, err)
 				}
 			}
-			if rec, _ := im.store.Record(dst); rec.Hash != "old" {
+			reopened, err := OpenStore(im.store.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rec, _ := reopened.Record(dst); rec.Hash != "old" || !slices.Equal(rec.Subtitles, []string{sub}) {
 				t.Fatalf("lost ownership %+v", rec)
 			}
 			if err := os.Remove(tmp); err != nil {
 				t.Fatal(err)
 			}
+			late := SubtitleRef{File: SourceFile{Rel: "film.fr.srt", Path: src + ".fr.srt"}, Info: SubtitleInfo{Lang: "fr"}}
+			write(t, late.File.Path, "late")
+			add := func(hash string) error {
+				_, _, err := im.AddSubtitles(dst, hash, "", []SubtitleRef{late})
+				return err
+			}
+			if err := add("new"); !errors.Is(err, ErrVideoReplaced) || !exists(late.File.Path) {
+				t.Fatalf("attached new track to restored original: %v", err)
+			}
 			if _, err := im.Import(t.Context(), req); err != nil {
+				t.Fatal(err)
+			}
+			if err := add("old"); !errors.Is(err, ErrVideoReplaced) || !exists(late.File.Path) {
+				t.Fatalf("attached original track to replacement: %v", err)
+			}
+			if err := add("new"); err != nil {
 				t.Fatal(err)
 			}
 			reloaded, err := OpenStore(im.store.path)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if rec, _ := reloaded.Record(dst); rec.Hash != "new" {
-				t.Fatalf("missing record %+v", rec)
+			french := strings.TrimSuffix(dst, ".mkv") + ".fr.srt"
+			if rec, _ := reloaded.Record(dst); rec.Hash != "new" || !slices.Equal(rec.Subtitles, []string{sub, french}) {
+				t.Fatalf("wrong owner after retry %+v", rec)
+			}
+			if b, err := os.ReadFile(french); err != nil || string(b) != "late" {
+				t.Fatalf("late track: %q %v", b, err)
 			}
 		})
+	}
+}
+
+func TestImportReplayChecksFileIdentity(t *testing.T) {
+	im, dir, hooks := newImporter(t)
+	im.cfg.Mode = ModeCopy
+	src := filepath.Join(dir, "dl", "Show.S01E01.mkv")
+	write(t, src, "movie")
+	req := Request{Title: showTitle(1), Hash: "one", Release: "show", Replace: true,
+		Placement: Placement{Video: SourceFile{Rel: "Show.S01E01.mkv", Path: src}, Season: 1, Episodes: []int{1}}}
+	count := 0
+	hooks.AfterImport(func(context.Context, Event) { count++ })
+	res, err := im.Import(t.Context(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A late subtitle can also commit before the job records it.
+	s1 := SubtitleRef{File: SourceFile{Rel: "a.en.srt", Path: src + ".srt"}, Info: SubtitleInfo{Lang: "en"}}
+	s2 := SubtitleRef{File: SourceFile{Rel: "b.en.srt", Path: src + ".2.srt"}, Info: SubtitleInfo{Lang: "en"}}
+	write(t, s1.File.Path, "track")
+	write(t, s2.File.Path, "other")
+	tracks := []SubtitleRef{s1, s2}
+	paths, errs, err := im.AddSubtitles(res.Path, req.Hash, req.Release, tracks)
+	if err != nil || len(errs) > 0 || len(paths) != 2 || paths[0] == paths[1] {
+		t.Fatalf("%v %v %v", paths, errs, err)
+	}
+	st, err := OpenStore(im.store.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	im = New(im.cfg, st, hooks)
+	if err := os.Remove(s1.File.Path); err != nil {
+		t.Fatal(err)
+	}
+	original, err := os.Stat(paths[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, errs, err := im.AddSubtitles(res.Path, req.Hash, req.Release, tracks); err != nil || len(errs) != 0 || !slices.Equal(got, paths) {
+		t.Fatalf("replayed subtitles: %v %v %v", got, errs, err)
+	}
+	if now, err := os.Stat(paths[0]); err != nil || !os.SameFile(original, now) {
+		t.Fatal("subtitle copied again")
+	}
+	// Both impostors have the original length and modification time.
+	replace := func(path string) {
+		t.Helper()
+		st, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(t, path+".new", "other")
+		if err := os.Chtimes(path+".new", st.ModTime(), st.ModTime()); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(path+".new", path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	replace(paths[0])
+	if _, errs, err := im.AddSubtitles(res.Path, req.Hash, req.Release, tracks); err != nil || errs[s1.File.Rel] == "" {
+		t.Fatalf("adopted changed subtitle: %v %v", errs, err)
+	}
+	replace(res.Path)
+	if _, err := im.Import(t.Context(), req); err == nil || count != 1 {
+		t.Fatalf("adopted changed video: %v, hooks %d", err, count)
+	}
+	if _, _, err := im.AddSubtitles(res.Path, req.Hash, req.Release, tracks); err == nil {
+		t.Fatalf("added subtitles to changed video: %v", err)
+	}
+	for _, path := range []string{res.Path, paths[0]} {
+		if b, err := os.ReadFile(path); err != nil || string(b) != "other" {
+			t.Fatalf("overwrote %s: %q %v", path, b, err)
+		}
 	}
 }

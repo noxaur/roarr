@@ -9,17 +9,17 @@ const shelf = {
   verify: [],
   pendingRequests: null as number | null,
 };
-vi.mock("@/lib/store", async (load) => ({ ...await load<typeof import("@/lib/store")>(), useStore: () => shelf }));
+vi.mock("@/lib/store", async (load) => ({ ...await load<typeof import("@/lib/store")>(), useStore: () => shelf, useActivity: () => shelf }));
 
 afterEach(() => vi.unstubAllGlobals());
 
-function renderNav(path: string, requests: number | null) {
+function renderNav(path: string, requests: number | null, authMode = "none") {
   shelf.pendingRequests = requests;
   vi.stubGlobal("location", new URL(path, "http://localhost"));
   return renderToStaticMarkup(
     <Router>
       <ShellCtx.Provider value={{ openSearch: vi.fn(), toggleDownloads: vi.fn(), openShortcuts: vi.fn() }}>
-        <Nav authMode="none" />
+        <Nav authMode={authMode} />
       </ShellCtx.Provider>
     </Router>,
   );
@@ -51,4 +51,9 @@ it("keeps the desktop navigation compact with no sidebar toggle", () => {
   expect(sidebar).toContain('aria-label="Find a show or movie"');
   expect(sidebar).not.toContain("Edit icon bounce");
   expect(sidebar).toContain('aria-label="Toggle downloads"');
+});
+
+it("keeps the account menu on phones when signed in", () => {
+  const header = renderNav("/", null, "basic").split("</aside>")[1];
+  expect(header).toContain('aria-label="Account menu for you"');
 });

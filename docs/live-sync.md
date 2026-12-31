@@ -34,6 +34,21 @@ and older clients omit it.
 The first 64 titles fill a screen quickly. Subsequent batches grow fourfold
 up to 4,096 titles to share compression work while keeping each write bounded.
 
+On a server's first load, a streaming client with an empty `since` can
+also request `preview=1`. If Sonarr and Radarr are both configured, the
+first to answer can supply a `preview` of up to 64 titles while the other
+is pending. Taking them in upstream order avoids sorting a whole service
+twice. The server replays this screen to late subscribers and withdraws it
+with empty `items` if the library servers change. Older streaming clients
+omit the flag because they only understand consecutive batches.
+
+The preview has no etag and contributes nothing to batch offsets or server
+lookups. The combined sort can put those titles anywhere. The browser
+paints the first service's titles on the next frame so a combined batch
+that arrives in the same frame can take their place without moving links
+under the pointer. It keeps local edits visible and skips repeats while
+showing the growing prefix, then replaces it with the complete server copy.
+
 Each batch carries `items` and their zero-based `offset`. Only the last
 carries `etag` and `errors`. A nonempty `from` and a `remove` list on that
 batch make the collected items upserts for one patch. Otherwise they form a
@@ -42,12 +57,27 @@ empty version. Feed messages are independent of this sequence.
 
 During a cold load the shelf previews a growing prefix in browser sort
 order. Waiting for the prefix to at least double bounds the total copying
-and filtering work. The shelf shows up to 320 matches to keep repeated
-renders small. Individual titles are actionable. Select all and Invert
+and filtering work. The preview exposes up to 320 matches while the
+order is still changing. Individual titles are actionable. Select all and Invert
 wait for the complete library because the preview can omit matches.
 An existing shelf remains usable until the whole replacement is ready.
 Only complete copies advance the etag or reach storage. A gap or disconnect
 discards the partial copy and any edits to its preview.
+
+## Shelf rendering
+
+After the preview, every match has one native link in shelf order.
+Replacing distant rows with spacers breaks browser Find and screen-reader
+link navigation. Both views keep the same anchors so switching layouts
+preserves focus. Find needs selectable text and horizontal scrolling to
+reveal a match past the ellipsis. The fallback poster prints the title as
+decoration so there is only one text match.
+
+A shared IntersectionObserver defers artwork, check marks and list details.
+Each link carries its type, year and status even before those details render.
+The grid keeps wrapping episode strips in the layout because their height
+depends on the column width. Stable row heights let the browser restore
+scroll positions and keep drag selection aligned without measuring rows.
 
 ## Recovery
 
@@ -106,6 +136,12 @@ answering, which hides Requests.
 Each subscriber keeps only the newest full value. A slow socket can skip
 an intermediate update without losing any state or needing a patch history.
 
+In the browser, activity has its own subscription. Putting each speed change
+in the shared React context made React walk even the unchanged download rows
+to find consumers. The feed reuses rows by ID when their full JSON matches.
+Comparing just progress and status could hide a file error or leave a retry
+pointing at the wrong episodes.
+
 Verification can hold a month of checks. Comparing JSON alone would still
 copy, sort and encode that history every two seconds. The feed reuses its
 last value while the record revision and enabled setting match. Only a
@@ -119,15 +155,30 @@ socket goes to `backoff` (1 s doubling to 30 s, reset once live) and back to
 `connecting`. Going online or making the tab visible skips the wait. A patch
 whose `from` differs from the held etag triggers an immediate reconnect.
 
-Before its first load the server has no etag. It withholds the library because an
+Before its first load the server has no etag. It withholds snapshots because an
 empty snapshot would blank a cached shelf. If the first patch (`from: ""`)
 arrives in one message, a client holding an etag reconnects to resync.
+A client without an etag treats its upserts as the whole shelf. The server
+started empty, so it cannot name removals from an optimistic browser copy.
 
 An optimistic local edit clears the held etag, because the copy no longer
 matches any server state. The next patch or reconnect replaces it with a
 snapshot, so a guessed value can never be saved under a real etag.
 
 ## Refresh
+
+When only Prowlarr can supply the library addresses, the first load waits
+for its application lookup. Publishing an empty library sooner would clear
+a cached shelf. Configured and native libraries can load immediately.
+Download client discovery never gates the library.
+
+Each source can still be starting on its first request, even if the other
+has already loaded. Waiting for the 90 s refresh would leave titles missing.
+Startup failures share six retries with delays doubling from 1 s to 32 s.
+A successful list, even an empty one, ends retries for that source. This
+keeps healthy servers and native files out of the retry path. Discovery
+finishing during recovery adds no extra refresh. The first periodic refresh
+ends startup recovery.
 
 `POST /api/library/refresh` kicks the coalesced reload and answers at once.
 `?wait=1` reloads synchronously and answers after the patch has been queued to

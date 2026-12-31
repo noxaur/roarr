@@ -55,14 +55,14 @@ func (f *deleteQBit) got() []string {
 	return append([]string(nil), f.deleted...)
 }
 
-func nativeLibraryApp(t *testing.T) (*App, *deleteQBit, string) {
+func nativeLibraryApp(t testing.TB) (*App, *deleteQBit, string) {
 	t.Helper()
 	dir := t.TempDir()
 	fq := &deleteQBit{}
 	return nativeTestApp(t, dir, fq), fq, dir
 }
 
-func nativeTestApp(t *testing.T, dir string, fq http.Handler) *App {
+func nativeTestApp(t testing.TB, dir string, fq http.Handler) *App {
 	t.Helper()
 	srv := httptest.NewServer(fq)
 	t.Cleanup(srv.Close)
@@ -85,7 +85,7 @@ func nativeTestApp(t *testing.T, dir string, fq http.Handler) *App {
 	return a
 }
 
-func writeLib(t *testing.T, p string) {
+func writeLib(t testing.TB, p string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		t.Fatal(err)
@@ -126,7 +126,7 @@ func TestNativeLibraryShowCounts(t *testing.T) {
 	pack := filepath.Join(dir, "Show - S01E01-E02.mkv")
 	writeLib(t, pack)
 	if err := n.Store().Put(
-		importer.FileRecord{TitleKey: show.Key(), Season: 1, Episodes: []int{1, 2}, Path: pack},
+		importer.FileRecord{TitleKey: show.Key(), Season: 1, Episodes: []int{1, 2}, Path: pack, Hash: goodHash},
 		importer.FileRecord{TitleKey: show.Key(), Season: 1, Episodes: []int{4}, Path: filepath.Join(dir, "gone.mkv"), Size: 100},
 	); err != nil {
 		t.Fatal(err)
@@ -152,6 +152,10 @@ func TestNativeLibraryShowCounts(t *testing.T) {
 	}
 	if d.Have != it.Have || d.Total != it.Total || d.SizeOnDisk != it.SizeOnDisk {
 		t.Fatalf("show detail %+v, library item %+v", d.LibraryItem, it)
+	}
+	imported, manual := episode(d, 1, 2).File, episode(d, 1, 5).File
+	if imported == nil || imported.DownloadID != goodHash || manual == nil || manual.DownloadID != "" {
+		t.Fatalf("verification link on the wrong video: %+v, %+v", imported, manual)
 	}
 	if e := episode(d, 1, 5); !e.HasFile || e.Title != "Episode 5" || !episode(d, 1, 4).Queued {
 		t.Fatalf("show episodes %+v", d.Seasons)
@@ -326,6 +330,19 @@ func TestNativeLibraryShowFlow(t *testing.T) {
 		t.Fatal("a file outside the library was deleted")
 	}
 
+	if err := a.RemoveTitle(ctx, media.TV, 7, DeleteOptions{DeleteFiles: true}); err == nil || !strings.Contains(err.Error(), "outside") {
+		t.Fatalf("title removal hid a refused file: %v", err)
+	}
+	if _, ok := n.Store().Title(show.Key()); !ok {
+		t.Fatal("cannot retry a title whose file was refused")
+	}
+	if !fileExists(outside) {
+		t.Fatal("refused file was deleted")
+	}
+	if err := os.Remove(outside); err != nil {
+		t.Fatal(err)
+	}
+
 	// Removing the show stops its unfinished downloads.
 	n.Track(NativeJob{Hash: "active", Kind: media.TV, TitleKey: show.Key(), TitleName: show.Title})
 	n.Track(NativeJob{Hash: "other", Kind: media.TV, TitleKey: "tv:tmdb:99"})
@@ -344,8 +361,8 @@ func TestNativeLibraryShowFlow(t *testing.T) {
 	if _, ok := a.Library.Find("tv:7"); ok {
 		t.Fatal("removed show still listed")
 	}
-	if !fileExists(outside) {
-		t.Fatal("removing the show deleted a file outside the library")
+	if _, ok := n.Store().Record(outside); ok {
+		t.Fatal("retry retained the record of a manually removed file")
 	}
 }
 
@@ -939,6 +956,52 @@ func TestMissingRequestStoredEpisodes(t *testing.T) {
 	}
 }
 
+func TestMissingRequestFollowsFileOwnership(t *testing.T) {
+	a, _, dir := nativeLibraryApp(t)
+	first := importer.Title{Kind: media.TV, Title: "First", TmdbID: 7, Added: "2019-01-01", MetaAt: time.Now().Format(time.RFC3339),
+		Episodes: []importer.Episode{{Season: 1, Number: 1, AirDate: "2020-01-01"}, {Season: 1, Number: 2, AirDate: "2020-01-08"}}}
+	second := first
+	second.Title, second.TmdbID = "Second", 8
+	missing := func(show importer.Title, want ...int) {
+		t.Helper()
+		req, count, err := a.missingRequest(t.Context(), show, false)
+		if err != nil || count != len(want) || !slices.Equal(req.EpisodeIDs, want) {
+			t.Fatalf("%s missing %v, count %d, err %v, want %v", show.Title, req.EpisodeIDs, count, err, want)
+		}
+	}
+	// Only the record identifies the episodes in this video.
+	file := importer.FileRecord{TitleKey: first.Key(), Path: filepath.Join(dir, "tv", "pack.mkv"), Season: 1, Episodes: []int{1, 2}}
+	writeLib(t, file.Path)
+	if err := a.Native.Store().Adopt([]importer.Title{first, second}, []importer.FileRecord{file}); err != nil {
+		t.Fatal(err)
+	}
+	missing(first)
+	missing(second, 10001, 10002)
+
+	file.Episodes = []int{2}
+	if err := a.Native.Store().Put(file); err != nil {
+		t.Fatal(err)
+	}
+	missing(first, 10001)
+	file.TitleKey = second.Key()
+	if err := a.Native.Store().Put(file); err != nil {
+		t.Fatal(err)
+	}
+	missing(first, 10001, 10002)
+	missing(second, 10001)
+	a.Native = newNative(a, a.DataDir)
+	missing(first, 10001, 10002)
+	missing(second, 10001)
+
+	act := EpisodeAction{Action: "delete", EpisodeIDs: []int{10002}, KeepMonitored: true}
+	if res, err := a.SeriesEpisodes(t.Context(), second.TmdbID, act); err != nil || res.Count != 1 || fileExists(file.Path) {
+		t.Fatalf("delete %+v, %v", res, err)
+	}
+	// Reusing the path must not resurrect the deleted record.
+	writeLib(t, file.Path)
+	missing(second, 10001, 10002)
+}
+
 func TestMissingRequestRefreshesEpisodes(t *testing.T) {
 	now := time.Now()
 	eps := []importer.Episode{{Season: 1, Number: 1, AirDate: "2020-01-01"}}
@@ -1187,6 +1250,148 @@ func TestKeepNumberingIgnoresSpecialsDatedAhead(t *testing.T) {
 	}
 }
 
+func TestRemoveTorrentsChecksRemainingReferences(t *testing.T) {
+	a, qb, dir := nativeLibraryApp(t)
+	n := a.Native
+	const retiring, other = "tv:tmdb:1", "tv:tmdb:2"
+	pack := filepath.Join(dir, "pack.mkv")
+	own := filepath.Join(dir, "own.mkv")
+	writeLib(t, pack)
+	writeLib(t, own)
+	if err := n.Store().Put(
+		importer.FileRecord{TitleKey: other, Path: pack, Hash: "PaCk"},
+		importer.FileRecord{TitleKey: other, Path: filepath.Join(dir, "missing.mkv"), Hash: "pack"},
+		// A regular file in the way makes Stat fail with ENOTDIR.
+		importer.FileRecord{TitleKey: other, Path: filepath.Join(pack, "blocked.mkv"), Hash: "blocked"},
+		importer.FileRecord{TitleKey: other, Path: filepath.Join(dir, "gone.mkv"), Hash: "own"},
+		importer.FileRecord{TitleKey: retiring, Path: own, Hash: "own"},
+	); err != nil {
+		t.Fatal(err)
+	}
+	for _, job := range []NativeJob{
+		{Kind: media.TV, TitleKey: other, Hash: "Active", AlternateID: "hybrid"},
+		{Kind: media.TV, TitleKey: retiring, Hash: "own"},
+	} {
+		if err := n.Track(job); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deleted := []importer.FileRecord{{Hash: "PACK"}, {Hash: "blocked"}, {Hash: "ACTIVE"}, {Hash: "HYBRID"}, {Hash: "Own"}, {Hash: "own"}, {}}
+	if removed, kept, err := n.removeTorrents(t.Context(), deleted, ""); err != nil || removed != 0 || kept != 5 {
+		t.Fatalf("file cleanup removed %d, kept %d: %v", removed, kept, err)
+	}
+	if removed, kept, err := n.removeTorrents(t.Context(), deleted, retiring); err != nil || removed != 1 || kept != 4 {
+		t.Fatalf("title cleanup removed %d, kept %d: %v", removed, kept, err)
+	}
+	if got := qb.got(); !slices.Equal(got, []string{"own:true"}) {
+		t.Fatalf("torrent deletions %v", got)
+	}
+}
+
+func TestEpisodeCleanupKeepsPackWithUnfinishedImport(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		file NativeFile
+		bad  bool
+	}{
+		{"finished video failed to import", NativeFile{Progress: 1, Error: "could not place video"}, false},
+		{"stall awaiting progress recheck", NativeFile{Progress: 0.9}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, qb, dir := nativeLibraryApp(t)
+			n := a.Native
+			show := importer.Title{Kind: media.TV, TmdbID: 7, Title: "Show"}
+			path := filepath.Join(dir, "tv", "Show", "Season 01", "Show - S01E01.mkv")
+			writeLib(t, path)
+			if err := n.Store().Adopt([]importer.Title{show}, []importer.FileRecord{
+				{TitleKey: show.Key(), Path: path, Hash: deadHash, Season: 1, Episodes: []int{1}},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := n.Track(NativeJob{Kind: media.TV, TitleKey: show.Key(), Hash: deadHash, Planned: true,
+				Files: []NativeFile{{Imported: true, Dest: path, Progress: 1}, tc.file}}); err != nil {
+				t.Fatal(err)
+			}
+			if tc.bad {
+				n.failRelease(n.jobs[deadHash], stallReason())
+			} else {
+				n.fail(n.jobs[deadHash], tc.file.Error)
+			}
+			if err := n.save(); err != nil {
+				t.Fatal(err)
+			}
+			a.Native = newNative(a, a.DataDir)
+			res, err := a.SeriesEpisodes(t.Context(), 7, EpisodeAction{Action: "delete", EpisodeIDs: []int{10001}, RemoveTorrent: true})
+			if err != nil || res.Count != 1 || fileExists(path) || len(qb.got()) != 0 || len(a.Native.Jobs()) != 1 {
+				t.Fatalf("delete %+v, %v, torrent deletions %v, jobs %+v", res, err, qb.got(), a.Native.Jobs())
+			}
+		})
+	}
+}
+
+func TestRemoveTorrentsSkipsUnrelatedFileAllocations(t *testing.T) {
+	a, _, dir := nativeLibraryApp(t)
+	shared := importer.FileRecord{Path: filepath.Join(dir, "shared.mkv"), Hash: "shared"}
+	writeLib(t, shared.Path)
+	if err := a.Native.Store().Put(shared); err != nil {
+		t.Fatal(err)
+	}
+	cleanup := func() {
+		removed, kept, err := a.Native.removeTorrents(t.Context(), []importer.FileRecord{{Hash: shared.Hash}}, "")
+		if err != nil || removed != 0 || kept != 1 {
+			t.Fatalf("removed %d, kept %d: %v", removed, kept, err)
+		}
+	}
+	before := testing.AllocsPerRun(10, cleanup)
+	files := make([]importer.FileRecord, 100)
+	for i := range files {
+		files[i] = importer.FileRecord{Path: filepath.Join(dir, fmt.Sprintf("%d.mkv", i)), Hash: fmt.Sprint(i)}
+	}
+	if err := a.Native.Store().Put(files...); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Native.Track(NativeJob{Hash: "unrelated", Kind: media.TV, Files: make([]NativeFile, 100)}); err != nil {
+		t.Fatal(err)
+	}
+	if got := testing.AllocsPerRun(10, cleanup); got > before {
+		t.Fatalf("cleanup allocated %.0f times with unrelated files, %.0f without", got, before)
+	}
+}
+
+func BenchmarkRemoveTorrents(b *testing.B) {
+	a, _, dir := nativeLibraryApp(b)
+	title := importer.Title{Kind: media.TV, TmdbID: 1, Title: "Show"}
+	files := make([]importer.FileRecord, 50_000)
+	for i := range files {
+		files[i] = importer.FileRecord{
+			TitleKey: title.Key(), Path: filepath.Join(dir, fmt.Sprintf("%05d.mkv", i)), Hash: fmt.Sprintf("%040x", i+1),
+		}
+	}
+	writeLib(b, files[0].Path)
+	if err := a.Native.Store().Adopt([]importer.Title{title}, files); err != nil {
+		b.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, hash    string
+		removed, kept int
+	}{
+		{"no_hash", "", 0, 0},
+		{"shared", files[0].Hash, 0, 1},
+		{"removed", fmt.Sprintf("%040x", 50_001), 1, 0},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			deleted := []importer.FileRecord{{Hash: tc.hash}}
+			b.ReportAllocs()
+			for b.Loop() {
+				removed, kept, err := a.Native.removeTorrents(b.Context(), deleted, "")
+				if err != nil || removed != tc.removed || kept != tc.kept {
+					b.Fatalf("removed %d, kept %d: %v", removed, kept, err)
+				}
+			}
+		})
+	}
+}
+
 func TestTitleDeletionKeepsSharedTorrentAndDeletesLastReferenceOnce(t *testing.T) {
 	a, qb, dir := nativeLibraryApp(t)
 	for id := 1; id <= 2; id++ {
@@ -1306,5 +1511,29 @@ func TestNativeInvalidFileRecordPreservesLibrary(t *testing.T) {
 	}
 	if b, err := os.ReadFile(path); err != nil || string(b) != invalid {
 		t.Fatalf("invalid library overwritten: %q, %v", b, err)
+	}
+}
+
+func TestPartialTitleRemovalStopsMissingSearch(t *testing.T) {
+	a, _, dir := nativeLibraryApp(t)
+	st := a.Native.Store()
+	show := importer.Title{Kind: media.TV, Title: "Show", TmdbID: 7, Monitor: []int{10001, 10002},
+		MetaAt:   time.Now().UTC().Format(time.RFC3339),
+		Episodes: []importer.Episode{{Season: 1, Number: 1, AirDate: "2020-01-01"}, {Season: 1, Number: 2, AirDate: "2020-01-02"}}}
+	if err := st.PutTitle(show); err != nil {
+		t.Fatal(err)
+	}
+	video := filepath.Join(dir, "tv", "Show", "S01E01.mkv")
+	writeLib(t, video)
+	writeLib(t, filepath.Join(filepath.Dir(video), "keep.txt"))
+	if err := st.Put(importer.FileRecord{TitleKey: show.Key(), Path: video, Season: 1, Episodes: []int{1}},
+		importer.FileRecord{TitleKey: show.Key(), Path: filepath.Dir(video), Season: 1, Episodes: []int{2}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.RemoveTitle(t.Context(), media.TV, 7, DeleteOptions{DeleteFiles: true}); err == nil || fileExists(video) {
+		t.Fatalf("expected partial removal, got %v", err)
+	}
+	if _, count, err := a.missingRequest(t.Context(), show, false); err != nil || count != 0 {
+		t.Fatalf("missing search after partial removal: count=%d err=%v", count, err)
 	}
 }

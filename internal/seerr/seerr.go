@@ -15,10 +15,8 @@ import (
 	"github.com/noxaur/roarr/internal/httpx"
 )
 
-// Client is a Seerr API client.
 type Client struct{ *httpx.Client }
 
-// New returns a client.
 func New(base, key string) *Client {
 	h := http.Header{}
 	h.Set("X-Api-Key", key)
@@ -52,7 +50,6 @@ type Summary struct {
 	PosterPath   string `json:"posterPath"`
 }
 
-// Result is one search hit.
 type Result struct {
 	ID        int    `json:"id"` // TMDB id
 	MediaType string `json:"mediaType"`
@@ -214,7 +211,6 @@ func (c *Client) Collection(ctx context.Context, id int) (Collection, error) {
 	return out, err
 }
 
-// Request is a user request.
 type Request struct {
 	ID        int       `json:"id"`
 	Status    int       `json:"status"` // 1 pending, 2 approved, 3 declined, 4 failed, 5 completed
@@ -268,7 +264,6 @@ func (c *Client) Approve(ctx context.Context, id int) error {
 	return c.Do(ctx, http.MethodPost, fmt.Sprintf("/api/v1/request/%d/approve", id), nil, nil, nil)
 }
 
-// Decline declines a request.
 func (c *Client) Decline(ctx context.Context, id int) error {
 	return c.Do(ctx, http.MethodPost, fmt.Sprintf("/api/v1/request/%d/decline", id), nil, nil, nil)
 }

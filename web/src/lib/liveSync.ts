@@ -29,7 +29,7 @@ type LibraryBatch = {
   remove?: string[];
 };
 
-export type LiveMessage = LibraryMessage | LibraryBatch | FeedMessage;
+export type LiveMessage = LibraryMessage | LibraryBatch | FeedMessage | { type: "preview"; items: LibraryItem[] };
 
 export type SyncStatus = "connecting" | "live" | "backoff";
 
@@ -107,7 +107,7 @@ export function applyMessage(state: SyncState, msg: LibraryMessage): { state: Sy
     case "patch": {
       if (msg.from !== state.etag) return { state, changed: false, resync: true };
       return {
-        state: { etag: msg.etag, items: patchItems(state.items, msg.upsert, msg.remove), errors: msg.errors ?? state.errors },
+        state: { etag: msg.etag, items: patchItems(msg.from ? state.items : [], msg.upsert, msg.remove), errors: msg.errors ?? state.errors },
         changed: true,
         resync: false,
       };
@@ -119,18 +119,18 @@ export function applyMessage(state: SyncState, msg: LibraryMessage): { state: Sy
 
 function liveUrl(since: string): string {
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
-  return `${proto}//${location.host}/api/live?since=${encodeURIComponent(since)}&stream=1`;
+  return `${proto}//${location.host}/api/live?since=${encodeURIComponent(since)}&stream=1&preview=1`;
 }
 
 export interface LiveSyncOptions {
   initial: SyncState;
   onState: (state: SyncState) => void;
-  /** A cold shelf can display a prefix, but only a complete copy goes to onState. */
-  onPreview?: (items: LibraryItem[]) => void;
+  /** A cold shelf can display partial results, but only a complete copy goes to onState. */
+  onPreview?: (items: LibraryItem[], singleSource?: boolean) => void;
   /** A server answer that confirms or replaces the held copy. */
   onSync?: (state: SyncState) => void;
   onActivity?: (items: ActivityItem[], errors: Record<string, string>) => void;
-  onVerify?: (items: VerifyRecord[]) => void;
+  onVerify?: (items: VerifyRecord[], enabled: boolean) => void;
   onAppStatus?: (status: AppStatus) => void;
   /** Pending Seerr requests; null when Seerr is not set up or not answering. */
   onRequests?: (pending: number | null) => void;
@@ -148,6 +148,8 @@ export class LiveSync {
   private socket: SocketLike | null = null;
   private incoming: LibraryItem[] = [];
   private preview: LibraryItem[] = [];
+  private previewed = 0;
+  private earlyKeys = new Set<string>();
   private generation = 0;
   private delay = 1000;
   private timer: ReturnType<typeof setTimeout> | null = null;
@@ -215,10 +217,7 @@ export class LiveSync {
       if (gen !== this.generation) return;
       this.receive(e.data);
     };
-    socket.onclose = () => {
-      if (gen === this.generation) this.drop();
-    };
-    socket.onerror = () => {
+    socket.onclose = socket.onerror = () => {
       if (gen === this.generation) this.drop();
     };
   }
@@ -228,24 +227,38 @@ export class LiveSync {
     try {
       msg = JSON.parse(String(data)) as LiveMessage;
     } catch {
-      if (this.incoming.length) this.drop();
+      if (this.incoming.length || this.preview.length) this.drop();
       return;
     }
     if (!msg || typeof msg.type !== "string") return;
     if (msg.type === "activity") return void this.opts.onActivity?.(msg.items, msg.errors ?? {});
-    if (msg.type === "verify") return void this.opts.onVerify?.(msg.items);
+    if (msg.type === "verify") return void this.opts.onVerify?.(msg.items, msg.enabled);
     if (msg.type === "status") {
       const { type: _, ...status } = msg;
       return void this.opts.onAppStatus?.(status);
     }
     if (msg.type === "requests") return void this.opts.onRequests?.(msg.pending);
+    if (msg.type === "preview") {
+      if (this.state.etag || this.state.items.length) return;
+      if (this.incoming.length || !Array.isArray(msg.items)) return this.drop();
+      if (!msg.items.length) forgetTitles();
+      this.earlyKeys = new Set(msg.items.map((i) => i.key));
+      this.preview = sortLibrary(msg.items);
+      this.opts.onPreview?.(this.preview, true);
+      return;
+    }
     if (msg.type === "batch") {
       if (msg.offset !== this.incoming.length || !Array.isArray(msg.items) || !msg.items.length) return this.drop();
       this.incoming.push(...msg.items);
       if (!msg.etag) {
         // Geometric updates bound the total work of copying and filtering prefixes.
         if (!this.state.etag && !this.state.items.length && this.incoming.length >= 2 * this.preview.length) {
-          this.preview = sortLibrary(this.preview.concat(this.incoming.slice(this.preview.length)));
+          // The first service's rows can occur anywhere in the sorted stream.
+          // Keep their optimistic edits visible without touching the incoming copy.
+          let more = this.incoming.slice(this.previewed);
+          this.previewed = this.incoming.length;
+          if (this.earlyKeys.size) more = more.filter((i) => !this.earlyKeys.has(i.key));
+          this.preview = sortLibrary(this.preview.concat(more));
           this.opts.onPreview?.(this.preview);
         }
         return;
@@ -265,8 +278,8 @@ export class LiveSync {
     }
     if (result.changed) {
       // A different library can reuse the same numeric title IDs.
-      if (msg.type === "snapshot" || (msg.type === "patch" && msg.remove.length)) forgetTitles();
-      this.preview = [];
+      if (msg.type === "snapshot" || (msg.type === "patch" && (!msg.from || msg.remove.length))) forgetTitles();
+      this.resetPreview();
       this.state = result.state;
       this.opts.onState(this.state);
     }
@@ -290,10 +303,16 @@ export class LiveSync {
     this.timer = setTimeout(() => this.connect(), wait);
   }
 
+  private resetPreview() {
+    this.preview = [];
+    this.previewed = 0;
+    this.earlyKeys.clear();
+  }
+
   private closeSocket() {
     this.incoming = [];
     if (this.preview.length) {
-      this.preview = [];
+      this.resetPreview();
       this.opts.onPreview?.(this.preview);
     }
     const socket = this.socket;

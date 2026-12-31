@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
@@ -32,7 +34,7 @@ type fakeRadarr struct {
 	alwaysReject bool
 	grabbed      map[string]any
 	// history holds "grabbed" events, oldest first. An approved push adds
-	// one unless noHandoff is set (the download client refused the release).
+	// one unless noHandoff is set (no new event during the poll).
 	history    []map[string]any
 	noHandoff  bool
 	historyErr bool
@@ -211,12 +213,12 @@ func TestGrabConfirmsThroughNewHistoryRow(t *testing.T) {
 	earlier := map[string]any{"id": 7, "sourceTitle": g.Release.Title, "eventType": "grabbed", "date": time.Now().UTC().Add(-10 * time.Second)}
 
 	for name, tc := range map[string]struct {
-		f    *fakeRadarr
-		ok   bool
-		want string
+		f           *fakeRadarr
+		unconfirmed bool
+		want        string
 	}{
-		"earlier grab only": {&fakeRadarr{profile: 99, noHandoff: true, history: []map[string]any{earlier}}, false, "did not take it"},
-		"new row":           {&fakeRadarr{profile: 99, history: []map[string]any{earlier}}, true, "Radarr is downloading it."},
+		"earlier grab only": {&fakeRadarr{profile: 99, noHandoff: true, history: []map[string]any{earlier}}, true, "history"},
+		"new row":           {&fakeRadarr{profile: 99, history: []map[string]any{earlier}}, false, "Radarr is downloading it."},
 		// Radarr approved the push, so this is not a failure (a retry would
 		// download it twice), but it must not be reported as downloading.
 		"history unreadable": {&fakeRadarr{profile: 99, historyErr: true}, true, "could not check"},
@@ -224,9 +226,70 @@ func TestGrabConfirmsThroughNewHistoryRow(t *testing.T) {
 		srv := httptest.NewServer(tc.f)
 		res, err := testApp(t, &Clients{Radarr: arr.NewRadarr(srv.URL, "k")}).Backend().GrabMovie(context.Background(), g)
 		srv.Close()
-		if err != nil || res.OK != tc.ok || res.Unconfirmed != (name == "history unreadable") || !strings.Contains(res.Message, tc.want) || (name == "history unreadable" && strings.Contains(res.Message, "is downloading")) {
-			t.Errorf("%s: res=%+v err=%v, want ok=%v and %q", name, res, err, tc.ok, tc.want)
+		if err != nil || !res.OK || res.Unconfirmed != tc.unconfirmed || !strings.Contains(res.Message, tc.want) || (tc.unconfirmed && strings.Contains(res.Message, "is downloading")) {
+			t.Errorf("%s: res=%+v err=%v, want unconfirmed=%v and %q", name, res, err, tc.unconfirmed, tc.want)
 		}
+	}
+}
+
+func TestSonarrAutoRetriesRefusalsOnly(t *testing.T) {
+	defer func(w, p time.Duration) { grabConfirmWait, grabConfirmPoll = w, p }(grabConfirmWait, grabConfirmPoll)
+	grabConfirmWait, grabConfirmPoll = 50*time.Millisecond, time.Millisecond
+	for _, mode := range []string{"late", "unavailable", "wrong hash", "hybrid", "lost reply", "eventually confirmed", "refused"} {
+		t.Run(mode, func(t *testing.T) {
+			var pushes, polls atomic.Int32
+			a := sonarrPackApp(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v3/indexer":
+					fmt.Fprint(w, "[]")
+				case "/api/v3/release/push":
+					if pushes.Add(1) == 1 && mode == "refused" {
+						http.Error(w, "expired", 422)
+						return
+					}
+					if mode == "lost reply" {
+						http.Error(w, "timeout", 504)
+						return
+					}
+					fmt.Fprint(w, `[{"approved":true}]`)
+				case "/api/v3/history":
+					switch {
+					case mode == "unavailable":
+						http.Error(w, "history unavailable", 503)
+					case pushes.Load() == 2:
+						fmt.Fprint(w, `{"records":[{"id":8,"sourceTitle":"Show.S01E01-B"}]}`)
+					case pushes.Load() == 1 && (mode == "wrong hash" || mode == "hybrid"):
+						fmt.Fprintf(w, `{"records":[{"id":7,"sourceTitle":"Show.S01E01-A","downloadId":"%s"}]}`, goodHash)
+					case pushes.Load() == 1 && mode == "eventually confirmed" && polls.Add(1) > 1:
+						fmt.Fprint(w, `{"records":[{"id":7,"sourceTitle":"Show.S01E01-A"}]}`)
+					default:
+						fmt.Fprint(w, `{"records":[]}`)
+					}
+				default:
+					http.NotFound(w, r)
+				}
+			})
+			rels := []Release{{Key: "A", Title: "Show.S01E01-A", InfoHash: deadHash, Score: 100, Covers: []int{70}}, {Key: "B", Title: "Show.S01E01-B", Score: 90, Covers: []int{70}}}
+			if mode == "hybrid" {
+				rels[0].MagnetURL = "magnet:?xt=urn:btih:" + deadHash + "&xt=urn:btmh:1220" + goodHash + strings.Repeat("a", 24)
+			}
+			result := newSession().grabPlan(t.Context(), media.TV, []int{70}, rels, 0, func(r Release, ids []int) (GrabResult, error) {
+				return a.Grab(t.Context(), GrabRequest{Kind: media.TV, SeriesID: 7, EpisodeIDs: ids, Release: r})
+			})
+			wantPushes := 1
+			if mode == "refused" {
+				wantPushes++
+			}
+			pending := mode != "refused" && mode != "eventually confirmed" && mode != "hybrid"
+			if len(result.Missing) != 0 || len(result.Grabs) != wantPushes || int(pushes.Load()) != wantPushes ||
+				result.Grabs[0].Result.Retryable != (mode == "refused") || result.Grabs[0].Result.Unconfirmed != pending ||
+				strings.Contains(result.Message, "Grabbed 1") == pending {
+				t.Fatalf("%d pushes, %+v", pushes.Load(), result)
+			}
+			if mode == "hybrid" && result.Grabs[0].Result.Hash != goodHash {
+				t.Errorf("did not track Sonarr's chosen hybrid ID: %+v", result)
+			}
+		})
 	}
 }
 
@@ -237,12 +300,18 @@ func TestAddToQBitListErrorIsNotPresence(t *testing.T) {
 	magnet := "magnet:?xt=urn:btih:" + strings.Repeat("ab", 20)
 
 	for name, failures := range map[string]int32{"always failing": 1 << 30, "failing once": 1} {
+		var added atomic.Bool
 		var lists int32
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
 			case "/api/v2/torrents/add":
+				added.Store(true)
 				_, _ = w.Write([]byte("Ok."))
 			case "/api/v2/torrents/info":
+				if !added.Load() {
+					w.Write([]byte("[]"))
+					return
+				}
 				if atomic.AddInt32(&lists, 1) <= failures {
 					http.Error(w, "database is locked", 500)
 					return
@@ -250,7 +319,7 @@ func TestAddToQBitListErrorIsNotPresence(t *testing.T) {
 				_, _ = w.Write([]byte(`[{"hash":"` + strings.Repeat("ab", 20) + `"}]`))
 			}
 		}))
-		hash, err := testApp(t, &Clients{QBit: qbit.New(srv.URL, "", "")}).addToQBit(context.Background(), qbit.Add{}, Release{MagnetURL: magnet})
+		hash, err := testApp(t, &Clients{QBit: qbit.New(srv.URL, "", "")}).addToQBit(context.Background(), qbit.Add{}, Release{MagnetURL: magnet}, nil)
 		srv.Close()
 		if failures == 1 && (err != nil || hash != strings.Repeat("ab", 20)) {
 			t.Errorf("%s: hash=%q err=%v, want the hash after a retry", name, hash, err)
@@ -613,29 +682,36 @@ func TestNativeGrabQBitConflictAndMissingTorrent(t *testing.T) {
 	defer func(old time.Duration) { qbitListWait = old }(qbitListWait)
 	qbitListWait = 0
 	for _, tc := range []struct {
-		name      string
-		addStatus int
-		list      string
-		ok, retry bool
+		name                   string
+		addStatus              int
+		list                   string
+		ok, retry, unconfirmed bool
 	}{
-		{"conflict already present", 409, `[{"hash":"` + deadHash + `","category":"roarr"}]`, true, false},
-		{"conflict absent", 409, "[]", false, true},
-		{"slow to appear", 200, "[]", true, false},
-		{"lost list after conflict", 409, "", false, false},
-		{"lost list after acceptance", 200, "", true, false},
-		{"unknown submission", 502, "", false, false},
+		{"conflict already present", 409, `[{"hash":"` + deadHash + `","category":"roarr"}]`, true, false, false},
+		{"conflict absent", 409, "[]", false, true, false},
+		{"bad release", 422, "[]", false, true, false},
+		{"slow to appear", 200, "[]", true, false, true},
+		{"lost list after conflict", 409, "", false, false, false},
+		{"lost list after acceptance", 200, "", true, false, true},
+		{"unknown submission", 502, "", false, false, true},
+		{"preexisting torrent", 504, `[{"hash":"` + deadHash + `","category":"other"}]`, false, false, true},
+		{"failed preflight", 504, `[{"hash":"` + deadHash + `","category":"other"}]`, false, false, true},
+		{"late unrelated torrent", 504, `[{"hash":"` + deadHash + `","category":"other"}]`, false, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a, _, show := replaceApp(t)
+			var adds, lists atomic.Int32
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/api/v2/torrents/add":
+					adds.Add(1)
 					w.WriteHeader(tc.addStatus)
 					if tc.addStatus == 200 {
 						w.Write([]byte("Ok."))
 					}
 				case "/api/v2/torrents/info":
-					if tc.list == "" {
+					attempt := lists.Add(1)
+					if tc.list == "" || tc.name == "failed preflight" && attempt == 1 || tc.name == "late unrelated torrent" && attempt <= 2 {
 						http.Error(w, "offline", 500)
 						return
 					}
@@ -644,16 +720,66 @@ func TestNativeGrabQBitConflictAndMissingTorrent(t *testing.T) {
 			}))
 			defer srv.Close()
 			a.clients.QBit = qbit.New(srv.URL, "", "")
-			res, err := a.Grab(t.Context(), GrabRequest{Kind: media.TV, SeriesID: NativeID(show), EpisodeIDs: []int{10001}, Release: Release{Title: "Show.S01E01.1080p", MagnetURL: "magnet:?xt=urn:btih:" + deadHash}})
+			res, err := a.Grab(t.Context(), GrabRequest{Kind: media.TV, SeriesID: NativeID(show), EpisodeIDs: []int{10001}, Release: Release{Title: "Show.S01E01.1080p", InfoHash: deadHash,
+				MagnetURL: "magnet:?xt=urn:btih:" + deadHash, AlternateLinks: []string{"magnet:?xt=urn:btih:" + deadHash + "&dn=other"}}})
+			if adds.Load() != 1 {
+				t.Fatalf("submitted %d times", adds.Load())
+			}
 			if tc.ok {
 				if jobs := a.Native.Jobs(); len(jobs) != 1 || jobs[0].Hash != deadHash {
 					t.Fatalf("untracked add: %+v", jobs)
 				}
 			}
-			if res.OK != tc.ok || res.Retryable != tc.retry || (err != nil) != (!tc.ok && !tc.retry) {
+			if (tc.name == "preexisting torrent" || tc.name == "failed preflight") && len(a.Native.Jobs()) != 0 {
+				t.Fatal("took ownership of an existing torrent after a lost response")
+			}
+			if tc.name == "late unrelated torrent" {
+				n := newNative(a, a.DataDir)
+				n.tick(t.Context())
+				if j := n.jobs[deadHash]; j == nil || j.Seen || j.State != "failed" || j.Bad || !strings.Contains(j.Message, "category") {
+					t.Fatalf("claimed an unrelated torrent after reload: %+v", j)
+				}
+			}
+			if res.OK != tc.ok || res.Retryable != tc.retry || res.Unconfirmed != tc.unconfirmed || (err != nil) != (!tc.ok && !tc.retry && !tc.unconfirmed) {
 				t.Fatalf("result %+v, error %v", res, err)
 			}
 		})
+	}
+}
+
+func TestWatchFirstReportsAndRetriesFailedSave(t *testing.T) {
+	a := sonarrPackApp(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v3/downloadclient", "/api/v2/torrents/files":
+			fmt.Fprint(w, "[]")
+		case "/api/v2/torrents/add":
+			fmt.Fprint(w, "Ok.")
+		case "/api/v2/torrents/info":
+			fmt.Fprintf(w, `[{"hash":"%s","state":"metaDL"}]`, goodHash)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	tmp := a.Watch.path + ".tmp"
+	if err := os.Mkdir(tmp, 0700); err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Grab(t.Context(), GrabRequest{Kind: media.TV, SeriesID: 7,
+		Release: Release{Title: "Show.S01-S02.1080p", MagnetURL: "magnet:?xt=urn:btih:" + goodHash}})
+	if err != nil || !res.OK || !res.Unconfirmed || res.Retryable || !strings.Contains(res.Warning, "watch.json") {
+		t.Fatalf("grab %+v, error %v", res, err)
+	}
+	a.Watch = newWatchFirst(a, filepath.Dir(a.Watch.path))
+	if jobs := a.Watch.Jobs(); len(jobs) != 1 || jobs[0].Hash != goodHash {
+		t.Fatalf("jobs before recovery: %+v", jobs)
+	}
+	a.Watch.tick(t.Context())
+	if err := os.Remove(tmp); err != nil {
+		t.Fatal(err)
+	}
+	a.Watch.tick(t.Context())
+	if jobs := newWatchFirst(a, filepath.Dir(a.Watch.path)).Jobs(); len(jobs) != 1 || jobs[0].Hash != goodHash {
+		t.Fatalf("jobs after reload: %+v", jobs)
 	}
 }
 
@@ -673,6 +799,16 @@ func magnetHash(m string) string {
 		return ""
 	}
 	return ids[0]
+}
+
+func TestRetryLinkMustMatchSelectedTorrent(t *testing.T) {
+	a, q, _ := replaceApp(t)
+	r := Release{InfoHash: goodHash, DownloadURL: "magnet:?xt=invalid", AlternateLinks: []string{
+		"magnet:?xt=urn:btih:" + deadHash, "magnet:?xt=urn:btih:" + goodHash,
+	}}
+	if id, err := a.addToQBit(t.Context(), qbit.Add{}, r, nil); err != nil || id != goodHash || q.has(deadHash) {
+		t.Fatalf("wrong torrent submitted: %q, %v", id, err)
+	}
 }
 
 func TestHybridMagnetUsesListedID(t *testing.T) {
@@ -698,7 +834,7 @@ func TestHybridMagnetUsesListedID(t *testing.T) {
 	defer srv.Close()
 	a := testApp(t, &Clients{QBit: qbit.New(srv.URL, "", "")})
 	for _, rel := range []Release{{MagnetURL: link}, {DownloadURL: srv.URL + "/download"}} {
-		if id, err := a.addToQBit(t.Context(), qbit.Add{}, rel); id != goodHash || err != nil {
+		if id, err := a.addToQBit(t.Context(), qbit.Add{}, rel, nil); id != goodHash || err != nil {
 			t.Fatalf("release=%+v id=%s err=%v", rel, id, err)
 		}
 	}
@@ -773,9 +909,15 @@ func TestPendingHybridSurvivesRestart(t *testing.T) {
 	}
 	online.Store(true)
 	n := newNative(a, a.DataDir)
+	// Another add found the same torrent under its second ID before
+	// the pending job's first poll.
+	if err := n.Track(NativeJob{Hash: goodHash, Kind: media.TV, TitleKey: show.Key(), Wanted: [][2]int{{1, 2}}}); err != nil {
+		t.Fatal(err)
+	}
 	n.tick(t.Context())
 	got := newNative(a, a.DataDir).Jobs()
-	if len(got) != 1 || got[0].Hash != goodHash || got[0].AlternateID != "" || !got[0].Seen {
+	if len(got) != 1 || got[0].Hash != goodHash || got[0].AlternateID != "" || !got[0].Seen ||
+		!reflect.DeepEqual(got[0].Wanted, [][2]int{{1, 1}, {1, 2}}) {
 		t.Fatalf("restored %+v", got)
 	}
 }
@@ -854,7 +996,7 @@ func TestWatchFirstResumesLateMultiSeasonPack(t *testing.T) {
 			}
 			w.Write([]byte("Ok."))
 		case "/api/v2/torrents/info":
-			if lists.Add(1) == 1 {
+			if lists.Add(1) <= 2 { // preflight and first post-add lookup
 				w.Write([]byte("[]"))
 				return
 			}

@@ -2,10 +2,10 @@ import { useEffect, useMemo, useState } from "react";
 import { Command as CommandPrimitive } from "cmdk";
 import { Download, Search } from "lucide-react";
 import { api, type DiscoverItem, type LibraryItem } from "@/lib/api";
-import { autoGet } from "@/lib/actions";
+import { autoGet, errText } from "@/lib/actions";
 import { fold } from "@/lib/format";
 import { discoverHref, libraryHref, rankLibrary } from "@/lib/rank";
-import { cached, forget, peek } from "@/lib/cache";
+import { cached, peek } from "@/lib/cache";
 import { prefetch } from "@/lib/prefetch";
 import { useRouter } from "@/lib/router";
 import { useStore } from "@/lib/store";
@@ -13,89 +13,74 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { CellStrip, Spinner, State, libraryCells } from "./kit";
 
+const DISCOVERY_TTL = 5 * 60_000;
+
 type Row = { key: string; href: string; lib?: LibraryItem; remote?: DiscoverItem };
 
 export interface Command {
   id: string;
   label: string;
-  kbd?: string;
   run: () => void;
 }
 
-/**
- * Search from anywhere. Library hits are instant (the library is already in
- * the browser); everything else comes from TMDB through Seerr. Movies can be
- * fetched straight from here with ⌘↵.
- */
+// Rank the local shelf while discovery queries Seerr or the Arr services.
+// Ctrl/⌘ + Enter gets a new movie without opening its page.
 export function SearchPalette({ open, onOpenChange, commands = [] }: { open: boolean; onOpenChange: (o: boolean) => void; commands?: Command[] }) {
   const { library, reloadActivity, reloadLibrary } = useStore();
   const { navigate } = useRouter();
   const [q, setQ] = useState("");
-  const [remote, setRemote] = useState<DiscoverItem[] | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [answer, setAnswer] = useState<{ term: string; results?: DiscoverItem[]; error?: string } | null>(null);
   const [selected, setSelected] = useState("");
   const [getting, setGetting] = useState<Set<string>>(new Set());
+  const [sent, setSent] = useState<Set<number>>(new Set());
+
+  const term = q.trim();
+  const key = term.length >= 2 ? `discover:${term.toLowerCase()}` : null;
+  const current = answer?.term === term ? answer : null;
+  const remote = current ? current.results : key ? peek<{ results: DiscoverItem[] }>(key, DISCOVERY_TTL)?.results : undefined;
+  const loading = key && !current && !remote;
 
   useEffect(() => {
-    if (!open) {
-      setQ("");
-      setRemote(null);
-      setError(null);
-    }
+    if (open) return;
+    setQ("");
+    setSent(new Set());
   }, [open]);
 
   useEffect(() => {
-    const term = q.trim();
-    if (term.length < 2) {
-      setRemote(null);
-      setLoading(false);
-      return;
-    }
-    setError(null);
-    // A term seen before (backspace, retyping) answers from the cache at once.
-    const key = `discover:${term.toLowerCase()}`;
-    const hit = peek<{ results: DiscoverItem[] }>(key);
-    if (hit) {
-      setRemote(hit.results);
-      setLoading(false);
-      return;
-    }
-    setLoading(true);
+    setAnswer(null);
+    if (!open || !key) return;
     let alive = true;
     const t = setTimeout(() => {
-      cached(key, () => api.discover(term), 5 * 60_000)
-        .then((r) => {
-          if (!alive) return;
-          setRemote(r.results);
-        })
-        .catch((e) => alive && setError(String(e.message ?? e)))
-        .finally(() => alive && setLoading(false));
+      cached(key, () => api.discover(term), DISCOVERY_TTL).then(
+        (r) => alive && setAnswer({ term, results: r.results }),
+        (e) => alive && setAnswer({ term, error: errText(e) }),
+      );
     }, 150);
     return () => {
       alive = false;
       clearTimeout(t);
     };
-  }, [q]);
+  }, [open, term, key]);
 
   const local = useMemo(() => rankLibrary(library, q, 6), [library, q]);
   const rows = useMemo(() => {
     const libKeys = new Set(local.map((l) => `${l.kind}:${l.id}`));
     const a: Row[] = local.map((l) => ({ key: `lib:${l.key}`, href: libraryHref(l), lib: l }));
     const b: Row[] = (remote ?? [])
-      .filter((r) => !(r.inLibrary && libKeys.has(`${r.kind}:${r.libraryId}`)))
+      .filter((r) => r.inLibrary ? !libKeys.has(`${r.kind}:${r.libraryId}`) : !(r.kind === "movie" && r.tmdbId && sent.has(r.tmdbId)))
       .slice(0, 12)
       .map((r) => ({ key: `tmdb:${r.kind}:${r.tmdbId ?? r.tvdbId}`, href: discoverHref(r), remote: r }));
     return { a, b };
-  }, [local, remote]);
+  }, [local, remote, sent]);
+
+  const row = rows.a.find((r) => r.key === selected) ?? rows.b.find((r) => r.key === selected);
 
   // The highlighted row is the likely pick: fetch its page while the user decides.
   useEffect(() => {
-    const row = [...rows.a, ...rows.b].find((r) => r.key === selected);
     if (!open || !row) return;
     const t = setTimeout(() => prefetch(row.href), 120);
     return () => clearTimeout(t);
-  }, [open, selected, rows]);
+  }, [open, row]);
 
   const go = (href: string) => {
     onOpenChange(false);
@@ -104,6 +89,7 @@ export function SearchPalette({ open, onOpenChange, commands = [] }: { open: boo
 
   const canGet = (r?: DiscoverItem) => r && r.kind === "movie" && !r.inLibrary && !!r.tmdbId;
   const get = async (row: Row) => {
+    if (getting.has(row.key)) return;
     const r = row.remote!;
     setGetting((s) => new Set(s).add(row.key));
     const res = await autoGet({ kind: "movie", movies: [r.tmdbId!] }, r.title);
@@ -113,7 +99,7 @@ export function SearchPalette({ open, onOpenChange, commands = [] }: { open: boo
       return n;
     });
     if (res) {
-      forget("discover:"); // "in library" changed
+      setSent((s) => new Set(s).add(r.tmdbId!));
       reloadActivity();
       setTimeout(() => reloadLibrary(), 1200);
     }
@@ -121,14 +107,12 @@ export function SearchPalette({ open, onOpenChange, commands = [] }: { open: boo
 
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (e.key !== "Enter" || !(e.metaKey || e.ctrlKey)) return;
-    const row = [...rows.a, ...rows.b].find((r) => r.key === selected);
     if (row && canGet(row.remote)) {
       e.preventDefault();
       get(row);
     }
   };
 
-  const term = q.trim();
   const cmds = commands.filter((c) => !term || fold(c.label).includes(fold(term)));
   const runCmd = (c: Command) => {
     onOpenChange(false);
@@ -152,7 +136,7 @@ export function SearchPalette({ open, onOpenChange, commands = [] }: { open: boo
           </div>
           <CommandPrimitive.List className="max-h-[min(60vh,520px)] overflow-y-auto p-2">
             {term.length > 0 && !loading && rows.a.length + rows.b.length + cmds.length === 0 && (
-              <CommandPrimitive.Empty className="px-3 py-8 text-center text-sm text-muted-foreground">{error ?? `No match for “${term}”.`}</CommandPrimitive.Empty>
+              <CommandPrimitive.Empty className="px-3 py-8 text-center text-sm text-muted-foreground">{current?.error ?? `No match for “${term}”.`}</CommandPrimitive.Empty>
             )}
             {rows.a.length > 0 && (
               <CommandPrimitive.Group heading="In the library" className="pb-2 **:[[cmdk-group-heading]]:label-caps **:[[cmdk-group-heading]]:px-3 **:[[cmdk-group-heading]]:py-2">
@@ -168,7 +152,7 @@ export function SearchPalette({ open, onOpenChange, commands = [] }: { open: boo
               </CommandPrimitive.Group>
             )}
             {rows.b.length > 0 && (
-              <CommandPrimitive.Group heading="Not in the library" className="**:[[cmdk-group-heading]]:label-caps **:[[cmdk-group-heading]]:px-3 **:[[cmdk-group-heading]]:py-2">
+              <CommandPrimitive.Group heading="Discovery" className="**:[[cmdk-group-heading]]:label-caps **:[[cmdk-group-heading]]:px-3 **:[[cmdk-group-heading]]:py-2">
                 {rows.b.map((row) => {
                   const r = row.remote!;
                   return (

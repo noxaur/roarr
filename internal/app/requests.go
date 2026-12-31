@@ -245,7 +245,7 @@ func (a *App) seerrPass(ctx context.Context, s *seerr.Client, handled map[int]ti
 			}
 		}
 		actx, cancel := context.WithTimeout(ctx, 3*time.Minute)
-		res, err := a.Auto(actx, ar)
+		res, err := a.runAuto(actx, ar)
 		cancel()
 		if err != nil {
 			slog.Warn("seerr auto-fetch failed, will retry", "request", r.ID, "err", err)

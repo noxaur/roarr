@@ -1,9 +1,10 @@
 import { ArrowDownToLine, Clapperboard, Inbox, Library, Tv, Wrench, ChevronDown, Keyboard, LogOut, Search } from "lucide-react";
+import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { speed } from "@/lib/format";
 import { Link, useRouter } from "@/lib/router";
 import { useShell } from "@/lib/shell";
-import { forgetLocalCopy, isActive, problemCount, useStore } from "@/lib/store";
+import { forgetLocalCopy, isActive, problemCount, useActivity, useStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuShortcut, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Button } from "./ui/button";
@@ -40,7 +41,7 @@ function Item({ to, active, section, count = 0, mobile = false }: { mobile?: boo
       )}
     >
       {mobile && active && <i aria-hidden className="absolute inset-x-6 top-0 h-1 bg-paper" />}
-      <span className={cn("grid place-items-center", mobile ? "h-6" : "h-9 w-16 rounded-xl group-aria-[current=page]:bg-sidebar-accent")}>
+      <span className={cn("grid place-items-center", mobile ? "h-6" : "h-9 w-16 rounded-xl group-aria-[current=page]:bg-accent")}>
         <Icon aria-hidden className="size-5 md:size-6" />
       </span>
       {section}
@@ -55,27 +56,27 @@ function Item({ to, active, section, count = 0, mobile = false }: { mobile?: boo
 
 export function Nav({ authMode }: { authMode: string }) {
   const { path } = useRouter();
-  const { activity, verify, pendingRequests, user } = useStore();
-  const { openSearch, toggleDownloads, openShortcuts } = useShell();
+  const { verify, pendingRequests } = useStore();
+  const { activity } = useActivity();
+  const { openSearch, toggleDownloads } = useShell();
   const active = activity.filter(isActive);
   const problems = problemCount(activity, verify);
   const rate = totalSpeed(activity);
   const progress = active.length ? active.reduce((n, a) => n + a.progress, 0) / active.length : 0;
-  const name = authMode !== "none" ? (user ?? "you") : "roarr";
 
   return (
     <>
-      <aside className="fixed inset-y-0 left-0 z-40 hidden w-24 flex-col overflow-y-auto border-r border-sidebar-border bg-background px-2 py-4 md:flex">
+      <aside className="fixed inset-y-0 left-0 z-40 hidden w-24 flex-col overflow-y-auto border-r border-border bg-background px-2 py-4 md:flex">
         <Link to="/" className="grid size-9 shrink-0 place-items-center self-center rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring" aria-label="roarr home">
           <Mark className="size-7" />
         </Link>
         <Button
           variant="ghost"
-          size="icon"
+          size="icon-sm"
           onClick={openSearch}
           aria-label="Find a show or movie"
           title="Search (⌘K / Ctrl+K)"
-          className="my-3 self-center text-muted-foreground hover:text-foreground"
+          className="my-3 size-9 self-center text-muted-foreground hover:text-foreground"
         >
           <Search className="size-5" />
         </Button>
@@ -99,37 +100,10 @@ export function Nav({ authMode }: { authMode: string }) {
             <Bar label="Downloads" value={progress} stretch segments={8} className="mx-2 h-1" tone={problems ? "bad" : "live"} />
             <span>{rate ? speed(rate) : active.length ? "queued" : "idle"}</span>
           </button>
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <button title={name} aria-label={name} className="flex h-10 cursor-pointer items-center justify-center gap-1 rounded-sm outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring data-[state=open]:bg-accent">
-                <span className="grid size-7 place-items-center rounded-full bg-accent text-xs font-semibold uppercase">{name.slice(0, 1)}</span>
-                <ChevronDown className="size-3 text-muted-foreground" />
-              </button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent side="top" align="start" className="w-52">
-              {authMode !== "none" && (
-                <>
-                  <DropdownMenuLabel className="font-normal">
-                    <div className="meta">Signed in as</div>
-                    <div className="mt-1 truncate font-medium">{user ?? "you"}</div>
-                  </DropdownMenuLabel>
-                  <DropdownMenuSeparator />
-                </>
-              )}
-              <DropdownMenuItem onSelect={openShortcuts}>
-                <Keyboard /> Shortcuts <DropdownMenuShortcut>?</DropdownMenuShortcut>
-              </DropdownMenuItem>
-              {authMode !== "none" && (
-                <DropdownMenuItem onSelect={() => api.logout().then(() => (forgetLocalCopy(), location.reload()))}>
-                  <LogOut /> Sign out
-                </DropdownMenuItem>
-              )}
-            </DropdownMenuContent>
-          </DropdownMenu>
+          <AccountMenu authMode={authMode} />
         </div>
       </aside>
 
-      {/* Phones: the mark and search on top, the sections in a thumb-reachable tab bar. */}
       <header className="sticky top-0 z-40 flex h-12 items-center gap-3 bg-sidebar px-4 md:hidden">
         <Link to="/" aria-label="roarr home">
           <Wordmark className="text-[20px]" markClassName="size-6" />
@@ -137,9 +111,64 @@ export function Nav({ authMode }: { authMode: string }) {
         <button onClick={openSearch} className="ml-auto grid size-8 cursor-pointer place-items-center text-muted-foreground" aria-label="Find a show or movie">
           <Search className="size-4" />
         </button>
+        {authMode !== "none" && <AccountMenu authMode={authMode} mobile />}
       </header>
       <MobileTabs path={path} problems={problems} pendingRequests={pendingRequests} />
     </>
+  );
+}
+
+function AccountMenu({ authMode, mobile }: { authMode: string; mobile?: boolean }) {
+  const { user } = useStore();
+  const { openShortcuts } = useShell();
+  const signedIn = authMode !== "none";
+  const name = signedIn ? (user ?? "you") : "roarr";
+
+  const signOut = async () => {
+    try {
+      await api.logout();
+      forgetLocalCopy();
+      location.reload();
+    } catch {
+      toast.error("Couldn’t confirm sign-out. Try again.");
+    }
+  };
+
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button
+          title={name}
+          aria-label={`Account menu for ${name}`}
+          className={cn(
+            "flex cursor-pointer items-center justify-center gap-1 rounded-sm outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring data-[state=open]:bg-accent",
+            mobile ? "size-8" : "h-10",
+          )}
+        >
+          <span aria-hidden className="grid size-7 place-items-center rounded-full bg-accent text-xs font-semibold uppercase">{name.slice(0, 1)}</span>
+          {!mobile && <ChevronDown className="size-3 text-muted-foreground" />}
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent side={mobile ? "bottom" : "top"} align={mobile ? "end" : "start"} className="w-52">
+        {signedIn && (
+          <>
+            <DropdownMenuLabel className="font-normal">
+              <div className="meta">Signed in as</div>
+              <div className="mt-1 truncate font-medium">{name}</div>
+            </DropdownMenuLabel>
+            <DropdownMenuSeparator />
+          </>
+        )}
+        <DropdownMenuItem onSelect={openShortcuts}>
+          <Keyboard /> Shortcuts <DropdownMenuShortcut>?</DropdownMenuShortcut>
+        </DropdownMenuItem>
+        {signedIn && (
+          <DropdownMenuItem onSelect={signOut}>
+            <LogOut /> Sign out
+          </DropdownMenuItem>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 
