@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -56,12 +57,13 @@ type Request struct {
 
 // Result is what an import did.
 type Result struct {
-	Path      string   `json:"path,omitempty"`
-	Subtitles []string `json:"subtitles,omitempty"`
-	Method    string   `json:"method,omitempty"` // hardlink | copy | move
-	Replaced  []string `json:"replaced,omitempty"`
-	Skipped   bool     `json:"skipped,omitempty"`
-	Reason    string   `json:"reason,omitempty"`
+	ImportedAt time.Time `json:"-"`
+	Path       string    `json:"path,omitempty"`
+	Subtitles  []string  `json:"subtitles,omitempty"`
+	Method     string    `json:"method,omitempty"` // hardlink | copy | move
+	Replaced   []string  `json:"replaced,omitempty"`
+	Skipped    bool      `json:"skipped,omitempty"`
+	Reason     string    `json:"reason,omitempty"`
 	// SubtitleErrors lists subtitles that could not be placed, by their
 	// path in the torrent. The video is imported regardless.
 	SubtitleErrors map[string]string `json:"subtitleErrors,omitempty"`
@@ -267,8 +269,8 @@ func videosIn(dir string) []string {
 
 // Import places one video and its subtitles. A file that would not improve
 // on what is already there comes back as Skipped with a reason, not an
-// error. Errors wrapping ErrRetryLater mean a before-import hook asked to
-// try again later.
+// error. ErrRetryLater leaves a file pending while the download becomes
+// visible or a before-import hook needs more time.
 func (im *Importer) Import(ctx context.Context, req Request) (Result, error) {
 	im.mu.Lock()
 	defer im.mu.Unlock()
@@ -277,10 +279,58 @@ func (im *Importer) Import(ctx context.Context, req Request) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
+	tx, err := im.pending(dest)
+	if err != nil {
+		return Result{}, err
+	}
+	cand := Candidate{Title: t, Season: p.Season, Episodes: slices.Clone(p.Episodes), Source: p.Video.Path, Dest: dest, Release: req.Release, Hash: req.Hash, Subtitles: req.Subtitles}
+	if cand.Subtitles == nil {
+		cand.Subtitles = p.Subtitles
+	}
+	cand.Subtitles = slices.Clone(cand.Subtitles)
+	if tx != nil {
+		if !tx.Record.matches(req, dest) {
+			return Result{}, fmt.Errorf("another import is pending for %s", dest)
+		}
+		cand.Source, cand.Replacing = tx.Record.Source, tx.Replaced
+		if err := im.commit(tx, &p); err != nil {
+			return Result{}, err
+		}
+	}
+	// The library can be ahead of native.json. Check the installed file
+	// before looking for a source that a move may already have removed.
+	if rec, ok := im.store.Record(dest); ok && rec.matches(req, dest) {
+		if err := InsideRoot(im.rootOf(rec.TitleKey), dest); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return Result{}, err
+		}
+		err := (placedFile{dest, rec.Origin.Video}).check()
+		if err == nil {
+			res := Result{Path: dest, Method: rec.Method, ImportedAt: rec.ImportedAt}
+			res.Subtitles, res.SubtitleErrors, err = im.addSubtitles(rec, p.Subtitles)
+			if tx != nil && tx.Install[0].To == dest {
+				res.Replaced = tx.Replaced
+				im.afterImport(ctx, cand, tx, &res)
+			}
+			return res, err
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return Result{}, err
+		}
+	}
 	src := p.Video.Path
+	if _, err := os.Stat(src + ".!qB"); err == nil {
+		return Result{}, fmt.Errorf("%w: waiting for the final name of %s", ErrRetryLater, src)
+	}
 	si, err := os.Stat(src)
 	if err != nil {
-		return Result{}, fmt.Errorf("download file is not readable from roarr (check QBIT_PATH_MAP): %w", err)
+		err = fmt.Errorf("download file is not readable from roarr (check QBIT_PATH_MAP): %w", err)
+		if errors.Is(err, os.ErrNotExist) {
+			return Result{}, fmt.Errorf("%w: %w", ErrRetryLater, err)
+		}
+		return Result{}, err
+	}
+	if p.Video.Size > 0 && si.Size() != p.Video.Size {
+		return Result{}, fmt.Errorf("%w: %s has %d bytes, expected %d", ErrRetryLater, src, si.Size(), p.Video.Size)
 	}
 
 	newRank := QualityRank(filepath.Base(p.Video.Rel))
@@ -360,88 +410,51 @@ func (im *Importer) Import(ctx context.Context, req Request) (Result, error) {
 		break
 	}
 
-	cand := Candidate{Title: t, Season: p.Season, Episodes: slices.Clone(p.Episodes), Source: src, Dest: dest, Release: req.Release, Hash: req.Hash, Replacing: replace, Subtitles: req.Subtitles}
-	if cand.Subtitles == nil {
-		cand.Subtitles = p.Subtitles
-	}
-	cand.Subtitles = slices.Clone(cand.Subtitles)
+	cand.Replacing = replace
 	if err := im.hooks.runBefore(ctx, cand); err != nil {
 		return Result{}, err
 	}
 
-	// Move the videos being replaced out of the way first (one may have
-	// the very name the new file needs), and put them back if placing
-	// fails. Their sidecars (subtitles someone may have added by hand)
-	// are not touched until the new video is in place.
-	type moved struct{ from, to string }
-	var aside []moved
-	restore := func() {
-		for _, m := range aside {
-			_ = os.Rename(m.to, m.from)
-		}
-	}
+	tx = &pendingImport{Replaced: replace, journal: im.journal(dest)}
 	for _, old := range replace {
-		bak := filepath.Join(filepath.Dir(old), ".roarr-replaced-"+filepath.Base(old))
-		if err := os.Rename(old, bak); err != nil {
-			restore()
-			return Result{}, fmt.Errorf("moving %s aside: %w", old, err)
-		}
-		aside = append(aside, moved{old, bak})
-	}
-	// Transfer accepts a hardlink to src, but an occupied name that
-	// wasn't moved aside can belong to a different episode.
-	if _, err := os.Lstat(dest); !errors.Is(err, os.ErrNotExist) {
-		restore()
-		if err != nil {
+		if err := tx.backup(old); err != nil {
 			return Result{}, err
 		}
-		return Result{}, fmt.Errorf("%w: %s", ErrExists, dest)
 	}
-	method, err := Transfer(src, dest, im.cfg.Mode)
+	if !slices.Contains(replace, dest) {
+		if _, err := os.Lstat(dest); !errors.Is(err, os.ErrNotExist) {
+			if err != nil {
+				return Result{}, err
+			}
+			return Result{}, fmt.Errorf("%w: %s", ErrExists, dest)
+		}
+	}
+	method, id, err := tx.stage(p.Video, dest, im.cfg.Mode)
 	if err != nil {
-		restore()
+		return Result{}, errors.Join(err, tx.discard(filepath.Dir(dest)))
+	}
+	tx.Record = FileRecord{TitleKey: t.Key(), Season: p.Season, Episodes: p.Episodes, Path: dest, Size: id.Size,
+		Release: req.Release, Hash: req.Hash, Source: src, Rank: newRank, Method: method, ImportedAt: time.Now().UTC(),
+		Origin: &importOrigin{Rel: p.Video.Rel, Video: id}}
+	if t.Kind == media.Movie {
+		tx.Record.Season, tx.Record.Episodes = 0, nil
+	}
+	res := Result{Path: dest, Replaced: replace, ImportedAt: tx.Record.ImportedAt}
+	if len(p.Subtitles) > 0 || len(follow) > 0 {
+		tx.reserveSubtitles(im.store)
+	}
+	res.Subtitles, res.SubtitleErrors = tx.stageSubtitles(p.Subtitles, im.cfg.Mode)
+	tx.keepSidecars(follow, strings.TrimSuffix(dest, filepath.Ext(dest)))
+	if err := im.commit(tx, nil); err != nil {
 		return Result{}, err
 	}
-	rec := FileRecord{TitleKey: t.Key(), Season: p.Season, Episodes: p.Episodes, Path: dest, Size: si.Size(),
-		Release: req.Release, Hash: req.Hash, Source: src, Rank: newRank, Method: method, ImportedAt: time.Now().UTC()}
-	if t.Kind == media.Movie {
-		rec.Season, rec.Episodes = 0, nil
-	}
-	if err := im.store.replaceVideo(rec, replace); err != nil {
-		var undo error
-		if method == "move" {
-			_, undo = Transfer(dest, src, ModeMove)
-		} else {
-			undo = os.Remove(dest)
-		}
-		if undo != nil {
-			return Result{}, errors.Join(err, fmt.Errorf("undoing import of %s: %w", dest, undo))
-		}
-		restore()
-		return Result{}, fmt.Errorf("saving library.json: %w", err)
-	}
-	for _, m := range aside {
-		if err := os.Remove(m.to); err != nil {
-			slog.Warn("import: could not delete replaced file", "path", m.to, "err", err)
-		}
-	}
-	res := Result{Path: dest, Method: method, Replaced: replace}
-
-	destBase := strings.TrimSuffix(dest, filepath.Ext(dest))
-	rec.Subtitles = keepSidecars(follow, destBase)
-	res.Subtitles, res.SubtitleErrors = im.placeSubtitles(rec.TitleKey, destBase, p.Subtitles)
-	for _, sub := range res.Subtitles {
-		if !slices.Contains(rec.Subtitles, sub) {
-			rec.Subtitles = append(rec.Subtitles, sub)
-		}
-	}
-	if len(rec.Subtitles) > 0 {
-		if err := im.store.Put(rec); err != nil {
-			slog.Warn("import: could not save subtitle records", "err", err)
-		}
-	}
-	im.hooks.runAfter(ctx, Event{Candidate: cand, Path: dest, Subtitles: res.Subtitles, Method: method, Replaced: replace, At: rec.ImportedAt})
+	im.afterImport(ctx, cand, tx, &res)
 	return res, nil
+}
+
+func (im *Importer) afterImport(ctx context.Context, cand Candidate, tx *pendingImport, res *Result) {
+	res.Method = tx.Record.Method
+	im.hooks.runAfter(ctx, Event{Candidate: cand, Path: res.Path, Subtitles: res.Subtitles, Method: res.Method, Replaced: res.Replaced, At: tx.Record.ImportedAt})
 }
 
 // ErrVideoReplaced means the library video is no longer the one the
@@ -457,61 +470,118 @@ var ErrVideoReplaced = errors.New("the video was replaced by another release")
 func (im *Importer) AddSubtitles(video, hash, release string, subs []SubtitleRef) ([]string, map[string]string, error) {
 	im.mu.Lock()
 	defer im.mu.Unlock()
-	if _, err := os.Stat(video); err != nil {
-		return nil, nil, err
-	}
 	rec, ok := im.store.Record(video)
 	if !ok || rec.Path != video || !strings.EqualFold(rec.Hash, hash) || rec.Release != release {
 		return nil, nil, ErrVideoReplaced
 	}
-	placed, errs := im.placeSubtitles(rec.TitleKey, strings.TrimSuffix(video, filepath.Ext(video)), subs)
-	if len(placed) > 0 {
-		rec.Subtitles = append(rec.Subtitles, placed...)
-		if err := im.store.Put(rec); err != nil {
-			slog.Warn("import: could not save library.json", "err", err)
+	if rec.Origin != nil {
+		if err := (placedFile{video, rec.Origin.Video}).check(); err != nil {
+			// The conversion callback can still be saving the new identity.
+			return nil, nil, err
 		}
+	}
+	tx, err := im.pending(video)
+	if err != nil {
+		return nil, nil, err
+	}
+	if tx != nil {
+		if !tx.Record.ImportedAt.Equal(rec.ImportedAt) || tx.Record.Hash != rec.Hash {
+			return nil, nil, ErrVideoReplaced
+		}
+		if err := im.commit(tx, &Placement{Subtitles: subs}); err != nil {
+			return nil, nil, err
+		}
+		rec = tx.Record
+	}
+	return im.addSubtitles(rec, subs)
+}
+
+func (im *Importer) addSubtitles(rec FileRecord, subs []SubtitleRef) ([]string, map[string]string, error) {
+	if len(subs) == 0 {
+		return nil, nil, nil
+	}
+	if rec.Origin == nil {
+		id, err := identify(rec.Path)
+		if err != nil {
+			return nil, nil, err
+		}
+		rec.Origin = &importOrigin{Video: id}
+	} else {
+		origin := *rec.Origin
+		origin.Subs = maps.Clone(origin.Subs)
+		rec.Origin = &origin
+	}
+	rec.Subtitles = slices.Clone(rec.Subtitles)
+	tx := &pendingImport{Record: rec, journal: im.journal(rec.Path)}
+	tx.reserveSubtitles(im.store)
+	placed, errs := tx.stageSubtitles(subs, im.cfg.Mode)
+	if len(tx.Install) > 0 {
+		if err := im.commit(tx, nil); err != nil {
+			return nil, nil, err
+		}
+	} else if err := tx.discard(filepath.Dir(rec.Path)); err != nil {
+		return nil, nil, err
 	}
 	return placed, errs, nil
 }
 
-// Videos with different extensions can share a subtitle name despite
-// holding different episodes. Only replaced records have been retired.
-func (im *Importer) placeSubtitles(key, destBase string, subs []SubtitleRef) ([]string, map[string]string) {
-	if len(subs) == 0 {
-		return nil, nil
-	}
-	used := map[string]bool{}
-	for _, rec := range im.store.Files(key) {
-		for _, path := range rec.Subtitles {
-			used[path] = true
+// A video with a different extension can hold other episodes under the
+// same base name. Its subtitle names stay reserved even if temporarily missing.
+func (tx *pendingImport) reserveSubtitles(store *Store) {
+	tx.reserved = map[string]bool{}
+	for _, r := range store.Files(tx.Record.TitleKey) {
+		if r.Path == tx.Record.Path || slices.Contains(tx.Replaced, r.Path) {
+			continue
+		}
+		for _, path := range r.Subtitles {
+			tx.reserved[path] = true
 		}
 	}
+}
+
+func (tx *pendingImport) stageSubtitles(subs []SubtitleRef, mode Mode) ([]string, map[string]string) {
 	var placed []string
 	errs := map[string]string{}
+	rec := &tx.Record
+	base := strings.TrimSuffix(rec.Path, filepath.Ext(rec.Path))
 	for _, s := range subs {
-		ext := filepath.Ext(s.File.Rel)
-		name := SubtitleName(destBase, s.Info, ext)
-		for n := 2; used[name]; n++ {
-			name = SubtitleName(destBase, s.Info, "."+fmt.Sprint(n)+ext)
-		}
-		var err error
-		if _, statErr := os.Stat(name); statErr == nil {
-			tmp := filepath.Join(filepath.Dir(name), ".roarr-new-"+filepath.Base(name))
-			_ = os.Remove(tmp)
-			if _, err = Transfer(s.File.Path, tmp, im.cfg.Mode); err == nil {
-				if err = os.Rename(tmp, name); err != nil {
-					_ = os.Remove(tmp)
-				}
+		if old, ok := rec.Origin.Subs[s.File.Rel]; ok {
+			if err := old.check(); err == nil {
+				placed = append(placed, old.Path)
+				continue
+			} else if !errors.Is(err, os.ErrNotExist) {
+				errs[s.File.Rel] = err.Error()
+				continue
 			}
-		} else {
-			_, err = Transfer(s.File.Path, name, im.cfg.Mode)
+			rec.Subtitles = slices.DeleteFunc(rec.Subtitles, func(p string) bool { return p == old.Path })
 		}
+		ext := filepath.Ext(s.File.Rel)
+		name := SubtitleName(base, s.Info, ext)
+		// Only an upgrade can replace an earlier track of the same name.
+		for n := 2; ; n++ {
+			_, err := os.Lstat(name)
+			if !tx.reserved[name] && !slices.Contains(rec.Subtitles, name) && (len(tx.Replaced) > 0 || err != nil) {
+				break
+			}
+			name = SubtitleName(base, s.Info, "."+fmt.Sprint(n)+ext)
+		}
+		count := len(tx.Backup)
+		if err := tx.backup(name); err != nil && !errors.Is(err, os.ErrNotExist) {
+			errs[s.File.Rel] = err.Error()
+			continue
+		}
+		_, id, err := tx.stage(s.File, name, mode)
 		if err != nil {
+			tx.Backup = tx.Backup[:count]
 			slog.Warn("import: subtitle not placed", "file", s.File.Rel, "err", err)
 			errs[s.File.Rel] = err.Error()
 			continue
 		}
-		used[name] = true
+		if rec.Origin.Subs == nil {
+			rec.Origin.Subs = map[string]placedFile{}
+		}
+		rec.Origin.Subs[s.File.Rel] = placedFile{name, id}
+		rec.Subtitles = append(rec.Subtitles, name)
 		placed = append(placed, name)
 	}
 	return placed, errs
@@ -527,47 +597,54 @@ func sameEpisodes(old FileRecord, p Placement) bool {
 	return slices.Equal(a, b)
 }
 
-// Collect every sidecar before moving any. A manual subtitle moved to
-// the second video's name can otherwise match its stale subtitle record.
-func keepSidecars(videos []FileRecord, newBase string) []string {
-	type sidecar struct {
-		from, to string
-		recorded bool
+// Decide ownership before moving any sidecar. A manual subtitle might
+// otherwise move to a missing subtitle's old path and inherit its record.
+func (tx *pendingImport) keepSidecars(videos []FileRecord, newBase string) {
+	taken := map[string]bool{}
+	for _, p := range tx.Record.Subtitles {
+		taken[p] = true
 	}
-	var files []sidecar
 	for _, old := range videos {
 		dir := filepath.Dir(old.Path)
 		stem := strings.TrimSuffix(filepath.Base(old.Path), filepath.Ext(old.Path))
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			continue
-		}
+		entries, _ := os.ReadDir(dir)
 		for _, e := range entries {
 			name := e.Name()
 			if !e.Type().IsRegular() || !strings.HasPrefix(name, stem+".") || IsVideo(name) {
 				continue
 			}
-			from := filepath.Join(dir, name)
-			files = append(files, sidecar{
-				from: from, to: newBase + name[len(stem):],
-				recorded: IsSubtitle(name) && slices.Contains(old.Subtitles, from),
-			})
-		}
-	}
-	var kept []string
-	for _, f := range files {
-		if f.to != f.from {
-			if _, err := os.Lstat(f.to); !errors.Is(err, os.ErrNotExist) {
+			from, to := filepath.Join(dir, name), newBase+name[len(stem):]
+			if taken[to] || tx.reserved[from] || tx.reserved[to] {
 				continue
 			}
-			if err := os.Rename(f.from, f.to); err != nil {
-				slog.Warn("import: could not move sidecar to the new video", "path", f.from, "err", err)
-				continue
+			if from != to {
+				if _, err := os.Lstat(to); !errors.Is(err, os.ErrNotExist) {
+					continue
+				}
+				id, err := identify(from)
+				if err != nil {
+					continue
+				}
+				tx.Carry = append(tx.Carry, fileRename{from, to, id})
+			}
+			taken[to] = true
+			if IsSubtitle(name) && old.ownsSubtitle(from) {
+				tx.Record.Subtitles = append(tx.Record.Subtitles, to)
 			}
 		}
-		if f.recorded && !slices.Contains(kept, f.to) {
-			kept = append(kept, f.to)
+	}
+}
+
+func (r FileRecord) ownsSubtitle(path string) bool {
+	if !slices.Contains(r.Subtitles, path) {
+		return false
+	}
+	if r.Origin != nil {
+		for _, sub := range r.Origin.Subs {
+			if sub.Path == path {
+				return sub.check() == nil
+			}
 		}
 	}
-	return kept
+	return true // older or inherited subtitle
 }
