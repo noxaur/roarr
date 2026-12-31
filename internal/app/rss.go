@@ -351,7 +351,7 @@ func (m *rssMatcher) matchesName(parsed string) bool {
 // episode the list does not have.
 func (n *Native) rssWants(t importer.Title, hits []rssItem) (missing, upgrade map[int]bool, show release.Show, unknown bool) {
 	missing, upgrade = map[int]bool{}, map[int]bool{}
-	show = release.Show{Titles: append([]string{t.Title}, t.Aliases...), Year: t.Year, Anime: t.Anime}
+	show = release.Show{Titles: append([]string{t.Title}, t.Aliases...), Year: t.Year, Anime: t.Anime, Partial: t.Partial}
 	for _, s := range n.showSeasons(t) {
 		for _, e := range s.Episodes {
 			show.Episodes = append(show.Episodes, release.Episode{ID: e.ID, Season: e.Season, Number: e.Number, Absolute: e.Absolute, HasFile: e.HasFile})
