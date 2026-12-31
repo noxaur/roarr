@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { ArrowLeft } from "lucide-react";
 import { toast } from "sonner";
 import { api, type Kind, type MovieDetail, type SeriesDetail, type TitleLanguages } from "@/lib/api";
@@ -8,7 +8,7 @@ import { bytes } from "@/lib/format";
 import { updateTitleLanguages } from "@/lib/prefetch";
 import { searchAdvice } from "@/lib/recovery";
 import type { useSearch } from "@/lib/useSearch";
-import type { LivePlan } from "@/lib/releases";
+import type { Grabber, LivePlan } from "@/lib/releases";
 import { libraryHref } from "@/lib/rank";
 import { Link, useRouter } from "@/lib/router";
 import { useStore } from "@/lib/store";
@@ -129,6 +129,56 @@ export interface GetOption {
   disabled?: boolean;
 }
 
+export function useGot(units: "episodes" | "movies") {
+  const [got, setGot] = useState<{ key: string; label: string; ids: number[] }>();
+  useEffect(() => {
+    if (!got) return;
+    const timer = window.setTimeout(() => setGot(undefined), 2000);
+    return () => clearTimeout(timer);
+  }, [got]);
+
+  const markGot = (wanted: number[], what: string, confirmed: number[] | number) => {
+    const count = typeof confirmed === "number" ? confirmed : confirmed.length;
+    const full = count === wanted.length;
+    // Auto reports a count, so a partial reply can't identify which cells to light.
+    const ids = typeof confirmed !== "number" ? confirmed : full ? wanted : [];
+    setGot({ key: wanted.join(","), label: full ? `Got ${what}` : `Got ${count} of ${wanted.length} ${units}`, ids });
+  };
+  return { got, markGot };
+}
+
+// Results can settle between pointer down (or Space) and the native click.
+export function useGetPress<T extends { run: () => void }>(current: T) {
+  const [held, setHeld] = useState<{ action: T; button: HTMLElement }>();
+  const action = held?.action ?? current;
+  const cancel = () => setHeld(undefined);
+  useEffect(() => {
+    if (!held) return;
+    const release = (e: PointerEvent) => {
+      if (!e.composedPath().includes(held.button)) cancel();
+    };
+    window.addEventListener("pointerup", release, true);
+    return () => window.removeEventListener("pointerup", release, true);
+  }, [held]);
+  return {
+    action,
+    handlers: {
+      onPointerDown: (e: ReactPointerEvent<HTMLButtonElement>) => {
+        if (e.button === 0) setHeld({ action: current, button: e.currentTarget });
+      },
+      onPointerCancel: cancel,
+      onBlur: cancel,
+      onKeyDown: (e: KeyboardEvent<HTMLButtonElement>) => {
+        if (e.key === " " && !e.repeat) setHeld({ action: current, button: e.currentTarget });
+      },
+      onClick: () => {
+        cancel();
+        action.run();
+      },
+    },
+  };
+}
+
 /**
  * The one question every title page asks: what do you want? Picking an
  * option re-scopes the search; the button grabs roarr's best pick for it.
@@ -141,8 +191,10 @@ export function GetCard({
   onValueChange,
   cta,
   onGet,
-  busy,
+  grabber,
+  confirmation,
   plan,
+  queuedCount,
   wantedCount,
   search,
   units,
@@ -155,9 +207,11 @@ export function GetCard({
   value: string;
   onValueChange: (v: string) => void;
   cta: string;
-  onGet: () => void;
-  busy: boolean;
+  onGet: (pending: number[] | null) => Promise<void>;
+  grabber: Grabber;
+  confirmation?: string;
   plan: LivePlan;
+  queuedCount: number;
   wantedCount: number;
   search: ReturnType<typeof useSearch>;
   units: string;
@@ -167,9 +221,28 @@ export function GetCard({
   /** The title's language pickers (useTitleLanguages). */
   languages: { audio: ReactNode; subtitles: ReactNode };
 }) {
+  const [submitting, setSubmitting] = useState("");
+  const busy = !!submitting || grabber.busy.size > 0;
   const disabled = wantedCount === 0;
-  const advice = disabled ? undefined : searchAdvice(search, plan);
-  const get = { label: cta, run: onGet };
+  // Price and confirm only pending fills. The grabber needs the whole plan to keep retries disjoint.
+  const picks = search.done && plan.picks.length ? grabber.pendingPicks : null;
+  const uncertain = picks && (picks.length ? picks : plan.picks).some((p) => grabber.results.get(p.release.key)?.unconfirmed);
+  const count = uncertain ? 0 : picks?.reduce((n, p) => n + p.fills.length, 0) ?? wantedCount;
+  const advice = !count || busy || confirmation ? undefined : searchAdvice(search, plan);
+  let label = cta;
+  if (disabled && queuedCount) label = "Already downloading";
+  else if (uncertain) label = "Check Downloads to confirm";
+  else if (!count && picks) label = "Already sent";
+  else if (count < wantedCount) label = `Get ${count} of ${wantedCount} ${units}`;
+  const submit = async () => {
+    setSubmitting(label);
+    try {
+      await onGet(picks ? picks.flatMap((p) => p.fills) : null);
+    } finally {
+      setSubmitting("");
+    }
+  };
+  const get: { label: string; run: () => void } = { label, run: submit };
   const choose = { label: chooseLabel, run: onChoose };
   let primary = get;
   let secondary = choose;
@@ -185,15 +258,17 @@ export function GetCard({
       primary = choose;
       secondary = get;
       break;
-    case "partial":
-      primary = { label: `Get ${wantedCount - plan.missing.length} of ${wantedCount} ${units}`, run: onGet };
-      break;
     case "empty":
       if (onMonitor) {
         primary = { label: "Monitor for new releases", run: onMonitor };
         secondary = get;
       }
   }
+  const { action, handlers } = useGetPress({
+    ...primary,
+    size: primary === get && count && picks ? picks.reduce((n, p) => n + p.release.size, 0) : 0,
+    message: advice?.message,
+  });
   return (
     <div className="rounded-[2px] bg-card p-4">
       {options.length > 1 && (
@@ -224,21 +299,18 @@ export function GetCard({
         </div>
       </div>
 
-      {advice && (
-        <p role="status" className="mb-3 text-[13px] text-muted-foreground">
-          {advice.message}
-        </p>
-      )}
-      <Button size="lg" className="w-full justify-between" disabled={disabled || busy || search.retrying} onClick={primary.run}>
+      <Button size="lg" className="w-full justify-between" disabled={!count || busy || !!confirmation || search.retrying} {...handlers}>
         <span className="flex min-w-0 items-center gap-2 truncate">
           {(busy || search.retrying) && <Spinner className="size-4" />}
-          {search.retrying ? "Retrying search…" : primary.label}
+          {confirmation || submitting || (search.retrying ? "Retrying search…" : action.label)}
         </span>
-        {primary.run === onGet && plan.picks.length > 0 && plan.size > 0 && <span className="font-mono text-[12px] tabular">{bytes(plan.size)}</span>}
+        {!busy && !confirmation && !search.retrying && action.size > 0 && <span className="font-mono text-[12px] tabular">{bytes(action.size)}</span>}
       </Button>
       <Button variant="outline" className="mt-2 w-full justify-start" onClick={secondary.run} disabled={disabled || busy}>
         {secondary.label}
       </Button>
+      {action.message && <p role="status" className="mt-3 text-[13px] text-muted-foreground">{action.message}</p>}
+      {queuedCount > 0 && !disabled && <p className="mt-3 text-[13px] text-muted-foreground">Skipping {queuedCount} already downloading.</p>}
     </div>
   );
 }
