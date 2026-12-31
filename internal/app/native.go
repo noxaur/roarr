@@ -358,12 +358,13 @@ func (n *Native) Track(j NativeJob) error {
 			n.mu.Unlock()
 			return n.save()
 		}
+		added := set(j.Wanted)
 		j = *old
 		j.Wanted, j.Files = wanted, slices.Clone(old.Files)
 		j.CompletedAt = time.Time{}
 		for i := range j.Files {
 			f := &j.Files[i]
-			if f.Skipped && !n.wanted(old, f.Placement) && n.wanted(&j, f.Placement) {
+			if f.Skipped && assigned(f.Placement, added) {
 				f.Skipped, f.Note = false, ""
 			}
 		}
@@ -855,6 +856,15 @@ func (n *Native) plan(ctx context.Context, c *Clients, j *NativeJob, files []qbi
 	}
 }
 
+func assigned(p importer.Placement, wanted map[[2]int]bool) bool {
+	for _, e := range p.Episodes {
+		if wanted[[2]int{p.Season, e}] {
+			return true
+		}
+	}
+	return false
+}
+
 // placements plans source files against a title. index gives the
 // torrent file index of a path; files missing from it (unpacked from an
 // archive) get index -1.
@@ -867,44 +877,27 @@ func (n *Native) placements(j *NativeJob, title importer.Title, src []importer.S
 	}
 	var ps []importer.Placement
 	var skips []importer.Skip
+	var protected map[[2]int]bool
+	wanted := set(j.Wanted)
 	if j.Kind == media.Movie {
 		ps, skips = importer.PlanMovie(src, j.Release, title)
 	} else {
-		ps, skips = importer.PlanTV(src, j.Release, title)
+		ps, skips, protected = importer.PlanTVSelection(src, j.Release, title, n.Importer(), wanted)
 	}
 	nf := make([]NativeFile, 0, len(ps))
-	var unrequested []int
-	episodes := map[int][]int{}
-	for i, p := range ps {
+	for _, p := range ps {
 		f := NativeFile{Placement: p, Index: idx(p.Video.Rel), Size: p.Video.Size}
 		for _, s := range p.Subtitles {
 			f.SubIndexes = append(f.SubIndexes, idx(s.File.Rel))
 		}
-		if j.Kind == media.TV && !n.wanted(j, p) {
-			if len(j.Wanted) > 0 {
+		if j.Kind == media.TV && len(wanted) > 0 {
+			if !assigned(p, wanted) {
 				f.Skipped, f.Note = true, "outside the selection"
-			} else {
-				unrequested = append(unrequested, i)
-				episodes[p.Season] = append(episodes[p.Season], p.Episodes...)
 			}
+		} else if j.Kind == media.TV && !slices.ContainsFunc(p.Episodes, func(e int) bool { return !protected[[2]int{p.Season, e}] }) {
+			f.Skipped, f.Note = true, "already in the library"
 		}
 		nf = append(nf, f)
-	}
-	if len(unrequested) > 0 {
-		have := n.Importer().ExistingEpisodes(title, episodes)
-		for _, i := range unrequested {
-			p := ps[i]
-			need := false
-			for _, e := range p.Episodes {
-				if !have[[2]int{p.Season, e}] {
-					need = true
-					break
-				}
-			}
-			if !need {
-				nf[i].Skipped, nf[i].Note = true, "already in the library"
-			}
-		}
 	}
 	var skipped []string
 	for _, s := range skips {
@@ -991,16 +984,6 @@ func removeUnpacked(dirs []string) {
 			slog.Warn("native: could not remove unpacked files", "dir", d, "err", err)
 		}
 	}
-}
-
-// wanted reports whether the user asked for any episode of p.
-func (n *Native) wanted(j *NativeJob, p importer.Placement) bool {
-	for _, w := range j.Wanted {
-		if w[0] == p.Season && slices.Contains(p.Episodes, w[1]) {
-			return true
-		}
-	}
-	return false
 }
 
 func (n *Native) syncProgress(j *NativeJob, files []qbit.File) map[int]qbit.File {
@@ -1109,6 +1092,7 @@ func (n *Native) importReady(ctx context.Context, j *NativeJob, t qbit.Torrent, 
 	n.libMu.Lock()
 	defer n.libMu.Unlock()
 	im := n.Importer()
+	wanted := set(j.Wanted)
 	changed := 0
 	for _, i := range ready {
 		n.mu.Lock()
@@ -1120,10 +1104,12 @@ func (n *Native) importReady(ctx context.Context, j *NativeJob, t qbit.Torrent, 
 		p := f.Placement
 		p.Video.Path = n.resolve(t, p.Video.Rel)
 		p.Subtitles = finishedSubs(f)
-		replace := j.Kind == media.Movie || n.wanted(j, p)
 		// Verification judges subtitles by name and size, so ones still
 		// downloading count.
-		res, err := im.Import(ctx, importer.Request{Title: title, Placement: p, Release: j.Release, Hash: j.Hash, Replace: replace, Subtitles: f.Placement.Subtitles})
+		res, err := im.Import(ctx, importer.Request{
+			Title: title, Placement: p, Release: j.Release, Hash: j.Hash,
+			Replace: j.Kind == media.Movie, ReplaceEpisodes: wanted, Subtitles: f.Placement.Subtitles,
+		})
 		// A restart can leave the library commit ahead of native.json.
 		if res.Skipped && res.Path != "" {
 			if rec, ok := n.store.Record(res.Path); ok && rec.Hash == j.Hash && rec.TitleKey == j.TitleKey {
