@@ -86,16 +86,25 @@ Server-sent events from `/api/search`, The Expanse (6 seasons), 7 indexers:
 | then click S02E05 | **0.01 s** | cached by the prefetch |
 | reopen the show page | 0.01 s | — |
 
-Two follow-ups came out of this:
+These timings shaped how long roarr waits.
 
 - **Negative caching.** A failed or timed-out query is remembered for 90 s.
   Before that, the "warm" run still waited the full 30 s timeout for the
   hanging indexer on every search.
-- **Auto mode does not wait for everything.** It grabs once every wanted
-  episode is covered and the plan has not changed for 2 s, with at least
-  2.5 s elapsed. Measured: a three-movie collection decided after 8.6 s,
-  and a whole show (62 episodes) after 2.6 s. Queries already sent to slow
-  indexers still fill the cache; the ones still queued are dropped.
+- **Auto mode does not wait for everything.** With queries outstanding,
+  a complete plan can go ahead after 2.5 s if it has stayed the same for
+  2 s. A better source can reorder releases without changing which one
+  fills each item, so a change of order alone leaves the timer running. The
+  final grab uses the latest source and rank. Queries already sent to
+  slow indexers still fill the cache. Those still queued are dropped.
+  Exhausting the search ends the wait immediately, even with gaps.
+  A three-movie collection decided after 8.6 s and a whole show
+  (62 episodes) after 2.6 s.
+- **Interactive Get shares two minutes between lookup, search and grabs.**
+  Serial indexer timeouts can consume all two minutes. Get reserves the
+  last 20 s for available picks to allow for two 8 s history checks and
+  the pushes. A short fixed wait for partial results would miss late
+  coverage. Without an eligible pick, the search can use the full budget.
 
 ## 3. Watch-first: the download order for a season pack
 

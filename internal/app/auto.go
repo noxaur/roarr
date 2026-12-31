@@ -35,6 +35,8 @@ type AutoRequest struct {
 	// keeps only what is still monitored: a delete or an unmonitor can land
 	// while the search runs.
 	Monitored bool `json:"-"`
+
+	grabAt time.Time // when interactive Get should submit the available picks
 }
 
 // cutoff marks releases below the quality cutoff rejected for an upgrade
@@ -75,12 +77,18 @@ type AutoGrab struct {
 // see what is already downloading: it would grab those titles again.
 var errQueueUnknown = errors.New("the download queue could not be loaded, so nothing was grabbed")
 
-// Auto searches, waits until the best plan is stable, and grabs it.
-//
-// It does not wait for the slowest indexer when it does not have to: once
-// every wanted episode is covered and the plan has not changed for a short
-// quiet period, the plan is taken. Slow indexers keep filling the cache.
+// Auto handles interactive Get. Background searches call runAuto directly
+// so they can spend their full budget waiting for coverage.
 func (a *App) Auto(ctx context.Context, r AutoRequest) (AutoResult, error) {
+	if deadline, ok := ctx.Deadline(); ok {
+		// Allow two 8s history confirmations plus the pushes. Keep at
+		// least three quarters of a shorter budget for lookup and search.
+		r.grabAt = deadline.Add(-min(20*time.Second, time.Until(deadline)/4))
+	}
+	return a.runAuto(ctx, r)
+}
+
+func (a *App) runAuto(ctx context.Context, r AutoRequest) (AutoResult, error) {
 	switch r.Kind {
 	case media.Movie:
 		movies, err := a.autoMovieTargets(ctx, r)
@@ -138,9 +146,16 @@ func (a *App) Auto(ctx context.Context, r AutoRequest) (AutoResult, error) {
 func (a *App) autoEpisodes(ctx context.Context, r AutoRequest, d *SeriesDetail, wanted []int) (AutoResult, error) {
 	sc := scopeFor(d, wanted)
 	var opts []release.Option
-	sess, waited, err := a.searchUntilStable(ctx, Target{Kind: media.TV, Series: d}, sc, func(s *Session) any {
+	sess, waited, err := a.searchUntilStable(ctx, Target{Kind: media.TV, Series: d}, sc, r.grabAt, func(s *Session) any {
 		opts = a.episodeOptions(s, r.Upgrade, opts)
-		return release.PlanEpisodes(wanted, opts)
+		plan := release.PlanEpisodes(wanted, opts)
+		if len(plan.Picks) == 0 {
+			return nil
+		}
+		// A healthier copy can reorder picks without changing their fills.
+		// Only compare in key order. grabPlan replans in rank order.
+		slices.SortFunc(plan.Picks, func(a, b release.Pick) int { return strings.Compare(a.Key, b.Key) })
+		return plan
 	})
 	if err != nil {
 		return AutoResult{}, err
@@ -237,8 +252,12 @@ func (a *App) autoMovies(ctx context.Context, r AutoRequest, movies []*MovieDeta
 	if len(movies) == 0 {
 		return AutoResult{Message: "Nothing is missing."}, nil
 	}
-	sess, waited, err := a.searchUntilStable(ctx, Target{Kind: media.Movie, Movies: movies}, Scope{}, func(s *Session) any {
-		return a.liveMoviePicks(s, len(movies), r.Upgrade)
+	sess, waited, err := a.searchUntilStable(ctx, Target{Kind: media.Movie, Movies: movies}, Scope{}, r.grabAt, func(s *Session) any {
+		picks := a.liveMoviePicks(s, len(movies), r.Upgrade)
+		if len(picks.best) == 0 {
+			return nil
+		}
+		return picks
 	})
 	if err != nil {
 		return AutoResult{}, err
@@ -531,9 +550,10 @@ func scopeFor(d *SeriesDetail, wanted []int) Scope {
 	return sc
 }
 
-// searchUntilStable returns after the minimum wait if the plan covers
-// the selection and has stayed unchanged for the quiet period.
-func (a *App) searchUntilStable(ctx context.Context, t Target, sc Scope, decide func(*Session) any) (*Session, int, error) {
+// searchUntilStable waits for a complete, quiet plan or search exhaustion.
+// Near the caller's deadline, take a partial plan too. decide returns nil
+// while there is nothing eligible to submit.
+func (a *App) searchUntilStable(ctx context.Context, t Target, sc Scope, grabAt time.Time, decide func(*Session) any) (*Session, int, error) {
 	const (
 		minWait = 2500 * time.Millisecond
 		quiet   = 2 * time.Second
@@ -577,19 +597,22 @@ func (a *App) searchUntilStable(ctx context.Context, t Target, sc Scope, decide 
 	for {
 		select {
 		case err := <-done:
-			if err != nil && !errors.Is(err, context.Canceled) {
+			if ctx.Err() != nil {
+				return nil, 0, ctx.Err()
+			}
+			if err != nil && !errors.Is(err, sctx.Err()) {
 				return nil, 0, err
 			}
 			return live, int(time.Since(start).Milliseconds()), nil
 		case <-tick.C:
 			mu.Lock()
 			stable := last != nil && time.Since(start) > minWait && time.Since(changedAt) > quiet && complete(last)
+			due := last != nil && !grabAt.IsZero() && !time.Now().Before(grabAt)
 			mu.Unlock()
-			if stable {
+			if stable || due {
+				tick.Stop()
 				cancel()
-				<-done
-				slog.Info("auto: plan stable, not waiting for slow indexers", "waited", time.Since(start).Round(time.Millisecond))
-				return live, int(time.Since(start).Milliseconds()), nil
+				slog.Info("auto: stopped waiting for slow indexers", "stable", stable, "waited", time.Since(start).Round(time.Millisecond))
 			}
 		case <-ctx.Done():
 			return nil, 0, ctx.Err()
