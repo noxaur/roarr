@@ -149,6 +149,61 @@ func placements(ps []Placement) []string {
 	return out
 }
 
+func TestPlanTVEpisodeSets(t *testing.T) {
+	title := showTitle(5, 5)
+	for _, tc := range []struct {
+		name   string
+		season int
+		want   []int
+	}{
+		{"S01E01-E03E05", 1, []int{1, 2, 3, 5}},
+		{"S01E01+E03", 1, []int{1, 3}},
+		{"S01E02-S01E04", 1, []int{2, 3, 4}},
+		{"Season 1 Part 1 (Episodes 01-03)", 1, []int{1, 2, 3}},
+		{"Special 02", 0, []int{2}},
+		{"S01 except E03", 0, nil},
+		{"S01E05+S02E01", 0, nil},
+		{"[S01E01] [S02E01]", 0, nil},
+		{"S01 + S02E01-E02", 0, nil},
+	} {
+		name := "The Show " + tc.name + " 1080p"
+		ps, skips := PlanTV(rels(name+".mkv"), name, title)
+		if len(tc.want) == 0 {
+			if len(ps) != 0 || len(skips) != 1 {
+				t.Errorf("%q placed as %+v", name, ps)
+			}
+		} else if len(ps) != 1 || ps[0].Season != tc.season || !reflect.DeepEqual(ps[0].Episodes, tc.want) {
+			t.Errorf("%q placed as %+v, want S%d %v", name, ps, tc.season, tc.want)
+		}
+	}
+}
+
+func TestPlanTVCoverageConstraints(t *testing.T) {
+	if ps, _ := PlanTV(rels("The Show - 03 [1080p].mkv"), "The Show", showTitle(5)); !slices.Equal(placements(ps), []string{"S01E03"}) {
+		t.Fatalf("sole season %v", ps)
+	}
+	title := showTitle(5, 5)
+	ps, _ := PlanTV(rels("Season 1/E01+E03.mkv", "Season 1/E04.mkv", "Season 2/01.mkv"), "Show Complete Series except S02", title)
+	if got := placements(ps); !slices.Equal(got, []string{"S01E01E03", "S01E04"}) {
+		t.Fatalf("placements %v", got)
+	}
+	title.Anime = true
+	ps, _ = PlanTV(rels("[Grp] Show - 03 [1080p].mkv", "The.Show.S01E04.mkv", "The.Show.S01E05.mkv"), "[Grp] Show (01-05) except #03-04 [1080p]", title)
+	if got := placements(ps); !slices.Equal(got, []string{"S01E05"}) {
+		t.Fatalf("absolute exceptions %v", got)
+	}
+	title.Episodes[5].Absolute = 6
+	ps, _ = PlanTV(rels("[Grp] Show - 03 [1080p].mkv", "[Grp] Show 06 [1080p].mkv", "[Grp] Show (04-07).mkv", "[Grp] Show - 06 (S02E02).mkv"), "Show", title)
+	if got := placements(ps); !slices.Equal(got, []string{"S01E03", "S02E01"}) {
+		t.Fatalf("placements %v", got)
+	}
+	title.Partial = true
+	ps, _ = PlanTV(rels("[Grp] Show - 03 [1080p].mkv", "[Grp] Show 06 [1080p].mkv"), "Show", title)
+	if got := placements(ps); !slices.Equal(got, []string{"S02E01"}) {
+		t.Fatalf("partial metadata %v", got)
+	}
+}
+
 func TestPlanTVSingleEpisode(t *testing.T) {
 	files := rels("Season 1/The.Show.S01E02.1080p.WEB-DL.mkv", "Season 1/Subs/1_English.srt", "Season 1/The.Show.S01E03.en.srt")
 	ps, skips := PlanTV(files, "The.Show.S01E02.1080p.WEB-DL", showTitle(8))
@@ -399,6 +454,11 @@ func TestEpisodesOfWithForeignEpisodeIDs(t *testing.T) {
 		{"[Grp] The Show S02 - 15 [1080p].mkv", single, true, 2, []int{3}, true},
 		{"The.Show.S01-S02/The.Show.S02E03.1080p.mkv", multi, false, 2, []int{3}, true},
 		{"The.Show.S01-S02/The.Show.S02E03E04.1080p.m2ts", multi, false, 2, []int{3, 4}, true},
+		{"E03.mkv", release.Parse("The Show S01 Part 2"), false, 1, []int{3}, true},
+		{"Season 2/E01+E03 except E03.mkv", multi, false, 2, []int{1}, true},
+		{"Season 2/E01-E05 except E03.mkv", multi, false, 2, []int{1, 2, 4, 5}, true},
+		{"Season 2/E02 - 5.1.mkv", multi, false, 2, []int{2}, true},
+		{"Season 2/Show E02 E04.mkv", multi, false, 2, []int{2, 4}, true},
 		{"The.Show.S01-S02/Season 2/Episode 05.mkv", multi, false, 2, []int{5}, true},
 		{"The.Show.S01-S02/Season 2/05.mkv", multi, false, 2, []int{5}, true},
 		{`The.Show.S01-S02\Season 1\E07.mpg.!qB`, multi, false, 1, []int{7}, true},

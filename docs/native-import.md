@@ -370,16 +370,21 @@ Limits:
 
 ## Matching rules
 
-- **Video file names:** `S01E02`, `S01E02E03`, `1x02` and anime absolute
-  numbers. The parser is `internal/release`.
+- **Episode sets.** Search and import share the release parser. In
+  `S01E01-E03E05` only the dash fills a range, so E04 stays missing.
+  Explicit parts and exceptions narrow pack coverage. A release may span
+  seasons, but each video has one season folder. A video naming episodes
+  in different seasons is skipped because placing it in either folder
+  would lose the other season's numbers.
 - **Season from a folder:** if the file name has only `E05`, `Episode 5`
   or `05 - Title`, roarr uses the season from the parent folder
   (`Season 2/`). If no folder gives a season, roarr uses the pack name.
-- **Absolute numbers:** roarr calculates them from the episode order
-  when the metadata has none (TMDB has none). It does this only when the
-  episode list is complete. If one TMDB season cannot be loaded, roarr
-  uses no TMDB episode list. If the list can still miss a season, files
-  named only by an absolute number match nothing.
+- **Absolute numbers.** A unique number in the metadata identifies its
+  episode, including specials. For anime, roarr can also count regular
+  episodes from S01E01 when the list is complete and all known numbers
+  agree. A gap could shift every later episode. When `S02 - 06` could
+  name two different episodes by season and absolute number, roarr
+  leaves it unmatched.
 - **Episodes not in the metadata:** a file that names such an episode
   (for example, a new episode that TMDB does not list yet) is still
   placed. roarr keeps all episode numbers from the name. The placement
@@ -620,22 +625,19 @@ hooks can refuse or postpone it, after-import hooks see it once it is in
 import loop starts. They give native imports what arr mode gets from
 polling Sonarr and Radarr, which see nothing of a native import.
 
-- **Verification, before the import.** The first file of a download that
-  reaches the importer is verified, and its verdict counts for the whole
-  download, as in arr mode. A `fail` keeps every file of the download out
-  of the library, stops the download, and replaces it with another release
-  (see [Failed downloads](#failed-downloads-and-the-blocklist)). `warn` and `skip` do not hold a file back, and
-  nothing is checked when verification is off. A dismissed verdict lets a
-  later import of the download through.
-  - Arr mode cannot hold a file back, because Sonarr and Radarr import it
-    themselves. Native mode can, so the fake never reaches Jellyfin.
-  - Only the file that is imported is checked, not the torrent's file
-    list. roarr imports only the videos it planned, so an executable in
-    the torrent never reaches the library. The importer already knows the
-    path, so `VERIFY_PATH_MAP` is not necessary.
-  - The check runs in the import loop, like a copy or an unpack. A check
-    in the background, with the file kept pending until it is done, was
-    rejected: it adds state for a wait of one check per download.
+- **Verification, before the import.** Each finished video is checked
+  before the importer can move an existing file aside. One pack can hold
+  both a playable episode and an audio-only file. Checking on placement
+  lets the first episode play while the others download and keeps an
+  unchecked sibling from inheriting its verdict. Only planned videos
+  reach this hook, so it uses their local paths and matched subtitles.
+  - A failure stops the release and starts [replacement](#failed-downloads-and-the-blocklist).
+    Previously imported episodes stay. Warnings and optional picture
+    skips allow import. A dismissal covers only the selected video.
+  - A skipped stream probe leaves the file pending. This wait is visible
+    in Downloads and survives the import timeout because a missing tool
+    says nothing about the media. See [verification](verify.md) for
+    rechecks after cleanup.
 - **Conversion, after the import.** The library file goes to the same
   transcode queue as an import from the Sonarr/Radarr history, so the
   same rules decide if it is converted. The converter keeps the path, so
