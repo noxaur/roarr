@@ -374,22 +374,23 @@ func (w *WatchFirst) advance(ctx context.Context, c *Clients, j *WatchJob, t qbi
 			w.mu.Unlock()
 		}
 	}
-	w.setMsg(j, "")
-	w.importReady(ctx, c, j, t)
-	if err := w.markImportedBySonarr(ctx, c.Sonarr, j); err != nil {
+	// Track and Remove can save while Sonarr answers. Publish only the
+	// final result, since an unchanged retry won't save again.
+	submitted, message := w.importReady(ctx, c, j, t)
+	if err := w.markImportedBySonarr(ctx, c.Sonarr, j, submitted); err != nil {
+		w.mu.Lock()
+		j.PendingImports = submitted
+		w.mu.Unlock()
 		w.pollError(j, fmt.Errorf("cannot confirm imports in Sonarr: %w", err))
 		return
-	}
-	if t.Progress >= 1 {
-		w.mu.Lock()
-		if j.CompletedAt.IsZero() {
-			j.CompletedAt = time.Now()
-		}
-		w.mu.Unlock()
 	}
 
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	j.PendingImports = nil
+	if t.Progress >= 1 && j.CompletedAt.IsZero() {
+		j.CompletedAt = time.Now()
+	}
 	pending, failed := 0, 0
 	for _, f := range j.Files {
 		if f.Skipped || f.Imported {
@@ -408,14 +409,16 @@ func (w *WatchFirst) advance(ctx context.Context, c *Clients, j *WatchJob, t qbi
 		j.State, j.Message = "failed", "Sonarr could not import "+plural(pending+failed, "episode file")+"."
 	case failed > 0:
 		j.Message = "Sonarr could not import " + plural(failed, "episode file") + "."
+	default:
+		j.Message = message
 	}
 }
 
 // A command can skip individual files or fail after importing them.
 // At torrent completion Sonarr can also import files on its own.
-func (w *WatchFirst) markImportedBySonarr(ctx context.Context, sonarr *arr.Sonarr, j *WatchJob) error {
+func (w *WatchFirst) markImportedBySonarr(ctx context.Context, sonarr *arr.Sonarr, j *WatchJob, pending map[int]string) error {
 	eligible := func(f WatchFile) bool {
-		_, submitted := j.PendingImports[f.Index]
+		_, submitted := pending[f.Index]
 		return (submitted || j.Progress >= 1) && !f.Imported && !f.Skipped && len(f.EpisodeIDs) > 0
 	}
 	w.mu.Lock()
@@ -461,11 +464,10 @@ func (w *WatchFirst) markImportedBySonarr(ctx context.Context, sonarr *arr.Sonar
 				j.FirstReady = at
 			}
 			imported++
-		} else if msg, submitted := j.PendingImports[f.Index]; submitted {
+		} else if msg, submitted := pending[f.Index]; submitted {
 			f.Error = msg
 		}
 	}
-	j.PendingImports = nil
 	w.mu.Unlock()
 	if imported > 0 {
 		slog.Info("watch-first: imported episodes", "title", j.SeriesTitle, "files", imported)
@@ -635,11 +637,11 @@ func (w *priorityWindow) apply(ctx context.Context, c *qbit.Client, hash string)
 }
 
 // importReady imports every completed, not yet imported episode file.
-func (w *WatchFirst) importReady(ctx context.Context, c *Clients, j *WatchJob, t qbit.Torrent) {
+func (w *WatchFirst) importReady(ctx context.Context, c *Clients, j *WatchJob, t qbit.Torrent) (map[int]string, string) {
 	w.mu.Lock()
-	if len(j.PendingImports) > 0 {
+	if pending := j.PendingImports; len(pending) > 0 {
 		w.mu.Unlock()
-		return
+		return pending, ""
 	}
 	var ready []WatchFile
 	for _, f := range j.Files {
@@ -650,7 +652,7 @@ func (w *WatchFirst) importReady(ctx context.Context, c *Clients, j *WatchJob, t
 	hash, seriesID := j.Hash, j.SeriesID
 	w.mu.Unlock()
 	if len(ready) == 0 {
-		return
+		return nil, ""
 	}
 	// Sonarr knows downloads it grabbed (or has seen in its category) by
 	// id; for anything else scan the torrent's folder directly. That works
@@ -673,8 +675,7 @@ func (w *WatchFirst) importReady(ctx context.Context, c *Clients, j *WatchJob, t
 		items, err = c.Sonarr.ManualImportCandidates(ctx, "", folder)
 	}
 	if err != nil {
-		w.setMsg(j, "Sonarr cannot see the download yet: "+err.Error())
-		return
+		return nil, "Sonarr cannot see the download yet: " + err.Error()
 	}
 	var batch []arr.ManualImportItem
 	pending := map[int]string{}
@@ -714,10 +715,11 @@ func (w *WatchFirst) importReady(ctx context.Context, c *Clients, j *WatchJob, t
 		batch = append(batch, it)
 		pending[f.Index] = ""
 	}
+	var message string
 	if len(batch) > 0 {
 		cmd, err := c.Sonarr.ImportFiles(ctx, batch, seriesID)
 		if err != nil {
-			w.setMsg(j, "Sonarr could not start the import: "+err.Error())
+			message = "Sonarr could not start the import: " + err.Error()
 			slog.Warn("watch-first: import failed", "err", err)
 		} else {
 			wctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -740,8 +742,8 @@ func (w *WatchFirst) importReady(ctx context.Context, c *Clients, j *WatchJob, t
 			j.Files[i].Error = reason
 		}
 	}
-	j.PendingImports = pending
 	w.mu.Unlock()
+	return pending, message
 }
 
 func matchImportItem(items []arr.ManualImportItem, file WatchFile, planned []WatchFile) (arr.ManualImportItem, bool) {

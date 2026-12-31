@@ -149,7 +149,7 @@ func TestWatchMarkImportedBySonarr(t *testing.T) {
 	check := func(stage string, want int32) {
 		t.Helper()
 		before := gets.Load()
-		w.markImportedBySonarr(t.Context(), sonarr, j)
+		w.markImportedBySonarr(t.Context(), sonarr, j, nil)
 		got := gets.Load() - before
 		if got != want {
 			t.Errorf("%s: %d Sonarr GETs, want %d", stage, got, want)
@@ -304,6 +304,52 @@ func TestWatchTickSavesOnlyChanges(t *testing.T) {
 		t.Fatalf("stale error after recovery: %+v", j)
 	}
 	poll(0)
+}
+
+func TestWatchImportRetrySurvivesConcurrentTrack(t *testing.T) {
+	for _, during := range []string{"manualimport", "episode"} {
+		t.Run(during, func(t *testing.T) {
+			var w *WatchFirst
+			var attempts atomic.Int32
+			w = testWatch(t, func(rw http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/v3/"+during && attempts.Add(1) == 2 {
+					w.Track(WatchJob{Hash: "def"})
+				}
+				switch r.URL.Path {
+				case "/api/v2/torrents/info":
+					fmt.Fprint(rw, `[{"hash":"abc","state":"downloading","progress":0.5}]`)
+				case "/api/v2/torrents/files":
+					fmt.Fprint(rw, `[{"index":0,"name":"01.mkv","progress":1}]`)
+				case "/api/v3/manualimport", "/api/v3/command":
+					if during == "episode" && r.URL.Path == "/api/v3/manualimport" {
+						fmt.Fprint(rw, `[{"path":"/dl/01.mkv"}]`)
+						return
+					}
+					http.Error(rw, "unavailable", http.StatusServiceUnavailable)
+				case "/api/v3/episode":
+					fmt.Fprint(rw, `[{"id":101,"hasFile":false}]`)
+				default:
+					t.Errorf("unexpected request %s", r.URL)
+				}
+			})
+			w.Track(WatchJob{Hash: "abc", SeriesID: 7, Started: true, Files: []WatchFile{
+				{Name: "01.mkv", EpisodeIDs: []int{101}},
+			}})
+			w.tick(t.Context())
+			want := w.jobs["abc"].Message
+			if !strings.Contains(want, "unavailable") {
+				t.Fatalf("expected an import error, got %q", want)
+			}
+			w.tick(t.Context())
+			restarted := newWatchFirst(w.app, filepath.Dir(w.path))
+			if restarted.jobs["def"] == nil {
+				t.Fatal("missing concurrent grab")
+			}
+			if j := restarted.jobs["abc"]; j == nil || j.Message != want || len(j.PendingImports) != 0 {
+				t.Fatalf("restored a transient import state: %+v", j)
+			}
+		})
+	}
 }
 
 func TestWatchTickSharesQueueForMissingHashes(t *testing.T) {
