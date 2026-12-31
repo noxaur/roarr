@@ -39,11 +39,20 @@ interface RankedOption {
 }
 
 // Go compares UTF-8 strings in code point order. JS compares UTF-16 units.
+const surrogate = /[\uD800-\uDBFF]/;
 function keyBefore(a: string, b: string) {
+  if (!surrogate.test(a) && !surrogate.test(b)) return a < b;
   for (let i = 0; i < a.length && i < b.length; i++) {
     if (a[i] !== b[i]) return a.codePointAt(i)! < b.codePointAt(i)!;
   }
   return a.length < b.length;
+}
+
+function compareCovers(a: number[], b: number[]) {
+  for (let i = 0; i < Math.min(a.length, b.length); i++) {
+    if (a[i] !== b[i]) return a[i] - b[i];
+  }
+  return a.length - b.length;
 }
 
 function better(a: RankedOption, b: RankedOption, opts: Option[]) {
@@ -52,10 +61,7 @@ function better(a: RankedOption, b: RankedOption, opts: Option[]) {
   const x = opts[a.index], y = opts[b.index];
   if (x.score !== y.score) return x.score > y.score;
   if (x.key !== y.key) return keyBefore(x.key, y.key);
-  for (let i = 0; i < Math.min(x.covers.length, y.covers.length); i++) {
-    if (x.covers[i] !== y.covers[i]) return x.covers[i] < y.covers[i];
-  }
-  return x.covers.length < y.covers.length;
+  return compareCovers(x.covers, y.covers) < 0;
 }
 
 function siftDown(heap: RankedOption[], i: number, opts: Option[]) {
@@ -78,8 +84,9 @@ export function planEpisodes(wanted: number[], opts: Option[]): Plan {
 function planWithHeap(wanted: number[], opts: Option[], compact: boolean): Plan {
   const remaining = new Set(wanted);
   const one = remaining.size === 1;
-  // On a large show, keep one heap slot per episode for all its singles.
-  const singles = compact && remaining.size > MAX_PLAN_EPISODES ? new Map<number, number>() : undefined;
+  // Variants with identical covers lose fills together. The first ID and
+  // length give a likely match, then check the entire cover list.
+  const slots = compact && remaining.size > MAX_PLAN_EPISODES ? new Array<Map<number, number>>() : undefined;
   const used = new Set<string>();
   const picks: Pick[] = [];
   if (!remaining.size) return { picks, missing: [] };
@@ -103,13 +110,14 @@ function planWithHeap(wanted: number[], opts: Option[], compact: boolean): Plan 
       if (better(candidate, heap[0], opts)) heap[0] = candidate;
       continue;
     }
-    if (singles && o.covers.length === 1) {
-      const pos = singles.get(o.covers[0]);
-      if (pos !== undefined) {
+    if (slots) {
+      const group = slots[o.covers.length] ??= new Map<number, number>();
+      const pos = group.get(o.covers[0]);
+      if (pos !== undefined && compareCovers(o.covers, opts[heap[pos].index].covers) === 0) {
         if (better(candidate, heap[pos], opts)) heap[pos] = candidate;
         continue;
       }
-      singles.set(o.covers[0], heap.length);
+      group.set(o.covers[0], heap.length);
     }
     heap.push(candidate);
   }
@@ -122,10 +130,11 @@ function planWithHeap(wanted: number[], opts: Option[], compact: boolean): Plan 
   while (remaining.size && heap.length && heap[0].rate > 0) {
     const best = heap[0];
     const o = opts[best.index];
-    const fills = used.has(o.key) ? [] : o.covers.filter((id) => remaining.has(id));
-    if (singles && !fills.length && o.covers.length === 1 && remaining.has(o.covers[0])) {
-      // Conflicting keys can make a runner-up single necessary.
-      return planWithHeap(wanted, opts, false);
+    const fills = o.covers.filter((id) => remaining.has(id));
+    if (used.has(o.key)) {
+      // Conflicting keys can make a runner-up necessary.
+      if (slots && fills.length) return planWithHeap(wanted, opts, false);
+      fills.length = 0;
     }
     if (fills.length > 0 && fills.length < best.count) {
       best.count = fills.length;

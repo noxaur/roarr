@@ -94,13 +94,14 @@ func planEpisodes(wanted []int, opts []Option, compact bool) Plan {
 		return Plan{}
 	}
 
-	// On a large show keep one heap slot per episode for all its singles.
-	// Once the best one loses its fill, all the others have lost it too.
+	// Variants with identical covers lose fills together. On large shows
+	// look up a likely match cheaply, then check the entire cover list.
+	type span struct{ first, size int }
 	var heap []rankedOption
-	var singles map[int]int
+	var slots map[span]int
 	one := len(remaining) == 1
 	if compact && len(remaining) > maxPlanEpisodes {
-		singles = make(map[int]int, len(remaining))
+		slots = make(map[span]int, len(remaining))
 		heap = make([]rankedOption, 0, min(len(opts), 2*len(remaining)))
 	} else if !one {
 		heap = make([]rankedOption, 0, len(opts))
@@ -140,14 +141,15 @@ func planEpisodes(wanted []int, opts []Option, compact bool) Plan {
 			}
 			continue
 		}
-		if singles != nil && len(o.Covers) == 1 {
-			if pos, ok := singles[o.Covers[0]]; ok {
+		if slots != nil {
+			group := span{o.Covers[0], len(o.Covers)}
+			if pos, ok := slots[group]; ok && slices.Equal(o.Covers, opts[heap[pos].index].Covers) {
 				if candidate.better(heap[pos], opts) {
 					heap[pos] = candidate
 				}
 				continue
 			}
-			singles[o.Covers[0]] = len(heap)
+			slots[group] = len(heap)
 		}
 		heap = append(heap, candidate)
 	}
@@ -176,8 +178,8 @@ func planEpisodes(wanted []int, opts []Option, compact bool) Plan {
 					fills = append(fills, id)
 				}
 			}
-		} else if singles != nil && len(o.Covers) == 1 && remaining[o.Covers[0]] {
-			// Conflicting keys can make a runner-up single necessary.
+		} else if slots != nil && slices.ContainsFunc(o.Covers, func(id int) bool { return remaining[id] }) {
+			// Conflicting keys can make a runner-up necessary.
 			return planEpisodes(wanted, opts, false)
 		}
 		if len(fills) > 0 && len(fills) < best.count {

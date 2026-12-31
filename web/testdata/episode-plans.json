@@ -206,10 +206,10 @@
     "wanted": [1],
     "options": [
       { "key": "𐐨", "score": 70, "rejected": false, "covers": [1] },
-      { "key": "한", "score": 70, "rejected": false, "covers": [1] }
+      { "key": "Ａ", "score": 70, "rejected": false, "covers": [1] }
     ],
     "expected": {
-      "picks": [{ "key": "한", "fills": [1], "extras": 0 }]
+      "picks": [{ "key": "Ａ", "fills": [1], "extras": 0 }]
     }
   },
   {
@@ -287,6 +287,23 @@
         { "key": "shared", "fills": [1], "extras": 0 },
         { "key": "rest", "fills": [3, 4, 5, 6, 7, 8, 9, 10, 11], "extras": 0 },
         { "key": "backup", "fills": [2], "extras": 0 }
+      ]
+    }
+  },
+  {
+    "name": "keeps distinct packs sharing a start and length while comparing identical variants",
+    "wanted": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+    "options": [
+      { "key": "z", "score": 80, "rejected": false, "covers": [1, 2, 3, 4, 5, 6] },
+      { "key": "a", "score": 80, "rejected": false, "covers": [1, 2, 3, 4, 5, 6] },
+      { "key": "b", "score": 80, "rejected": false, "covers": [1, 7, 8, 9, 10, 11] },
+      { "key": "single", "score": 70, "rejected": false, "covers": [12] }
+    ],
+    "expected": {
+      "picks": [
+        { "key": "a", "fills": [1, 2, 3, 4, 5, 6], "extras": 0 },
+        { "key": "b", "fills": [7, 8, 9, 10, 11], "extras": 0 },
+        { "key": "single", "fills": [12], "extras": 0 }
       ]
     }
   }
