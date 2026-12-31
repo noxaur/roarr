@@ -14,12 +14,14 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/cookiejar"
+	"net/http/httptrace"
 	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/noxaur/roarr/internal/httpx"
@@ -123,6 +125,7 @@ func (c *Client) tryLogin(ctx context.Context) error {
 }
 
 func (c *Client) do(ctx context.Context, method, path string, form url.Values, payload []byte, contentType string, out any) (err error) {
+	add := path == "/api/v2/torrents/add"
 	defer func() {
 		if err != nil {
 			err = fmt.Errorf("%s: %w", strings.TrimPrefix(path, "/api/v2/"), err)
@@ -170,9 +173,21 @@ func (c *Client) do(ctx context.Context, method, path string, form url.Values, p
 			req.Header.Set("Content-Type", ct)
 		}
 		req.Header.Set("Referer", c.Base)
+		var submitted *atomic.Bool
+		if add {
+			// A failed login or dial never submitted a torrent.
+			submitted = new(atomic.Bool)
+			req = req.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+				WroteRequest: func(info httptrace.WroteRequestInfo) { submitted.Store(info.Err == nil) },
+			}))
+		}
 		res, err := c.http.Do(req)
 		if err != nil {
-			return httpx.TransportError("qbittorrent", err)
+			err = httpx.TransportError("qbittorrent", err)
+			if add && submitted.Load() {
+				return fmt.Errorf("%w: %w", ErrAddUnconfirmed, err)
+			}
+			return err
 		}
 		denied := res.StatusCode == http.StatusForbidden || res.StatusCode == http.StatusUnauthorized
 		if denied && attempt == 0 && c.Password != "" {
@@ -192,19 +207,25 @@ func (c *Client) do(ctx context.Context, method, path string, form url.Values, p
 		if res.StatusCode >= 300 {
 			b, _ := io.ReadAll(io.LimitReader(res.Body, 512))
 			msg := strings.TrimSpace(string(b))
-			if msg == "" || strings.HasPrefix(msg, "<") || path == "/api/v2/torrents/add" {
+			if msg == "" || strings.HasPrefix(msg, "<") || add {
 				msg = http.StatusText(res.StatusCode)
 			}
 			failure := &httpx.Error{Service: "qbittorrent", Status: res.StatusCode, Message: msg}
 			switch {
-			case path == "/api/v2/torrents/add" && (res.StatusCode == http.StatusConflict || res.StatusCode == http.StatusUnsupportedMediaType):
+			case add && (res.StatusCode == http.StatusConflict || res.StatusCode == http.StatusUnsupportedMediaType):
 				return fmt.Errorf("%w: %w", ErrRejected, failure)
+			case add && (res.StatusCode >= 500 || res.StatusCode == http.StatusRequestTimeout):
+				return fmt.Errorf("%w: %w", ErrAddUnconfirmed, failure)
 			case path == "/api/v2/torrents/start" && res.StatusCode == http.StatusNotFound:
 				return c.do(ctx, http.MethodPost, "/api/v2/torrents/resume", form, nil, "", nil)
 			}
 			return failure
 		}
-		return decodeResponse(res.Body, out)
+		err = decodeResponse(res.Body, out)
+		if add && err != nil {
+			return fmt.Errorf("%w: %w", ErrAddUnconfirmed, err)
+		}
+		return err
 	}
 }
 
@@ -444,6 +465,9 @@ type Add struct {
 // ErrRejected means the add was explicitly refused. A duplicate may already exist.
 var ErrRejected = errors.New("qBittorrent refused the torrent (invalid, unreachable link, or already added)")
 
+// ErrAddUnconfirmed means an add reached the wire but its outcome is unknown.
+var ErrAddUnconfirmed = errors.New("could not confirm the add to qBittorrent")
+
 // SetCategory moves torrents into a category (created on the fly by add, but
 // not by this call, so create it first when needed).
 func (c *Client) SetCategory(ctx context.Context, hash, category string) error {
@@ -510,7 +534,7 @@ func (c *Client) AddWithID(ctx context.Context, a Add) (string, error) {
 			return "", ErrRejected
 		}
 	}
-	return "", errors.New("qbittorrent: unexpected torrents/add response")
+	return "", fmt.Errorf("%w: unexpected torrents/add response", ErrAddUnconfirmed)
 }
 
 // DefaultSavePath is where qBittorrent saves torrents added without a

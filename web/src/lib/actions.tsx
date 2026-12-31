@@ -11,7 +11,12 @@ const checkDownloads = { message: "Check the download queue before trying again"
 
 export function grabFailure(result: GrabResult, review: () => void) {
   if (result.retryable) return { message: "Couldn’t grab a release", action: { label: "Pick manually", onClick: review } };
+  if (result.rejections?.length) return { message: "Release declined", action: { label: "Review", onClick: review } };
   return checkDownloads;
+}
+
+export function grabWarnings(results: GrabResult[]) {
+  return [...new Set(results.map((r) => r.unconfirmed ? r.message : r.warning).filter(Boolean))].join(" ");
 }
 
 /** Returns the first confirmed grab for navigation, or null if none was confirmed. */
@@ -22,6 +27,7 @@ export async function autoGet(body: AutoBody, what: string, recovery?: { review:
     const grabs = res.grabs ?? [];
     const ok = grabs.filter((g) => g.result.ok && !g.result.unconfirmed);
     const unconfirmed = grabs.filter((g) => g.result.unconfirmed);
+    const warnings = grabWarnings(grabs.map((g) => g.result));
     const missing = res.missing?.length ?? 0;
     const sent = ok.reduce((n, g) => n + g.fills, 0);
     // Auto can skip queued or owned targets without listing them as missing.
@@ -32,11 +38,12 @@ export async function autoGet(body: AutoBody, what: string, recovery?: { review:
     if (unconfirmed.length) {
       const { message, action } = checkDownloads;
       const title = sent ? `Sent ${sent} of ${total} for ${what}. ${message}` : message;
-      toast.warning(title, { id, action, description: unconfirmed[0].result.message, duration: 12000 });
+      toast.warning(title, { id, action, description: warnings, duration: 12000 });
       return progress;
     }
     if (progress?.complete) {
-      toast.success(res.message, { id });
+      if (warnings) toast.warning(res.message, { id, duration: 12000 });
+      else toast.success(res.message, { id });
     } else if (!grabs.length && !missing) {
       toast.info(res.message, { id });
     } else {
@@ -60,6 +67,7 @@ export async function autoGet(body: AutoBody, what: string, recovery?: { review:
         description: (
           <div>
             {sent ? next?.message ?? (missing ? "No suitable release for the rest." : "The rest may already be on disk or in the queue.") : what}
+            {warnings && <p>{warnings}</p>}
             {!next && !action && <p>Try again when new releases are available.</p>}
             {grabs.length > 0 && (
               <details className="mt-1 max-h-40 overflow-auto">

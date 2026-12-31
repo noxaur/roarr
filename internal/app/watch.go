@@ -54,6 +54,8 @@ type WatchJob struct {
 	FirstReady  time.Time   `json:"firstReady,omitempty"` // when episode 1 became watchable
 	CompletedAt time.Time   `json:"completedAt,omitempty"`
 
+	PendingCategory *string `json:"pendingCategory,omitempty"`
+
 	PreviousFiles map[int]int `json:"previousFiles,omitempty"` // wanted episode to original Sonarr file ID, zero if missing
 	// File index to failure message if Sonarr's episode list cannot confirm
 	// the command. An empty message allows retrying a failed submission.
@@ -97,11 +99,10 @@ const (
 
 func newWatchFirst(a *App, dir string) *WatchFirst {
 	w := &WatchFirst{app: a, path: filepath.Join(dir, "watch.json"), jobs: map[string]*WatchJob{}, kick: make(chan struct{}, 1), jfAt: map[int]time.Time{}, jfPending: map[int]bool{}}
-	var jobs []*WatchJob
-	if loadState(w.path, &jobs) {
-		for _, j := range jobs {
-			w.jobs[jobKey(j)] = j
-		}
+	jobs, retry := loadJobs[WatchJob](w.path)
+	w.saveFailed = retry
+	for _, j := range jobs {
+		w.jobs[jobKey(j)] = j
 	}
 	return w
 }
@@ -144,7 +145,7 @@ func (w *WatchFirst) addQueued(seriesID int, queued map[int]bool) {
 }
 
 // Track starts watching a pack.
-func (w *WatchFirst) Track(j WatchJob) {
+func (w *WatchFirst) Track(j WatchJob) error {
 	j.Hash = strings.ToLower(j.Hash)
 	j.Created = time.Now()
 	if j.Files == nil {
@@ -157,7 +158,7 @@ func (w *WatchFirst) Track(j WatchJob) {
 		wanted := mergeAssignments(old.Wanted, j.Wanted)
 		if len(wanted) == len(old.Wanted) {
 			w.mu.Unlock()
-			return
+			return w.save()
 		}
 		j = *old
 		j.Wanted, j.Files = wanted, slices.Clone(old.Files)
@@ -165,11 +166,12 @@ func (w *WatchFirst) Track(j WatchJob) {
 	}
 	w.jobs[key] = &j
 	w.mu.Unlock()
-	w.save()
+	err := w.saveJobs(true)
 	select {
 	case w.kick <- struct{}{}:
 	default:
 	}
+	return err
 }
 
 // Jobs returns a snapshot of all jobs.
@@ -196,10 +198,14 @@ func (w *WatchFirst) Remove(key string) {
 	w.save()
 }
 
-func (w *WatchFirst) save() {
+func (w *WatchFirst) save() error {
+	return w.saveJobs(false)
+}
+
+func (w *WatchFirst) saveJobs(tracking bool) error {
 	w.saveMu.Lock()
 	defer w.saveMu.Unlock()
-	err := writeJobState(w.path, &w.mu, w.jobs)
+	err := writeJobState(w.path, &w.mu, w.jobs, tracking, w.saveFailed)
 	w.mu.Lock()
 	firstFailure := err != nil && !w.saveFailed
 	w.saveFailed = err != nil
@@ -207,6 +213,7 @@ func (w *WatchFirst) save() {
 	if firstFailure {
 		slog.Error("could not save watch state", "err", err)
 	}
+	return err
 }
 
 func (w *WatchFirst) loop(ctx context.Context) {
@@ -317,6 +324,15 @@ func (w *WatchFirst) step(ctx context.Context, c *Clients, j *WatchJob, queue *w
 		return w.timeout(j, time.Now(), startTimeout, "torrent never appeared in qBittorrent")
 	}
 	t := ts[0]
+	if j.PendingCategory != nil {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if t.Category != *j.PendingCategory {
+			j.State, j.Message = "failed", "Cannot confirm this add. The torrent belongs to another qBittorrent category."
+		}
+		j.PendingCategory = nil
+		return true
+	}
 	if j.AlternateID != "" {
 		w.mu.Lock()
 		if w.jobs[hash] != j {
