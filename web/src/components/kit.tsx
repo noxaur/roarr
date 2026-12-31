@@ -96,7 +96,7 @@ export function Bar({ value, label, className, tone = "live", segments = 20, str
 /** A strip of state cells: a title's episodes, a release's cover, a mini grid. */
 export function CellStrip({ cells, className }: { cells: Tone[]; className?: string }) {
   return (
-    <span aria-hidden className={cn("flex flex-wrap gap-1", className)}>
+    <span data-cells aria-hidden className={cn("flex flex-wrap gap-1", className)}>
       {cells.map((t, i) => (
         <i key={i} className={cn("block size-2 shrink-0 rounded-[1px]", fill[t])} />
       ))}

@@ -18,6 +18,7 @@ export interface Box {
 interface Options {
   selected: Set<string>;
   onChange: (next: Set<string>) => void;
+  intersect?: (box: Box, selected: Set<string>) => void;
   /** Start painting straight away on drag (lists) instead of drawing a box. */
   paintOnDrag?: boolean;
   /** Whether a plain click on empty space clears the selection. */
@@ -26,11 +27,11 @@ interface Options {
 
 const INTERACTIVE = "input,textarea,select,button,[role=menuitem],[role=dialog],[role=checkbox],[data-no-select]";
 
-export function usePointerSelect({ selected, onChange, paintOnDrag = false, clearOnBlankClick = true }: Options) {
+export function usePointerSelect({ selected, onChange, intersect, paintOnDrag = false, clearOnBlankClick = true }: Options) {
   const [box, setBox] = useState<Box | null>(null);
   const swallow = useRef(false);
-  const latest = useRef(selected);
-  latest.current = selected;
+  const latest = useRef({ selected, intersect });
+  latest.current = { selected, intersect };
 
   const onMouseDown = useCallback(
     (e: ReactMouseEvent) => {
@@ -43,7 +44,7 @@ export function usePointerSelect({ selected, onChange, paintOnDrag = false, clea
       const sy = e.clientY;
       const startY = sy + window.scrollY;
       const modified = e.shiftKey || e.metaKey || e.ctrlKey;
-      const base = latest.current;
+      const base = latest.current.selected;
       let mode: "pending" | "box" | "paint" = "pending";
       const startId = item?.dataset.sel;
       const paintTo = startId ? !base.has(startId) : true;
@@ -87,9 +88,11 @@ export function usePointerSelect({ selected, onChange, paintOnDrag = false, clea
           const y1 = Math.min(top, ev.clientY);
           const x2 = Math.max(sx, ev.clientX);
           const y2 = Math.max(top, ev.clientY);
-          setBox({ x: x1, y: y1, w: x2 - x1, h: y2 - y1 });
+          const bounds = { x: x1, y: y1, w: x2 - x1, h: y2 - y1 };
+          setBox(bounds);
           const n = new Set(base);
-          root.querySelectorAll<HTMLElement>("[data-sel]").forEach((el) => {
+          if (latest.current.intersect) latest.current.intersect(bounds, n);
+          else root.querySelectorAll<HTMLElement>("[data-sel]").forEach((el) => {
             const r = el.getBoundingClientRect();
             if (r.right > x1 && r.left < x2 && r.bottom > y1 && r.top < y2) n.add(el.dataset.sel!);
           });

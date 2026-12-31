@@ -42,12 +42,28 @@ empty version. Feed messages are independent of this sequence.
 
 During a cold load the shelf previews a growing prefix in browser sort
 order. Waiting for the prefix to at least double bounds the total copying
-and filtering work. The shelf shows up to 320 matches to keep repeated
-renders small. Individual titles are actionable. Select all and Invert
+and filtering work. The preview exposes up to 320 matches while the
+order is still changing. Individual titles are actionable. Select all and Invert
 wait for the complete library because the preview can omit matches.
 An existing shelf remains usable until the whole replacement is ready.
 Only complete copies advance the etag or reach storage. A gap or disconnect
 discards the partial copy and any edits to its preview.
+
+## Shelf rendering
+
+The browser keeps the full matching order for filtering, shortcuts and
+selection. Mounting every link made even switching views or selecting all
+proportional to the number of posters and episode cells. The shelf keeps
+nearby rows, both ends and neighbours of the keyboard cursor and focused
+link mounted so Tab and arrow keys can still reach every title.
+
+The page owns scrolling, including history restoration. Spacers preserve
+its height without a nested scroller. A single estimated row height would
+drift because episode strips wrap and CSS grid tracks can differ by a
+fraction of a pixel. Measuring a full row gives each column's dimensions.
+The same row offsets place the spacers and hit-test a drag across titles
+that have scrolled out of the DOM. Browser Find can only see mounted links.
+The library filter searches every title received so far.
 
 ## Recovery
 

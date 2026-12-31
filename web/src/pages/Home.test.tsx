@@ -44,7 +44,8 @@ afterEach(() => {
 it("shows a bounded, actionable shelf but enables Select all only on the complete library", () => {
   const selectAll = (html: string) => html.match(/<button\b.*?<\/button>/gs)?.find((button) => button.includes("Select all"));
   const preview = render();
-  expect(preview.match(/data-sel=/g)).toHaveLength(320);
+  expect(preview).toContain('aria-description="1 of 320"');
+  expect(preview.match(/data-sel=/g)!.length).toBeLessThan(64);
   expect(preview).toContain('href="/tv/1"');
   expect(selectAll(preview)).toContain('disabled=""');
   const movies = render("movie");
@@ -52,7 +53,12 @@ it("shows a bounded, actionable shelf but enables Select all only on the complet
   expect(movies).not.toContain("Nothing matches");
   shelf.libraryLoaded = true;
   const complete = render();
-  expect(complete.match(/data-sel=/g)).toHaveLength(shelf.library.length);
+  expect(complete).toContain('aria-description="1 of 321"');
+  expect(complete.match(/data-sel=/g)!.length).toBeLessThan(64);
+  const list = render("tv", "list");
+  expect(list).toContain('aria-rowcount="322"');
+  expect(list).toContain('aria-rowindex="2"');
+  expect(list.match(/data-sel=/g)!.length).toBeLessThan(64);
   expect(selectAll(complete)).not.toContain('disabled=""');
   expect(render("movie")).toContain("Nothing matches");
 });

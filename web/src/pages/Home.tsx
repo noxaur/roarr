@@ -1,4 +1,4 @@
-import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode, type Ref } from "react";
 import { Check, ChevronDown, Copy, Download, ExternalLink, Eye, FolderSync, LayoutGrid, List, ListChecks, Pin, Radar, Search, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
 import { api, type LibraryItem } from "@/lib/api";
@@ -36,6 +36,7 @@ import { useConfirm } from "@/components/Confirm";
 import { Bar, CellStrip, Dot, Empty, Kbd, Notice, SameWidth, libraryCells, type Tone } from "@/components/kit";
 import { removeTitlePrompt, SelectionBar } from "@/components/Manage";
 import { PosterImg } from "@/components/Poster";
+import { POSTER_CELLS, useShelfWindow } from "./shelf";
 
 type Filter = (typeof FILTERS)[number][0];
 type Kind = LibraryItem["kind"];
@@ -176,7 +177,8 @@ export function Home({ kind }: { kind?: Kind }) {
     });
   }, [byKey]);
 
-  const { box, onMouseDown, swallowClick } = usePointerSelect({ selected, onChange: setSelected });
+  const rows = useShelfWindow(items, view === "grid" ? MIN[size] : 0, cursor);
+  const { box, onMouseDown, swallowClick } = usePointerSelect({ selected, onChange: setSelected, intersect: rows.intersect });
 
   // What an action applies to: the selection when the target is part of it,
   // otherwise just the target.
@@ -294,20 +296,9 @@ export function Home({ kind }: { kind?: Kind }) {
   // ---------- keyboard and clicks ----------
   const focusKey = (key: string) => {
     setCursor(key);
-    shelf.current?.querySelector<HTMLElement>(`[data-sel="${CSS.escape(key)}"]`)?.focus({ preventScroll: false });
+    shelf.current?.querySelector<HTMLElement>(`[data-sel="${CSS.escape(key)}"]`)?.focus();
   };
-  const columns = () => {
-    if (view === "list") return 1;
-    const els = shelf.current?.querySelectorAll<HTMLElement>("[data-sel]");
-    if (!els || els.length < 2) return 1;
-    const top = els[0].getBoundingClientRect().top;
-    let n = 0;
-    for (const el of els) {
-      if (Math.abs(el.getBoundingClientRect().top - top) > 4) break;
-      n++;
-    }
-    return Math.max(1, n);
-  };
+  const columns = rows.columns;
 
   // Stable row handlers and keyboard shortcuts need the order and selection on screen.
   const state = { items, cursor, selected, getMissing, toggleMonitor, togglePin, remove, copyTitle, toggle, selectAll, invert, focusKey, columns, targetsOf };
@@ -365,10 +356,10 @@ export function Home({ kind }: { kind?: Kind }) {
         l: () => move(1),
         ArrowLeft: () => move(-1),
         h: () => move(-1),
-        ArrowDown: () => move(A.columns()),
-        j: () => move(A.columns()),
-        ArrowUp: () => move(-A.columns()),
-        k: () => move(-A.columns()),
+        ArrowDown: () => move(A.columns),
+        j: () => move(A.columns),
+        ArrowUp: () => move(-A.columns),
+        k: () => move(-A.columns),
         x: () => cur && A.toggle(cur.key),
         " ": () => cur && setPeekKey(cur.key),
         g: () => A.getMissing(targets()),
@@ -528,19 +519,25 @@ export function Home({ kind }: { kind?: Kind }) {
   );
 
   // ---------- render ----------
-  const titles = items.map((it) => (
-    <ShelfItem
-      key={it.key}
-      it={it}
-      view={view}
-      active={cursor === it.key}
-      selected={selected.has(it.key)}
-      pinned={pinned.has(it.key)}
-      progress={progress.get(libraryHref(it))}
-      onClick={onItemClick}
-      onFocus={setCursor}
-    />
-  ));
+  const titles = rows.entries.map((entry, n) => {
+    if (typeof entry !== "number") return <div key={n} aria-hidden className="col-span-full" style={{ height: entry.space }} />;
+    const it = items[entry];
+    return (
+      <ShelfItem
+        key={it.key}
+        it={it}
+        view={view}
+        position={entry + 1 + (view === "list" ? rows.header : 0)}
+        count={items.length}
+        active={cursor === it.key}
+        selected={selected.has(it.key)}
+        pinned={pinned.has(it.key)}
+        progress={progress.get(libraryHref(it))}
+        onClick={onItemClick}
+        onFocus={setCursor}
+      />
+    );
+  });
   const selItems = targetsOf(null);
 
   return (
@@ -643,7 +640,14 @@ export function Home({ kind }: { kind?: Kind }) {
 
       <ContextMenu onOpenChange={(o) => !o && setMenuFor(null)}>
         <ContextMenuTrigger asChild>
-          <div ref={shelf} onMouseDown={onMouseDown} onContextMenuCapture={onMenuCapture} className="min-h-[50vh] select-none">
+          <div
+            ref={shelf}
+            onMouseDown={onMouseDown}
+            onContextMenuCapture={onMenuCapture}
+            onFocusCapture={(e) => rows.setFocused(e.target.dataset.sel ?? null)}
+            onBlurCapture={() => rows.setFocused(null)}
+            className="min-h-[50vh] select-none"
+          >
             {!libraryLoaded ? (
               <Grid min={MIN[size]}>
                 {Array.from({ length: 12 }, (_, i) => (
@@ -677,12 +681,12 @@ export function Home({ kind }: { kind?: Kind }) {
                 )}
               </Empty>
             ) : view === "grid" ? (
-              <Grid min={MIN[size]} selecting={selected.size > 0}>
+              <Grid ref={rows.body} min={MIN[size]} selecting={selected.size > 0}>
                 {titles}
               </Grid>
             ) : (
-              <div role="table" className="border-t">
-                <div role="row" className="meta hidden h-9 grid-cols-[minmax(0,1fr)_80px_60px_200px_100px_148px] items-center gap-4 border-b px-3 sm:grid">
+              <div role="table" aria-rowcount={items.length + rows.header} className="border-t">
+                <div role="row" aria-rowindex={1} className="meta hidden h-9 grid-cols-[minmax(0,1fr)_80px_60px_200px_100px_148px] items-center gap-4 border-b px-3 sm:grid">
                   <span>Title</span>
                   <span>Type</span>
                   <span>Year</span>
@@ -690,7 +694,7 @@ export function Home({ kind }: { kind?: Kind }) {
                   <span>Size</span>
                   <span>Status</span>
                 </div>
-                {titles}
+                <div role="rowgroup" ref={rows.body}>{titles}</div>
               </div>
             )}
           </div>
@@ -745,6 +749,8 @@ function statusOf(it: LibraryItem, downloading: boolean): [string, Tone] {
 interface ShelfItemProps {
   it: LibraryItem;
   view: View;
+  position: number;
+  count: number;
   active: boolean;
   selected: boolean;
   pinned: boolean;
@@ -753,7 +759,7 @@ interface ShelfItemProps {
   onFocus: (key: string) => void;
 }
 
-const ShelfItem = memo(function ShelfItem({ it, view, active, selected, pinned, progress, onClick, onFocus }: ShelfItemProps) {
+const ShelfItem = memo(function ShelfItem({ it, view, position, count, active, selected, pinned, progress, onClick, onFocus }: ShelfItemProps) {
   const link = {
     to: libraryHref(it),
     "data-sel": it.key,
@@ -766,6 +772,7 @@ const ShelfItem = memo(function ShelfItem({ it, view, active, selected, pinned, 
     return (
       <Link
         {...link}
+        aria-description={`${position} of ${count}`}
         className={cn("group -m-2 block min-w-0 rounded-[2px] p-2 outline-none focus-visible:ring-2 focus-visible:ring-ring/60", active && "bg-card")}
       >
         <div className={cn("relative aspect-[2/3] overflow-hidden rounded-[2px] bg-muted", selected && "ring-2 ring-white ring-offset-2 ring-offset-background")}>
@@ -790,7 +797,7 @@ const ShelfItem = memo(function ShelfItem({ it, view, active, selected, pinned, 
         <div className="mt-2 truncate text-[14px] font-medium" title={it.title}>
           {it.title}
         </div>
-        <CellStrip cells={libraryCells(it, downloading, 26)} className="mt-2" />
+        <CellStrip cells={libraryCells(it, downloading, POSTER_CELLS)} className="mt-2" />
         {selected && <span className="sr-only">, selected</span>}
       </Link>
     );
@@ -802,6 +809,7 @@ const ShelfItem = memo(function ShelfItem({ it, view, active, selected, pinned, 
       {...link}
       aria-selected={selected}
       role="row"
+      aria-rowindex={position}
       className={cn(
         "grid h-12 grid-cols-[minmax(0,1fr)_112px] items-center gap-4 border-b px-3 outline-none hover:bg-card focus-visible:bg-accent sm:grid-cols-[minmax(0,1fr)_80px_60px_200px_100px_148px]",
         active && "bg-accent",
@@ -834,9 +842,10 @@ const ShelfItem = memo(function ShelfItem({ it, view, active, selected, pinned, 
   );
 });
 
-function Grid({ min, selecting, children }: { min: number; selecting?: boolean; children: ReactNode }) {
+function Grid({ ref, min, selecting, children }: { ref?: Ref<HTMLDivElement>; min: number; selecting?: boolean; children: ReactNode }) {
   return (
     <div
+      ref={ref}
       className={cn("grid gap-x-6 gap-y-8", selecting && "[&_[data-tick]]:opacity-100")}
       style={{ gridTemplateColumns: `repeat(auto-fill, minmax(min(${min}px, 42vw), 1fr))` }}
     >
