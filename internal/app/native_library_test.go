@@ -55,14 +55,14 @@ func (f *deleteQBit) got() []string {
 	return append([]string(nil), f.deleted...)
 }
 
-func nativeLibraryApp(t *testing.T) (*App, *deleteQBit, string) {
+func nativeLibraryApp(t testing.TB) (*App, *deleteQBit, string) {
 	t.Helper()
 	dir := t.TempDir()
 	fq := &deleteQBit{}
 	return nativeTestApp(t, dir, fq), fq, dir
 }
 
-func nativeTestApp(t *testing.T, dir string, fq http.Handler) *App {
+func nativeTestApp(t testing.TB, dir string, fq http.Handler) *App {
 	t.Helper()
 	srv := httptest.NewServer(fq)
 	t.Cleanup(srv.Close)
@@ -85,7 +85,7 @@ func nativeTestApp(t *testing.T, dir string, fq http.Handler) *App {
 	return a
 }
 
-func writeLib(t *testing.T, p string) {
+func writeLib(t testing.TB, p string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		t.Fatal(err)
@@ -1201,6 +1201,104 @@ func TestKeepNumberingIgnoresSpecialsDatedAhead(t *testing.T) {
 	got := n.keepNumbering(show, tmdb)
 	if len(got) != 3 || got[2].Season != 2 {
 		t.Fatalf("a special dated ahead hid a new episode: %+v", got)
+	}
+}
+
+func TestRemoveTorrentsChecksRemainingReferences(t *testing.T) {
+	a, qb, dir := nativeLibraryApp(t)
+	n := a.Native
+	const retiring, other = "tv:tmdb:1", "tv:tmdb:2"
+	pack := filepath.Join(dir, "pack.mkv")
+	own := filepath.Join(dir, "own.mkv")
+	writeLib(t, pack)
+	writeLib(t, own)
+	if err := n.Store().Put(
+		importer.FileRecord{TitleKey: other, Path: pack, Hash: "PaCk"},
+		importer.FileRecord{TitleKey: other, Path: filepath.Join(dir, "missing.mkv"), Hash: "pack"},
+		// A regular file in the way makes Stat fail with ENOTDIR.
+		importer.FileRecord{TitleKey: other, Path: filepath.Join(pack, "blocked.mkv"), Hash: "blocked"},
+		importer.FileRecord{TitleKey: other, Path: filepath.Join(dir, "gone.mkv"), Hash: "own"},
+		importer.FileRecord{TitleKey: retiring, Path: own, Hash: "own"},
+	); err != nil {
+		t.Fatal(err)
+	}
+	for _, job := range []NativeJob{
+		{Kind: media.TV, TitleKey: other, Hash: "Active"},
+		{Kind: media.TV, TitleKey: retiring, Hash: "own"},
+	} {
+		if err := n.Track(job); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deleted := []importer.FileRecord{{Hash: "PACK"}, {Hash: "blocked"}, {Hash: "ACTIVE"}, {Hash: "Own"}, {Hash: "own"}, {}}
+	if removed, kept, err := n.removeTorrents(t.Context(), deleted, ""); err != nil || removed != 0 || kept != 4 {
+		t.Fatalf("file cleanup removed %d, kept %d: %v", removed, kept, err)
+	}
+	if removed, kept, err := n.removeTorrents(t.Context(), deleted, retiring); err != nil || removed != 1 || kept != 3 {
+		t.Fatalf("title cleanup removed %d, kept %d: %v", removed, kept, err)
+	}
+	if got := qb.got(); !slices.Equal(got, []string{"own:true"}) {
+		t.Fatalf("torrent deletions %v", got)
+	}
+}
+
+func TestRemoveTorrentsSkipsUnrelatedFileAllocations(t *testing.T) {
+	a, _, dir := nativeLibraryApp(t)
+	shared := importer.FileRecord{Path: filepath.Join(dir, "shared.mkv"), Hash: "shared"}
+	writeLib(t, shared.Path)
+	if err := a.Native.Store().Put(shared); err != nil {
+		t.Fatal(err)
+	}
+	cleanup := func() {
+		removed, kept, err := a.Native.removeTorrents(t.Context(), []importer.FileRecord{{Hash: shared.Hash}}, "")
+		if err != nil || removed != 0 || kept != 1 {
+			t.Fatalf("removed %d, kept %d: %v", removed, kept, err)
+		}
+	}
+	before := testing.AllocsPerRun(10, cleanup)
+	files := make([]importer.FileRecord, 100)
+	for i := range files {
+		files[i] = importer.FileRecord{Path: filepath.Join(dir, fmt.Sprintf("%d.mkv", i)), Hash: fmt.Sprint(i)}
+	}
+	if err := a.Native.Store().Put(files...); err != nil {
+		t.Fatal(err)
+	}
+	if got := testing.AllocsPerRun(10, cleanup); got > before {
+		t.Fatalf("cleanup allocated %.0f times with unrelated files, %.0f without", got, before)
+	}
+}
+
+func BenchmarkRemoveTorrents(b *testing.B) {
+	a, _, dir := nativeLibraryApp(b)
+	title := importer.Title{Kind: media.TV, TmdbID: 1, Title: "Show"}
+	files := make([]importer.FileRecord, 50_000)
+	for i := range files {
+		files[i] = importer.FileRecord{
+			TitleKey: title.Key(), Path: filepath.Join(dir, fmt.Sprintf("%05d.mkv", i)), Hash: fmt.Sprintf("%040x", i+1),
+		}
+	}
+	writeLib(b, files[0].Path)
+	if err := a.Native.Store().Adopt([]importer.Title{title}, files); err != nil {
+		b.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, hash    string
+		removed, kept int
+	}{
+		{"no_hash", "", 0, 0},
+		{"shared", files[0].Hash, 0, 1},
+		{"removed", fmt.Sprintf("%040x", 50_001), 1, 0},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			deleted := []importer.FileRecord{{Hash: tc.hash}}
+			b.ReportAllocs()
+			for b.Loop() {
+				removed, kept, err := a.Native.removeTorrents(b.Context(), deleted, "")
+				if err != nil || removed != tc.removed || kept != tc.kept {
+					b.Fatalf("removed %d, kept %d: %v", removed, kept, err)
+				}
+			}
+		})
 	}
 }
 

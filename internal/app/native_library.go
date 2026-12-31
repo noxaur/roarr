@@ -895,26 +895,25 @@ func (n *Native) retryCleanup(ctx context.Context, t importer.Title, want map[in
 // their data, unless the torrent is still downloading or other library
 // files came from it.
 func (n *Native) removeTorrents(ctx context.Context, deleted []importer.FileRecord, retiringTitle string) (removed, kept int, err error) {
-	if len(deleted) == 0 {
-		return 0, 0, nil
-	}
-	c := n.app.C()
 	hashes := map[string]bool{}
 	for _, r := range deleted {
 		if r.Hash != "" {
 			hashes[strings.ToLower(r.Hash)] = true
 		}
 	}
+	if len(hashes) == 0 {
+		return 0, 0, nil
+	}
+	c := n.app.C()
 	inUse := map[string]bool{}
-	for _, r := range n.store.Files("") {
-		h := strings.ToLower(r.Hash)
-		if !hashes[h] || (retiringTitle != "" && r.TitleKey == retiringTitle) {
+	for _, r := range n.store.TorrentRefs(hashes, retiringTitle) {
+		if inUse[r.Hash] {
 			continue
 		}
 		// Only definite absence releases a reference. An inaccessible
 		// library must not turn a permission failure into data loss.
 		if _, statErr := os.Stat(r.Path); !errors.Is(statErr, os.ErrNotExist) {
-			inUse[h] = true
+			inUse[r.Hash] = true
 		}
 	}
 	for _, j := range n.Jobs() {
