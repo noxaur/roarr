@@ -280,6 +280,117 @@ func TestNativePackChecksAgainAtImport(t *testing.T) {
 	}
 }
 
+func TestNativePackKeepsStandaloneUpgradeWhenLargerPairOverlaps(t *testing.T) {
+	a, _, _ := nativeLibraryApp(t)
+	show := importer.Title{Kind: media.TV, Title: "Show", TmdbID: 7}
+	writeLib(t, filepath.Join(a.Native.Importer().TitleFolder(show), "Season 01", "Show.S01E02.mkv"))
+	src := []importer.SourceFile{
+		{Rel: "Show.S01E02-E03.mkv", Size: 100},
+		{Rel: "Show.S01E03.mkv", Size: 50},
+		{Rel: "Show.S01E03.en.srt", Size: 1},
+	}
+	job := &NativeJob{Kind: media.TV, Wanted: [][2]int{{1, 3}}}
+	files, _ := a.Native.placements(job, show, src, nil)
+	if len(files) != 2 || files[1].Skipped || files[1].Placement.Video.Rel != src[1].Rel || len(files[1].Placement.Subtitles) != 1 {
+		t.Fatalf("lost standalone E03: %+v", files)
+	}
+	job.Wanted = append(job.Wanted, [2]int{1, 2})
+	files, _ = a.Native.placements(job, show, src, nil)
+	if len(files) != 1 || files[0].Skipped || files[0].Placement.Video.Rel != src[0].Rel {
+		t.Fatalf("both requested, expected the larger pair: %+v", files)
+	}
+}
+
+func TestNativeReplacementKeepsUnrequestedEpisodeAfterRestart(t *testing.T) {
+	dir := t.TempDir()
+	fq := &fakeQBit{prio: map[string]string{},
+		torrent: qbit.Torrent{Hash: goodHash, State: "downloading", Progress: .6, SavePath: "/downloads"},
+		files: []qbit.File{
+			{Index: 0, Name: "Show.S01E01.mkv", Size: 5, Progress: 1},
+			{Index: 1, Name: "Show.S01E02-E03.mkv", Size: 5, Progress: .2},
+		}}
+	a := nativeTestApp(t, dir, fq)
+	show := importer.Title{Kind: media.TV, Title: "Show", TmdbID: 7, Episodes: []importer.Episode{
+		{Season: 1, Number: 1}, {Season: 1, Number: 2}, {Season: 1, Number: 3},
+	}}
+	if err := a.Native.Store().PutTitle(show); err != nil {
+		t.Fatal(err)
+	}
+	a.Verify = newVerification(a, a.DataDir)
+	a.Verify.tools, a.Verify.runner = verify.Tools{FFprobe: "test"}, silentVideo
+	a.Hooks.BeforeImport(a.Verify.beforeImport)
+	src := func(name, body string) importer.SourceFile {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return importer.SourceFile{Rel: name, Path: path}
+	}
+	old := importer.Placement{Season: 1, Episodes: []int{2}, Video: src("Show.S01E02.mkv", "original"),
+		Subtitles: []importer.SubtitleRef{{File: src("Show.S01E02.en.srt", "captions"), Info: importer.SubtitleInfo{Lang: "en"}}}}
+	res, err := a.Native.Importer().Import(t.Context(), importer.Request{Title: show, Placement: old, Hash: deadHash, Release: "Show.S01E02.720p.HDTV"})
+	if err != nil || len(res.Subtitles) != 1 {
+		t.Fatalf("original import: %+v, %v", res, err)
+	}
+	for _, path := range []string{old.Video.Path, old.Subtitles[0].File.Path} {
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	original, err := os.Stat(res.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, ok := a.Native.Store().Record(res.Path)
+	if !ok || record.Hash != deadHash || !reflect.DeepEqual(record.Subtitles, res.Subtitles) {
+		t.Fatalf("original ownership: %+v", record)
+	}
+	for _, f := range fq.files {
+		writeLib(t, filepath.Join(dir, "downloads", f.Name))
+	}
+	if err := a.Native.Track(NativeJob{Hash: goodHash, Kind: media.TV, TitleKey: show.Key(),
+		Release: "Show.S01.1080p.WEB-DL", Wanted: [][2]int{{1, 1}, {1, 3}}}); err != nil {
+		t.Fatal(err)
+	}
+	a.Native.tick(t.Context())
+	a = nativeTestApp(t, dir, fq)
+	fq.mu.Lock()
+	fq.files[1].Progress, fq.torrent.Progress = 1, 1
+	fq.mu.Unlock()
+	a.Native.tick(t.Context())
+	a = nativeTestApp(t, dir, fq)
+
+	if files := a.Native.Jobs()[0].Files; len(files) != 2 || !files[0].Imported || !files[1].Skipped || !strings.Contains(files[1].Note, "S01E02") {
+		t.Errorf("expected to skip the file overlapping E02: %+v", files)
+	}
+	store := a.Native.Store()
+	if got, ok := store.Record(res.Path); !ok || !reflect.DeepEqual(got, record) {
+		t.Errorf("original ownership changed: %+v", got)
+	}
+	if now, err := os.Stat(res.Path); err != nil || !os.SameFile(original, now) {
+		t.Errorf("original video displaced: %v", err)
+	}
+	for path, want := range map[string]string{res.Path: "original", res.Subtitles[0]: "captions"} {
+		if got, err := os.ReadFile(path); err != nil || string(got) != want {
+			t.Errorf("%s: got %q, %v", path, got, err)
+		}
+	}
+	d, err := a.Series(t.Context(), NativeID(show), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f := episode(d, 1, 2).File; f == nil || f.DownloadID != deadHash {
+		t.Fatalf("lost E02's warning association: %+v", f)
+	}
+	if r, ok := newVerification(a, a.DataDir).Record(deadHash); !ok || r.Verdict == nil || r.Verdict.Level != verify.Warn {
+		t.Errorf("lost warning: %+v", r)
+	}
+	if f := episode(d, 1, 1).File; f == nil || f.DownloadID != goodHash || episode(d, 1, 3).HasFile || store.FileCount() != 2 {
+		t.Errorf("expected only the separate E01 and original E02: %+v", store.Files(show.Key()))
+	}
+}
+
 func TestNativeConcurrentSavesKeepEveryJob(t *testing.T) {
 	dir := t.TempDir()
 	a := &App{}
