@@ -67,8 +67,9 @@ discards the partial copy and any edits to its preview.
 After the preview, every match has one native link in shelf order.
 Replacing distant rows with spacers breaks browser Find and screen-reader
 link navigation. Both views keep the same anchors so switching layouts
-preserves focus. The title stays selectable for Find. The fallback poster
-prints it as decoration so there is only one text match.
+preserves focus. Find needs selectable text and horizontal scrolling to
+reveal a match past the ellipsis. The fallback poster prints the title as
+decoration so there is only one text match.
 
 A shared IntersectionObserver defers artwork, check marks and list details.
 Each link carries its type, year and status even before those details render.

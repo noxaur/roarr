@@ -92,13 +92,23 @@ it("keeps every title in native link order through scrolling and view changes", 
         expect(a.tabIndex).toBe(0);
       }
       expect(last.closest(".select-none")).toBeNull();
+      const text = last.querySelector<HTMLElement>("[title]")!;
+      expect(text.tabIndex).toBe(-1);
+      expect(text.getAttribute("aria-hidden")).toBe("true");
+      text.scrollLeft = 50;
+      text.dispatchEvent(new Event("scroll"));
+      expect(text.style.textOverflow).toBe("clip");
       for (const isIntersecting of [true, false]) {
         act(() => notify([{ target: last, isIntersecting }]));
         expect(links().at(-1)).toBe(last);
         expect(document.activeElement).toBe(last);
         expect(!!last.querySelector("[data-title]")).toBe(isIntersecting);
       }
-      if (view === "Grid") act(() => { last.dispatchEvent(new KeyboardEvent("keydown", { key: "v", bubbles: true })); });
+      if (view === "Grid") {
+        const scroll = vi.spyOn(last, "scrollIntoView");
+        act(() => { last.dispatchEvent(new KeyboardEvent("keydown", { key: "v", bubbles: true })); });
+        expect(scroll).not.toHaveBeenCalled();
+      }
     }
     act(() => { last.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true })); });
     expect(document.activeElement).toBe(links().at(-2));

@@ -297,9 +297,11 @@ export function Home({ kind }: { kind?: Kind }) {
     setCursor(key);
     shelf.current?.querySelector<HTMLElement>(`[data-sel="${CSS.escape(key)}"]`)?.focus({ preventScroll: false });
   };
+  const keepInView = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
-    shelf.current?.querySelector<HTMLElement>("[data-sel]:focus")?.scrollIntoView({ block: "nearest" });
-  }, [view, size]);
+    keepInView.current?.scrollIntoView({ block: "nearest" });
+    keepInView.current = null;
+  });
 
   const columns = () => {
     if (view === "list") return 1;
@@ -392,6 +394,11 @@ export function Home({ kind }: { kind?: Kind }) {
       const fn = map[k];
       if (fn) {
         e.preventDefault();
+        const link = e.target;
+        if (["v", "-", "=", "+"].includes(k) && link instanceof HTMLElement && link.dataset.sel) {
+          const rect = link.getBoundingClientRect();
+          if (rect.bottom > 0 && rect.top < innerHeight) keepInView.current = link;
+        }
         fn();
       }
     };
@@ -769,17 +776,33 @@ const ShelfItem = memo(function ShelfItem({ it, view, eager, active, selected, p
   const downloading = progress !== undefined;
   const [label, dot] = statusOf(it, downloading);
   const type = it.kind === "tv" ? "Show" : "Movie";
-  const size = it.sizeOnDisk ? bytes(it.sizeOnDisk) : undefined;
+  const size = view === "list" && it.sizeOnDisk ? bytes(it.sizeOnDisk) : undefined;
   const link = {
     ref: observe,
     to: libraryHref(it),
     "data-sel": it.key,
     "aria-label": [it.title, type, it.year, label, pinned && "Pinned", selected && "selected"].filter(Boolean).join(", "),
-    "aria-description": view === "list" ? size : undefined,
+    "aria-description": size,
     draggable: false,
     onClick: (e: MouseEvent) => onClick(e, it.key),
     onFocus: () => onFocus(it.key),
   };
+  // Find can scroll to a word past the ellipsis. Exposing the scroller
+  // separately takes the browse cursor off the named link in Orca.
+  const title = (
+    <span
+      title={it.title}
+      aria-hidden
+      tabIndex={-1}
+      onScroll={({ currentTarget }) => { currentTarget.style.textOverflow = currentTarget.scrollLeft ? "clip" : ""; }}
+      className={cn(
+        "block overflow-x-auto text-ellipsis font-medium whitespace-nowrap [scrollbar-width:none]",
+        view === "grid" ? "mt-2 text-[14px]" : "text-sm",
+      )}
+    >
+      {it.title}
+    </span>
+  );
   if (view === "grid") {
     return (
       <Link
@@ -805,9 +828,7 @@ const ShelfItem = memo(function ShelfItem({ it, view, eager, active, selected, p
           )}
           {downloading && <Bar label="Downloading" value={Math.max(0.05, progress)} segments={12} stretch className="absolute inset-x-2 bottom-2" />}
         </div>
-        <div className="mt-2 truncate text-[14px] font-medium" title={it.title}>
-          {it.title}
-        </div>
+        {title}
         {near || it.total > 1 ? <PosterCells it={it} downloading={downloading} /> : <div className="mt-2 h-2" />}
       </Link>
     );
@@ -833,11 +854,11 @@ const ShelfItem = memo(function ShelfItem({ it, view, eager, active, selected, p
         <span className="h-8 w-5 shrink-0 overflow-hidden rounded-[2px] bg-muted">
           {near && <PosterImg src={it.poster} title={it.title} />}
         </span>
-        <span className="truncate text-sm font-medium">{it.title}</span>
+        {title}
         {pinned && <Pin className="size-3 shrink-0 text-muted-foreground" fill="currentColor" />}
       </span>
       {near && (
-        <>
+        <span aria-hidden className="contents">
           <span className="hidden text-[13px] text-muted-foreground sm:block">{type}</span>
           <span className="hidden font-mono text-xs text-muted-foreground sm:block">{it.year ?? ""}</span>
           <CellStrip cells={libraryCells(it, downloading, 16)} className="hidden sm:flex" />
@@ -846,7 +867,7 @@ const ShelfItem = memo(function ShelfItem({ it, view, eager, active, selected, p
             <Dot tone={dot} />
             <span className="truncate">{label}</span>
           </span>
-        </>
+        </span>
       )}
     </Link>
   );
