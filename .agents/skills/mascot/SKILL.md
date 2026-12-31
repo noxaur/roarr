@@ -16,7 +16,7 @@ cp "$kit/chill-lion.svg" "$work/sheet.svg"
 
 For a new sidebar pose, keep its cell and reuse the nearest angle. Change the prop and the parts touching it. Toggle **Guides** to check the gaze, wrist, toe direction and weight on the contact surface. Hide the guides for export. Keep the flat drawing on a transparent background with at least 20 units clear on every side. All parts must join into one patch once bound.
 
-Export one section by its exact name or the full sprite. The top two rows supply the sprite. The turnaround stays in the source.
+Export one section by its exact name or the full sprite. The master keeps Shows and Movies as individual exports. The sprite packs the five current sections and the account portrait into two rows of three.
 
 ```sh
 node "$kit/render.mjs" "$work/sheet.svg" "$work/requests.png" Requests
@@ -44,4 +44,4 @@ PY
 node "$kit/render.mjs" "$work/variation.svg" "$work/variation.png"
 ```
 
-Inspect the outline on a dark background and the face and paws at full size. For navigation, compare all seven poses at 56 and 36 px in colour and at 75% opacity in grayscale. Check the Downloads and Requests badges. When shipping a sidebar change, update the master and `web/src/components/nav-lions.webp` together. Keep proof images and the compiled tool out of the repository.
+Inspect the outline on a dark background and the face and paws at full size. Compare all five sections at 56 and 36 px in colour and at 75% opacity in grayscale. Check the Downloads and Requests badges and the account portrait at 32 px. When shipping a sidebar change, update the master and `web/src/components/nav-lions.webp` together. Keep proof images and the compiled tool out of the repository.

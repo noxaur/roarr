@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { Resvg } from "@resvg/resvg-js";
 import sharp from "sharp";
 
-const sections = ["Library", "Shows", "Movies", "Search", "Downloads", "Requests", "Admin"];
+const sections = ["Library", "Shows", "Movies", "Search", "Downloads", "Requests", "Admin", "Account"];
+const navigation = ["Search", "Library", "Downloads", "Requests", "Admin", "Account"];
 const columns = 4;
 const cell = 552;
 const [source, output, section] = process.argv.slice(2);
@@ -54,14 +55,15 @@ function patch(slot) {
 try {
   execFileSync(process.env.CXX || "c++", ["-std=c++17", "-O3", join(import.meta.dirname, "weave.cpp"), "-o", weave]);
   if (sprite) {
+    // Cap the decoded image at 3× the largest icon so it won't delay the first frame.
+    const size = 56 * 3;
     const tiles = [];
-    for (const slot of sections.keys()) {
-      console.log(sections[slot]);
-      // Calm the thread grain before the browser scales each icon to 56 or 36 px.
-      const input = await patch(slot).resize(cell, cell).blur(1.65).png().toBuffer();
-      tiles.push({ input, left: (slot % columns) * cell, top: Math.floor(slot / columns) * cell });
+    for (const [index, name] of navigation.entries()) {
+      console.log(name);
+      const input = await patch(sections.indexOf(name)).resize(size, size).png().toBuffer();
+      tiles.push({ input, left: (index % 3) * size, top: Math.floor(index / 3) * size });
     }
-    await sharp({ create: { width: cell * columns, height: cell * 2, channels: 4, background: "#00000000" } })
+    await sharp({ create: { width: size * 3, height: size * 2, channels: 4, background: "#00000000" } })
       .composite(tiles)
       .webp({ quality: 88, alphaQuality: 100, effort: 5, smartSubsample: true })
       .toFile(output);

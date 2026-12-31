@@ -14,7 +14,7 @@
   White is the brand colour, and it is defined by a shape: one solid white
   object per screen (the primary action, the nav marker, focus). Text is grey.
 
-  The only hues are state, each with a soft fill for backgrounds:
+  Outside the logo and mascot, colour shows state. Each state has a soft fill:
 
     have  — on disk, done
     miss  — wanted but not on disk (the brightest cell)
@@ -160,19 +160,6 @@
   }
 }
 
-/*
-  The wordmark: Inter Black at the display optical size, lowercase. Two
-  text faces only (Inter and DM Mono); the mark uses Inter. The weight
-  matches the bands of the mark. At -0.05em the two r's touch.
-*/
-@utility display {
-  font-family: var(--font-sans);
-  font-weight: 900;
-  font-variation-settings: "opsz" 32;
-  text-transform: lowercase;
-  letter-spacing: -0.03em;
-}
-
 /* Silkscreen label, like the print on a mixer panel. One per panel at most. */
 @utility label-caps {
   font-size: 11px;
@@ -256,7 +243,7 @@
 }
 
 .nav-lion {
-  background: url("./components/nav-lions.webp") no-repeat 0 0 / 400% 200%;
+  background: url("./components/nav-lions.webp") no-repeat 0 0 / 300% 200%;
 }
 
 .nav-cub {

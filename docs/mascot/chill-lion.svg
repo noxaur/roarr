@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 2208 2104" width="2208" height="2104">
   <title>Chill Lion · navigation and turnaround</title>
-  <desc>The top row holds Library, Shows, Movies and Search. The second row holds Downloads, Requests and Admin. Below them are eight seated views and the resting pose. Show the Guides layer to inspect the construction.</desc>
+  <desc>The top row holds Library, Shows, Movies and Search. The second row holds Downloads, Requests, Admin and the account portrait. Below them are eight seated views and the resting pose. Show the Guides layer to inspect the construction.</desc>
   <defs>
     <g id="Turn">
       <g id="Turn-mane">
@@ -991,6 +991,9 @@
           <use xlink:href="#Turn" transform="translate(70 99)" />
         </g>
       </g>
+    </g>
+    <g transform="translate(1656 552)" inkscape:label="Account" inkscape:groupmode="layer">
+      <use id="Account" xlink:href="#Forward" transform="translate(62 32) scale(1.49)" />
     </g>
   </g>
   <g id="Turnaround" inkscape:label="Turnaround" inkscape:groupmode="layer" transform="translate(0 1104) scale(0.672077922077922)">

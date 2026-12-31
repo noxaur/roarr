@@ -1,5 +1,4 @@
 import { ChevronDown, Keyboard, LogOut } from "lucide-react";
-import type { ComponentProps } from "react";
 import { api } from "@/lib/api";
 import { speed } from "@/lib/format";
 import { Link, useRouter } from "@/lib/router";
@@ -9,23 +8,13 @@ import { cn } from "@/lib/utils";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuShortcut, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { totalSpeed } from "./Downloads";
 import { Bar } from "./kit";
-import { NavCub } from "./NavCub";
-import { Mark } from "./Mark";
-
-/** The mark, then the name in Inter Black. */
-export function Wordmark({ className, markClassName }: { className?: string; markClassName?: string }) {
-  return (
-    <span className={cn("display inline-flex items-center gap-2 text-[22px] leading-none text-paper", className)}>
-      <Mark className={cn("size-6", markClassName)} />
-      roarr
-    </span>
-  );
-}
+import { NavCub, type Section } from "./NavCub";
+import mark from "./roarr-mark.svg";
+import signature from "./roarr-signature.svg";
 
 export const isDownloadsPath = (p: string) => p === "/downloads" || p === "/activity";
 export const isAdminPath = (p: string) => p === "/admin" || p === "/settings";
-export const isShowsPath = (p: string) => p === "/shows" || p.startsWith("/tv");
-export const isMoviesPath = (p: string) => p === "/movies" || p.startsWith("/movie/");
+const isLibraryPath = (p: string) => p === "/" || p === "/shows" || p === "/movies" || p.startsWith("/tv/") || p.startsWith("/movie/");
 
 function trackDip(icon: HTMLSpanElement | null) {
   if (!icon) return;
@@ -41,7 +30,7 @@ function trackDip(icon: HTMLSpanElement | null) {
   };
 }
 
-function Item({ to, active, section, count = 0, mobile = false }: { mobile?: boolean; to: string; active: boolean; section: ComponentProps<typeof NavCub>["section"]; count?: number }) {
+function Item({ to, active, section, count = 0, mobile = false }: { mobile?: boolean; to: string; active: boolean; section: Section; count?: number }) {
   const { openSearch } = useShell();
   return (
     <Link
@@ -75,8 +64,7 @@ function Item({ to, active, section, count = 0, mobile = false }: { mobile?: boo
 }
 
 export function Nav({ authMode }: { authMode: string }) {
-  const { path } = useRouter();
-  const { activity, verify, pendingRequests, user } = useStore();
+  const { activity, verify, user } = useStore();
   const { toggleDownloads, openShortcuts } = useShell();
   const active = activity.filter(isActive);
   const problems = problemCount(activity, verify);
@@ -88,17 +76,9 @@ export function Nav({ authMode }: { authMode: string }) {
     <>
       <aside className="fixed inset-y-0 left-0 z-40 hidden w-24 flex-col overflow-y-auto border-r border-sidebar-border bg-background px-2 py-4 md:flex">
         <Link to="/" className="grid size-9 shrink-0 place-items-center self-center rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring" aria-label="roarr home">
-          <Mark className="size-7" />
+          <img src={mark} className="w-9" alt="" />
         </Link>
-        <nav className="mt-4 flex flex-col gap-1" aria-label="Sections">
-          <Item to="/search" active={path === "/search"} section="Search" />
-          <Item to="/" active={path === "/"} section="Library" />
-          <Item to="/shows" active={isShowsPath(path)} section="Shows" />
-          <Item to="/movies" active={isMoviesPath(path)} section="Movies" />
-          <Item to="/downloads" active={isDownloadsPath(path)} section="Downloads" count={problems} />
-          {pendingRequests !== null && <Item to="/requests" active={path === "/requests"} section="Requests" count={pendingRequests} />}
-          <Item to="/admin" active={isAdminPath(path)} section="Admin" />
-        </nav>
+        <Sections problems={problems} />
 
         <div className="mt-auto flex flex-col gap-2 pt-5">
           <button
@@ -112,8 +92,8 @@ export function Nav({ authMode }: { authMode: string }) {
           </button>
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <button title={name} aria-label={name} className="flex h-10 cursor-pointer items-center justify-center gap-1 rounded-sm outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring data-[state=open]:bg-accent">
-                <span className="grid size-7 place-items-center rounded-full bg-accent text-xs font-semibold uppercase">{name.slice(0, 1)}</span>
+              <button title={name} aria-label={`Account menu for ${name}`} className="flex h-10 cursor-pointer items-center justify-center gap-1 rounded-sm outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring data-[state=open]:bg-accent">
+                <NavCub section="Account" />
                 <ChevronDown className="size-3 text-muted-foreground" />
               </button>
             </DropdownMenuTrigger>
@@ -140,25 +120,29 @@ export function Nav({ authMode }: { authMode: string }) {
         </div>
       </aside>
 
-      {/* Phones: the mark on top, the sections in a thumb-reachable tab bar. */}
       <header className="sticky top-0 z-40 flex h-12 items-center gap-3 bg-sidebar px-4 md:hidden">
         <Link to="/" aria-label="roarr home">
-          <Wordmark className="text-[20px]" markClassName="size-6" />
+          <img src={signature} className="h-6 w-auto" alt="" />
         </Link>
       </header>
-      <MobileTabs path={path} problems={problems} pendingRequests={pendingRequests} />
+      <Sections mobile problems={problems} />
     </>
   );
 }
 
-function MobileTabs({ path, problems, pendingRequests }: { path: string; problems: number; pendingRequests: number | null }) {
+function Sections({ mobile = false, problems }: { mobile?: boolean; problems: number }) {
+  const { path } = useRouter();
+  const { pendingRequests } = useStore();
   return (
-    <nav className="fixed inset-x-0 bottom-0 z-40 flex bg-sidebar pb-[env(safe-area-inset-bottom)] md:hidden">
-      <Item mobile to="/" active={path === "/" || isShowsPath(path) || isMoviesPath(path)} section="Library" />
-      <Item mobile to="/search" active={path === "/search"} section="Search" />
-      <Item mobile to="/downloads" active={isDownloadsPath(path)} section="Downloads" count={problems} />
-      {pendingRequests !== null && <Item mobile to="/requests" active={path === "/requests"} section="Requests" count={pendingRequests} />}
-      <Item mobile to="/admin" active={isAdminPath(path)} section="Admin" />
+    <nav
+      aria-label="Sections"
+      className={mobile ? "fixed inset-x-0 bottom-0 z-40 flex bg-sidebar pb-[env(safe-area-inset-bottom)] md:hidden" : "mt-4 flex flex-col gap-1"}
+    >
+      <Item mobile={mobile} to="/search" active={path === "/search"} section="Search" />
+      <Item mobile={mobile} to="/" active={isLibraryPath(path)} section="Library" />
+      <Item mobile={mobile} to="/downloads" active={isDownloadsPath(path)} section="Downloads" count={problems} />
+      {pendingRequests !== null && <Item mobile={mobile} to="/requests" active={path === "/requests"} section="Requests" count={pendingRequests} />}
+      <Item mobile={mobile} to="/admin" active={isAdminPath(path)} section="Admin" />
     </nav>
   );
 }

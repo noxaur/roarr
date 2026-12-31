@@ -2,7 +2,7 @@
 
 Chill Lion is roarr’s navigation mascot. He looks as if the download finished five minutes ago and he knew it would. The prop tells you which section you’re in. The same half-lidded glance and small, crooked smile follow you from one section to the next.
 
-<img src="../../web/src/components/nav-lions.webp" width="600" alt="Chill Lion with tapes and a disc, a television, a projector, a magnifying glass, a parcel, a letter and a server">
+<img src="../../web/src/components/nav-lions.webp" width="504" alt="Chill Lion with a magnifying glass, tapes, a parcel, a letter and a server, plus his portrait">
 
 [Editable SVG](chill-lion.svg) · [Make a variation and export a patch](../../.agents/skills/mascot/SKILL.md)
 
@@ -12,7 +12,7 @@ The [master drawing](chill-lion.svg) is self-contained. Its layers have names in
 
 | Layer | What it holds |
 | --- | --- |
-| Navigation | Seven flat drawings in 552-unit squares. Each section has its own layer. |
+| Navigation | Eight 552-unit squares. The television and projector drawings remain available as references for Shows and Movies. |
 | Turnaround | Eight seated views at 45° intervals, starting face-on and turning towards the viewer’s right, then a resting pose. |
 | Guides | Hidden overlay for both sets. Navy lines trace the skeleton, teal marks show gaze and toe direction, and red lines mark contact with the ground or a prop. |
 
@@ -34,13 +34,13 @@ The [master drawing](chill-lion.svg) is self-contained. Its layers have names in
 
 ## How the poses fit the navigation
 
-The [sprite](../../web/src/components/nav-lions.webp) is one transparent 2208 × 1104 WebP. [NavCub](../../web/src/components/NavCub.tsx) selects its cells in this order.
+The [sprite](../../web/src/components/nav-lions.webp) is one transparent 504 × 336 WebP. At three times the largest display size, the artwork stays crisp without making the browser decode the full sheet on the first frame. Both title types belong to Library, so the exporter leaves the two separate drawings out of the bundle. [NavCub](../../web/src/components/NavCub.tsx) selects the remaining cells in this order.
 
-| Row | First | Second | Third | Fourth |
-| --- | --- | --- | --- | --- |
-| Top | **Library** · tapes behind the foreleg | **Shows** · paws draped over the TV rim | **Movies** · profile beside the projector | **Search** · paw around the magnifying glass |
-| Bottom | **Downloads** · paw resting on the parcel | **Requests** · envelope between chin and whisker pads | **Admin** · reclining in front of the server | Unused |
+| Row | First | Second | Third |
+| --- | --- | --- | --- |
+| Top | **Search** · magnifying glass | **Library** · tapes and disc | **Downloads** · paw resting on the parcel |
+| Bottom | **Requests** · envelope between chin and whisker pads | **Admin** · reclining in front of the server | **Account** · front view cropped to the mane |
 
 The section groups follow the drawing order. For example, `Requests-back` holds the head and lower jaw, `Requests-prop` adds the letter and `Requests-top` brings the whisker pads back over its edge. That overlap makes the bite convincing even at 36 px.
 
-Only the WebP ships with roarr. The [exporter](render.mjs) uses [weave.cpp](weave.cpp) to lay thread along each panel and bind the silhouette. Sidebar patches have a wider border and quieter texture than the 2208 × 2208 transparent artwork. This keeps the edge readable at 56 px on desktop and 36 px on phones, including the inactive grayscale state at 75% opacity.
+Only the WebP ships with roarr. The [exporter](render.mjs) uses [weave.cpp](weave.cpp) to lay thread along each panel and bind the silhouette. Sidebar patches have a wider border and quieter texture than the 2208 × 2208 transparent artwork. This keeps the edge readable at 56 px on desktop and 36 px on phones, including the inactive grayscale state at 75% opacity. The account portrait stays in colour at 32 px.

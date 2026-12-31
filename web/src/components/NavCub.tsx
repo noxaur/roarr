@@ -1,13 +1,15 @@
 const positions = {
-  Library: "0% 0%",
-  Shows: "33.333333% 0%",
-  Movies: "66.666667% 0%",
-  Search: "100% 0%",
-  Downloads: "0% 100%",
-  Requests: "33.333333% 100%",
-  Admin: "66.666667% 100%",
+  Search: "0% 0%",
+  Library: "50% 0%",
+  Downloads: "100% 0%",
+  Requests: "0% 100%",
+  Admin: "50% 100%",
+  Account: "100% 100%",
 };
 
+export type Section = Exclude<keyof typeof positions, "Account">;
+
 export function NavCub({ section }: { section: keyof typeof positions }) {
-  return <span aria-hidden className="nav-lion block size-9 md:size-14" style={{ backgroundPosition: positions[section] }} />;
+  const size = section === "Account" ? "size-8" : "size-9 md:size-14";
+  return <span aria-hidden className={`nav-lion block ${size}`} style={{ backgroundPosition: positions[section] }} />;
 }
