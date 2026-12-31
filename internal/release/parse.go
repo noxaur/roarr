@@ -176,7 +176,7 @@ var languageTokens = map[string]string{
 	"swedish": "Swedish", "swe": "Swedish", "danish": "Danish", "norwegian": "Norwegian", "nor": "Norwegian", "finnish": "Finnish",
 	"hindi": "Hindi", "tamil": "Tamil", "telugu": "Telugu", "korean": "Korean", "kor": "Korean",
 	"chinese": "Chinese", "chs": "Chinese", "cht": "Chinese", "mandarin": "Chinese",
-	"japanese": "Japanese", "turkish": "Turkish", "tur": "Turkish", "hungarian": "Hungarian", "hun": "Hungarian",
+	"japanese": "Japanese", "jpn": "Japanese", "turkish": "Turkish", "tur": "Turkish", "hungarian": "Hungarian", "hun": "Hungarian",
 	"czech": "Czech", "cz": "Czech", "greek": "Greek", "arabic": "Arabic", "hebrew": "Hebrew", "ukrainian": "Ukrainian", "ukr": "Ukrainian",
 }
 
@@ -480,6 +480,13 @@ func parseTags(info *Info, tags string, titleEnd int) {
 			if end <= titleEnd {
 				continue
 			}
+			// An explicit capture tag after the title outweighs a WEB label.
+			switch t {
+			case "hdcam", "camrip":
+				info.Source = SourceCam
+			case "hdts", "telesync", "tsrip":
+				info.Source = SourceTS
+			}
 			audio := languageTokens[t]
 			// An isolated FR can be a group. ENG&FR and FR+ENG name both tracks.
 			if audio == "" && lang != "" && lang != "Multi" && (languageTokens[token(i-1)] != "" || languageTokens[token(i+1)] != "") {
@@ -488,7 +495,7 @@ func parseTags(info *Info, tags string, titleEnd int) {
 			if audio == "German" && token(i+1) == "dl" {
 				info.DualAudio, info.Multi = true, true
 			}
-			if audio != "" && (isUpper(raw) || len(raw) > 3) && !slices.Contains(info.Languages, audio) {
+			if audio != "" && (isUpper(raw) || len(raw) >= 3) && !slices.Contains(info.Languages, audio) {
 				info.Languages = append(info.Languages, audio)
 			}
 		}

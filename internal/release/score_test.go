@@ -69,6 +69,26 @@ func TestScoreLanguages(t *testing.T) {
 	}
 }
 
+func TestExplicitSourceAndAudioTags(t *testing.T) {
+	for _, tc := range []struct {
+		title  string
+		reason string
+	}{
+		{"Show.S01E01.1080p.HDCAM.WEB-DL", "cam/telesync"},
+		{"Show.S01E01.1080p.WEB-DL.ita", "Italian audio"},
+		{"Show.S01E01.1080p.WEB-DL.JPN", "Japanese audio"},
+		{"Show.S01E01.1080p.WEB-DL.JPN.ENG", ""},
+		{"Show.S01E01.1080p.WEB-DL.ENG.SUB.JPN", ""},
+		{"Cam.2018.1080p.WEB-DL", ""},
+		{"Ita.S01E01.1080p.WEB-DL", ""},
+	} {
+		v := Score(Candidate{Title: tc.title, Info: Parse(tc.title), Seeders: 20}, DefaultPrefs(), 45)
+		if v.Rejected != (tc.reason != "") || v.Rejected && !slices.Contains(v.Reasons, tc.reason) {
+			t.Errorf("%s: %v, want %q", tc.title, v.Reasons, tc.reason)
+		}
+	}
+}
+
 func TestCompoundRemuxHonorsPreference(t *testing.T) {
 	for _, tag := range []string{"BDREMUX", "BD.REMUX", "BluRay.REMUX"} {
 		title := "Show.S01E01.1080p." + tag + ".x265"

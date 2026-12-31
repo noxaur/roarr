@@ -433,6 +433,7 @@ function torrentRelease(title, size, seeders, ageHours, indexer, info) {
     indexerId: indexers.find((x) => x.name === indexer).id,
     indexers: [indexer],
     protocol: "torrent",
+    downloadUrl: "mock:download",
     match: true,
   };
 }
@@ -504,6 +505,7 @@ function releasesFor(s, ids = [], seasonNumbers = []) {
       covers: covered.map((e) => e.id),
       score: Math.round(score * 10) / 10,
       rejected: reasons.length > 0,
+      sourceRank: reasons.length ? 0 : 2,
       reasons: reasons.length ? reasons : undefined,
       notes,
     };
@@ -532,6 +534,7 @@ function movieReleases(m) {
       movieTmdb: m.tmdbId,
       score,
       rejected: score === 0,
+      sourceRank: score === 0 ? 0 : 2,
       reasons: score === 0 ? ["French audio"] : undefined,
       notes: ["+40 1080p", "+17 WEB-DL"],
     };

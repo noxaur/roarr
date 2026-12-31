@@ -87,7 +87,7 @@ func TestSearchRescoresRepeatedTitles(t *testing.T) {
 				total = ev.Total
 			}
 		})
-		if err != nil || total != 1 {
+		if err != nil || total != 2 {
 			t.Fatalf("total %d, err %v", total, err)
 		}
 		return sess.All()[0]
@@ -112,7 +112,7 @@ func BenchmarkSearchCached(b *testing.B) {
 	for i := 1; i <= 5; i++ {
 		for ep := 1; ep <= 10; ep++ {
 			title := fmt.Sprintf("The.Expanse.S02E%02d.1080p.AMZN.WEB-DL.DDP5.1.H264-GRP", ep)
-			rows = append(rows, arr.SearchResult{Title: title, Size: 1 << 30, Indexer: fmt.Sprint(i), Seeders: ptr(10 * i)})
+			rows = append(rows, arr.SearchResult{Title: title, Size: 1 << 30, Indexer: fmt.Sprint(i), Seeders: ptr(10 * i), DownloadURL: "http://indexer/download"})
 		}
 	}
 	a := searchApp(b, rows)
@@ -161,6 +161,11 @@ func TestSearchRejectsWrongCatalogueIDsAndEpisodesAsMovies(t *testing.T) {
 		{"Movie.2024.1080p.WEB-DL", 66, 12345, false},
 		{"Movie.2024.1080p.WEB-DL", 0, 12346, false},
 		{"Movie.2024.1080p.WEB-DL", 0, 0, true},
+		{"Movie.2023.1080p.WEB-DL", 0, 0, false},
+		{"Movie.2024.COMPLETE.BluRay", 0, 0, true},
+		{"Movie.Complete.Series.1080p.WEB-DL", 0, 0, false},
+		{"Movie.All.Seasons.1080p.WEB-DL", 65, 0, false},
+		{"Movie.2024.1080p.WEB-DL", 65, 12346, false},
 		{"Alias.2024.1080p.WEB-DL", 0, 12345, true},
 		{"Alias.2023.1080p.WEB-DL", 65, 0, true},
 		{"Movie.2019.1080p.WEB-DL", 65, 0, false},
@@ -175,8 +180,9 @@ func TestSearchRejectsWrongCatalogueIDsAndEpisodesAsMovies(t *testing.T) {
 
 func TestNativeSearchExcludesUsenetBeforeMerging(t *testing.T) {
 	a, q, show := replaceApp(t)
-	usenet := arr.SearchResult{Title: "Show.S01E01.1080p.WEB-DL-GRP", Protocol: "usenet", IndexerID: 1, Indexer: "one", Size: 1 << 30, Seeders: ptr(50)}
+	usenet := arr.SearchResult{Title: "Show.S01E01.1080p.WEB-DL-GRP", Protocol: "usenet", IndexerID: 1, Indexer: "one", Size: 1 << 30, Seeders: ptr(50), DownloadURL: "http://indexer/show.nzb"}
 	torrent := usenet
+	torrent.DownloadURL = ""
 	torrent.Protocol, torrent.MagnetURL, torrent.Seeders = "torrent", "magnet:?xt=urn:btih:"+goodHash, ptr(10)
 	setSearchResults(t, a, usenet, torrent)
 	res, err := a.Auto(t.Context(), AutoRequest{Kind: media.TV, SeriesID: NativeID(show)})
@@ -246,5 +252,137 @@ func TestNativeSearchChecksBothHybridIDs(t *testing.T) {
 	}
 	if hits := s.All(); len(hits) != 1 || !hits[0].Rejected || !slices.Contains(hits[0].Reasons, "blocklisted: fake") || !slices.Contains(hits[0].Reasons, "thrown away after download") {
 		t.Fatalf("blocked hybrid: %+v", hits)
+	}
+}
+
+func TestTVSearchIdentity(t *testing.T) {
+	d := testShow()
+	d.Title, d.Year, d.TvdbID, d.TmdbID, d.ImdbID = "Show (2020)", 2020, 42, 142, "tt0000123"
+	d.Aliases = []string{"The Café"}
+	an := newAnnotator(Target{Kind: media.TV, Series: d}, release.DefaultPrefs(), noLanguages)
+	for _, tc := range []struct {
+		name             string
+		tvdb, tmdb, imdb int
+		match            bool
+	}{
+		{"Show", 0, 0, 0, true},
+		{"Cafe", 0, 0, 0, true},
+		{"Show.1980", 0, 0, 0, false},
+		{"Show.1980", 42, 0, 0, false},
+		{"Show.2020", 0, 0, 999, false},
+		{"Show", 0, 999, 0, false},
+		{"Alias", 0, 0, 123, true},
+		{"Alias", 0, 142, 0, true},
+		{"Alias", 42, 0, 123, true},
+		{"Show", 999, 142, 123, false},
+		{"Show", 42, 0, 999, false},
+		{"Show.Returns", 0, 0, 0, false},
+	} {
+		r := arr.SearchResult{Title: tc.name + ".S01E01.1080p.WEB-DL", TvdbID: tc.tvdb, TmdbID: tc.tmdb, ImdbID: tc.imdb, Seeders: ptr(20)}
+		got := an.annotate(r, nil)
+		if got.Match != tc.match || got.Rejected == tc.match || (len(got.Covers) != 0) != tc.match {
+			t.Errorf("%+v: match %t, rejected %t, covers %v", tc, got.Match, got.Rejected, got.Covers)
+		}
+	}
+}
+
+func TestSearchCrossPostsInEitherOrder(t *testing.T) {
+	d := testShow()
+	d.Title, d.Year = "Show", 2020
+	const title = "Show.S01E01.1080p.WEB-DL"
+	const magnet = "magnet:?xt=urn:btih:"
+	live := arr.SearchResult{Title: title, Size: 1e9, Indexer: "B", IndexerID: 2, Seeders: ptr(2), Protocol: "torrent", MagnetURL: magnet + goodHash}
+	high := live
+	high.Indexer, high.IndexerID, high.Seeders = "A", 1, ptr(80)
+	other := high
+	other.MagnetURL = magnet + deadHash
+	old := other
+	old.Title = "Show.1980.S01E01.1080p.WEB-DL"
+	broken := high
+	broken.MagnetURL, broken.InfoHash = "", goodHash
+	invalid := high
+	invalid.MagnetURL, invalid.InfoHash = magnet+"invalid", goodHash
+	alias := high
+	alias.Title, alias.Size = title+"-GROUP", high.Size+1<<20
+	foreign := high
+	foreign.Title = title + ".FRENCH"
+	english := live
+	english.Title = title + ".ENG"
+	tied := high
+	tied.Seeders = live.Seeders
+	list, span := high, live
+	list.Title, span.Title = "Show.S01E01.E03.1080p.WEB-DL", "Show.S01E01-E03.1080p.WEB-DL"
+	list.MagnetURL, span.MagnetURL = "", ""
+	list.DownloadURL, span.DownloadURL = "http://indexer/list", "http://indexer/span"
+	list.Seeders = span.Seeders
+	seasons, series := list, span
+	seasons.Title, series.Title = "Show.S01.S03.1080p.WEB-DL", "Show.S01-S03.1080p.WEB-DL"
+	seasons.Size, series.Size = 20e9, 20e9
+	var all []int
+	for _, s := range d.Seasons {
+		for _, e := range s.Episodes {
+			all = append(all, e.ID)
+		}
+	}
+	one := []int{1}
+	for _, tc := range []struct {
+		name     string
+		a, b     arr.SearchResult
+		count    int
+		want     []int
+		attempts string
+	}{
+		{"remake", old, live, 2, one, "B"},
+		{"no link", broken, live, 1, one, "B"},
+		{"invalid magnet", invalid, live, 1, one, "B"},
+		{"same torrent", alias, live, 1, one, "A"},
+		{"tie", tied, live, 1, one, "A"},
+		{"same torrent tagged", foreign, live, 1, one, ""},
+		{"explicit allowed audio", foreign, english, 1, one, "B"},
+		{"distinct hashes retry", other, live, 2, one, "AB"},
+		{"episode list and range", list, span, 2, []int{1, 2, 3}, "B"},
+		{"season list and range", seasons, series, 2, all, "B"},
+	} {
+		for _, reverse := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/reverse=%t", tc.name, reverse), func(t *testing.T) {
+				rows := []arr.SearchResult{tc.a, tc.b}
+				if reverse {
+					slices.Reverse(rows)
+				}
+				a := searchApp(t, rows)
+				seen := map[string]Release{}
+				s, err := a.Search(t.Context(), Target{Kind: media.TV, Series: d}, Scope{Seasons: []int{1}}, func(ev SearchEvent) {
+					for _, r := range ev.Releases {
+						seen[r.Key] = r
+					}
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				rels := s.All()
+				if len(rels) != tc.count || len(seen) != tc.count {
+					t.Fatalf("session %d, stream %d, want %d", len(rels), len(seen), tc.count)
+				}
+				for _, r := range rels {
+					if !reflect.DeepEqual(r, seen[r.Key]) || len(r.Indexers) != 3-tc.count {
+						t.Fatalf("stream and session disagree or lost a source: %+v", r)
+					}
+				}
+				var attempts string
+				res := s.grabPlan(t.Context(), media.TV, tc.want, rels, 0, func(r Release, ids []int) (GrabResult, error) {
+					attempts += r.Indexer
+					if r.Rejected || r.downloadLink() == "" || !slices.Equal(ids, tc.want) {
+						t.Fatalf("unexpected grab: %+v, fills %v", r, ids)
+					}
+					if len(tc.attempts) == 2 && len(attempts) == 1 {
+						return GrabResult{Retryable: true}, nil
+					}
+					return GrabResult{OK: true}, nil
+				})
+				if attempts != tc.attempts || (len(res.Missing) > 0) != (tc.attempts == "") {
+					t.Fatalf("attempted %q, want %q, missing %v", attempts, tc.attempts, res.Missing)
+				}
+			})
+		}
 	}
 }

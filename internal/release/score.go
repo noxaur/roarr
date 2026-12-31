@@ -84,10 +84,11 @@ type Candidate struct {
 
 // Verdict is the scorer's opinion on one candidate.
 type Verdict struct {
-	Score    float64  `json:"score"`
-	Rejected bool     `json:"rejected"`
-	Reasons  []string `json:"reasons,omitempty"` // why it was rejected
-	Notes    []string `json:"notes,omitempty"`   // what moved the score
+	Score         float64  `json:"score"`
+	Rejected      bool     `json:"rejected"`
+	AudioRejected bool     `json:"-"`
+	Reasons       []string `json:"reasons,omitempty"` // why it was rejected
+	Notes         []string `json:"notes,omitempty"`   // what moved the score
 }
 
 // Score rates a candidate. runtimeMin is the total runtime the release is
@@ -171,6 +172,7 @@ func Score(c Candidate, p Prefs, runtimeMin float64) Verdict {
 
 	// Language: reject foreign-only releases.
 	if len(p.Languages) > 0 && len(i.Languages) > 0 && !i.Multi && !i.DualAudio && !containsAny(i.Languages, p.Languages) {
+		v.AudioRejected = true
 		reject(strings.Join(i.Languages, "/") + " audio")
 	}
 	if p.PreferDualAudio && (i.DualAudio || i.Multi) {

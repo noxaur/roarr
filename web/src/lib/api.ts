@@ -181,6 +181,7 @@ export interface Release {
   magnetUrl?: string;
   infoUrl?: string;
   infoHash?: string;
+  sourceRank: number;
   info: ReleaseInfo;
   kind: string;
   covers?: number[];

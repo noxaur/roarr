@@ -65,6 +65,28 @@ export function streamProgress(streams: Iterable<Pick<Stream, "indexers" | "erro
   return { indexers, error };
 }
 
+// Each stream sends its best source so far. Use the same tie breakers
+// as Session.merge, keeping the winning row's link, score and coverage together.
+export function mergeRelease(releases: Map<string, Release>, next: Release) {
+  const cur = releases.get(next.key);
+  if (!cur) {
+    releases.set(next.key, next);
+    return;
+  }
+  const order = next.sourceRank - cur.sourceRank || next.seeders - cur.seeders ||
+    next.score - cur.score || cur.indexerId - next.indexerId;
+  const better = order > 0 || (order === 0 && next.guid < cur.guid);
+  const indexers = Array.from(new Set([...cur.indexers, ...next.indexers]));
+  releases.set(next.key, { ...(better ? next : cur), indexers });
+}
+
+// The planner breaks ties by input order. Match Session.All once the
+// streams finish, without sorting every incoming batch.
+export function finalReleases(releases: Map<string, Release>) {
+  return new Map([...releases].sort(([ka, a], [kb, b]) =>
+    Number(a.rejected) - Number(b.rejected) || b.score - a.score || (ka < kb ? -1 : ka > kb ? 1 : 0)));
+}
+
 /**
  * Streams searches for one title. Several streams (the show-wide prefetch,
  * then narrower season/episode queries as the user picks a scope) merge into
@@ -94,6 +116,7 @@ export function useSearch(key: string, streams: Record<string, string>[]) {
     const { done, errored } = settleStreams([...active.current.values()].map((x) => x.end));
     s.errored = errored;
     if (done || errored) s.retrying = false;
+    if (done && !s.done) s.releases = finalReleases(s.releases);
     s.done = done;
   };
 
@@ -126,16 +149,7 @@ export function useSearch(key: string, streams: Record<string, string>[]) {
             break;
           case "batch":
             if (ev.batch) applyBatch(st, ev.batch);
-            for (const r of ev.releases ?? []) {
-              const cur = s.releases.get(r.key);
-              if (!cur) s.releases.set(r.key, r);
-              else {
-                const indexers = Array.from(new Set([...cur.indexers, ...r.indexers]));
-                // As the server merges: never a rejected copy over a usable one, else the healthiest swarm.
-                const better = cur.rejected !== r.rejected ? !r.rejected : r.seeders >= cur.seeders;
-                s.releases.set(r.key, better ? { ...r, indexers } : { ...cur, indexers });
-              }
-            }
+            for (const r of ev.releases ?? []) mergeRelease(s.releases, r);
             break;
           case "error":
             st.error = ev.error;
