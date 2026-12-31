@@ -900,7 +900,7 @@ func (v *Verification) Regrab(ctx context.Context, hash string, auto bool) (Veri
 			req.EpisodeIDs = missing
 		}
 	}
-	res, err := v.app.Auto(ctx, req)
+	res, err := v.app.runAuto(ctx, req)
 	return finish(&res, err)
 }
 
