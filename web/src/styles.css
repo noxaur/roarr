@@ -1,3 +1,4 @@
+@layer ui-sdk;
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "@fontsource-variable/inter/opsz.css";
@@ -13,7 +14,7 @@
   White is the brand colour, and it is defined by a shape: one solid white
   object per screen (the primary action, the nav marker, focus). Text is grey.
 
-  The only hues are state, each with a soft fill for backgrounds:
+  Outside the logo and mascot, colour shows state. Each state has a soft fill:
 
     have  — on disk, done
     miss  — wanted but not on disk (the brightest cell)
@@ -129,19 +130,6 @@
   }
 }
 
-/*
-  The wordmark: Inter Black at the display optical size, lowercase. Two
-  text faces only (Inter and DM Mono); the mark uses Inter. The weight
-  matches the bands of the mark. At -0.05em the two r's touch.
-*/
-@utility display {
-  font-family: var(--font-sans);
-  font-weight: 900;
-  font-variation-settings: "opsz" 32;
-  text-transform: lowercase;
-  letter-spacing: -0.03em;
-}
-
 /* Silkscreen label, like the print on a mixer panel. One per panel at most. */
 @utility label-caps {
   font-size: 11px;
@@ -215,4 +203,57 @@
     animation-duration: 0.01ms !important;
     transition-duration: 0.01ms !important;
   }
+}
+
+@property --cub-rise {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 0;
+}
+
+.nav-lion {
+  background: url("./components/nav-lions.webp") no-repeat 0 0 / 300% 200%;
+}
+
+.nav-cub {
+  opacity: .75;
+  filter: grayscale(1);
+  transition: opacity 75ms ease-out, filter 90ms ease-out;
+}
+
+a:is([aria-current="page"], :focus-visible) .nav-cub {
+  opacity: 1;
+  filter: grayscale(0);
+}
+
+@media (hover: hover) {
+  a:hover .nav-cub {
+    opacity: 1;
+    filter: grayscale(0);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) and (hover: hover) {
+  .nav-cub {
+    /* Compositing keeps the icon from snapping between pixels during the dip. */
+    transform: translateZ(0);
+    transform-origin: bottom;
+    --bend: max(0, (var(--cub-rise) - .25) / .75);
+    translate: calc(-.75px * pow(var(--bend), 5)) calc(-1.5px * var(--cub-rise));
+    scale: calc(1 - .03 * var(--cub-rise)) calc(1 + .05 * var(--cub-rise));
+  }
+
+  /* Finish the landing even if the pointer leaves. */
+  a:hover .nav-cub, .nav-cub[data-bouncing] {
+    animation: cub-dip 260ms ease-in-out;
+  }
+}
+
+@keyframes cub-dip {
+  0%, 100% { --cub-rise: 0; }
+  20% {
+    --cub-rise: -.55;
+    animation-timing-function: cubic-bezier(.2, .55, .4, 1);
+  }
+  57% { --cub-rise: 1; }
 }

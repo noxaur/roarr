@@ -436,3 +436,26 @@ func TestSeriesTargetAndPageShareOnlyCompleteDetails(t *testing.T) {
 		t.Fatalf("search after invalidation: %v, %d reads", err, series.Load())
 	}
 }
+
+func TestDiscoverRatingsWithoutSeerr(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v3/series/lookup":
+			fmt.Fprint(w, `[{"title":"Dune","tvdbId":9,"ratings":{"value":7.1}},{"title":"Dune 2","tvdbId":11}]`)
+		case "/api/v3/movie/lookup":
+			fmt.Fprint(w, `[{"title":"Dune","tmdbId":9,"ratings":{"tmdb":{"value":8.2}}},{"title":"Dune 2","tmdbId":11,"ratings":{}}]`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	a := testApp(t, &Clients{Sonarr: arr.NewSonarr(srv.URL, "k"), Radarr: arr.NewRadarr(srv.URL, "k")})
+	a.Library = newLibrary(a)
+	got, err := a.Discover(t.Context(), "Dune")
+	if err != nil || len(got) != 4 {
+		t.Fatalf("discover = %+v, %v", got, err)
+	}
+	if got[0].Rating != 7.1 || got[1].Rating != 8.2 || got[2].Rating != 0 || got[3].Rating != 0 {
+		t.Fatalf("wrong or invented ratings: %+v", got)
+	}
+}

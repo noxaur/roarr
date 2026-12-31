@@ -4,7 +4,7 @@ import { api } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Notice, Spinner } from "@/components/kit";
-import { Wordmark } from "@/components/Nav";
+import signature from "@/components/roarr-signature.svg";
 
 export function Login({ mode, onDone }: { mode: string; onDone: () => Promise<void> }) {
   const [username, setUsername] = useState("");
@@ -27,7 +27,7 @@ export function Login({ mode, onDone }: { mode: string; onDone: () => Promise<vo
   return (
     <div className="grid min-h-svh place-items-center p-6">
       <form onSubmit={submit} className="flex w-full max-w-[360px] flex-col gap-3">
-        <Wordmark className="mb-8 gap-4 text-[96px] leading-[0.8]" markClassName="size-24" />
+        <img src={signature} className="mb-8 w-full" alt="roarr" />
         <h1 className="sr-only">Sign in</h1>
         <p className="label-caps mb-1">{mode === "jellyfin" ? "Jellyfin account" : "roarr password"}</p>
         {mode === "jellyfin" && (

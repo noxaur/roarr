@@ -45,6 +45,7 @@ BOMBADIL_PATH=/tv/1 npm run bombadil -- --width 390 --height 844 --reproduce /tm
 
 - `AGENTS.md` has the architecture in one paragraph and the project rules.
 - The header comment of `web/src/styles.css` tells how the UI must look: the colours, the state hues and the spacing. Read it before you change UI.
+- [Chill Lion](docs/mascot/README.md) has the editable character sheet, pose guides and tools for making another patch.
 - `docs/` holds the architecture of each area and the reasons and constraints behind it. For example, [native-import.md](docs/native-import.md) tells how roarr downloads and imports without Sonarr and Radarr.
 
 ## Submit a change

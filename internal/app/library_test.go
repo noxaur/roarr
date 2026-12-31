@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -671,5 +672,19 @@ func TestLibrarySwitchRejectsPreviousSeries(t *testing.T) {
 	}
 	if err := a.RemoveTitle(t.Context(), media.TV, 3, DeleteOptions{Source: d.Source, DeleteFiles: true}); err != ErrLibraryChanged {
 		t.Fatalf("show removal from old page: %v", err)
+	}
+}
+
+func TestLibraryRatings(t *testing.T) {
+	var show arr.Series
+	var movie arr.Movie
+	if err := json.Unmarshal([]byte(`{"ratings":{"value":8.3}}`), &show); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(`{"ratings":{"tmdb":{"value":7.9}}}`), &movie); err != nil {
+		t.Fatal(err)
+	}
+	if seriesItem(show).Rating != 8.3 || movieItem(movie).Rating != 7.9 {
+		t.Fatal("library dropped the title rating")
 	}
 }

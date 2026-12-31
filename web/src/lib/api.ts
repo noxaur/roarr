@@ -11,6 +11,7 @@ export interface LibraryItem {
   sortTitle?: string;
   year?: number;
   poster?: string;
+  rating?: number;
   status?: string;
   network?: string;
   monitored: boolean;

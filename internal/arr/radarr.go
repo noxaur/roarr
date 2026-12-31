@@ -39,6 +39,11 @@ type Movie struct {
 		Title string `json:"title"`
 	} `json:"alternateTitles"`
 	MovieFile *MediaFile `json:"movieFile"`
+	Ratings   struct {
+		Tmdb struct {
+			Value float64 `json:"value"`
+		} `json:"tmdb"`
+	} `json:"ratings"`
 }
 
 // Movies lists the library.

@@ -8,9 +8,6 @@ export const LIBRARY_FILTERS = [
   ["pinned", "Pinned"],
 ] as const;
 
-// App-wide overlays any page can open: search, the downloads drawer and the
-// keyboard shortcut sheet.
-
 export interface Shell {
   openSearch: () => void;
   toggleDownloads: () => void;

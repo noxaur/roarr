@@ -1,5 +1,46 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
+import { LayoutGrid, List } from "lucide-react";
+import { Segmented } from "./ui/segmented";
 import { cn } from "@/lib/utils";
+
+type View = "grid" | "list";
+
+export function ViewToggle({ view, onChange, shortcuts }: { view: View; onChange: (v: View) => void; shortcuts?: boolean }) {
+  return (
+    <Segmented
+      label="View"
+      size="sm"
+      className="h-8"
+      value={view}
+      onChange={onChange}
+      options={[
+        ["grid", <LayoutGrid key="g" className="size-4" />, shortcuts ? "Grid (V)" : "Grid"],
+        ["list", <List key="l" className="size-4" />, shortcuts ? "List (V)" : "List"],
+      ]}
+    />
+  );
+}
+
+export function PosterShelf({ min, selecting, children }: { min?: number; selecting?: boolean; children: ReactNode }) {
+  return (
+    <div
+      className={min ? cn("grid gap-x-6 gap-y-8", selecting && "[&_[data-tick]]:opacity-100") : "border-t"}
+      style={min ? { gridTemplateColumns: `repeat(auto-fill, minmax(min(${min}px, 42vw), 1fr))` } : undefined}
+    >
+      {!min && (
+        <div aria-hidden className="meta hidden h-9 grid-cols-[minmax(0,1fr)_80px_60px_200px_100px_148px] items-center gap-4 border-b px-3 sm:grid">
+          <span>Title</span>
+          <span>Type</span>
+          <span>Year</span>
+          <span>Have</span>
+          <span>Size</span>
+          <span>Status</span>
+        </div>
+      )}
+      {children}
+    </div>
+  );
+}
 
 // When there is no artwork we print the title small, like a label on a tape
 // spine, on a quiet dark tone (--spine-N in styles.css) instead of showing a

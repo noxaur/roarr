@@ -353,3 +353,12 @@ test("native files retain the verification link after leaving the queue", async 
   expect((await api(`/movie/tmdb/${movie.tmdbId}`)).file).toEqual(movie.file);
   expect(await api(`/verify/${record.hash}/dismiss`, {})).toEqual({ ...record, dismissed: true, rejected: false });
 });
+
+test("discovery matches the query and returns library and catalog ratings", async () => {
+  const { results } = await api("/discover?q=DUne");
+  expect(results).toEqual([
+    expect.objectContaining({ title: "Dune: Part Two", rating: 8.2, inLibrary: true, libraryId: 11 }),
+    expect.objectContaining({ title: "Dune", rating: 7.8, inLibrary: false, tmdbId: 438631 }),
+  ]);
+  expect((await api("/discover?q=absent")).results).toEqual([]);
+});

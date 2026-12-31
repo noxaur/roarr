@@ -6,8 +6,9 @@ const GROUPS: [string, [string, string][]][] = [
   [
     "Anywhere",
     [
-      ["Find a title", "⌘K"],
-      ["Find a title", "/"],
+      ["Search shows and movies", "⌘K / Ctrl+K"],
+      ["Focus search", "/"],
+      ["Get a movie in Search", "⌘↵ / Ctrl+↵"],
       ["Downloads panel", "D"],
       ["Undo", "⌘Z"],
       ["This sheet", "?"],

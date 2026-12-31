@@ -48,6 +48,9 @@ type Series struct {
 		EpisodeCount     int   `json:"episodeCount"`
 		SizeOnDisk       int64 `json:"sizeOnDisk"`
 	} `json:"statistics"`
+	Ratings struct {
+		Value float64 `json:"value"`
+	} `json:"ratings"`
 }
 
 type Episode struct {
