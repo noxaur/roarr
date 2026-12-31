@@ -1,9 +1,58 @@
 # Transcode
 
-`internal/transcode` converts imported files to AV1 in the background. The
+`internal/transcode` converts imported files in the background. The
 queue is fed by the import history of Sonarr and Radarr and, for native
 imports, by the after-import hook. One rule shapes it: the original is the user's file, and no failure, crash or
 race may lose it or a file that replaced it.
+
+## Hardware selection and admission
+
+Software AV1 remains a separate policy. Existing users chose its quality
+settings, and losing a device must never start an expensive CPU conversion.
+A codec preference is a playback limit. Within that limit, try NVDEC to
+10-bit AV1 NVENC (P5 HQ, VBR CQ 33), VA-API HEVC Main (CQP 23, compression
+level 7), then low-power VA-API H.264 High (CQP 24). The first two favour
+storage savings and the last preserves compatibility with AVC clients.
+All three keep frames on the device. A list of compiled encoders cannot
+prove driver access, a supported input surface or a usable output. A tiny
+generated AVC clip exercises the real path and an independent decode.
+The choice lasts until a mode change, re-enable or restart.
+
+The trials behind these settings only support automatic use on progressive
+8-bit SDR AVC. A successful encode could silently flatten HDR or discard
+side data. The hardware path limits itself to one Matroska picture with
+copyable audio and subtitles. Other containers and layouts need separate
+preservation checks. Shared hardlinks cost extra blocks while the original
+is seeded, so hardware jobs check link count before work and again after
+moving the original aside.
+
+A fixed amount of sampling costs too much on short clips. For long titles,
+video track statistics or three bounded packet reads can rule out compact
+AVC before encoding. The early cutoff of 0.07 video bits per pixel per
+frame stops scaling at 1080p and 24 fps, since larger or faster pictures
+may need proportionally fewer bits. Container bitrate would mistake extra
+audio for expensive video. Each independent encode covers four seconds from the
+keyframe actually reached. Presentation timestamps and frame counts must
+agree even when packets arrive out of order. Estimate the whole-file saving
+as the fractional reduction in summed video packet bytes times the video
+share of the source, reserving space for copied tracks. When a sparse
+subtitle has no size and misses every window, use the declared or sampled
+video rate to limit that share. Missing evidence,
+irregular cadence or a growing sample stops the job. This avoids a full
+preflight read on network storage. The forecast needs more margin than
+the final size check because a few scenes can miss expensive credits.
+Neither check establishes perceptual transparency.
+
+Timestamp passthrough with the input time base avoids rounding frames to a
+nominal cadence. During the full encode a second FFmpeg output streams
+checksums, codec data and timestamps of copied packets into a digest. Only
+picture timestamps need sorting, because codecs can reorder frames. Only a
+candidate worth keeping is read back for comparison, avoiding a second
+source read. Matroska track statistics describe the old bitstream, so
+the encoder clears them and the muxer calculates a new duration.
+The picture needs the selected profile, geometry, timing and colour, plus
+successful decodes at the beginning, middle and end. Tags, dispositions
+and chapter contents must survive. A failure leaves the source in place.
 
 ## Catching up on imports
 
@@ -75,7 +124,7 @@ empty. If roarr dies there, `Loop` repairs it before it starts any job:
 Cleanup removes the backup first. If that fails, the job reports the
 backup path and keeps the temporary link as proof for the next restart.
 The installed result still needs a library rescan. Savings measure the
-change in video size, even when another link keeps the old data on disk.
+change in whole-file size, even when another link keeps the old data on disk.
 
 The proof is missing on filesystems without hard links, where the
 result is renamed in and the temporary name is gone with it. Recording the
@@ -105,9 +154,13 @@ leaves the job queued until it can try again before encoding.
 
 ## Holding a running job
 
-Pause and the schedule suspend ffmpeg where it is, so no work is lost. Where
-a process cannot be suspended, it is stopped and the job is queued again
-rather than left running through the hold.
+One hardware worker limits competition for the video engine. CPU niceness
+alone cannot protect playback. When Jellyfin can report sessions, playback
+and a failed session check both use the existing pause and schedule hold.
+A full encode can resume in place. Timed trials and samples would expire
+while suspended, so they restart, as do jobs on platforms without process
+suspension. Playback is checked again after detection because an import
+can arrive while the trial runs.
 
 ## Tools and the probe
 

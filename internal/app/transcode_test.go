@@ -16,11 +16,49 @@ import (
 	"time"
 
 	"github.com/noxaur/roarr/internal/arr"
+	"github.com/noxaur/roarr/internal/config"
 	"github.com/noxaur/roarr/internal/importer"
+	"github.com/noxaur/roarr/internal/jellyfin"
 	"github.com/noxaur/roarr/internal/media"
 	"github.com/noxaur/roarr/internal/transcode"
 	"github.com/noxaur/roarr/internal/verify"
 )
+
+func TestTranscodeSettingsRefresh(t *testing.T) {
+	t.Setenv("TRANSCODE", "false")
+	t.Setenv("TRANSCODE_MODE", "")
+	t.Setenv("JELLYFIN_API_KEY", "")
+	var checks atomic.Int32
+	jf := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/Sessions" {
+			t.Errorf("unexpected Jellyfin path %q", r.URL.Path)
+		}
+		checks.Add(1)
+		fmt.Fprint(w, `[{"NowPlayingItem":{}}]`)
+	}))
+	defer jf.Close()
+	a := testApp(t, &Clients{Jellyfin: jellyfin.New(jf.URL, "key")})
+	a.DataDir, a.Verify = t.TempDir(), &Verification{tools: verify.Tools{FFprobe: "unused"}}
+	ctx, cancel := context.WithCancel(t.Context())
+	a.startTranscode(ctx)
+	defer a.Transcode.Wait()
+	defer cancel()
+	if playing, err := a.Transcode.Playback(ctx); playing || err != nil || checks.Load() != 0 {
+		t.Fatal("a login-only Jellyfin connection should skip playback checks")
+	}
+	if _, err := a.Settings.UpdateAdmin(func(s *config.Settings) {
+		s.Transcode.Mode, s.Transcode.Concurrency = "hevc", 4
+		s.Jellyfin = config.Service{URL: jf.URL, APIKey: "key"}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if st := a.Transcode.Status(); st.Enabled || st.Mode != "hevc" || st.Concurrency != 1 {
+		t.Fatalf("unexpected conversion settings after Admin save: %+v", st)
+	}
+	if playing, err := a.Transcode.Playback(ctx); !playing || err != nil || checks.Load() != 1 {
+		t.Fatalf("playback after Admin save: %v, %v", playing, err)
+	}
+}
 
 func TestTitleTranscodesWithNativeImportsAndSonarr(t *testing.T) {
 	a, _, _ := nativeLibraryApp(t)

@@ -161,7 +161,7 @@ export function SettingsPage() {
 
   return (
     <Tabs
-      value={hash.slice(1) || "picking"}
+      value={hash === "#av1" ? "conversion" : hash.slice(1) || "picking"}
       onValueChange={(v) => navigate(`#${v}`, { replace: true })}
       orientation={vertical ? "vertical" : "horizontal"}
       className="grid gap-8 md:grid-cols-[220px_minmax(0,1fr)] md:gap-12"
@@ -176,7 +176,7 @@ export function SettingsPage() {
               ["behaviour", "Behaviour", ""],
               ["import", "Import", ""],
               ["checks", "Checks", ""],
-              ["av1", "AV1", ""],
+              ["conversion", "Conversion", ""],
               ["connections", "Connections", ""],
               ["signin", "Sign-in", ""],
             ] as const
@@ -285,7 +285,7 @@ export function SettingsPage() {
           <ChecksTab s={s} saved={saved.verify} locked={locked} update={update} />
         </TabsContent>
 
-        <TabsContent value="av1" className="space-y-1">
+        <TabsContent value="conversion" className="space-y-1">
           <TranscodeTab s={s} locked={locked} update={update} />
         </TabsContent>
 

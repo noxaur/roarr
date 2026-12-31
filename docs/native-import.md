@@ -520,7 +520,7 @@ The pass:
    standalone mode loses the connection that supplied them.
 
 Sonarr and Radarr name paths as their containers see them. roarr tries
-the path as it is, then the AV1 and verify path maps (`*arr path = roarr
+the path as it is, then the conversion and verify path maps (`*arr path = roarr
 path`). Only unmapped paths can fall back to a location under `TV_ROOT`
 or `MOVIES_ROOT` relative to the most specific *arr root. Otherwise a
 missing mapped folder could lead roarr to adopt an unrelated file with
@@ -637,7 +637,7 @@ The importer saves video and subtitle ownership together. A returned
 error reverses the renames. After a process interruption the same
 placement can finish the renames and discard its own backups. Device,
 inode, size and modification time distinguish those files from another
-file that took the same name. A changed file stops recovery. Native AV1
+file that took the same name. A changed file stops recovery. Native video
 conversion supplies both file identities so the record can follow a
 verified conversion and still accept late subtitles.
 

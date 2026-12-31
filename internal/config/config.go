@@ -40,10 +40,13 @@ type Behaviour struct {
 	SeerrAutoFetch bool `json:"seerrAutoFetch"`
 }
 
-// Transcode controls the automatic AV1 conversion of imported files.
+// Transcode controls the automatic conversion of imported files.
 type Transcode struct {
 	// Enabled turns the converter on. Off by default.
 	Enabled bool `json:"enabled"`
+	// Mode selects software AV1 or limits automatic hardware selection to
+	// formats the household can play.
+	Mode string `json:"mode"`
 	// Concurrency is how many files are converted at once.
 	Concurrency int `json:"concurrency"`
 	// Nice is the CPU niceness (0-19) of ffmpeg.
@@ -180,7 +183,7 @@ func Defaults() Settings {
 			IndexerTimeout: 30,
 			CacheMinutes:   20,
 		},
-		Transcode: Transcode{Concurrency: 1, Nice: 10, Preset: 8, MinSavings: 15},
+		Transcode: Transcode{Mode: "software", Concurrency: 1, Nice: 10, Preset: 8, MinSavings: 15},
 		Import:    Import{MissingSearchHours: 24, RSSMinutes: 15},
 	}
 }
@@ -225,6 +228,7 @@ var envSpec = []envSetting{
 	bind("CACHE_MINUTES", func(s *Settings) *int { return &s.Behaviour.CacheMinutes }, nonNegative(20)),
 	bind("SEERR_AUTO_FETCH", func(s *Settings) *bool { return &s.Behaviour.SeerrAutoFetch }, truthy),
 	bind("TRANSCODE", func(s *Settings) *bool { return &s.Transcode.Enabled }, truthy),
+	bind("TRANSCODE_MODE", func(s *Settings) *string { return &s.Transcode.Mode }, strings.ToLower),
 	bind("TRANSCODE_CONCURRENCY", func(s *Settings) *int { return &s.Transcode.Concurrency }, nonNegative(1)),
 	bind("TRANSCODE_NICE", func(s *Settings) *int { return &s.Transcode.Nice }, nonNegative(10)),
 	bind("TRANSCODE_CRF", func(s *Settings) *int { return &s.Transcode.CRF }, nonNegative(0)),
@@ -328,6 +332,9 @@ func effective(cur Settings) (Settings, map[string]bool) {
 		cur.Behaviour.CacheMinutes = 20
 	}
 	tc := &cur.Transcode
+	if tc.Mode == "" {
+		tc.Mode = "software"
+	}
 	tc.Concurrency = min(max(tc.Concurrency, 1), 8)
 	tc.Nice = min(max(tc.Nice, 0), 19)
 	tc.CRF = min(max(tc.CRF, 0), 63)
@@ -422,6 +429,7 @@ var (
 	ErrPasswordRequired = errors.New("set a password before switching to password sign-in")
 	ErrJellyfinRequired = errors.New("set a Jellyfin address before switching to Jellyfin sign-in")
 	ErrAuthMode         = errors.New("choose password, Jellyfin or no sign-in")
+	ErrTranscodeMode    = errors.New("choose a conversion mode of software, auto, hevc or h264")
 )
 
 // Admin sends the live settings back, including environment overrides.
@@ -453,6 +461,11 @@ func (s *Store) Update(fn func(*Settings)) (Settings, error) {
 	defer s.writeMu.Unlock()
 	next := s.file
 	fn(&next)
+	switch next.Transcode.Mode {
+	case "", "software", "auto", "hevc", "h264":
+	default:
+		return Settings{}, ErrTranscodeMode
+	}
 	cur, locked := effective(next)
 	switch cur.AuthMode {
 	case "password":

@@ -357,9 +357,9 @@ export interface Settings {
   import: ImportSettings;
 }
 
-/** AV1 conversion of imported files (config.Transcode). */
 export interface TranscodeSettings {
   enabled: boolean;
+  mode: string;
   concurrency: number;
   nice: number;
   /** 0 = automatic, per resolution. */
@@ -473,6 +473,7 @@ export interface TranscodeJob {
   srcBytes?: number;
   outBytes?: number;
   savedBytes?: number;
+  predictedSavings?: number;
   crf?: number;
   encoder?: string;
   message?: string;
@@ -485,13 +486,14 @@ export interface TranscodeJob {
 
 export interface TranscodeStatus {
   enabled: boolean;
+  mode?: string;
   available: boolean;
   encoder?: string;
   error?: string;
   concurrency: number;
   /** Held by hand. */
   paused?: boolean;
-  /** Nothing may run now: paused, or outside the schedule. */
+  playbackHold?: string;
   held?: boolean;
   scheduled?: boolean;
   /** When the schedule next opens or closes. */

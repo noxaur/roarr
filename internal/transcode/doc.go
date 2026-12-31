@@ -1,4 +1,4 @@
-// Package transcode converts finished downloads to AV1 with ffmpeg.
+// Package transcode converts finished downloads with ffmpeg.
 //
 // Files are queued, encoded to a temporary file next to the original,
 // checked with ffprobe and only then swapped in: the original is moved aside,

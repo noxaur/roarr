@@ -39,35 +39,38 @@ type Item struct {
 
 // Job is one file's trip through the queue.
 type Job struct {
-	ID         string     `json:"id"`
-	Path       string     `json:"path"`
-	Title      string     `json:"title,omitempty"`
-	Kind       media.Kind `json:"kind,omitempty"`
-	TitleID    int        `json:"titleId,omitempty"`
-	State      string     `json:"state"`
-	Percent    float64    `json:"percent"`
-	Speed      string     `json:"speed,omitempty"`
-	SrcBytes   int64      `json:"srcBytes,omitempty"`
-	OutBytes   int64      `json:"outBytes,omitempty"`
-	SavedBytes int64      `json:"savedBytes,omitempty"`
-	CRF        int        `json:"crf,omitempty"`
-	Encoder    string     `json:"encoder,omitempty"`
-	Message    string     `json:"message,omitempty"`
-	Paused     bool       `json:"paused,omitempty"` // running, but held in place
-	QueuedAt   time.Time  `json:"queuedAt"`
-	StartedAt  time.Time  `json:"startedAt,omitzero"`
-	FinishedAt time.Time  `json:"finishedAt,omitzero"`
+	ID               string     `json:"id"`
+	Path             string     `json:"path"`
+	Title            string     `json:"title,omitempty"`
+	Kind             media.Kind `json:"kind,omitempty"`
+	TitleID          int        `json:"titleId,omitempty"`
+	State            string     `json:"state"`
+	Percent          float64    `json:"percent"`
+	Speed            string     `json:"speed,omitempty"`
+	SrcBytes         int64      `json:"srcBytes,omitempty"`
+	OutBytes         int64      `json:"outBytes,omitempty"`
+	SavedBytes       int64      `json:"savedBytes,omitempty"`
+	PredictedSavings float64    `json:"predictedSavings,omitempty"`
+	CRF              int        `json:"crf,omitempty"`
+	Encoder          string     `json:"encoder,omitempty"`
+	Message          string     `json:"message,omitempty"`
+	Paused           bool       `json:"paused,omitempty"` // running, but held in place
+	QueuedAt         time.Time  `json:"queuedAt"`
+	StartedAt        time.Time  `json:"startedAt,omitzero"`
+	FinishedAt       time.Time  `json:"finishedAt,omitzero"`
 
 	recheck *Item // another import reported while this path was running
 }
 
 // Status is what the API shows.
 type Status struct {
-	Enabled     bool   `json:"enabled"`
-	Available   bool   `json:"available"` // encoder found and queue writable
-	Encoder     string `json:"encoder,omitempty"`
-	Error       string `json:"error,omitempty"`
-	Concurrency int    `json:"concurrency"`
+	Mode         string `json:"mode"`
+	PlaybackHold string `json:"playbackHold,omitempty"`
+	Enabled      bool   `json:"enabled"`
+	Available    bool   `json:"available"` // encoder found and queue writable
+	Encoder      string `json:"encoder,omitempty"`
+	Error        string `json:"error,omitempty"`
+	Concurrency  int    `json:"concurrency"`
 	// Paused is a hold set by hand. Held is true while nothing may run: paused,
 	// or outside the schedule. NextChange is when the schedule next opens or
 	// closes.
@@ -93,25 +96,28 @@ type Status struct {
 
 // Manager owns the queue.
 type Manager struct {
-	run     Runner
-	path    string // state file
-	loadErr error  // input could not be read or moved aside
-	tools   verify.Tools
-	onDone  func(Job, os.FileInfo, os.FileInfo)
+	run      Runner
+	path     string // state file
+	loadErr  error  // input could not be read or moved aside
+	tools    verify.Tools
+	onDone   func(Job, os.FileInfo, os.FileInfo)
+	Playback func(context.Context) (bool, error)
 
-	mu      sync.Mutex
-	opts    Options
-	enc     string
-	encErr  string
-	saveErr error
-	jobs    []*Job
-	saved   int64
-	seq     int
-	kick    chan struct{}
-	paused  bool
-	active  map[*Job]*active
-	workers sync.WaitGroup // running process calls
-	stopped chan struct{}  // closed when Loop returns
+	mu           sync.Mutex
+	opts         Options
+	enc          string
+	encErr       string
+	saveErr      error
+	jobs         []*Job
+	saved        int64
+	seq          int
+	kick         chan struct{}
+	paused       bool
+	playbackHold string
+	trialCancel  context.CancelFunc
+	active       map[*Job]*active
+	workers      sync.WaitGroup // running process calls
+	stopped      chan struct{}  // closed when Loop returns
 
 	now func() time.Time // test hook
 
@@ -127,6 +133,7 @@ type active struct {
 	proc     Proc
 	cancel   context.CancelFunc
 	stopping bool // cancelled because it could not be suspended
+	bounded  bool // a paused sample would run out of time
 }
 
 // New builds a manager that runs the given ffmpeg and ffprobe; state is kept
@@ -135,7 +142,7 @@ func New(r Runner, tools verify.Tools, dir string) *Manager {
 	if r == nil {
 		r = ExecRunner{}
 	}
-	m := &Manager{run: r, path: filepath.Join(dir, "transcode.json"), tools: tools, kick: make(chan struct{}, 1), active: map[*Job]*active{}, stopped: make(chan struct{}), now: time.Now}
+	m := &Manager{run: r, opts: Options{Mode: "software"}, path: filepath.Join(dir, "transcode.json"), tools: tools, kick: make(chan struct{}, 1), active: map[*Job]*active{}, stopped: make(chan struct{}), now: time.Now}
 	if m.loadErr = m.load(); m.loadErr != nil {
 		slog.Error("transcode: cannot load queue", "err", m.loadErr)
 	}
@@ -147,6 +154,18 @@ func (m *Manager) OnDone(f func(Job, os.FileInfo, os.FileInfo)) { m.onDone = f }
 
 func (m *Manager) SetOptions(o Options) {
 	m.mu.Lock()
+	if o.Mode == "" {
+		o.Mode = "software"
+	}
+	if o.Mode != m.opts.Mode || (o.hardware() && o.Enabled != m.opts.Enabled) {
+		m.enc, m.encErr, m.playbackHold = "", "", ""
+		if m.trialCancel != nil {
+			m.trialCancel()
+		}
+		for _, a := range m.active {
+			a.cancel()
+		}
+	}
 	m.opts = o
 	m.applyHoldLocked()
 	m.mu.Unlock()
@@ -166,7 +185,7 @@ func (m *Manager) SetPaused(p bool) {
 
 // heldLocked reports whether jobs must not run now.
 func (m *Manager) heldLocked() bool {
-	return m.paused || !Open(m.opts.Schedule, m.now())
+	return m.paused || m.playbackHold != "" || !Open(m.opts.Schedule, m.now())
 }
 
 // applyHoldLocked suspends or resumes running ffmpeg processes to match the
@@ -174,12 +193,15 @@ func (m *Manager) heldLocked() bool {
 // queued again.
 func (m *Manager) applyHoldLocked() {
 	held := m.heldLocked()
+	if held && m.trialCancel != nil {
+		m.trialCancel()
+	}
 	for j, a := range m.active {
 		if a.stopping || j.Paused == held {
 			continue
 		}
 		if held {
-			if err := a.proc.Suspend(); err != nil {
+			if a.bounded || a.proc.Suspend() != nil {
 				a.stopping = true
 				a.cancel()
 				continue
@@ -199,23 +221,57 @@ func (m *Manager) wake() {
 	}
 }
 
-// Detect finds ffmpeg, ffprobe and an AV1 encoder: SVT-AV1 first, libaom
-// only when SVT-AV1 is missing.
+// Detect probes once per policy. A settings change invalidates an in-flight
+// result, so an earlier software choice can never start a hardware job.
 func (m *Manager) Detect(ctx context.Context) {
-	enc, err := detectEncoder(ctx, m.run, m.tools)
 	m.mu.Lock()
-	m.enc = enc
-	m.encErr = ""
-	if err != nil {
-		m.encErr = err.Error()
+	opts := m.opts
+	if opts.hardware() {
+		if !opts.Enabled || m.paused || !Open(opts.Schedule, m.now()) {
+			m.mu.Unlock()
+			return
+		}
+		m.checkPlaybackLocked(ctx)
+		if m.heldLocked() || m.opts.Mode != opts.Mode || !m.opts.Enabled {
+			m.mu.Unlock()
+			return
+		}
+		// The scheduler waits for detection, so enforce the closing
+		// minute even if it arrives while a driver is opening.
+		now := m.now()
+		if end := NextChange(m.opts.Schedule, now); !end.IsZero() {
+			ctx, m.trialCancel = context.WithTimeout(ctx, end.Sub(now))
+		} else {
+			ctx, m.trialCancel = context.WithCancel(ctx)
+		}
+		defer m.trialCancel()
 	}
 	m.mu.Unlock()
+	var enc string
+	var err error
+	if opts.hardware() {
+		enc, err = m.detectHardware(ctx, opts)
+	} else {
+		enc, err = detectEncoder(ctx, m.run, m.tools)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if opts.hardware() {
+		m.trialCancel = nil
+		if ctx.Err() != nil || m.heldLocked() {
+			return
+		}
+	}
+	if opts.Mode != m.opts.Mode || opts.Enabled != m.opts.Enabled {
+		return
+	}
+	m.enc, m.encErr = enc, ""
 	if err != nil {
-		slog.Warn("transcode: AV1 conversion unavailable", "err", err)
+		m.encErr = err.Error()
+		slog.Warn("transcode: conversion unavailable", "err", err)
 	} else {
 		slog.Info("transcode: encoder found", "encoder", enc)
 	}
-	m.wake()
 }
 
 func detectEncoder(ctx context.Context, r Runner, t verify.Tools) (string, error) {
@@ -351,7 +407,7 @@ func (m *Manager) Summary() Status {
 func (m *Manager) status(kind media.Kind, titleIDs []int, summary bool) Status {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	st := Status{Enabled: m.opts.Enabled, Available: m.enc != "", Encoder: m.enc, Error: m.encErr, Concurrency: m.opts.Concurrency, BytesSaved: m.saved}
+	st := Status{Mode: m.opts.Mode, PlaybackHold: m.playbackHold, Enabled: m.opts.Enabled, Available: m.enc != "", Encoder: m.enc, Error: m.encErr, Concurrency: m.opts.concurrency(), BytesSaved: m.saved}
 	if m.loadErr != nil {
 		st.Available, st.Error = false, m.loadErr.Error()
 	} else if m.saveErr != nil {
@@ -422,13 +478,15 @@ func (m *Manager) status(kind media.Kind, titleIDs []int, summary bool) Status {
 func (m *Manager) Loop(ctx context.Context) {
 	defer close(m.stopped)
 	m.recoverSwaps()
-	m.Detect(ctx)
 	t := time.NewTicker(15 * time.Second) // the schedule is followed to the minute
 	defer t.Stop()
 	for {
 		m.mu.Lock()
-		m.applyHoldLocked()
+		detect := m.enc == "" && m.encErr == ""
 		m.mu.Unlock()
+		if detect {
+			m.Detect(ctx)
+		}
 		m.startReady(ctx)
 		select {
 		case <-ctx.Done():
@@ -444,8 +502,17 @@ func (m *Manager) Loop(ctx context.Context) {
 func (m *Manager) Wait() { <-m.stopped }
 
 func (m *Manager) startReady(ctx context.Context) {
+	checked := false
 	for {
 		m.mu.Lock()
+		// An import can arrive while the hardware trial is running.
+		if !checked && m.opts.hardware() && m.opts.Enabled && m.enc != "" && slices.ContainsFunc(m.jobs, func(j *Job) bool {
+			return j.State == Queued || j.State == Running
+		}) {
+			m.checkPlaybackLocked(ctx)
+			checked = true
+		}
+		m.applyHoldLocked()
 		if m.saveErr != nil {
 			m.mu.Unlock()
 			if m.save() != nil {
@@ -467,11 +534,12 @@ func (m *Manager) startReady(ctx context.Context) {
 				next = j
 			}
 		}
-		if next == nil || running >= max(m.opts.Concurrency, 1) {
+		if next == nil || running >= m.opts.concurrency() {
 			m.mu.Unlock()
 			return
 		}
 		next.State, next.StartedAt, next.Percent, next.Message = Running, time.Now(), 0, ""
+		next.Encoder, next.CRF, next.PredictedSavings, next.OutBytes = m.enc, 0, 0, 0
 		opts, enc := m.opts, m.enc
 		m.mu.Unlock()
 		m.workers.Go(func() {
@@ -522,6 +590,13 @@ func (m *Manager) process(ctx context.Context, j *Job, opts Options, enc string)
 		m.finish(j, Failed, "cannot read file (is the media folder mounted in roarr at the same path as in Sonarr/Radarr?): "+err.Error())
 		return
 	}
+	if opts.hardware() {
+		file, err := os.Lstat(path)
+		if err != nil || !file.Mode().IsRegular() || !singleLink(path, file) {
+			m.finish(j, Skipped, "hardware conversion needs an unshared regular file (check hardlinks and active seeds)")
+			return
+		}
+	}
 	src, err := Probe(ctx, m.run, m.tools.FFprobe, path)
 	if ctx.Err() != nil {
 		requeue()
@@ -532,7 +607,11 @@ func (m *Manager) process(ctx context.Context, j *Job, opts Options, enc string)
 		return
 	}
 	src.Size = st.Size()
-	if reason := Skip(src, path); reason != "" {
+	reason := Skip(src, path)
+	if reason == "" && opts.hardware() {
+		reason = skipHardware(src, path)
+	}
+	if reason != "" {
 		m.update(j, func(j *Job) { j.SrcBytes = src.Size })
 		m.finish(j, Skipped, reason)
 		return
@@ -549,21 +628,80 @@ func (m *Manager) process(ctx context.Context, j *Job, opts Options, enc string)
 		}
 	}()
 	picture, _ := src.Video()
-	m.update(j, func(j *Job) { j.SrcBytes, j.CRF, j.Encoder = src.Size, opts.crf(picture.Width, picture.Height), enc })
+	m.update(j, func(j *Job) {
+		j.SrcBytes, j.Encoder = src.Size, enc
+		if !opts.hardware() {
+			j.CRF = opts.crf(picture.Width, picture.Height)
+		}
+	})
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	run := func(c context.Context, args []string, line func(string), bounded bool) error {
+		err := m.run.Run(c, opts.Nice, m.tools.FFmpeg, args, line, func(p Proc) {
+			m.mu.Lock()
+			m.active[j] = &active{proc: p, cancel: cancel, bounded: bounded}
+			if m.opts.Mode != opts.Mode || (opts.hardware() && !m.opts.Enabled) {
+				cancel()
+			}
+			m.applyHoldLocked()
+			m.mu.Unlock()
+		})
+		m.mu.Lock()
+		delete(m.active, j)
+		j.Paused = false
+		m.mu.Unlock()
+		return err
+	}
 
 	args := BuildArgs(opts, enc, src, path, tmp)
 	dur := src.Duration()
-	jctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	started := func(p Proc) {
-		m.mu.Lock()
-		m.active[j] = &active{proc: p, cancel: cancel}
-		m.applyHoldLocked() // a hold set while the file was probed
-		m.mu.Unlock()
+	var copied *packetDigest
+	if opts.hardware() {
+		need := max(35, opts.MinSavings)
+		forecast, err := m.forecast(ctx, src, path, args, float64(need), func(c context.Context, a []string) error {
+			return run(c, a, nil, true)
+		})
+		if ctx.Err() != nil {
+			requeue()
+			return
+		}
+		if err != nil {
+			m.finish(j, Skipped, "original kept: "+err.Error())
+			return
+		}
+		m.update(j, func(j *Job) { j.PredictedSavings = forecast })
+		if forecast < float64(need) {
+			m.finish(j, Skipped, fmt.Sprintf("predicted %.1f%% savings (need %d%%), original kept", forecast, need))
+			return
+		}
+		opts.MinSavings = max(25, opts.MinSavings)
+		copied = newPacketDigest()
+		args = append(args, packetArgs...)
 	}
-	err = m.run.Run(jctx, opts.Nice, m.tools.FFmpeg, args, func(line string) {
+	err = run(ctx, args, func(line string) {
+		if copied != nil && copied.add(line) {
+			return
+		}
 		k, v, ok := strings.Cut(line, "=")
 		if !ok {
+			return
+		}
+		// With -copyts and sparse subtitles, FFmpeg can report zero
+		// out_time throughout. Count encoded pictures on hardware.
+		if opts.hardware() {
+			if k != "frame" && k != "fps" {
+				return
+			}
+			rate := frameRate(picture.AvgFrameRate)
+			n, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+			if err == nil && n > 0 {
+				switch k {
+				case "frame":
+					m.update(j, func(j *Job) { j.Percent = min(n/rate/dur*100, 99.9) })
+				case "fps":
+					m.update(j, func(j *Job) { j.Speed = fmt.Sprintf("%.1fx", n/rate) })
+				}
+			}
 			return
 		}
 		switch k {
@@ -575,13 +713,9 @@ func (m *Manager) process(ctx context.Context, j *Job, opts Options, enc string)
 		case "speed":
 			m.update(j, func(j *Job) { j.Speed = strings.TrimSpace(v) })
 		}
-	}, started)
-	m.mu.Lock()
-	delete(m.active, j)
-	j.Paused = false
-	m.mu.Unlock()
+	}, false)
 	if err != nil {
-		if jctx.Err() != nil {
+		if ctx.Err() != nil {
 			// Shutting down, or held where ffmpeg cannot be suspended.
 			requeue()
 			return
@@ -605,17 +739,43 @@ func (m *Manager) process(ctx context.Context, j *Job, opts Options, enc string)
 		return
 	}
 	out.Size = ost.Size()
-	if err := Verify(src, out); err != nil {
+	if err := Verify(src, out, enc); err != nil {
 		m.finish(j, Failed, "result rejected, original kept: "+err.Error())
 		return
 	}
 	m.update(j, func(j *Job) { j.OutBytes = out.Size })
 	if !WorthKeeping(src.Size, out.Size, opts.MinSavings) {
-		m.finish(j, Skipped, fmt.Sprintf("only %.0f%% smaller (need %d%%), original kept", savedPercent(src.Size, out.Size), opts.MinSavings))
+		change := fmt.Sprintf("%.0f%% smaller", savedPercent(src.Size, out.Size))
+		if out.Size > src.Size {
+			change = fmt.Sprintf("%.0f%% larger", -savedPercent(src.Size, out.Size))
+		}
+		m.finish(j, Skipped, fmt.Sprintf("result is %s (need %d%% savings), original kept", change, opts.MinSavings))
 		return
 	}
+	if opts.hardware() {
+		result := newPacketDigest()
+		check := append([]string{"-nostdin", "-v", "error", "-xerror", "-copyts", "-i", tmp}, packetArgs...)
+		err = run(ctx, check, func(line string) { result.add(line) }, false)
+		if err == nil && (!copied.matches(result) || len(src.Streams) > 1 && copied.packets == 0) {
+			err = errors.New("video timing or copied audio or subtitle packets changed")
+		}
+		for _, at := range []float64{0, dur / 2, dur - 1} {
+			if err != nil {
+				break
+			}
+			err = run(ctx, decodeArgs(tmp, at), nil, false)
+		}
+		if ctx.Err() != nil {
+			requeue()
+			return
+		}
+		if err != nil {
+			m.finish(j, Failed, "result rejected, original kept: "+err.Error())
+			return
+		}
+	}
 	_ = os.Chmod(tmp, st.Mode().Perm())
-	if err := m.swap(path, tmp, st); err != nil {
+	if err := m.swap(path, tmp, st, opts.hardware()); err != nil {
 		m.finish(j, Failed, err.Error())
 		return
 	}
@@ -652,7 +812,7 @@ func sameFile(a, b os.FileInfo) bool {
 // Where no atomic no-replace move exists the job fails and the backup is
 // kept. The caller cleans up only after the new file is in place.
 // An existing backup from an earlier job is never deleted or overwritten.
-func (m *Manager) swap(path, tmp string, orig os.FileInfo) error {
+func (m *Manager) swap(path, tmp string, orig os.FileInfo, requireSingleLink bool) error {
 	if now, err := os.Stat(path); err != nil || !sameFile(orig, now) {
 		return errors.New("the original changed during conversion, result discarded")
 	}
@@ -672,6 +832,9 @@ func (m *Manager) swap(path, tmp string, orig os.FileInfo) error {
 	moved, err := os.Stat(bak)
 	if err != nil || !sameFile(orig, moved) {
 		return restore(noReplace, link, bak, path, "the original changed during conversion, result discarded")
+	}
+	if requireSingleLink && !singleLink(bak, moved) {
+		return restore(noReplace, link, bak, path, "the original gained a hardlink, result discarded")
 	}
 	err = link(tmp, path)
 	switch {

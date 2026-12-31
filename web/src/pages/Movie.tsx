@@ -289,7 +289,7 @@ function MovieView({ d, reload }: { d: MovieDetail; reload: () => void }) {
               <section className="border-t pt-4">
                 <SectionHead title="File" className="mb-3">
                   {job && (
-                    <Spec tone="live" title="Converting to AV1">
+                    <Spec tone="live" title="Video conversion">
                       {jobTag(job)}
                     </Spec>
                   )}

@@ -163,12 +163,12 @@ func (a *App) TakeoverPlan(ctx context.Context) TakeoverPlan {
 	if p.Sonarr != nil {
 		add("sonarr", p.Sonarr.Error == "", true, "roarr can read the Sonarr library", p.Sonarr.Error)
 		add("sonarrRoots", allOK(p.Sonarr.Roots), wantTV, "roarr sees every Sonarr root folder inside the TV library folder",
-			"Sonarr's folders must be inside the TV library folder. If roarr mounts them elsewhere, add the mapping to the AV1 path map (Sonarr/Radarr path = roarr path).")
+			"Sonarr's folders must be inside the TV library folder. If roarr mounts them elsewhere, add the mapping to the Conversion path map (Sonarr/Radarr path = roarr path).")
 	}
 	if p.Radarr != nil {
 		add("radarr", p.Radarr.Error == "", true, "roarr can read the Radarr library", p.Radarr.Error)
 		add("radarrRoots", allOK(p.Radarr.Roots), wantMovies, "roarr sees every Radarr root folder inside the movie library folder",
-			"Radarr's folders must be inside the movie library folder. If roarr mounts them elsewhere, add the mapping to the AV1 path map.")
+			"Radarr's folders must be inside the movie library folder. If roarr mounts them elsewhere, add the mapping to the Conversion path map.")
 	}
 	dl, dlErr := a.downloadDir(ctx)
 	add("downloads", dlErr == nil, true, "roarr sees qBittorrent's download folder", fmt.Sprint(dlErr))

@@ -1,9 +1,6 @@
 # syntax=docker/dockerfile:1
-# One small image: the React UI is compiled and embedded into a static Go
-# binary, which runs on a distroless base. A static ffmpeg and ffprobe
-# (SVT-AV1 + libaom, no shared libraries) are added for the optional AV1
-# converter and media verification; build with --build-arg FFMPEG=false to
-# leave them out.
+# The default distroless image bundles static ffmpeg and ffprobe.
+# Use FFMPEG=false to omit them or FFMPEG=hardware for GPU support on amd64.
 
 ARG FFMPEG=true
 
@@ -26,25 +23,30 @@ COPY internal ./internal
 COPY --from=web /src/internal/webui/dist ./internal/webui/dist
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
     go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/roarr ./cmd/roarr \
- && mkdir -p /out/config /out/no-ffmpeg
+ && mkdir -p /out/config
 
 # Only the two binaries are taken: the upstream image also ships docs, fonts
 # and config files (about 29 MB uncompressed) that roarr does not need.
-FROM mwader/static-ffmpeg:7.1.1 AS ffmpeg-src
-FROM scratch AS ffmpeg-true
-COPY --from=ffmpeg-src /ffmpeg /ffprobe /
-# An empty directory from the build stage, so COPY never reads an empty stage.
-FROM scratch AS ffmpeg-false
-COPY --from=build /out/no-ffmpeg /
-FROM ffmpeg-${FFMPEG} AS ffmpeg
+FROM docker.io/mwader/static-ffmpeg:7.1.1 AS ffmpeg-src
+FROM gcr.io/distroless/static-debian12:nonroot AS runtime-false
+FROM runtime-false AS runtime-true
+COPY --from=ffmpeg-src /ffmpeg /ffprobe /opt/ffmpeg/
 
-FROM gcr.io/distroless/static-debian12:nonroot
+# VA-API needs shared libraries and the full Intel media driver for encoding.
+FROM debian:trixie-slim AS runtime-hardware
+RUN sed -i 's/^Components: main$/Components: main non-free/' /etc/apt/sources.list.d/debian.sources \
+ && apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      ca-certificates tzdata ffmpeg intel-media-va-driver-non-free \
+ && rm -rf /var/lib/apt/lists/*
+USER 65532:65532
+
+FROM runtime-${FFMPEG}
 ARG VERSION=dev
 LABEL org.opencontainers.image.title="roarr" \
       org.opencontainers.image.description="One fast UI for Sonarr, Radarr, Prowlarr, Seerr and Jellyfin" \
       org.opencontainers.image.source="https://github.com/noxaur/roarr" \
       org.opencontainers.image.version="${VERSION}"
-COPY --from=ffmpeg / /opt/ffmpeg/
 COPY --from=build /out/roarr /roarr
 COPY --from=build --chown=65532:65532 /out/config /config
 ENV ROARR_DATA=/config PORT=3847 \

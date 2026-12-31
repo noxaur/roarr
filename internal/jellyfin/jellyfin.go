@@ -133,3 +133,22 @@ func (c *Client) Refresh(ctx context.Context, kind, title, provider, id string) 
 	}
 	return "library", c.RefreshLibrary(ctx)
 }
+
+// Playing leaves the video engine to Jellyfin until playback ends, including pauses.
+func (c *Client) Playing(ctx context.Context) (bool, error) {
+	var sessions []struct {
+		NowPlayingItem *struct{} `json:"NowPlayingItem"`
+	}
+	if err := c.Get(ctx, "/Sessions", nil, &sessions); err != nil {
+		return false, err
+	}
+	if sessions == nil {
+		return false, fmt.Errorf("missing Jellyfin sessions")
+	}
+	for _, s := range sessions {
+		if s.NowPlayingItem != nil {
+			return true, nil
+		}
+	}
+	return false, nil
+}

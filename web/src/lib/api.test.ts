@@ -69,7 +69,7 @@ describe("api feed refreshes", () => {
   });
 });
 
-it("requests the AV1 queue summary for polls and both actions without changing the default", async () => {
+it("requests the conversion queue summary for polls and both actions without changing the default", async () => {
   const f = stub(answer(200, { jobs: [] }));
   await api.transcode();
   await api.transcodeSummary();

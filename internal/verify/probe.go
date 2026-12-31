@@ -75,23 +75,33 @@ type Probe struct {
 
 // Stream is one ffprobe stream.
 type Stream struct {
-	Index          int               `json:"index"`
-	CodecType      string            `json:"codec_type"`
-	CodecName      string            `json:"codec_name"`
-	Width          int               `json:"width"`
-	Height         int               `json:"height"`
-	PixFmt         string            `json:"pix_fmt"`
-	ColorRange     string            `json:"color_range"`
-	ColorSpace     string            `json:"color_space"`
-	ColorTransfer  string            `json:"color_transfer"`
-	ColorPrimaries string            `json:"color_primaries"`
-	Channels       int               `json:"channels"`
-	Duration       string            `json:"duration"`
-	NbFrames       string            `json:"nb_frames"`
-	NbReadPackets  string            `json:"nb_read_packets"`
-	Disposition    map[string]int    `json:"disposition"`
-	Tags           map[string]string `json:"tags"`
-	SideData       []map[string]any  `json:"side_data_list"`
+	Profile          string            `json:"profile"`
+	FieldOrder       string            `json:"field_order"`
+	AvgFrameRate     string            `json:"avg_frame_rate"`
+	BitRate          string            `json:"bit_rate"`
+	StartTime        string            `json:"start_time"`
+	SAR              string            `json:"sample_aspect_ratio"`
+	ChannelLayout    string            `json:"channel_layout"`
+	SampleRate       string            `json:"sample_rate"`
+	BitsPerRawSample string            `json:"bits_per_raw_sample"`
+	ChromaLocation   string            `json:"chroma_location"`
+	Index            int               `json:"index"`
+	CodecType        string            `json:"codec_type"`
+	CodecName        string            `json:"codec_name"`
+	Width            int               `json:"width"`
+	Height           int               `json:"height"`
+	PixFmt           string            `json:"pix_fmt"`
+	ColorRange       string            `json:"color_range"`
+	ColorSpace       string            `json:"color_space"`
+	ColorTransfer    string            `json:"color_transfer"`
+	ColorPrimaries   string            `json:"color_primaries"`
+	Channels         int               `json:"channels"`
+	Duration         string            `json:"duration"`
+	NbFrames         string            `json:"nb_frames"`
+	NbReadPackets    string            `json:"nb_read_packets"`
+	Disposition      map[string]int    `json:"disposition"`
+	Tags             map[string]string `json:"tags"`
+	SideData         []map[string]any  `json:"side_data_list"`
 }
 
 // Format is the ffprobe container section.
@@ -126,12 +136,16 @@ func ParseProbe(b []byte) (*Probe, error) {
 // Tag reads a tag case-insensitively. Matroska writes statistics tags with a
 // language suffix ("NUMBER_OF_FRAMES-eng"); those match too.
 func (s Stream) Tag(key string) string {
+	var localized string
 	for k, v := range s.Tags {
-		if strings.EqualFold(k, key) || len(k) > len(key) && strings.EqualFold(k[:len(key)], key) && k[len(key)] == '-' {
+		if strings.EqualFold(k, key) {
 			return v
 		}
+		if len(k) > len(key) && strings.EqualFold(k[:len(key)], key) && k[len(key)] == '-' {
+			localized = v
+		}
 	}
-	return ""
+	return localized
 }
 
 // Lang is the stream's language as an ISO 639-2/T code, or "" when the tag is
@@ -223,7 +237,7 @@ func (p *Probe) Duration() float64 {
 	for _, s := range p.Streams {
 		d, err := strconv.ParseFloat(s.Duration, 64)
 		if err != nil || d <= 0 {
-			d = parseClock(s.Tag("DURATION"))
+			d = s.TaggedDuration()
 		}
 		best = max(best, d)
 	}
@@ -231,7 +245,9 @@ func (p *Probe) Duration() float64 {
 }
 
 // parseClock reads "01:02:03.456000000".
-func parseClock(s string) float64 {
+// TaggedDuration is the Matroska DURATION tag in seconds, or zero if unknown.
+func (stream Stream) TaggedDuration() float64 {
+	s := stream.Tag("DURATION")
 	parts := strings.Split(strings.TrimSpace(s), ":")
 	if len(parts) != 3 {
 		return 0

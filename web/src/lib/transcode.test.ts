@@ -20,7 +20,7 @@ describe("transcode", () => {
   });
   it("keeps the pending jobs of one title, by file name", () => {
     const st = status([
-      job({ id: "1", state: "running", percent: 41.7 }),
+      job({ id: "1", state: "running", percent: 41.7, encoder: "libsvtav1" }),
       job({ id: "2", path: "/m/Show - S01E02.mkv", state: "done" }),
       job({ id: "3", path: "/m/Other - S01E01.mkv", titleId: 2 }),
       job({ id: "4", path: "/m/Movie.mkv", kind: "movie" }),
@@ -49,10 +49,12 @@ describe("transcode", () => {
     expect(progress).toEqual([42, undefined, 73, undefined]);
   });
   it("tags queued jobs and computes the saved share", () => {
-    expect(jobTag(job({}))).toBe("AV1 queued");
+    expect(jobTag(job({}))).toBe("Conversion queued");
     expect(savedShare(job({ srcBytes: 1000, savedBytes: 540 }))).toBeCloseTo(0.54);
     expect(savedShare(job({}))).toBe(0);
-    expect(jobTag(job({ state: "running", percent: 50, paused: true }))).toBe("AV1 paused");
+    expect(jobTag(job({ state: "running", percent: 50, paused: true, encoder: "hevc_vaapi" }))).toBe("HEVC paused");
+    expect(jobTag(job({ state: "running", percent: 50, encoder: "h264_vaapi" }))).toBe("H.264 50%");
+    expect(jobTag(job({ state: "running", percent: 50, encoder: "av1_nvenc" }))).toBe("AV1 50%");
   });
   it("shows schedule times on the server's clock", () => {
     const now = new Date("2026-11-02T12:00:00Z"); // Monday
@@ -71,6 +73,7 @@ describe("transcode", () => {
     const st = (over: Partial<TranscodeStatus>) => ({ ...status([]), ...over });
     expect(holdText(st({}), now)).toBe("");
     expect(holdText(st({ paused: true, held: true, scheduled: true, nextChange: "2026-11-02T22:00:00Z" }), now)).toBe("Paused");
+    expect(holdText(st({ held: true, playbackHold: "Waiting for Jellyfin" }), now)).toBe("Waiting for Jellyfin");
     expect(holdText(st({ held: true, scheduled: true, nextChange: "2026-11-02T22:00:00Z", zoneOffset: 0 }), now)).toBe("Waiting until 22:00");
     expect(holdText(st({ scheduled: true, nextChange: "2026-11-03T07:00:00Z", zoneOffset: 0 }), now)).toBe("Running until Tue 07:00");
     expect(holdText(st({ enabled: false, paused: true }), now)).toBe("");
