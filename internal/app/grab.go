@@ -104,10 +104,10 @@ func (a *App) Grab(ctx context.Context, g GrabRequest) (GrabResult, error) {
 	var uncertain uncertainGrab
 	switch {
 	case errors.As(err, &bad), errors.Is(err, qbit.ErrRejected):
-		res.Message, res.Retryable = err.Error(), true
+		res.Message, res.Retryable = strings.TrimSpace(err.Error()+" "+res.Warning), true
 		err = nil
 	case errors.As(err, &uncertain), errors.Is(err, qbit.ErrAddUnconfirmed):
-		res.Message, res.Unconfirmed = err.Error(), true
+		res.Message, res.Unconfirmed = strings.TrimSpace(err.Error()+" "+res.Warning), true
 		err = nil
 	case err == nil && !res.OK && !res.Unconfirmed:
 		res.Retryable = !episodeLevel(res.Rejections)
@@ -122,7 +122,7 @@ func (a *App) Grab(ctx context.Context, g GrabRequest) (GrabResult, error) {
 	default:
 		slog.Info("grab ok", "kind", g.Kind, "title", g.Release.Title, "via", res.Via, "hash", res.Hash, "message", res.Message)
 	}
-	if err == nil && res.OK {
+	if err == nil && (res.OK || res.Unconfirmed && res.Hash != "") {
 		a.Library.Refresh(ctx)
 		// A grab that added the title knows its id only from the result.
 		if res.SeriesID != 0 {

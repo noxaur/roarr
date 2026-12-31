@@ -32,27 +32,28 @@ import (
 
 // WatchJob is one pack being downloaded watch-first.
 type WatchJob struct {
-	Hash            string      `json:"hash"`
-	AlternateID     string      `json:"alternateId,omitempty"`
-	PendingCategory *string     `json:"pendingCategory,omitempty"`
-	Title           string      `json:"title"`
-	Kind            media.Kind  `json:"kind"`
-	SeriesID        int         `json:"seriesId"`
-	TvdbID          int         `json:"tvdbId"`
-	SeriesTitle     string      `json:"seriesTitle"`
-	Wanted          []int       `json:"wanted"`
-	Covers          []int       `json:"covers"`
-	Created         time.Time   `json:"created"`
-	Started         bool        `json:"started"`               // priorities applied
-	AddedPaused     bool        `json:"addedPaused,omitempty"` // roarr added it stopped; resume once planned
-	Resumed         bool        `json:"resumed,omitempty"`
-	State           string      `json:"state"` // waiting | downloading | done | failed
-	Message         string      `json:"message,omitempty"`
-	Files           []WatchFile `json:"files"`
-	Progress        float64     `json:"progress"`
-	Speed           int64       `json:"speed"`
-	FirstReady      time.Time   `json:"firstReady,omitempty"` // when episode 1 became watchable
-	CompletedAt     time.Time   `json:"completedAt,omitempty"`
+	Hash        string      `json:"hash"`
+	AlternateID string      `json:"alternateId,omitempty"`
+	Title       string      `json:"title"`
+	Kind        media.Kind  `json:"kind"`
+	SeriesID    int         `json:"seriesId"`
+	TvdbID      int         `json:"tvdbId"`
+	SeriesTitle string      `json:"seriesTitle"`
+	Wanted      []int       `json:"wanted"`
+	Covers      []int       `json:"covers"`
+	Created     time.Time   `json:"created"`
+	Started     bool        `json:"started"`               // priorities applied
+	AddedPaused bool        `json:"addedPaused,omitempty"` // roarr added it stopped; resume once planned
+	Resumed     bool        `json:"resumed,omitempty"`
+	State       string      `json:"state"` // waiting | downloading | done | failed
+	Message     string      `json:"message,omitempty"`
+	Files       []WatchFile `json:"files"`
+	Progress    float64     `json:"progress"`
+	Speed       int64       `json:"speed"`
+	FirstReady  time.Time   `json:"firstReady,omitempty"` // when episode 1 became watchable
+	CompletedAt time.Time   `json:"completedAt,omitempty"`
+
+	PendingCategory *string `json:"pendingCategory,omitempty"`
 
 	PreviousFiles map[int]int `json:"previousFiles,omitempty"` // wanted episode to original Sonarr file ID, zero if missing
 	// File index to failure message if Sonarr's episode list cannot confirm

@@ -281,13 +281,13 @@ func TestSonarrAutoRetriesRefusalsOnly(t *testing.T) {
 				wantPushes++
 			}
 			pending := mode != "refused" && mode != "eventually confirmed" && mode != "hybrid"
-			if mode == "hybrid" && result.Grabs[0].Result.Hash != goodHash {
-				t.Errorf("did not track Sonarr's chosen hybrid ID: %+v", result)
-			}
 			if len(result.Missing) != 0 || len(result.Grabs) != wantPushes || int(pushes.Load()) != wantPushes ||
 				result.Grabs[0].Result.Retryable != (mode == "refused") || result.Grabs[0].Result.Unconfirmed != pending ||
 				strings.Contains(result.Message, "Grabbed 1") == pending {
 				t.Fatalf("%d pushes, %+v", pushes.Load(), result)
+			}
+			if mode == "hybrid" && result.Grabs[0].Result.Hash != goodHash {
+				t.Errorf("did not track Sonarr's chosen hybrid ID: %+v", result)
 			}
 		})
 	}
@@ -300,12 +300,18 @@ func TestAddToQBitListErrorIsNotPresence(t *testing.T) {
 	magnet := "magnet:?xt=urn:btih:" + strings.Repeat("ab", 20)
 
 	for name, failures := range map[string]int32{"always failing": 1 << 30, "failing once": 1} {
+		var added atomic.Bool
 		var lists int32
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
 			case "/api/v2/torrents/add":
+				added.Store(true)
 				_, _ = w.Write([]byte("Ok."))
 			case "/api/v2/torrents/info":
+				if !added.Load() {
+					w.Write([]byte("[]"))
+					return
+				}
 				if atomic.AddInt32(&lists, 1) <= failures {
 					http.Error(w, "database is locked", 500)
 					return
@@ -690,6 +696,7 @@ func TestNativeGrabQBitConflictAndMissingTorrent(t *testing.T) {
 		{"unknown submission", 502, "", false, false, true},
 		{"preexisting torrent", 504, `[{"hash":"` + deadHash + `","category":"other"}]`, false, false, true},
 		{"failed preflight", 504, `[{"hash":"` + deadHash + `","category":"other"}]`, false, false, true},
+		{"late unrelated torrent", 504, `[{"hash":"` + deadHash + `","category":"other"}]`, false, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a, _, show := replaceApp(t)
@@ -702,7 +709,8 @@ func TestNativeGrabQBitConflictAndMissingTorrent(t *testing.T) {
 						w.Write([]byte("Ok."))
 					}
 				case "/api/v2/torrents/info":
-					if tc.list == "" || tc.name == "failed preflight" && lists.Add(1) == 1 {
+					attempt := lists.Add(1)
+					if tc.list == "" || tc.name == "failed preflight" && attempt == 1 || tc.name == "late unrelated torrent" && attempt <= 2 {
 						http.Error(w, "offline", 500)
 						return
 					}
@@ -719,6 +727,13 @@ func TestNativeGrabQBitConflictAndMissingTorrent(t *testing.T) {
 			}
 			if (tc.name == "preexisting torrent" || tc.name == "failed preflight") && len(a.Native.Jobs()) != 0 {
 				t.Fatal("took ownership of an existing torrent after a lost response")
+			}
+			if tc.name == "late unrelated torrent" {
+				n := newNative(a, a.DataDir)
+				n.tick(t.Context())
+				if j := n.jobs[deadHash]; j == nil || j.Seen || j.State != "failed" || j.Bad || !strings.Contains(j.Message, "category") {
+					t.Fatalf("claimed an unrelated torrent after reload: %+v", j)
+				}
 			}
 			if res.OK != tc.ok || res.Retryable != tc.retry || res.Unconfirmed != tc.unconfirmed || (err != nil) != (!tc.ok && !tc.retry && !tc.unconfirmed) {
 				t.Fatalf("result %+v, error %v", res, err)
@@ -748,6 +763,10 @@ func TestWatchFirstReportsAndRetriesFailedSave(t *testing.T) {
 		Release: Release{Title: "Show.S01-S02.1080p", MagnetURL: "magnet:?xt=urn:btih:" + goodHash}})
 	if err != nil || !res.OK || !res.Unconfirmed || res.Retryable || !strings.Contains(res.Warning, "watch.json") {
 		t.Fatalf("grab %+v, error %v", res, err)
+	}
+	a.Watch = newWatchFirst(a, filepath.Dir(a.Watch.path))
+	if jobs := a.Watch.Jobs(); len(jobs) != 1 || jobs[0].Hash != goodHash {
+		t.Fatalf("jobs before recovery: %+v", jobs)
 	}
 	a.Watch.tick(t.Context())
 	if err := os.Remove(tmp); err != nil {
@@ -956,7 +975,7 @@ func TestWatchFirstResumesLateMultiSeasonPack(t *testing.T) {
 			}
 			w.Write([]byte("Ok."))
 		case "/api/v2/torrents/info":
-			if lists.Add(1) <= 2 {
+			if lists.Add(1) <= 2 { // preflight and first post-add lookup
 				w.Write([]byte("[]"))
 				return
 			}

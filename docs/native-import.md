@@ -272,13 +272,18 @@ A lost add reply leaves two possibilities. The client may already have
 the torrent, or the request may have failed. roarr checks the submitted
 IDs without posting again. If the result is still unknown, the native job
 reserves the selection across restarts and keeps the title metadata until
-the torrent appears. Only then does monitoring change. An empty list after
-the ten-minute appearance window frees the selection without blocklisting
-or replacing a release the client may never have received.
+the torrent appears. Only then does monitoring change. A torrent already
+listed before the add cannot confirm it. If that first lookup failed,
+roarr also checks the category before taking over the download. An empty
+list after the ten-minute appearance window frees the selection without
+blocklisting or replacing a release the client may never have received.
 
 If roarr cannot save a job, Get and Auto warn that a restart could lose
 it. They exclude the job from confirmed counts even though it stays in
-memory. The next poll retries the save even without torrent progress.
+memory. A blocked job file can leave its directory writable, so roarr
+tries to keep a complete recovery snapshot beside it as `.pending`.
+The next poll retries the save even without torrent progress. Promoting
+the snapshot by rename prevents stale jobs from returning on restart.
 
 Queued replacements belong to the failed job. Removing it and adding the
 same hash again leaves the new download alone.
