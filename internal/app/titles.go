@@ -587,7 +587,7 @@ func (a *App) movieWithoutRadarr(ctx context.Context, tmdbID int, withCollection
 	if err != nil {
 		return nil, err
 	}
-	return a.movieFromSeerr(ctx, m, withCollection), nil
+	return a.withNativeMovieQueue(a.movieFromSeerr(ctx, m, withCollection)), nil
 }
 
 func lookupMovie(ctx context.Context, r *arr.Radarr, tmdbID int) (arr.Movie, error) {

@@ -21,6 +21,36 @@ describe("grabWithRetries", () => {
   const failed = { ok: false, retryable: true, message: "expired" };
   const success = { ok: true, message: "queued" };
 
+  it("keeps an uncertain second manual submission for an already filled episode visible", async () => {
+    const all = [pick("one", 1), pick("another", 1)];
+    const unknown = { ok: true, unconfirmed: true, message: "Check Sonarr Activity." };
+    const out = await grabWithRetries(all, all, [1], "tv", {}, async (r) => r === all[0] ? success : unknown);
+    expect(out).toMatchObject({ sent: 1, error: unknown, warnings: unknown.message });
+  });
+
+  it("keeps distinct warnings across manual grabs without counting unsaved jobs", async () => {
+    const all = [pick("one", 1), pick("two", 2), pick("three", 3)];
+    const warning = "Restarting now could lose this job.";
+    const unsaved = { ok: true, unconfirmed: true, message: warning, warning };
+    const out = await grabWithRetries(all, all, [1, 2, 3], "tv", {}, async (r) =>
+      r === all[2] ? { ...success, warning: "Check monitoring." } : unsaved,
+    );
+    expect(out).toMatchObject({ sent: 1, error: unsaved, warnings: warning + " Check monitoring." });
+  });
+
+  it("retains both earlier warnings when only the last manual pick is new", async () => {
+    const all = [pick("one", 1), pick("two", 2), pick("three", 3)];
+    const previous = new Map([
+      ["one", { ok: true, unconfirmed: true, message: "Check Sonarr.", fills: [1] }],
+      ["two", { ok: true, unconfirmed: true, message: "Check native.json.", fills: [2] }],
+    ]);
+    const out = await grabWithRetries(all, all, [1, 2, 3], "tv", {}, async (r) => {
+      expect(r.key).toBe("three");
+      return success;
+    }, previous);
+    expect(out).toMatchObject({ sent: 1, error: previous.get("one"), warnings: "Check Sonarr. Check native.json." });
+  });
+
   it("submits the planned fills even when a pack also covers a better single", async () => {
     const all = [{ ...pick("pack", 1, 2), score: 72 }, pick("one", 1)];
     const { picks } = planFor(all, [1, 2], "tv");

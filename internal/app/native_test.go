@@ -1023,6 +1023,55 @@ func TestNativeMonitorsOnlyAcceptedWatchGrabs(t *testing.T) {
 	}
 }
 
+func TestNativeReportsFailedLibrarySave(t *testing.T) {
+	for _, mode := range []string{"write error", "memory only"} {
+		t.Run(mode, func(t *testing.T) {
+			a, q, show := replaceApp(t)
+			path := filepath.Join(a.DataDir, "library.json")
+			if mode == "memory only" {
+				if err := os.WriteFile(path, []byte("invalid"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				a = nativeTestApp(t, filepath.Dir(a.DataDir), q)
+				if err := a.Native.Store().PutTitle(show); err != nil {
+					t.Fatal(err)
+				}
+				setSearchResults(t, a, arr.SearchResult{Title: "Show.S01E01.1080p.WEB-DL-A", IndexerID: 1, Protocol: "torrent", Seeders: ptr(50), Size: 2 << 30, MagnetURL: "magnet:?xt=urn:btih:" + deadHash})
+			} else if err := os.Mkdir(path+".tmp", 0700); err != nil {
+				t.Fatal(err)
+			}
+			res, err := a.Auto(t.Context(), AutoRequest{Kind: media.TV, SeriesID: NativeID(show), EpisodeIDs: []int{10001}})
+			if err != nil || !q.has(deadHash) || len(res.Grabs) != 1 || !res.Grabs[0].Result.Unconfirmed || !strings.Contains(res.Message, "library.json") || strings.Contains(res.Message, "Grabbed") {
+				t.Fatalf("library save failure: %+v %v", res, err)
+			}
+		})
+	}
+}
+
+func TestNativeReplacementRetainsUnconfirmedGrabWarning(t *testing.T) {
+	a, q, show := replaceApp(t)
+	if _, err := a.Auto(t.Context(), AutoRequest{Kind: media.TV, SeriesID: NativeID(show), EpisodeIDs: []int{10001}}); err != nil {
+		t.Fatal(err)
+	}
+	a.Verify = newVerification(a, a.DataDir)
+	a.Verify.recs[deadHash] = &VerifyRecord{Hash: deadHash, Added: time.Now(), Source: "roarr", State: "done", Verdict: &verify.Verdict{Level: verify.Fail}}
+	if err := os.Mkdir(filepath.Join(a.DataDir, "library.json.tmp"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Native.Replace(t.Context(), deadHash, "retry", false)
+	if err != nil || !q.has(goodHash) || len(res.Grabs) != 1 || !res.Grabs[0].Result.Unconfirmed {
+		t.Fatalf("replacement: %+v %v", res, err)
+	}
+	old := newNative(a, a.DataDir).jobs[deadHash]
+	if old.State == "replaced" || !strings.Contains(old.Replacement, "library.json") {
+		t.Fatalf("unconfirmed replacement reported as complete: %+v", old)
+	}
+	r, _ := a.Verify.Record(deadHash)
+	if r.Regrab == nil || r.Regrab.Error != "" || !strings.Contains(r.Regrab.Message, "library.json") {
+		t.Fatalf("lost unconfirmed verdict: %+v", r.Regrab)
+	}
+}
+
 func TestNativeRetriesSavingAcceptedDownloadOnQuietTick(t *testing.T) {
 	a, fq, show := replaceApp(t)
 	n := a.Native
@@ -1036,7 +1085,8 @@ func TestNativeRetriesSavingAcceptedDownloadOnQuietTick(t *testing.T) {
 		t.Fatalf("expected only the first pick: %+v, %v", result, err)
 	}
 	res := result.Grabs[0].Result
-	if !res.OK || res.Retryable || res.Hash != deadHash || !strings.Contains(res.Message, "native.json") || !strings.Contains(result.Message, "native.json") {
+	if !res.OK || !res.Unconfirmed || res.Retryable || res.Hash != deadHash || !strings.Contains(res.Warning, "native.json") ||
+		!strings.Contains(result.Message, "native.json") || strings.Contains(result.Message, "Grabbed") {
 		t.Errorf("accepted grab must indicate a save failure: %+v", result)
 	}
 	n.tick(t.Context()) // still cannot save the first sighting

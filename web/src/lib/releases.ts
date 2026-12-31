@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useState } from "react";
 import { toast } from "sonner";
 import type { FileInfo, GrabResult, Kind, MovieDetail, Release, SeriesDetail } from "./api";
-import { errText, grabFailure } from "./actions";
+import { errText, grabFailure, grabWarnings } from "./actions";
 import { planEpisodes, planRate } from "./plan";
 import type { SearchState } from "./useSearch";
 
@@ -140,6 +140,7 @@ export async function grabWithRetries(
   const settled = new Set(queued);
   const uncertain = new Map<number, GrabResult>();
   const failed = new Map<number, GrabResult>();
+  const outcomes: GrabResult[] = [];
   const requested = new Set(wanted);
   const blocked = new Set(queued);
   const reserve = (result: GrabResult, fills: number[], covers: number[]) => {
@@ -172,7 +173,13 @@ export async function grabWithRetries(
     const planned = "release" in p;
     const { release, fills } = planned ? p : manualPick(p, wanted, kind);
     const taken = planned ? settled : prior.get(release.key);
-    for (const id of fills) warning ??= uncertain.get(id);
+    for (const id of fills) {
+      const pending = uncertain.get(id);
+      if (pending) {
+        warning ??= pending;
+        outcomes.push(pending);
+      }
+    }
     const remaining = fills.filter((id) => !queued.has(id) && !taken?.has(id));
     return remaining.length ? [{ release, fills: remaining }] : [];
   });
@@ -184,8 +191,9 @@ export async function grabWithRetries(
       const covers = kind === "tv" && release.covers?.length ? release.covers : fills;
       const conflict = covers.find((id) => uncertain.has(id) || (round > 0 && blocked.has(id)));
       if (conflict !== undefined) {
+        const prior = uncertain.get(conflict);
+        if (prior) outcomes.push(prior);
         for (const id of fills) {
-          const prior = uncertain.get(conflict);
           if (prior) failed.set(id, prior);
           if (!uncertain.has(id)) retry.add(id);
         }
@@ -193,6 +201,7 @@ export async function grabWithRetries(
       }
       tried.add(release.key);
       const result = await submit(release, { ...opts, force: round === 0 && opts.force, fills });
+      outcomes.push(result);
       const confirmed = result.ok && !result.unconfirmed;
       if (confirmed) {
         last = result;
@@ -217,7 +226,8 @@ export async function grabWithRetries(
     picks = planFor(eligible, remaining, kind).picks;
   }
   const failures = [...failed.values()];
-  return { sent, last, error: warning ?? failures.find((r) => !r.retryable) ?? failures[0] };
+  const error = warning ?? failures.find((r) => !r.retryable) ?? failures[0];
+  return { sent, last, error, warnings: grabWarnings(outcomes) };
 }
 
 export interface Grabber {
@@ -285,13 +295,13 @@ export function useGrabber(plan: LivePlan, wanted: number[], detail: MovieDetail
 
   const grabAll = useCallback(
     async (rs: (PlanPick | Release)[], opts: GrabOpts = {}) => {
-      const { sent, last, error } = await grabWithRetries(rs, plan.all, wanted, detail.kind, opts, async (r, attempt) => {
+      const { sent, last, error, warnings } = await grabWithRetries(rs, plan.all, wanted, detail.kind, opts, async (r, attempt) => {
         setBusy((s) => new Set(s).add(r.key));
         let out: GrabResult;
         try {
           out = await onGrab(r, attempt);
         } catch (e) {
-          out = { ok: false, message: errText(e) };
+          out = { ok: false, unconfirmed: true, message: errText(e) };
         } finally {
           setBusy((s) => {
             const n = new Set(s);
@@ -309,7 +319,10 @@ export function useGrabber(plan: LivePlan, wanted: number[], detail: MovieDetail
         const { message, action } = grabFailure(error, review);
         const notify = sent || error.unconfirmed ? toast.warning : toast.error;
         const title = sent ? `Sent ${sent} ${sent === 1 ? "release" : "releases"}. ${message}` : message;
-        notify(title, { action, description: error.rejections?.join(", ") || error.message, duration: 12000 });
+        const reason = error.unconfirmed ? "" : error.rejections?.join(", ") || error.message;
+        notify(title, { action, description: [reason, warnings].filter(Boolean).join(" "), duration: 12000 });
+      } else if (warnings) {
+        toast.warning(warnings, { duration: 12000 });
       } else if (last) toast.success(sent === 1 ? last.message : `Sent ${sent} releases to the download client`);
       return error ? 0 : sent;
     },
