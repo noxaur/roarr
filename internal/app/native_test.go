@@ -280,6 +280,27 @@ func TestNativePackChecksAgainAtImport(t *testing.T) {
 	}
 }
 
+func TestNativePackKeepsStandaloneUpgradeWhenLargerPairOverlaps(t *testing.T) {
+	a, _, _ := nativeLibraryApp(t)
+	show := importer.Title{Kind: media.TV, Title: "Show", TmdbID: 7}
+	writeLib(t, filepath.Join(a.Native.Importer().TitleFolder(show), "Season 01", "Show.S01E02.mkv"))
+	src := []importer.SourceFile{
+		{Rel: "Show.S01E02-E03.mkv", Size: 100},
+		{Rel: "Show.S01E03.mkv", Size: 50},
+		{Rel: "Show.S01E03.en.srt", Size: 1},
+	}
+	job := &NativeJob{Kind: media.TV, Wanted: [][2]int{{1, 3}}}
+	files, _ := a.Native.placements(job, show, src, nil)
+	if len(files) != 2 || files[1].Skipped || files[1].Placement.Video.Rel != src[1].Rel || len(files[1].Placement.Subtitles) != 1 {
+		t.Fatalf("lost standalone E03: %+v", files)
+	}
+	job.Wanted = append(job.Wanted, [2]int{1, 2})
+	files, _ = a.Native.placements(job, show, src, nil)
+	if len(files) != 1 || files[0].Skipped || files[0].Placement.Video.Rel != src[0].Rel {
+		t.Fatalf("both requested, expected the larger pair: %+v", files)
+	}
+}
+
 func TestNativeReplacementKeepsUnrequestedEpisodeAfterRestart(t *testing.T) {
 	dir := t.TempDir()
 	fq := &fakeQBit{prio: map[string]string{},

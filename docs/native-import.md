@@ -374,9 +374,9 @@ Limits:
   (for example, a new episode that TMDB does not list yet) is still
   placed. roarr keeps all episode numbers from the name. The placement
   has the flag `unverified`.
-- **Two files for one episode:** roarr keeps the larger file. A
-  multi-episode file is dropped only when every one of its episodes has a
-  larger copy.
+- **Two files for one episode:** roarr prefers a file that can be imported
+  without replacing an unrequested episode, then the larger file. Otherwise
+  a combined file could rule out the only usable single episode.
 - **Samples:** `sample` in the name, or a `Sample/` folder.
 - **Extras:** a file in a folder such as `Extras/` or `Featurettes/`, or a
   file whose name ends in a marker such as `-trailer`, `.Featurette` or
@@ -400,7 +400,7 @@ Limits:
 ## Duplicates and upgrades
 
 Before roarr places a file, it looks for existing files with the same
-episodes. It looks in two places: `library.json` and the season folder.
+episodes. It checks `library.json` and every folder for the season.
 Files that a person, Sonarr or Radarr put there also count. A recorded
 file keeps its episode assignments even if the name says otherwise. A
 path that was mapped during takeover must still be inside the library
@@ -428,6 +428,8 @@ it would leave an untracked video blocking its own destination.
 An upgrade carries forward deletion records only for imported subtitles
 that stayed with the video. roarr checks ownership before moving any
 sidecars, since a hand-added file can move to a missing subtitle's old path.
+Two videos can share a name apart from the extension. A new subtitle
+gets a numbered name if another video still owns the original path.
 
 A subtitle that finishes after its video is placed on a later pass, but
 only if that video is still the one from the same release. If another

@@ -207,10 +207,12 @@ func (im *Importer) seasonVideos(t Title, season int, visit func(string, []int))
 	if show == "" {
 		return
 	}
-	for _, path := range im.unrecordedVideos(SeasonDir(show, season)) {
-		i := release.Parse(filepath.Base(path))
-		if len(i.Seasons) > 0 && i.Seasons[0] == season {
-			visit(path, i.Episodes)
+	for _, dir := range seasonDirs(show, season) {
+		for _, path := range im.unrecordedVideos(dir) {
+			i := release.Parse(filepath.Base(path))
+			if len(i.Seasons) > 0 && i.Seasons[0] == season {
+				visit(path, i.Episodes)
+			}
 		}
 	}
 }
@@ -427,7 +429,7 @@ func (im *Importer) Import(ctx context.Context, req Request) (Result, error) {
 
 	destBase := strings.TrimSuffix(dest, filepath.Ext(dest))
 	rec.Subtitles = keepSidecars(follow, destBase)
-	res.Subtitles, res.SubtitleErrors = im.placeSubtitles(destBase, p.Subtitles, map[string]bool{})
+	res.Subtitles, res.SubtitleErrors = im.placeSubtitles(rec.TitleKey, destBase, p.Subtitles)
 	for _, sub := range res.Subtitles {
 		if !slices.Contains(rec.Subtitles, sub) {
 			rec.Subtitles = append(rec.Subtitles, sub)
@@ -462,11 +464,7 @@ func (im *Importer) AddSubtitles(video, hash, release string, subs []SubtitleRef
 	if !ok || rec.Path != video || !strings.EqualFold(rec.Hash, hash) || rec.Release != release {
 		return nil, nil, ErrVideoReplaced
 	}
-	ours := map[string]bool{}
-	for _, p := range rec.Subtitles {
-		ours[p] = true
-	}
-	placed, errs := im.placeSubtitles(strings.TrimSuffix(video, filepath.Ext(video)), subs, ours)
+	placed, errs := im.placeSubtitles(rec.TitleKey, strings.TrimSuffix(video, filepath.Ext(video)), subs)
 	if len(placed) > 0 {
 		rec.Subtitles = append(rec.Subtitles, placed...)
 		if err := im.store.Put(rec); err != nil {
@@ -476,17 +474,24 @@ func (im *Importer) AddSubtitles(video, hash, release string, subs []SubtitleRef
 	return placed, errs, nil
 }
 
-// placeSubtitles puts subtitles next to the video at destBase. ours holds
-// subtitles this import already placed: a second English subtitle gets
-// "<base>.en.2.srt" instead of overwriting the first. An older subtitle
-// with the same name is replaced only once the new one is fully in place.
-func (im *Importer) placeSubtitles(destBase string, subs []SubtitleRef, ours map[string]bool) ([]string, map[string]string) {
+// Videos with different extensions can share a subtitle name despite
+// holding different episodes. Only replaced records have been retired.
+func (im *Importer) placeSubtitles(key, destBase string, subs []SubtitleRef) ([]string, map[string]string) {
+	if len(subs) == 0 {
+		return nil, nil
+	}
+	used := map[string]bool{}
+	for _, rec := range im.store.Files(key) {
+		for _, path := range rec.Subtitles {
+			used[path] = true
+		}
+	}
 	var placed []string
 	errs := map[string]string{}
 	for _, s := range subs {
 		ext := filepath.Ext(s.File.Rel)
 		name := SubtitleName(destBase, s.Info, ext)
-		for n := 2; ours[name]; n++ {
+		for n := 2; used[name]; n++ {
 			name = SubtitleName(destBase, s.Info, "."+fmt.Sprint(n)+ext)
 		}
 		var err error
@@ -506,7 +511,7 @@ func (im *Importer) placeSubtitles(destBase string, subs []SubtitleRef, ours map
 			errs[s.File.Rel] = err.Error()
 			continue
 		}
-		ours[name] = true
+		used[name] = true
 		placed = append(placed, name)
 	}
 	return placed, errs
