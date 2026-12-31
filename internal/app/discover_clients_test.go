@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"testing"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/noxaur/roarr/internal/arr"
 	"github.com/noxaur/roarr/internal/config"
+	"github.com/noxaur/roarr/internal/media"
 )
 
 const (
@@ -106,4 +108,115 @@ func TestDiscoverRetriesQBitWithoutRefreshingLibrary(t *testing.T) {
 			t.Error("qBittorrent discovery refreshed an unchanged library")
 		}
 	})
+}
+
+func TestDiscoverRecoversFailedEarlyLoad(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		delay   time.Duration
+		fail    bool
+		clients string
+		want    int
+	}{
+		{"already failed", 0, true, discoveredQBit, 2},
+		{"still loading", time.Second, true, discoveredQBit, 2},
+		{"no download client", 0, true, "[]", 2},
+		{"healthy", time.Second, false, discoveredQBit, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				c := &Clients{Prowlarr: arr.NewProwlarr("http://prowlarr", "k"), Sonarr: arr.NewSonarr("http://sonarr", "k")}
+				a := testApp(t, c)
+				a.Library = newLibrary(a)
+				c.Prowlarr.HTTP.Transport = handlerTransport(func(w http.ResponseWriter, r *http.Request) {
+					fmt.Fprint(w, discoveredRadarr)
+				})
+				ready := make(chan struct{})
+				c.Sonarr.HTTP.Transport = handlerTransport(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path == "/api/v3/downloadclient" {
+						<-ready
+						fmt.Fprint(w, tc.clients)
+						return
+					}
+					fmt.Fprint(w, "[]")
+				})
+				go a.discover(c, config.Settings{QBit: config.Service{Password: "password"}})
+				synctest.Wait()
+				select {
+				case <-a.Library.kick:
+				default:
+					close(ready)
+					t.Fatal("missing early refresh")
+				}
+				calls := 0
+				a.C().Radarr.HTTP.Transport = handlerTransport(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path == "/api/v3/downloadclient" {
+						fmt.Fprint(w, "[]")
+						return
+					}
+					calls++
+					if calls == 1 {
+						time.Sleep(tc.delay)
+						if tc.fail {
+							http.Error(w, "starting", http.StatusServiceUnavailable)
+							return
+						}
+					}
+					fmt.Fprint(w, `[{"id":5,"title":"Movie"}]`)
+				})
+				go a.Library.loop(ctx)
+				synctest.Wait()
+				close(ready)
+				time.Sleep(3 * time.Second)
+				synctest.Wait()
+				if _, ok := a.Library.Find("movie:5"); !ok || calls != tc.want {
+					t.Fatalf("movie loaded = %t after %d requests, want %d", ok, calls, tc.want)
+				}
+			})
+		})
+	}
+}
+
+func TestDiscoverDuringDeclinedGrab(t *testing.T) {
+	c := &Clients{Radarr: arr.NewRadarr("http://radarr", "k")}
+	a := testApp(t, c)
+	f := &fakeRadarr{profile: 1, alwaysReject: true}
+	c.Radarr.HTTP.Transport = handlerTransport(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v3/downloadclient":
+			fmt.Fprint(w, discoveredQBit)
+		case "/api/v3/release":
+			a.discover(c, config.Settings{QBit: config.Service{Password: "password"}})
+			fmt.Fprint(w, "[]")
+		default:
+			f.ServeHTTP(w, r)
+		}
+	})
+	res, err := a.Grab(t.Context(), GrabRequest{Kind: media.Movie, MovieID: 5, Release: Release{Title: "Movie.2024.2160p.x265", Protocol: "torrent"}})
+	if err != nil || res.OK || !res.CanForce {
+		t.Fatalf("expected Download anyway after discovery, got %+v, %v", res, err)
+	}
+}
+
+func TestDiscoverDuringPackGrab(t *testing.T) {
+	f := &fakeRadarr{profile: 99}
+	var a *App
+	a = sonarrPackApp(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v3/downloadclient":
+			fmt.Fprint(w, discoveredQBit)
+			return
+		case "/api/v3/release/push":
+			a.discover(a.C(), config.Settings{QBit: config.Service{Password: "password"}})
+		}
+		f.ServeHTTP(w, r)
+	})
+	a.clients.QBit = nil
+	res, err := a.Grab(t.Context(), GrabRequest{Kind: media.TV, SeriesID: 7, WatchFirst: ptr(true),
+		Release: Release{Title: "Show.S01.1080p.WEB-DL-GRP", Protocol: "torrent", InfoHash: goodHash}})
+	if err != nil || !res.WatchFirst || len(a.Watch.Jobs()) != 1 {
+		t.Fatalf("expected watch-first after discovery, got %+v, %v", res, err)
+	}
 }
