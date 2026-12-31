@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { api, type Kind, type ScheduleWindow, type TranscodeJob, type TranscodeStatus } from "./api";
 import { pad } from "./format";
 
-// AV1 conversion state. Admin shows the queue; a title page only marks the
+// Admin shows the queue. A title page only marks the
 // files being converted right now.
 
 export const isPending = (j: TranscodeJob) => j.state === "queued" || j.state === "running";
@@ -21,10 +21,10 @@ export function pendingFor(st: TranscodeStatus | null, kind: Kind, titleId: numb
   return m;
 }
 
-/** Short text for a file being converted: "AV1 42%", "AV1 paused", "AV1 queued". */
 export function jobTag(j: TranscodeJob): string {
-  if (j.state !== "running") return "AV1 queued";
-  return j.paused ? "AV1 paused" : `AV1 ${Math.floor(j.percent)}%`;
+  if (j.state !== "running") return "Conversion queued";
+  const codec = j.encoder === "hevc_vaapi" ? "HEVC" : j.encoder === "h264_vaapi" ? "H.264" : j.encoder?.includes("av1") ? "AV1" : "Conversion";
+  return `${codec} ${j.paused ? "paused" : Math.floor(j.percent) + "%"}`;
 }
 
 const DAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -53,6 +53,7 @@ export function serverClock(iso: string, offsetSec: number, now = new Date(), at
 export function holdText(st: TranscodeStatus, now = new Date()): string {
   if (!st.enabled) return "";
   if (st.paused) return "Paused";
+  if (st.playbackHold) return st.playbackHold;
   const at = st.nextChange ? serverClock(st.nextChange, st.zoneOffset ?? 0, now, st.nextChangeOffset) : "";
   if (st.held) return at ? `Waiting until ${at}` : "Waiting for schedule";
   return st.scheduled && at ? `Running until ${at}` : "";

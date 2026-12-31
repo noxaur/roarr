@@ -37,7 +37,7 @@ func TestTranscodeDefaultsAndEnv(t *testing.T) {
 		t.Fatal(err)
 	}
 	tc := st.Get().Transcode
-	if tc.Enabled || tc.Concurrency != 1 || tc.Preset != 8 || tc.MinSavings != 15 {
+	if tc.Enabled || tc.Mode != "software" || tc.Concurrency != 1 || tc.Preset != 8 || tc.MinSavings != 15 {
 		t.Errorf("defaults wrong: %+v", tc)
 	}
 	t.Setenv("TRANSCODE", "true")
@@ -52,6 +52,51 @@ func TestTranscodeDefaultsAndEnv(t *testing.T) {
 	tc = st.Get().Transcode
 	if !tc.Enabled || tc.Concurrency != 8 || tc.Preset != 8 || tc.Nice != 0 || tc.FilmGrain != 8 {
 		t.Errorf("env not applied or not clamped: %+v", tc)
+	}
+}
+
+func TestTranscodeModeCompatibility(t *testing.T) {
+	clearEnv(t)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(`{"transcode":{"enabled":true,"preset":6,"minSavings":43}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	open := func() *Store {
+		t.Helper()
+		st, err := Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+	st := open()
+	legacy := st.Get().Transcode
+	if !legacy.Enabled || legacy.Mode != "software" || legacy.Preset != 6 || legacy.MinSavings != 43 {
+		t.Fatalf("existing software conversion changed: %+v", legacy)
+	}
+	for _, mode := range []string{"auto", "hevc", "h264", "software"} {
+		if _, err := st.UpdateAdmin(func(s *Settings) { s.Transcode.Mode = mode }); err != nil {
+			t.Fatal(err)
+		}
+		if got := open().Get().Transcode; got.Mode != mode || got.Preset != 6 || got.MinSavings != 43 {
+			t.Fatalf("saved %s: %+v", mode, got)
+		}
+	}
+	t.Setenv("TRANSCODE_MODE", "HEVC")
+	st = open()
+	if !st.Locked()["TRANSCODE_MODE"] || st.Get().Transcode.Mode != "hevc" {
+		t.Fatalf("missing environment override: %+v", st.Get().Transcode)
+	}
+	if _, err := st.UpdateAdmin(func(s *Settings) { s.Transcode.Mode = "auto" }); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TRANSCODE_MODE", "typo")
+	if got := open().Get().Transcode.Mode; got != "typo" {
+		t.Fatalf("invalid hardware mode silently became %q", got)
+	}
+	t.Setenv("TRANSCODE_MODE", "")
+	if got := open().Get().Transcode.Mode; got != "software" {
+		t.Fatalf("Admin changed a locked mode to %q", got)
 	}
 }
 

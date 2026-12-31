@@ -223,7 +223,7 @@ const settings = {
     jellyfinAdminOnly: true,
     prefs: { resolutions: [1080, 2160, 720], videoCodecs: ["av1", "x265", "x264"], audioCodecs: ["Opus", "DDP", "AAC"], size: "balanced", allowRemux: false, allowHdr: true, maxGbPerHour: 12, minSeeders: 1, languages: ["English"], subtitleLanguages: [], preferDualAudio: false, preferredGroups: null, blockedTerms: null },
     behaviour: { watchFirst: true, prefetch: true, indexerTimeout: 30, cacheMinutes: 20, seerrAutoFetch: false },
-    transcode: { enabled: true, concurrency: 1, nice: 10, crf: 0, preset: 8, filmGrain: 0, minSavings: 15, pathMap: "/tv=/media/tv,/movies=/media/movies", schedule: [{ days: [1, 2, 3, 4, 5], from: "22:00", to: "07:00" }, { days: [6, 0], from: "00:00", to: "24:00" }] },
+    transcode: { enabled: true, mode: "software", concurrency: 1, nice: 10, crf: 0, preset: 8, filmGrain: 0, minSavings: 15, pathMap: "/tv=/media/tv,/movies=/media/movies", schedule: [{ days: [1, 2, 3, 4, 5], from: "22:00", to: "07:00" }, { days: [6, 0], from: "00:00", to: "24:00" }] },
     verify: { pathMap: "/downloads=/data/downloads" },
     import: { mode: "arr", transfer: "hardlink", category: "roarr", missingSearchHours: 24, rssMinutes: 15 },
   },
@@ -317,8 +317,9 @@ const publishFeed = (message) => {
   for (const socket of liveSockets) wsSend(socket, message);
 };
 
-// ---- AV1 conversion -----------------------------------------------------------
+// ---- Video conversion -------------------------------------------------------
 
+const encoders = { software: "libsvtav1", auto: "av1_nvenc", hevc: "hevc_vaapi", h264: "h264_vaapi" };
 const t0 = Date.now();
 let transcodePaused = false;
 const epPath = (showId, season, n) => series.find((x) => x.id === showId).seasons[season - 1].episodes[n - 1].file.path;
@@ -331,8 +332,16 @@ const transcodeJobs = [
   { id: "t6", path: epPath(5, 1, 1), title: "Slow Horses S01E01", kind: "tv", titleId: 5, state: "failed", percent: 41, message: "ffmpeg exited 1: Invalid data found when processing input", queuedAt: ago(300), finishedAt: ago(280) },
 ];
 function transcodeStatus(summary) {
+  const { mode, enabled, concurrency, schedule } = settings.settings.transcode;
+  const hardware = mode !== "software";
+  const encoder = hardware && !enabled ? undefined : encoders[mode];
+  const playbackHold = hardware && enabled && process.env.MOCK_PLAYBACK === "1" ? "Waiting for Jellyfin playback to finish" : undefined;
   const percent = Math.min(99, ((Date.now() - t0) / 1000) % 100);
-  const jobs = transcodeJobs.map((j) => j.state === "running" ? { ...j, percent, paused: transcodePaused } : j);
+  const jobs = transcodeJobs.map((j) => {
+    if (j.state !== "running") return j;
+    if (!enabled) return { ...j, state: "queued", encoder: undefined, speed: undefined, crf: undefined };
+    return { ...j, percent, paused: transcodePaused || !!playbackHold, encoder, crf: hardware ? undefined : j.crf, predictedSavings: hardware ? 52.4 : undefined };
+  });
   const counts = { queued: 0, running: 0, done: 0, skipped: 0, failed: 0 };
   for (const j of jobs) counts[j.state]++;
   if (summary) {
@@ -340,15 +349,17 @@ function transcodeStatus(summary) {
     jobs.sort((a, b) => order[a.state] - order[b.state]);
     jobs.splice(20);
   }
-  const scheduled = (settings.settings.transcode.schedule ?? []).length > 0;
+  const scheduled = (schedule ?? []).length > 0;
   const nextChange = scheduled ? new Date(Math.ceil(Date.now() / 3.6e6) * 3.6e6 + 2 * 3.6e6).toISOString() : undefined;
   return {
-    enabled: settings.settings.transcode.enabled,
-    available: true,
-    encoder: "libsvtav1",
-    concurrency: settings.settings.transcode.concurrency,
+    enabled,
+    mode,
+    available: !!encoder,
+    encoder,
+    concurrency: hardware ? 1 : concurrency,
     paused: transcodePaused,
-    held: transcodePaused,
+    playbackHold,
+    held: transcodePaused || !!playbackHold,
     scheduled,
     nextChange,
     nextChangeOffset: scheduled ? 3600 : 0,
@@ -722,7 +733,10 @@ async function handle(req, res) {
     if (next.authMode && !["none", "password", "jellyfin"].includes(next.authMode))
       return json(res, { error: "choose password, Jellyfin or no sign-in" }, 400);
     next.prowlarr = settings.settings.prowlarr;
-    next.transcode = { ...next.transcode, nice: settings.settings.transcode.nice };
+    const mode = next.transcode?.mode || settings.settings.transcode.mode;
+    if (!Object.hasOwn(encoders, mode))
+      return json(res, { error: "choose a conversion mode of software, auto, hevc or h264" }, 400);
+    next.transcode = { ...next.transcode, mode, nice: settings.settings.transcode.nice };
     next.import = { ...settings.settings.import, ...next.import };
     if (next.authPassword) next.authPassword = "••••••••";
     settings.settings = next;

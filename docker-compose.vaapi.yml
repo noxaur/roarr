@@ -1,0 +1,13 @@
+# Add to docker-compose.yml for Intel VA-API on Linux amd64. Conversion stays off.
+services:
+  roarr:
+    image: roarr:hardware
+    pull_policy: build
+    build:
+      context: .
+      args:
+        FFMPEG: hardware
+    devices:
+      - "${ROARR_RENDER_DEVICE:-/dev/dri/renderD128}:/dev/dri/renderD128"
+    group_add:
+      - "${ROARR_RENDER_GID:?set ROARR_RENDER_GID to the render device's numeric group ID}"

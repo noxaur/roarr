@@ -9,13 +9,17 @@ import (
 
 // Encoder names as ffmpeg knows them.
 const (
-	EncSVT = "libsvtav1"
-	EncAOM = "libaom-av1"
+	EncNVENC = "av1_nvenc"
+	EncHEVC  = "hevc_vaapi"
+	EncAVC   = "h264_vaapi"
+	EncSVT   = "libsvtav1"
+	EncAOM   = "libaom-av1"
 )
 
 // Options is the converter's tuning.
 type Options struct {
 	Enabled     bool
+	Mode        string
 	Concurrency int
 	Nice        int
 	CRF         int // 0 = automatic from the resolution
@@ -58,13 +62,17 @@ func containerFor(path string) string {
 	return ""
 }
 
-// BuildArgs builds the ffmpeg command line that converts in to out. Every
-// stream is carried over: audio, subtitles, attachments, chapters and
-// metadata are copied, video is encoded to 10-bit AV1 with its HDR colour
-// tags kept.
+// BuildArgs uses the same decoder, encoder and muxer for trials and full jobs.
 func BuildArgs(opts Options, enc string, info Info, in, out string) []string {
 	mux := containerFor(in)
-	args := []string{"-hide_banner", "-nostdin", "-y", "-loglevel", "error", "-nostats", "-progress", "pipe:1", "-i", in}
+	args := []string{"-hide_banner", "-nostdin", "-y", "-loglevel", "error", "-nostats", "-progress", "pipe:1"}
+	switch enc {
+	case EncNVENC:
+		args = append(args, "-xerror", "-copyts", "-hwaccel", "cuda", "-hwaccel_output_format", "cuda")
+	case EncHEVC, EncAVC:
+		args = append(args, "-xerror", "-copyts", "-hwaccel", "vaapi", "-hwaccel_device", "/dev/dri/renderD128", "-hwaccel_output_format", "vaapi")
+	}
+	args = append(args, "-i", in)
 	if mux == "mp4" {
 		// MP4 cannot hold attachments, data tracks or most subtitle formats.
 		args = append(args, "-map", "0:v", "-map", "0:a?", "-map", "0:s?", "-c", "copy", "-c:s", "mov_text")
@@ -72,6 +80,9 @@ func BuildArgs(opts Options, enc string, info Info, in, out string) []string {
 		args = append(args, "-map", "0", "-c", "copy")
 	}
 	args = append(args, "-map_chapters", "0", "-map_metadata", "0")
+	if enc == EncNVENC || enc == EncHEVC || enc == EncAVC {
+		args = append(args, "-avoid_negative_ts", "disabled", "-fps_mode:v", "passthrough")
+	}
 
 	cover := false
 	ord := 0
@@ -85,16 +96,24 @@ func BuildArgs(opts Options, enc string, info Info, in, out string) []string {
 			cover = true
 			continue
 		}
-		crf := opts.crf(s.Width, s.Height)
 		sp := ":v:" + i
-		args = append(args, "-c"+sp, enc, "-crf"+sp, strconv.Itoa(crf), "-pix_fmt"+sp, "yuv420p10le")
+		args = append(args, "-c"+sp, enc)
+		if enc == EncAOM || enc == EncSVT {
+			args = append(args, "-crf"+sp, strconv.Itoa(opts.crf(s.Width, s.Height)), "-pix_fmt"+sp, "yuv420p10le")
+		}
 		switch enc {
+		case EncNVENC:
+			args = append(args, "-highbitdepth", "1", "-preset", "p5", "-tune", "hq", "-rc", "vbr", "-b:v", "0", "-cq", "33", "-g", "240", "-bf", "3")
+		case EncHEVC:
+			args = append(args, "-rc_mode", "CQP", "-global_quality", "23", "-g", "240", "-bf", "3", "-compression_level", "7")
+		case EncAVC:
+			args = append(args, "-rc_mode", "CQP", "-global_quality", "24", "-g", "240", "-bf", "3", "-low_power", "1")
 		case EncAOM:
 			args = append(args, "-b"+sp, "0", "-cpu-used"+sp, strconv.Itoa(min(max(opts.Preset-2, 1), 8)), "-row-mt"+sp, "1")
 			if opts.FilmGrain > 0 {
 				args = append(args, "-aom-params"+sp, fmt.Sprintf("denoise-noise-level=%d", opts.FilmGrain*2))
 			}
-		default:
+		case EncSVT:
 			params := "tune=0:enable-qm=1"
 			if opts.FilmGrain > 0 {
 				params += fmt.Sprintf(":film-grain=%d:film-grain-denoise=0", opts.FilmGrain)

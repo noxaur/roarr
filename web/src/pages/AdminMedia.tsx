@@ -9,15 +9,13 @@ import { baseName, holdText, isPending, newWindow, savedShare, WEEK } from "@/li
 import { outcome } from "@/lib/verify";
 import { useStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
-import { Field, LockedInput, Num, Segmented, Toggle } from "@/components/AdminFields";
+import { EnvLock, Field, LockedInput, Num, Segmented, Toggle } from "@/components/AdminFields";
 import { Bar, Dot, Figure, Notice, SameWidth, SectionHead, State, type Tone } from "@/components/kit";
 import { useConfirm } from "@/components/Confirm";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 
-// Admin tabs for the media pipeline: who imports, the download checks, and
-// AV1 conversion. Each edits the shared settings copy; the page's save bar
-// sends the whole object back.
+// Each tab edits a shared settings copy. The save bar sends the whole object back.
 
 type Edit = { s: Settings; locked: Record<string, boolean>; update: (f: (x: Settings) => void) => void };
 
@@ -375,42 +373,85 @@ function CheckCounts({ st }: { st: VerifyList }) {
   );
 }
 
-// ---- AV1 -------------------------------------------------------------------------
+const CONVERSION_MODES = [
+  ["software", "Software · AV1 (10-bit)"],
+  ["auto", "Hardware · AV1 (10-bit), HEVC or H.264"],
+  ["hevc", "Hardware · HEVC or H.264"],
+  ["h264", "Hardware · H.264 only"],
+];
 
 export function TranscodeTab({ s, locked, update }: Edit) {
   const t = s.transcode;
+  const mode = t.mode || "software";
+  const hardware = mode !== "software";
+  const floor = hardware ? 25 : 0;
   const [st, setSt] = usePoll(api.transcodeSummary, 3000);
   const set = (f: (x: Settings["transcode"]) => void) => update((x) => f(x.transcode));
 
   return (
     <>
-      <SectionHead title="AV1" className="mb-3">
-        {st && (
-          <span className={cn("font-mono text-[12px]", st.available ? "text-muted-foreground" : "text-miss")}>
-            {st.available ? st.encoder : (st.error ?? "no AV1 encoder")}
+      <SectionHead title="Conversion" className="mb-3">
+        {st && (st.mode ?? "software") === mode && (
+          <span className={cn("min-w-0 text-[12px] wrap-anywhere", st.error ? "text-miss" : "text-muted-foreground")}>
+            {st.error || st.encoder || (!st.enabled ? "Check runs when enabled" : st.held ? "Waiting to check encoder" : "Checking encoder…")}
           </span>
         )}
       </SectionHead>
       <Field label="Convert imports">
         <Toggle checked={t.enabled} locked={locked.TRANSCODE} onChange={(b) => set((x) => (x.enabled = b))}>
-          Re-encode to AV1
+          Replace originals with smaller files
         </Toggle>
       </Field>
-      <Field label="Quality" hint="CRF 0 = per resolution. Preset 1 slowest, 13 fastest.">
-        <div className="flex flex-wrap gap-x-6 gap-y-2">
-          <Num label="CRF" value={t.crf} min={0} max={63} unit="CRF" disabled={locked.TRANSCODE_CRF} onChange={(n) => set((x) => (x.crf = n))} />
-          <Num label="Preset" value={t.preset} min={1} max={13} unit="preset" disabled={locked.TRANSCODE_PRESET} onChange={(n) => set((x) => (x.preset = n))} />
-          <Num label="Film grain" value={t.filmGrain} min={0} max={50} unit="grain" disabled={locked.TRANSCODE_FILM_GRAIN} onChange={(n) => set((x) => (x.filmGrain = n))} />
+      <Field label="Conversion mode">
+        <div className="flex items-center gap-2">
+          <Select value={mode} disabled={locked.TRANSCODE_MODE} onValueChange={(v) => set((x) => (x.mode = v))}>
+            <SelectTrigger className="min-w-0 max-w-full bg-card">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {!CONVERSION_MODES.some(([key]) => key === mode) && <SelectItem value={mode} disabled>Unknown mode ({mode})</SelectItem>}
+              {CONVERSION_MODES.map(([key, label]) => <SelectItem key={key} value={key}>{label}</SelectItem>)}
+            </SelectContent>
+          </Select>
+          {locked.TRANSCODE_MODE && <EnvLock />}
         </div>
+        {hardware && (
+          <p className="meta mt-2">
+            Choose formats your devices can play directly. roarr tries hardware in the order shown and never falls back to software.
+          </p>
+        )}
       </Field>
-      <Field label="Keep if smaller by">
-        <Num value={t.minSavings} min={0} max={90} unit="%" disabled={locked.TRANSCODE_MIN_SAVINGS} onChange={(n) => set((x) => (x.minSavings = n))} />
+      {hardware ? (
+        <Field label="Eligible files">
+          <p className="text-sm">High-bitrate MKVs of at least 15 minutes with progressive 8-bit SDR H.264 video.</p>
+        </Field>
+      ) : (
+        <Field label="Quality" hint="CRF 0 = per resolution. Preset 1 slowest, 13 fastest.">
+          <div className="flex flex-wrap gap-x-6 gap-y-2">
+            <Num label="CRF" value={t.crf} min={0} max={63} unit="CRF" disabled={locked.TRANSCODE_CRF} onChange={(n) => set((x) => (x.crf = n))} />
+            <Num label="Preset" value={t.preset} min={1} max={13} unit="preset" disabled={locked.TRANSCODE_PRESET} onChange={(n) => set((x) => (x.preset = n))} />
+            <Num label="Film grain" value={t.filmGrain} min={0} max={50} unit="grain" disabled={locked.TRANSCODE_FILM_GRAIN} onChange={(n) => set((x) => (x.filmGrain = n))} />
+          </div>
+        </Field>
+      )}
+      <Field label="Minimum savings">
+        <Num value={Math.max(floor, t.minSavings)} min={floor} max={90} unit="%" disabled={locked.TRANSCODE_MIN_SAVINGS} onChange={(n) => set((x) => (x.minSavings = n))} />
+        {hardware && (
+          <p className="meta mt-2">
+            Samples must predict at least {Math.max(35, t.minSavings)}% savings. The whole file must shrink by at least {Math.max(floor, t.minSavings)}%.
+          </p>
+        )}
       </Field>
       <Field label="Load" hint="Nice 0 to 19.">
         <div className="flex flex-wrap gap-x-6 gap-y-2">
-          <Num label="Concurrency" value={t.concurrency} min={1} max={8} unit="at once" disabled={locked.TRANSCODE_CONCURRENCY} onChange={(n) => set((x) => (x.concurrency = n))} />
+          {!hardware && <Num label="Concurrency" value={t.concurrency} min={1} max={8} unit="at once" disabled={locked.TRANSCODE_CONCURRENCY} onChange={(n) => set((x) => (x.concurrency = n))} />}
           <Num label="Nice" value={t.nice} min={0} max={19} unit="nice" disabled={locked.TRANSCODE_NICE} onChange={(n) => set((x) => (x.nice = n))} />
         </div>
+        {hardware && (
+          <p className="meta mt-2">
+            One file at a time. {s.jellyfin.url && s.jellyfin.apiKey ? "roarr waits for Jellyfin playback to finish." : "Schedule conversion outside playback hours."}
+          </p>
+        )}
       </Field>
       <Field label={st?.zone ? `Schedule (${st.zone})` : "Schedule"} hint="Convert only inside these hours, in server time. No windows = any time. A window that ends before it starts runs past midnight.">
         <Schedule value={t.schedule ?? []} onChange={(w) => set((x) => (x.schedule = w))} />
@@ -533,7 +574,7 @@ function TranscodeQueue({ st, onChange }: { st: TranscodeStatus; onChange: (st: 
   return (
     <section className="mt-8">
       <SectionHead title="Queue" className="mb-3">
-        {hold && <State tone={st.held ? "miss" : "live"}>{hold}</State>}
+        {hold && <State className="min-w-0 wrap-anywhere whitespace-normal" tone={st.held ? "miss" : "live"}>{hold}</State>}
         <Button variant="outline" size="sm" className="ml-auto" disabled={busy || !st.enabled} onClick={toggle}>
           {st.paused ? <Play /> : <Pause />}
           <SameWidth shown={st.paused ? "Resume" : "Pause"} other={st.paused ? "Pause" : "Resume"} />
@@ -545,7 +586,7 @@ function TranscodeQueue({ st, onChange }: { st: TranscodeStatus; onChange: (st: 
         <Figure value={c.done} label="done" />
         <Figure value={c.skipped} label="kept original" />
         <Figure value={c.failed} label="failed" tone={c.failed ? "bad" : undefined} />
-        <Figure value={bytes(st.bytesSaved) === "—" ? "0" : bytes(st.bytesSaved)} label="saved" tone={st.bytesSaved ? "have" : undefined} />
+        <Figure value={bytes(st.bytesSaved) === "—" ? "0" : bytes(st.bytesSaved)} label="file size saved" tone={st.bytesSaved ? "have" : undefined} />
       </div>
       {jobs.length === 0 && <p className="meta border-t py-4">Nothing converted yet.</p>}
       {jobs.slice(0, 20).map((j) => (
@@ -566,7 +607,12 @@ function TranscodeRow({ j }: { j: TranscodeJob }) {
         <div className="truncate font-mono text-[11px] text-muted-foreground" title={j.path}>
           {baseName(j.path)}
         </div>
-        {j.message && <div className={cn("mt-1 text-[12px]", j.state === "failed" ? "text-bad" : "text-foreground/80")}>{j.message}</div>}
+        {j.encoder && j.state !== "queued" && (
+          <div className="meta mt-1">
+            {j.encoder}{j.predictedSavings != null && ` · ${j.predictedSavings.toFixed(1)}% predicted savings`}
+          </div>
+        )}
+        {j.message && <div className={cn("mt-1 text-[12px] wrap-anywhere", j.state === "failed" ? "text-bad" : "text-foreground/80")}>{j.message}</div>}
       </div>
       <div className="min-w-0 text-right font-mono text-[12px] tabular">
         {j.state === "running" ? (

@@ -3,6 +3,7 @@
 package transcode
 
 import (
+	"os"
 	"path/filepath"
 	"strconv"
 	"syscall"
@@ -18,4 +19,9 @@ func setNice(pid, nice int) {
 			_ = syscall.Setpriority(syscall.PRIO_PROCESS, tid, nice)
 		}
 	}
+}
+
+func singleLink(_ string, st os.FileInfo) bool {
+	stat, ok := st.Sys().(*syscall.Stat_t)
+	return ok && stat.Nlink == 1
 }

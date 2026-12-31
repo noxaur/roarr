@@ -168,7 +168,7 @@ func TestVerify(t *testing.T) {
 	src := mustInfo(t, probeJSON("hevc", 100, 2, 3, 4, ""))
 	good := mustInfo(t, probeJSON("av1", 100.6, 2, 3, 4, ""))
 	good.Size = 10
-	if err := Verify(src, good); err != nil {
+	if err := Verify(src, good, EncSVT); err != nil {
 		t.Errorf("good output rejected: %v", err)
 	}
 	for name, c := range map[string]struct {
@@ -182,12 +182,12 @@ func TestVerify(t *testing.T) {
 		"codec":    {mustInfo(t, probeJSON("hevc", 100, 2, 3, 4, "")), "not AV1"},
 	} {
 		c.info.Size = 10
-		if err := Verify(src, c.info); err == nil || !strings.Contains(err.Error(), c.want) {
+		if err := Verify(src, c.info, EncSVT); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: got %v, want error containing %q", name, err, c.want)
 		}
 	}
 	empty := mustInfo(t, probeJSON("av1", 100, 2, 3, 4, ""))
-	if err := Verify(src, empty); err == nil {
+	if err := Verify(src, empty, EncSVT); err == nil {
 		t.Error("empty output accepted")
 	}
 }
@@ -200,15 +200,15 @@ func TestVerifyMP4Metadata(t *testing.T) {
 	src.Format.FormatName = out.Format.FormatName
 	src.Format.Tags = map[string]string{"originaltitle": "original", "encoder": "old", "compatible_brands": "avc1"}
 	out.Format.Tags = map[string]string{"encoder": "new", "compatible_brands": "av01"}
-	if err := Verify(src, out); err == nil || !strings.Contains(err.Error(), "originaltitle") {
+	if err := Verify(src, out, EncSVT); err == nil || !strings.Contains(err.Error(), "originaltitle") {
 		t.Fatalf("missing tag accepted: %v", err)
 	}
 	out.Format.Tags["originaltitle"] = "different"
-	if err := Verify(src, out); err == nil {
+	if err := Verify(src, out, EncSVT); err == nil {
 		t.Fatal("changed originaltitle accepted")
 	}
 	out.Format.Tags["originaltitle"] = "original"
-	if err := Verify(src, out); err != nil {
+	if err := Verify(src, out, EncSVT); err != nil {
 		t.Fatal(err)
 	}
 }

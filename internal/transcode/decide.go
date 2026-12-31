@@ -48,9 +48,8 @@ func savedPercent(src, out int64) float64 {
 }
 
 // Verify checks that a converted file still holds everything the original
-// did: same length (within one second), same number of video, audio and
-// subtitle streams, same chapters, and AV1 video.
-func Verify(src, out Info) error {
+// did and that the video matches the chosen encoder.
+func Verify(src, out Info, enc string) error {
 	if out.Size <= 0 {
 		return fmt.Errorf("output is empty")
 	}
@@ -64,6 +63,9 @@ func Verify(src, out Info) error {
 	}
 	if len(src.Chapters) != len(out.Chapters) {
 		return fmt.Errorf("chapter count differs: %d before, %d after", len(src.Chapters), len(out.Chapters))
+	}
+	if enc != EncSVT && enc != EncAOM {
+		return verifyHardware(src, out, enc)
 	}
 	if strings.Contains(out.Format.FormatName, "mp4") {
 		for tag, value := range src.Format.Tags {

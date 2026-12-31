@@ -149,7 +149,7 @@ The shared rules, and why each is the stricter of the two that existed:
 
 - Real video is a video stream that is neither flagged `attached_pic` nor a
   still-image codec. Cover art is not always flagged, and re-encoding a
-  cover as AV1, or taking it for the picture, is wrong either way.
+  cover as video, or taking it for the picture, is wrong either way.
 - Dolby Vision is any stream side data that names it, not one exact label.
   Missing it means a conversion that drops the Dolby layer.
 - Duration is the container's, else the longest stream's, from its field or

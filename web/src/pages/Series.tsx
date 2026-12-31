@@ -762,7 +762,7 @@ function SeriesView({ d, reload, prefetch, watchFirst }: { d: SeriesDetail; relo
                                   {check && <VerdictBadge r={check} className="max-sm:max-w-full max-sm:overflow-hidden" />}
                                 </div>
                                 {e.file && converting.get(baseName(e.file.path)) && (
-                                  <Spec tone="live" className="hidden sm:inline-flex" title="Converting to AV1">
+                                  <Spec tone="live" className="hidden sm:inline-flex" title="Video conversion">
                                     {jobTag(converting.get(baseName(e.file.path))!)}
                                   </Spec>
                                 )}

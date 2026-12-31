@@ -835,7 +835,7 @@ func (s *Server) writeTranscodeStatus(w http.ResponseWriter, summary bool) {
 	}
 }
 
-// transcodeAction pauses or resumes the AV1 queue.
+// transcodeAction pauses or resumes the conversion queue.
 func (s *Server) transcodeAction(w http.ResponseWriter, r *http.Request) {
 	switch r.PathValue("action") {
 	case "pause":
@@ -918,6 +918,10 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			keep(&next.Password, prev[i].Password)
 		}
 		keep(&in.AuthPassword, cur.AuthPassword)
+		// An older client must not switch a hardware queue back to software.
+		if in.Transcode.Mode == "" {
+			in.Transcode.Mode = cur.Transcode.Mode
+		}
 		// A client that does not know an import setting leaves it out: read
 		// the request over the stored values, so only what it sent changes.
 		imp := struct {
@@ -928,7 +932,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		*cur = in
 	})
 	switch err {
-	case config.ErrPasswordRequired, config.ErrJellyfinRequired, config.ErrAuthMode:
+	case config.ErrPasswordRequired, config.ErrJellyfinRequired, config.ErrAuthMode, config.ErrTranscodeMode:
 		writeErr(w, 400, err)
 	case nil:
 		s.getSettings(w, r)

@@ -75,23 +75,33 @@ type Probe struct {
 
 // Stream is one ffprobe stream.
 type Stream struct {
-	Index          int               `json:"index"`
-	CodecType      string            `json:"codec_type"`
-	CodecName      string            `json:"codec_name"`
-	Width          int               `json:"width"`
-	Height         int               `json:"height"`
-	PixFmt         string            `json:"pix_fmt"`
-	ColorRange     string            `json:"color_range"`
-	ColorSpace     string            `json:"color_space"`
-	ColorTransfer  string            `json:"color_transfer"`
-	ColorPrimaries string            `json:"color_primaries"`
-	Channels       int               `json:"channels"`
-	Duration       string            `json:"duration"`
-	NbFrames       string            `json:"nb_frames"`
-	NbReadPackets  string            `json:"nb_read_packets"`
-	Disposition    map[string]int    `json:"disposition"`
-	Tags           map[string]string `json:"tags"`
-	SideData       []map[string]any  `json:"side_data_list"`
+	Profile          string            `json:"profile"`
+	FieldOrder       string            `json:"field_order"`
+	AvgFrameRate     string            `json:"avg_frame_rate"`
+	BitRate          string            `json:"bit_rate"`
+	StartTime        string            `json:"start_time"`
+	SAR              string            `json:"sample_aspect_ratio"`
+	ChannelLayout    string            `json:"channel_layout"`
+	SampleRate       string            `json:"sample_rate"`
+	BitsPerRawSample string            `json:"bits_per_raw_sample"`
+	ChromaLocation   string            `json:"chroma_location"`
+	Index            int               `json:"index"`
+	CodecType        string            `json:"codec_type"`
+	CodecName        string            `json:"codec_name"`
+	Width            int               `json:"width"`
+	Height           int               `json:"height"`
+	PixFmt           string            `json:"pix_fmt"`
+	ColorRange       string            `json:"color_range"`
+	ColorSpace       string            `json:"color_space"`
+	ColorTransfer    string            `json:"color_transfer"`
+	ColorPrimaries   string            `json:"color_primaries"`
+	Channels         int               `json:"channels"`
+	Duration         string            `json:"duration"`
+	NbFrames         string            `json:"nb_frames"`
+	NbReadPackets    string            `json:"nb_read_packets"`
+	Disposition      map[string]int    `json:"disposition"`
+	Tags             map[string]string `json:"tags"`
+	SideData         []map[string]any  `json:"side_data_list"`
 }
 
 // Format is the ffprobe container section.

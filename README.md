@@ -84,48 +84,89 @@ saved value again.
 | `INDEXER_TIMEOUT` | `30` | Seconds before giving up on a slow indexer. |
 | `CACHE_MINUTES` | `20` | How long indexer answers are reused. |
 | `PORT` | `3847` | |
-| `VERIFY_MEDIA` | `auto` | Check finished downloads with ffprobe/ffmpeg. `auto` is on when `ffprobe` is installed. `FFPROBE_PATH` and `FFMPEG_PATH` override the lookup for checks and AV1 conversion. With `VERIFY_MEDIA=true` or an explicit probe path, native imports wait for an unavailable probe to return. `false` turns checks off. |
+| `VERIFY_MEDIA` | `auto` | Check finished downloads with ffprobe/ffmpeg. `auto` is on when `ffprobe` is installed. `FFPROBE_PATH` and `FFMPEG_PATH` override the lookup for checks and conversion. With `VERIFY_MEDIA=true` or an explicit probe path, native imports wait for an unavailable probe to return. `false` turns checks off. |
 | `VERIFY_PATH_MAP` | — | `client=roarr` path prefixes, comma-separated, when roarr sees qBittorrent's files under another path (`/downloads=/data/downloads`). |
 
-### AV1 converter (optional, off by default)
+### Video conversion (optional, off by default)
 
-roarr can convert finished downloads to AV1 with ffmpeg (SVT-AV1; libaom only
-if the ffmpeg has no SVT-AV1), in a low-priority background queue.
+**Admin → Conversion** can replace new Sonarr, Radarr and native imports with
+smaller files. It does not scan the existing library. Conversion is lossy.
+Keep a separate backup of anything irreplaceable, especially film grain or
+fine texture. The temporary recovery copy is deleted after a successful swap.
+
+Choose a mode whose **every output format** plays on your usual devices.
+Check Jellyfin with your normal container, audio and subtitle selections.
+A client that needs video transcoding or subtitle burn-in can cost more CPU
+on every viewing.
+
+| `TRANSCODE_MODE` | Encoder preference, first working choice wins |
+|---|---|
+| `software` (default) | 10-bit AV1 using SVT-AV1, or libaom if SVT is absent. Existing settings and the standard image use this mode. |
+| `auto` | 10-bit AV1 with NVIDIA NVDEC/NVENC, then 8-bit HEVC Main with VA-API, then low-power H.264 High with VA-API. |
+| `hevc` | VA-API HEVC Main, then VA-API H.264 High. |
+| `h264` | Low-power VA-API H.264 High only. |
+
+Hardware modes never fall back to software. They consider high-rate MKVs
+of at least 15 minutes with one progressive 8-bit 4:2:0 SDR H.264 video.
+HDR, higher bit depths, covers, attachments, data tracks and shared files
+(including active seed hardlinks) are skipped. Three four-second samples
+must predict **35%** savings. The actual file including copied streams must
+save **25%**. A higher user minimum applies to both checks. A failed check
+keeps the original. Software AV1 retains its own minimum and supports MKV,
+MP4 and M4V. It skips AV1 and Dolby Vision.
 
 | Variable | Default | |
 |---|---|---|
 | `TRANSCODE` | `false` | Turn the converter on. |
-| `TRANSCODE_CONCURRENCY` | `1` | Files converted at once (1-8). |
+| `TRANSCODE_CONCURRENCY` | `1` | Software conversions at once (1–8). Hardware always runs one at a time. |
 | `TRANSCODE_NICE` | `10` | CPU niceness of ffmpeg (0-19). |
-| `TRANSCODE_CRF` | auto | Quality (lower is better, 0-63). Auto: 26 for SD, 28 for 720p, 30 for 1080p, 32 for 1440p, 34 for 4K. |
-| `TRANSCODE_PRESET` | `8` | SVT-AV1 speed from 1 to 13. Zero uses the default. Higher is faster, with a little less quality per byte. 8 is about 1.5x faster than 6 for about 0.3 less VMAF at the same size; use 6 on a fast CPU, 10 only on a very slow one. |
-| `TRANSCODE_FILM_GRAIN` | `0` | Film-grain synthesis level (0 = off, 1-50). Try 8-12 for grainy film sources. |
+| `TRANSCODE_CRF` | auto | Software quality (lower is better, 0-63). Auto: 26 for SD, 28 for 720p, 30 for 1080p, 32 for 1440p, 34 for 4K. |
+| `TRANSCODE_PRESET` | `8` | Software SVT-AV1 speed from 1 to 13. Zero uses the default. Higher is faster, with a little less quality per byte. 8 is about 1.5x faster than 6 for about 0.3 less VMAF at the same size; use 6 on a fast CPU, 10 only on a very slow one. |
+| `TRANSCODE_FILM_GRAIN` | `0` | Software film-grain synthesis level (0 = off, 1-50). Try 8-12 for grainy film sources. |
 | `TRANSCODE_MIN_SAVINGS` | `15` | Keep the original unless the result is at least this many percent smaller. |
 | `TRANSCODE_PATH_MAP` | — | Only if roarr sees the media under other paths than Sonarr/Radarr: `/tv=/media/tv,/movies=/media/movies`. |
 
-How it works:
-- A file is queued when Sonarr or Radarr records its import (their own, or a
-  watch-first import). Only imports made after you turn it on are converted;
-  nothing from your existing library.
-- Video becomes 10-bit AV1. All audio, subtitle and attachment streams,
-  chapters and metadata are copied, and HDR colour tags are kept. `.mkv` and
-  `.mp4` files only. Files that are already AV1, or that carry Dolby Vision
-  (the Dolby layer would be lost), are skipped.
-- The result is written next to the original under a temporary name and
-  checked with ffprobe: duration within 1 s, same number of video, audio and
-  subtitle streams, same chapters, AV1 video. Only then is it swapped in: the
-  original is moved aside, the result is put in its place without overwriting
-  anything, and the original is deleted last. If roarr stops in the middle, it
-  puts the original back at the next start. If anything fails, or the result
-  is not `TRANSCODE_MIN_SAVINGS` smaller, the original stays as it was.
-- Afterwards roarr asks Sonarr/Radarr to rescan and Jellyfin to refresh.
-- `GET /api/transcode` shows the queue, progress and bytes saved.
+#### Hardware runtime
 
-Pause and schedule (Admin → AV1):
+The default image includes static FFmpeg and ffprobe. Build with
+`--build-arg FFMPEG=false` to omit both. Hardware needs a different
+FFmpeg build plus device access. The optional Linux amd64 image includes
+FFmpeg, shared libraries and the full Intel iHD driver from Debian non-free.
+Building the image leaves conversion off unless you already enabled it.
+
+For Intel, start from a source checkout. Set up the service and media mounts
+in `docker-compose.yml`, then map the host's Intel render node and its numeric
+group to the nonroot container.
+
+```sh
+export ROARR_RENDER_DEVICE=/dev/dri/renderD128
+export ROARR_RENDER_GID=$(stat -c %g "$ROARR_RENDER_DEVICE")
+docker compose -f docker-compose.yml -f docker-compose.vaapi.yml up -d --build
+```
+
+For NVIDIA, build with `docker build --build-arg FFMPEG=hardware -t roarr:hardware .`.
+Use that image with a compatible NVIDIA driver, NVIDIA Container Toolkit,
+`--gpus all` and `-e NVIDIA_DRIVER_CAPABILITIES=compute,video,utility`.
+The GPU must support AVC decode and 10-bit AV1 encode from 8-bit input.
+Outside Docker, supply FFmpeg with libx264, the chosen hardware codecs and
+their runtime libraries. VA-API uses `/dev/dri/renderD128`.
+
+Enable conversion with the desired mode in Admin. While the schedule is
+open, roarr runs an encode and decode trial. If unavailable, check the
+reported error and server logs. Toggle conversion off and back on after
+fixing device access to repeat the trial. Admin and `GET /api/transcode`
+show the selected encoder, queue, skip reasons and logical file size saved.
+Snapshots and other copies can keep blocks allocated.
+
+#### Playback and scheduling
+
+- With a Jellyfin URL and API key, hardware jobs wait during playback,
+  including pauses, or when roarr cannot check sessions. Checks run about
+  every 15 seconds while work is pending. Use off-hours windows for other
+  players and shared GPUs. CPU niceness cannot reserve a video engine.
 - **Pause** holds the queue. A file that is being converted is suspended where
-  it is (ffmpeg is stopped, not killed) and continues on **Resume**, so no
-  work is lost. The pause stays on across restarts. On Windows, ffmpeg cannot
-  be suspended: the file goes back to the queue and starts again later.
+  it is and continues on **Resume**. Samples and jobs on platforms without
+  process suspension restart from the queue. Pause survives a restart.
 - **Schedule** limits conversion to weekly windows, for example Mon-Fri
   22:00-07:00 and all of Saturday and Sunday. A window that ends at or before
   its start time runs past midnight. Outside the windows, running files are
@@ -140,12 +181,12 @@ Sonarr; with `user:` set to a uid that may write to them). Without these
 mounts every job fails with "cannot read file". If you add `user:` to an
 existing install, give the config volume to that uid once:
 `docker run --rm -v <project>_roarr-config:/c alpine chown -R 1000:1000 /c`.
-The torrent's own hard-linked copy is not touched, so seeding goes on, but the
-old data stays on disk until that torrent is removed.
 
-The image includes a static ffmpeg and ffprobe, which are most of its size.
-Leave them out with `docker build --build-arg FFMPEG=false .`; the converter
-then reports itself as unavailable.
+Allow space for the temporary output next to the input. roarr verifies
+the output before replacing the original at the same path, then asks
+Sonarr/Radarr to rescan and Jellyfin to refresh. Hardware skips hardlinks
+at processing time. Software can replace the library copy while the torrent
+retains the original data.
 
 Bind-mounting a host folder on `/config` instead of a named volume? The image
 runs as uid 65532. Add `user: "1000:1000"` (your uid) to the service.
@@ -399,7 +440,7 @@ internal/release   title parser, scoring, coverage, planner
 internal/search    per-indexer prioritised fan-out + cache
 internal/app       library, titles, search sessions, grab, watch-first, activity
 internal/server    HTTP API, SSE, auth, static UI
-internal/transcode AV1 conversion queue (ffmpeg, ffprobe, verify)
+internal/transcode video conversion queue (ffmpeg, ffprobe, verify)
 internal/importer  native import: naming, file matching, hardlink/copy, library.json, hooks
 internal/{arr,seerr,jellyfin,qbit}  upstream clients
 lab/               docker lab, mock indexers, benchmarks, experiments

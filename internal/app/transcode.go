@@ -19,7 +19,7 @@ import (
 	"github.com/noxaur/roarr/internal/transcode"
 )
 
-// Finished downloads are converted to AV1 in the background. Sonarr and
+// Finished downloads are converted in the background. Sonarr and
 // Radarr record every import in their history, whoever did it (their own
 // download handling or watch-first), so one poller of that history feeds the
 // transcode queue. Native imports are not in that history; the after-import
@@ -27,7 +27,7 @@ import (
 
 func transcodeOptions(s config.Settings) transcode.Options {
 	t := s.Transcode
-	o := transcode.Options{Enabled: t.Enabled, Concurrency: t.Concurrency, Nice: t.Nice, CRF: t.CRF, Preset: t.Preset, FilmGrain: t.FilmGrain, MinSavings: t.MinSavings}
+	o := transcode.Options{Enabled: t.Enabled, Mode: t.Mode, Concurrency: t.Concurrency, Nice: t.Nice, CRF: t.CRF, Preset: t.Preset, FilmGrain: t.FilmGrain, MinSavings: t.MinSavings}
 	for _, w := range t.Schedule {
 		from, _ := config.ParseClock(w.From)
 		to, _ := config.ParseClock(w.To)
@@ -45,6 +45,13 @@ func (a *App) startTranscode(ctx context.Context) {
 	a.Transcode.SetOptions(transcodeOptions(a.Settings.Get()))
 	a.Settings.Subscribe(func(s config.Settings) { a.Transcode.SetOptions(transcodeOptions(s)) })
 	a.Transcode.OnDone(a.afterTranscode)
+	a.Transcode.Playback = func(ctx context.Context) (bool, error) {
+		c := a.C().Jellyfin
+		if c == nil || a.Settings.Get().Jellyfin.APIKey == "" {
+			return false, nil
+		}
+		return c.Playing(ctx)
+	}
 	go a.Transcode.Loop(ctx)
 	go a.transcodeImports(ctx)
 }

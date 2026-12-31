@@ -148,6 +148,26 @@ test("saving Checks updates the live feed and the verification summary", async (
   }
 });
 
+test("Admin limits conversion to compatible hardware and shows playback holds", async () => {
+  vi.stubEnv("MOCK_PLAYBACK", "1");
+  onTestFinished(() => vi.unstubAllEnvs());
+  const { settings } = await api("/settings");
+  expect(settings.transcode.mode).toBe("software");
+  settings.transcode.mode = "hevc";
+  settings.transcode.concurrency = 3;
+  await api("/settings", settings, "PUT");
+  const st = await api("/transcode?summary=1");
+  expect(st).toMatchObject({ mode: "hevc", encoder: "hevc_vaapi", concurrency: 1, held: true, playbackHold: expect.any(String) });
+  expect(st.jobs[0]).toMatchObject({ encoder: "hevc_vaapi", predictedSavings: expect.any(Number), paused: true });
+  expect(st.jobs[0].crf).toBeUndefined();
+  delete settings.transcode.mode;
+  const saved = await api("/settings", settings, "PUT");
+  expect(saved.settings.transcode).toMatchObject({ mode: "hevc", concurrency: 3 });
+  settings.transcode.mode = "typo";
+  const res = await fetch(base + "/settings", { method: "PUT", body: JSON.stringify(settings) });
+  expect(res.status).toBe(400);
+});
+
 test("Admin respects locked and omitted settings and rejects unusable sign-in", async () => {
   const { settings } = await api("/settings");
   const { settings: saved } = await api("/settings", {
