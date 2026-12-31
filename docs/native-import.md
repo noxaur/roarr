@@ -292,6 +292,14 @@ Downloads badge.
 | Fake | Verification fails (see [Hook points](#hook-points)). The download stops at once; the rest of a pack is not downloaded. |
 | Nothing usable | Nothing in the torrent or its archives matches the title. |
 
+qBittorrent deletes the whole pack, including the only copy of a video
+waiting for library space. Stall replacement therefore waits until each
+finished video has been imported or skipped. The worker checks progress
+again before deletion because a peer can return while replacement is
+queued. The stall timer keeps running for the remaining gaps. A replacement
+also checks local file records because Sonarr may still be waiting to
+rescan the new imports.
+
 Failures that are not the release's fault (the file cannot be placed, the
 torrent was removed by hand) fail the row without a replacement. Timeouts
 count from the time roarr runs at the earliest, so a download does not
@@ -376,9 +384,9 @@ Limits:
   (for example, a new episode that TMDB does not list yet) is still
   placed. roarr keeps all episode numbers from the name. The placement
   has the flag `unverified`.
-- **Two files for one episode:** roarr keeps the larger file. A
-  multi-episode file is dropped only when every one of its episodes has a
-  larger copy.
+- **Two files for one episode:** roarr prefers a file that can be imported
+  without replacing an unrequested episode, then the larger file. Otherwise
+  a combined file could rule out the only usable single episode.
 - **Samples:** `sample` in the name, or a `Sample/` folder.
 - **Extras:** a file in a folder such as `Extras/` or `Featurettes/`, or a
   file whose name ends in a marker such as `-trailer`, `.Featurette` or
@@ -402,11 +410,17 @@ Limits:
 ## Duplicates and upgrades
 
 Before roarr places a file, it looks for existing files with the same
-episodes. It looks in two places: `library.json` and the season folder.
+episodes. It checks `library.json` and every folder for the season.
 Files that a person, Sonarr or Radarr put there also count. A recorded
 file keeps its episode assignments even if the name says otherwise. A
 path that was mapped during takeover must still be inside the library
 when it is replaced, since the configured roots can change.
+
+An episode selection allows replacement only for those episodes. If a
+file for E03 also contains E02 and the library already has an unrequested
+E02 from another release, roarr skips the whole file, even at higher
+quality. Keeping both would let the new download take over E02's warning
+on the show page. If E02 is missing, the pair can fill both gaps.
 
 | Situation | Result |
 |---|---|
@@ -424,6 +438,8 @@ it would leave an untracked video blocking its own destination.
 An upgrade carries forward deletion records only for imported subtitles
 that stayed with the video. roarr checks ownership before moving any
 sidecars, since a hand-added file can move to a missing subtitle's old path.
+Two videos can share a name apart from the extension. A new subtitle
+gets a numbered name if another video still owns the original path.
 
 A subtitle that finishes after its video is placed on a later pass, but
 only if that video is still the one from the same release. If another

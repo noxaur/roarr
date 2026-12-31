@@ -25,6 +25,7 @@ func TestNativePackCompletionChecksAssignments(t *testing.T) {
 		missing              int
 	}{
 		{"absent from pack", "E01", "", []int{10001, 10002}, false, 10002},
+		{"protected standalone leaves gap", "E02-E03", "E02", []int{10003}, true, 10003},
 		{"overlap leaves gap", "E02-E03", "E01-E02", []int{10003}, true, 10003},
 		{"overlap already covered", "E02-E03", "E01-E02", []int{10002}, true, 0},
 		{"other file on disk", "E01", "E02", []int{10001, 10002}, false, 0},
