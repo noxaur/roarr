@@ -1,7 +1,9 @@
 package app
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -77,12 +79,13 @@ type WatchFirst struct {
 	app  *App
 	path string
 
-	saveMu    sync.Mutex // one snapshot+write+rename of watch.json at a time
-	mu        sync.Mutex
-	jobs      map[string]*WatchJob // by hash, or by title while the hash is unknown
-	kick      chan struct{}
-	jfAt      map[int]time.Time
-	jfPending map[int]bool
+	saveMu     sync.Mutex // one snapshot+write+rename of watch.json at a time
+	mu         sync.Mutex
+	saveFailed bool
+	jobs       map[string]*WatchJob // by hash, or by title while the hash is unknown
+	kick       chan struct{}
+	jfAt       map[int]time.Time
+	jfPending  map[int]bool
 }
 
 // Strategy knobs, chosen by the lab swarm experiment (lab/swarm).
@@ -154,7 +157,12 @@ func (w *WatchFirst) Remove(key string) {
 func (w *WatchFirst) save() {
 	w.saveMu.Lock()
 	defer w.saveMu.Unlock()
-	if err := writeJobState(w.path, &w.mu, w.jobs); err != nil {
+	err := writeJobState(w.path, &w.mu, w.jobs)
+	w.mu.Lock()
+	firstFailure := err != nil && !w.saveFailed
+	w.saveFailed = err != nil
+	w.mu.Unlock()
+	if firstFailure {
 		slog.Error("could not save watch state", "err", err)
 	}
 }
@@ -175,11 +183,15 @@ func (w *WatchFirst) loop(ctx context.Context) {
 
 func (w *WatchFirst) tick(ctx context.Context) {
 	c := w.app.C()
+	w.mu.Lock()
+	changed := w.saveFailed
 	if c.QBit == nil || c.Sonarr == nil {
+		w.mu.Unlock()
+		if changed {
+			w.save()
+		}
 		return
 	}
-	w.mu.Lock()
-	changed := false
 	var active []*WatchJob
 	for _, j := range w.jobs {
 		if j.State == "done" || j.State == "failed" {
@@ -296,31 +308,52 @@ func (w *WatchFirst) step(ctx context.Context, c *Clients, j *WatchJob, queue *w
 		return w.timeout(j, time.Now(), 30*time.Minute, "no peer ever sent the torrent's metadata") || changed
 	}
 
+	// Even at the same torrent progress, individual files, imports and
+	// messages can change. Compare only this job, and only when necessary.
 	w.mu.Lock()
+	changed := j.Progress != t.Progress || j.Speed != t.DLSpeed
+	var before []byte
+	if !changed {
+		before, err = json.Marshal(j)
+	}
 	j.Progress, j.Speed = t.Progress, t.DLSpeed
-	first := !j.Started
 	w.mu.Unlock()
 
+	w.advance(ctx, c, j, t, files)
+	if changed || err != nil {
+		return true
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	after, err := json.Marshal(j)
+	return err != nil || !bytes.Equal(before, after)
+}
+
+func (w *WatchFirst) advance(ctx context.Context, c *Clients, j *WatchJob, t qbit.Torrent, files []qbit.File) {
+	first := !j.Started
 	if first || len(j.Wanted) > 0 && j.PreviousFiles == nil {
 		if err := w.plan(ctx, c, j, files); err != nil {
 			// Without the episode list nothing maps to an episode, and an
 			// empty plan would read as "done": plan again next tick.
-			return w.pollError(j, err)
+			w.pollError(j, err)
+			return
 		}
 	}
 	if len(j.Files) == 0 {
 		w.mu.Lock()
 		j.State, j.Message = "failed", "No files matched an episode of this series in Sonarr."
 		w.mu.Unlock()
-		return true
+		return
 	}
 	w.syncProgress(j, files)
 	if err := w.prioritise(ctx, c, j); err != nil {
-		return w.pollError(j, err)
+		w.pollError(j, err)
+		return
 	}
 	if first {
-		if err := c.QBit.SetSequential(ctx, hash, watchSequential); err != nil {
-			return w.pollError(j, err)
+		if err := c.QBit.SetSequential(ctx, j.Hash, watchSequential); err != nil {
+			w.pollError(j, err)
+			return
 		}
 		w.mu.Lock()
 		j.Started, j.State, j.Message = true, "downloading", ""
@@ -331,9 +364,9 @@ func (w *WatchFirst) step(ctx context.Context, c *Clients, j *WatchJob, queue *w
 	// be checking files on the first attempt).
 	if j.AddedPaused && !j.Resumed {
 		if t.Stopped() {
-			if err := c.QBit.Start(ctx, hash); err != nil {
+			if err := c.QBit.Start(ctx, j.Hash); err != nil {
 				w.pollError(j, err)
-				return true
+				return
 			}
 		} else if !strings.HasPrefix(t.State, "checking") {
 			w.mu.Lock()
@@ -345,7 +378,7 @@ func (w *WatchFirst) step(ctx context.Context, c *Clients, j *WatchJob, queue *w
 	w.importReady(ctx, c, j, t)
 	if err := w.markImportedBySonarr(ctx, c.Sonarr, j); err != nil {
 		w.pollError(j, fmt.Errorf("cannot confirm imports in Sonarr: %w", err))
-		return true
+		return
 	}
 	if t.Progress >= 1 {
 		w.mu.Lock()
@@ -376,7 +409,6 @@ func (w *WatchFirst) step(ctx context.Context, c *Clients, j *WatchJob, queue *w
 	case failed > 0:
 		j.Message = "Sonarr could not import " + plural(failed, "episode file") + "."
 	}
-	return true
 }
 
 // A command can skip individual files or fail after importing them.
