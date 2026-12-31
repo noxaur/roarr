@@ -251,7 +251,7 @@ export function SelectionBar({ count, summary, onClear, children }: { count: num
   // count or summary never moves a button. Actions that do not apply to the
   // selection are disabled, not removed, for the same reason.
   return (
-    <div className="pointer-events-none fixed inset-x-0 bottom-[calc(env(safe-area-inset-bottom)+5rem)] z-40 flex justify-center px-4 md:bottom-6 md:pl-[256px]">
+    <div className="pointer-events-none fixed inset-x-0 bottom-[calc(env(safe-area-inset-bottom)+5rem)] z-40 flex justify-center px-4 md:bottom-6 md:left-24">
       <div data-selection-bar className="pointer-events-auto flex w-[768px] max-w-full animate-in items-center gap-1 overflow-x-auto rounded-[2px] border bg-popover p-2 pl-4 text-popover-foreground fade-in-0 slide-in-from-bottom-3">
         <span className="flex-1 shrink-0 pr-2 text-sm whitespace-nowrap">
           <b className="font-mono font-medium tabular">{count}</b> selected
