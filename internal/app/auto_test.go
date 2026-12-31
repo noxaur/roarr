@@ -601,7 +601,10 @@ func TestAutoSkipsActiveReplacementAndDirectWatchAssignments(t *testing.T) {
 func TestQueuedAssignmentsExpirePerImportedEpisode(t *testing.T) {
 	a, _, show := replaceApp(t)
 	j := &NativeJob{TitleKey: show.Key(), Kind: media.TV, Wanted: [][2]int{{1, 1}, {1, 2}},
-		Files: []NativeFile{{Imported: true, Placement: importer.Placement{Season: 1, Episodes: []int{1}}}}}
+		Files: []NativeFile{
+			{Imported: true, Placement: importer.Placement{Season: 1, Episodes: []int{1}}},
+			{Placement: importer.Placement{Season: 1, Episodes: []int{2}}},
+		}}
 	a.Native.jobs["pack"] = j
 	if got := a.Native.queued(show.Key()); !reflect.DeepEqual(got, map[[2]int]bool{{1, 2}: true}) {
 		t.Errorf("queued native assignments: %v", got)

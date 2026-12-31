@@ -126,7 +126,7 @@ type Submit = (r: Release, opts: GrabOpts & { fills: number[] }) => Promise<Grab
 type PreviousGrab = GrabResult & { fills: number[]; covers?: number[] };
 type Attempt = [string, PreviousGrab];
 
-function manualPick(release: Release, wanted: number[], kind: Kind): PlanPick {
+export function manualPick(release: Release, wanted: number[], kind: Kind): PlanPick {
   const fills = kind === "movie" ? [release.movieTmdb!] : (release.covers ?? []).filter((id) => wanted.includes(id));
   return { release, fills: fills.length ? fills : wanted };
 }

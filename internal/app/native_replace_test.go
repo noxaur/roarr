@@ -118,7 +118,7 @@ func replaceApp(t *testing.T) (*App, *swarmQBit, importer.Title) {
 	a.clients.Prowlarr, a.clients.Search = prowlarr, search.NewEngine(prowlarr)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	go func() { a.Native.replaceLoop(ctx); close(done) }()
+	go func(n *Native) { n.replaceLoop(ctx); close(done) }(a.Native)
 	// A replacement may still be saving into the config folder when a test
 	// ends: wait for it, before the folder is removed.
 	t.Cleanup(func() { cancel(); <-done })
@@ -669,6 +669,11 @@ func TestReplaceActivePackKeepsOtherDownloadsQueued(t *testing.T) {
 			res, err := n.Replace(t.Context(), deadHash, "verification warning", true)
 			if err != nil || fileExists(p) || fq.has(deadHash) || fq.has(goodHash) == other {
 				t.Fatalf("re-grab: %+v, %v, jobs %+v", res, err, n.Jobs())
+			}
+			// Only E01 is in the metadata. Neither another job nor a
+			// successful replacement for it accounts for E02.
+			if len(res.Missing) != 1 || res.Missing[0] != 10002 || n.jobs[deadHash].State != "failed" {
+				t.Fatalf("unknown E02 lost: %+v, jobs %+v", res, n.Jobs())
 			}
 		})
 	}
