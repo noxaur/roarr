@@ -42,7 +42,7 @@ const shelf = extract(({ document }) => {
   const kinds: Record<string, string> = { Shows: "tv", Movies: "movie" };
   const links = [...document.querySelectorAll<HTMLAnchorElement>("main a[data-sel]")];
   const keys = links.map(a => a.dataset.sel!);
-  const selected = links.filter(a => a.ariaSelected === "true" || a.textContent?.endsWith(", selected")).length;
+  const selected = links.filter(a => a.ariaLabel?.endsWith(", selected")).length;
   const filters = [...document.querySelectorAll("main button[title][aria-pressed]")];
   return {
     unique: new Set(keys).size === keys.length,

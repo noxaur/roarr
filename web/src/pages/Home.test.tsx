@@ -1,3 +1,6 @@
+// @vitest-environment happy-dom
+import { act } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, it, vi } from "vitest";
 import { ConfirmProvider } from "@/components/Confirm";
@@ -22,7 +25,11 @@ vi.mock("@/lib/store", () => ({ useActivity: () => shelf, useStore: () => shelf 
 function render(kind?: "tv" | "movie", view = "grid") {
   vi.stubGlobal("location", new URL("http://localhost/"));
   vi.stubGlobal("localStorage", { getItem: (key: string) => key === "roarr.view" ? view : null });
-  return renderToStaticMarkup(
+  return renderToStaticMarkup(home(kind));
+}
+
+function home(kind?: "tv" | "movie") {
+  return (
     <Router>
       <ShellCtx.Provider value={{ openSearch: vi.fn(), toggleDownloads: vi.fn(), openShortcuts: vi.fn() }}>
         <ConfirmProvider>
@@ -31,7 +38,7 @@ function render(kind?: "tv" | "movie", view = "grid") {
           </TooltipProvider>
         </ConfirmProvider>
       </ShellCtx.Provider>
-    </Router>,
+    </Router>
   );
 }
 
@@ -55,6 +62,60 @@ it("shows a bounded, actionable shelf but enables Select all only on the complet
   expect(complete.match(/data-sel=/g)).toHaveLength(shelf.library.length);
   expect(selectAll(complete)).not.toContain('disabled=""');
   expect(render("movie")).toContain("Nothing matches");
+});
+
+it("keeps every title in native link order through scrolling and view changes", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("localStorage", { getItem: () => null, setItem: vi.fn() });
+  let notify: (entries: Partial<IntersectionObserverEntry>[]) => void;
+  vi.stubGlobal("IntersectionObserver", class {
+    constructor(callback: typeof notify) { notify = callback; }
+    observe() {}
+    unobserve() {}
+  });
+  shelf.libraryLoaded = true;
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  const links = () => [...container.querySelectorAll<HTMLAnchorElement>("a[data-sel]")];
+  try {
+    await act(async () => root.render(home()));
+    const last = links().at(-1)!;
+    act(() => last.focus());
+    for (const view of ["Grid", "List"]) {
+      expect(container.querySelector('[aria-checked=true][aria-label="' + view + ' (V)"]')).toBeTruthy();
+      const titles = links();
+      expect(titles.map(a => a.pathname)).toEqual(library.map(it => `/tv/${it.id}`));
+      for (const [index, a] of titles.entries()) {
+        expect(a.getAttribute("role")).toBeNull();
+        expect(a.getAttribute("aria-label")).toBe(`${library[index].title}, Show, On disk`);
+        expect(a.textContent).toContain(library[index].title);
+        expect(a.tabIndex).toBe(0);
+      }
+      expect(last.closest(".select-none")).toBeNull();
+      const text = last.querySelector<HTMLElement>("[title]")!;
+      expect(text.tabIndex).toBe(-1);
+      expect(text.getAttribute("aria-hidden")).toBe("true");
+      text.scrollLeft = 50;
+      text.dispatchEvent(new Event("scroll"));
+      expect(text.style.textOverflow).toBe("clip");
+      for (const isIntersecting of [true, false]) {
+        act(() => notify([{ target: last, isIntersecting }]));
+        expect(links().at(-1)).toBe(last);
+        expect(document.activeElement).toBe(last);
+        expect(!!last.querySelector("[data-title]")).toBe(isIntersecting);
+      }
+      if (view === "Grid") {
+        const scroll = vi.spyOn(last, "scrollIntoView");
+        act(() => { last.dispatchEvent(new KeyboardEvent("keydown", { key: "v", bubbles: true })); });
+        expect(scroll).not.toHaveBeenCalled();
+      }
+    }
+    act(() => { last.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true })); });
+    expect(document.activeElement).toBe(links().at(-2));
+  } finally {
+    act(() => root.unmount());
+    container.remove();
+  }
 });
 
 it("keeps the fourth filter shortcut and reports no files on an unmonitored show with no aired episodes", () => {
