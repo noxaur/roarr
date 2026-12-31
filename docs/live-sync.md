@@ -119,6 +119,12 @@ answering, which hides Requests.
 Each subscriber keeps only the newest full value. A slow socket can skip
 an intermediate update without losing any state or needing a patch history.
 
+In the browser, activity has its own subscription. Putting each speed change
+in the shared React context made React walk even the unchanged download rows
+to find consumers. The feed reuses rows by ID when their full JSON matches.
+Comparing just progress and status could hide a file error or leave a retry
+pointing at the wrong episodes.
+
 Verification can hold a month of checks. Comparing JSON alone would still
 copy, sort and encode that history every two seconds. The feed reuses its
 last value while the record revision and enabled setting match. Only a
