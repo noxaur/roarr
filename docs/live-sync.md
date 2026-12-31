@@ -131,6 +131,13 @@ snapshot, so a guessed value can never be saved under a real etag.
 
 ## Refresh
 
+Sonarr and Radarr can still be starting when roarr first loads the shelf.
+Waiting for the next 90 s refresh would leave those titles missing. Each
+source that failed the first load gets up to six retries, starting after
+1 s and doubling the delay each time. A successful list, even an empty one,
+ends retries for that source. This keeps healthy servers and native files
+out of the retry path. The first periodic refresh ends startup recovery.
+
 `POST /api/library/refresh` kicks the coalesced reload and answers at once.
 `?wait=1` reloads synchronously and answers after the patch has been queued to
 subscribers, for a caller that wants its own change visible in the UI first.

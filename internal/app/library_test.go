@@ -52,6 +52,174 @@ func TestLibraryExternalIDs(t *testing.T) {
 	check(l.FindTmdbMovie, 7, "")
 }
 
+func TestLibraryColdRecovery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		sonarr := arr.NewSonarr("http://sonarr", "k")
+		radarr := arr.NewRadarr("http://radarr", "k")
+		l := newLibrary(testApp(t, &Clients{Sonarr: sonarr, Radarr: radarr}))
+		var series, movies int
+		sonarr.HTTP.Transport = handlerTransport(func(w http.ResponseWriter, _ *http.Request) {
+			series++
+			fmt.Fprint(w, `[{"id":1,"title":"Show"}]`)
+		})
+		radarr.HTTP.Transport = handlerTransport(func(w http.ResponseWriter, _ *http.Request) {
+			movies++
+			if movies == 1 {
+				http.Error(w, "starting", 503)
+				return
+			}
+			fmt.Fprint(w, `[{"id":2,"title":"Movie"}]`)
+		})
+		go l.loop(ctx)
+		synctest.Wait()
+		snap, _, ch, stop := l.Subscribe()
+		defer stop()
+		if len(snap.Items) != 1 || snap.Items[0].Key != "tv:1" || snap.Errors["radarr"] == "" {
+			t.Fatalf("initial snapshot: %+v", snap)
+		}
+		time.Sleep(time.Second)
+		synctest.Wait()
+		select {
+		case p := <-ch:
+			if p.From != snap.Etag || len(p.Upsert) != 1 || p.Upsert[0].Key != "movie:2" || len(p.Remove) != 0 || len(p.Errors) != 0 {
+				t.Fatalf("recovery patch: %+v", p)
+			}
+		default:
+			t.Fatal("missing recovery patch")
+		}
+		time.Sleep(88 * time.Second)
+		synctest.Wait()
+		if series != 1 || movies != 2 {
+			t.Fatalf("got %d Sonarr, %d Radarr calls before periodic refresh", series, movies)
+		}
+	})
+}
+
+func TestLibraryColdBackoff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		sonarr := arr.NewSonarr("http://sonarr", "k")
+		l := newLibrary(testApp(t, &Clients{Sonarr: sonarr}))
+		start := time.Now()
+		var calls []int
+		sonarr.HTTP.Transport = handlerTransport(func(w http.ResponseWriter, _ *http.Request) {
+			calls = append(calls, int(time.Since(start)/time.Second))
+			http.Error(w, "starting", 503)
+		})
+		go l.loop(ctx)
+		time.Sleep(181 * time.Second)
+		synctest.Wait()
+		want := []int{0, 1, 3, 7, 15, 31, 63, 90, 180}
+		if !reflect.DeepEqual(calls, want) {
+			t.Fatalf("Sonarr calls at %v seconds, want %v", calls, want)
+		}
+	})
+}
+
+func TestLibraryColdRefresh(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		sonarr := arr.NewSonarr("http://sonarr", "k")
+		radarr := arr.NewRadarr("http://radarr", "k")
+		l := newLibrary(testApp(t, &Clients{Sonarr: sonarr, Radarr: radarr}))
+		var series, movies int
+		sonarr.HTTP.Transport = handlerTransport(func(w http.ResponseWriter, _ *http.Request) {
+			series++
+			if series == 1 {
+				fmt.Fprint(w, `[]`)
+				return
+			}
+			http.Error(w, "offline", 503)
+		})
+		radarr.HTTP.Transport = handlerTransport(func(w http.ResponseWriter, _ *http.Request) {
+			movies++
+			if movies < 3 {
+				http.Error(w, "starting", 503)
+				return
+			}
+			fmt.Fprint(w, `[]`)
+		})
+		go l.loop(ctx)
+		synctest.Wait()
+		l.Refresh(ctx)
+		time.Sleep(300 * time.Millisecond)
+		synctest.Wait()
+		during, _, _, unsubscribe := l.Subscribe()
+		unsubscribe()
+		if len(during.Errors) != 2 {
+			t.Fatalf("refresh during backoff: %v", during.Errors)
+		}
+		time.Sleep(5 * time.Second)
+		synctest.Wait()
+		snap, _, _, stop := l.Subscribe()
+		defer stop()
+		if series != 2 || movies != 3 || len(snap.Errors) != 1 || snap.Errors["sonarr"] == "" {
+			t.Fatalf("after retry: %d Sonarr, %d Radarr calls, errors %v", series, movies, snap.Errors)
+		}
+	})
+}
+
+func TestLibraryColdSwitch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		old := arr.NewRadarr("http://old", "k")
+		next := arr.NewRadarr("http://next", "k")
+		a := testApp(t, &Clients{Radarr: old})
+		a.Library = newLibrary(a)
+		var before, after int
+		old.HTTP.Transport = handlerTransport(func(w http.ResponseWriter, _ *http.Request) {
+			before++
+			if before == 1 {
+				http.Error(w, "starting", 503)
+				return
+			}
+			a.mu.Lock()
+			a.setClientsLocked(&Clients{Radarr: next})
+			a.mu.Unlock()
+			a.Library.Refresh(ctx)
+			fmt.Fprint(w, `[{"id":1,"title":"Old"}]`)
+		})
+		next.HTTP.Transport = handlerTransport(func(w http.ResponseWriter, _ *http.Request) {
+			after++
+			http.Error(w, "offline", 503)
+		})
+		go a.Library.loop(ctx)
+		time.Sleep(10 * time.Second)
+		synctest.Wait()
+		snap, _, _, stop := a.Library.Subscribe()
+		defer stop()
+		if before != 2 || after != 1 || len(snap.Items) != 0 || snap.Errors["radarr"] == "" {
+			t.Fatalf("old calls %d, new calls %d, snapshot %+v", before, after, snap)
+		}
+	})
+}
+
+func TestLibraryColdStop(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		sonarr := arr.NewSonarr("http://sonarr", "k")
+		l := newLibrary(testApp(t, &Clients{Sonarr: sonarr}))
+		calls := 0
+		sonarr.HTTP.Transport = handlerTransport(func(w http.ResponseWriter, _ *http.Request) {
+			calls++
+			http.Error(w, "starting", 503)
+		})
+		go l.loop(ctx)
+		synctest.Wait()
+		cancel()
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		if calls != 1 {
+			t.Fatalf("got %d Sonarr calls, want only the initial load", calls)
+		}
+	})
+}
+
 func TestLibraryRefreshBurst(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
