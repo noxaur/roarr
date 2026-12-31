@@ -279,12 +279,14 @@ func (n *Native) grab(ctx context.Context, g GrabRequest) (GrabResult, error) {
 		watch = *g.WatchFirst
 	}
 	info := release.Parse(g.Release.Title)
-	watch = watch && g.Kind == media.TV && info.IsPack()
+	pack := g.Kind == media.TV && info.IsPack()
+	watch = watch && pack
+	paused := watch || pack && len(tg.Wanted) > 0
 	var hash, warning string
 	msg := "Sent to qBittorrent; roarr imports it into the library when it finishes."
 	job := NativeJob{Release: g.Release.Title, Kind: tg.Title.Kind, TitleKey: tg.Title.Key(), TitleName: tg.Title.Title,
-		Href: tg.Href, Poster: tg.Title.Poster, ArrID: tg.ArrID, Wanted: tg.Wanted, Watch: watch, AddedPaused: watch, Indexer: g.Release.Indexer}
-	if hash, err = a.addToQBit(ctx, qbit.Add{Category: st.Import.Category, SavePath: st.Import.SavePath, Paused: watch}, g.Release, &job); err != nil {
+		Href: tg.Href, Poster: tg.Title.Poster, ArrID: tg.ArrID, Wanted: tg.Wanted, Watch: watch, AddedPaused: paused, Indexer: g.Release.Indexer}
+	if hash, err = a.addToQBit(ctx, qbit.Add{Category: st.Import.Category, SavePath: st.Import.SavePath, Paused: paused}, g.Release, &job); err != nil {
 		if hash == "" {
 			return GrabResult{}, err
 		}
@@ -332,6 +334,32 @@ func (n *Native) Track(j NativeJob) error {
 		j.Files = []NativeFile{}
 	}
 	n.mu.Lock()
+	// qBittorrent can return an active pack for a second assignment.
+	// Keep its imports and re-enable any newly requested files on the next poll.
+	if old := n.jobs[j.Hash]; old != nil && !old.final() && !old.replacing && old.TitleKey == j.TitleKey && len(j.Wanted) > 0 {
+		wanted := slices.Clone(old.Wanted)
+		for _, ep := range j.Wanted {
+			if !slices.Contains(wanted, ep) {
+				wanted = append(wanted, ep)
+			}
+		}
+		if len(wanted) == len(old.Wanted) {
+			n.mu.Unlock()
+			return n.save()
+		}
+		j = *old
+		j.Wanted, j.Files = wanted, slices.Clone(old.Files)
+		j.CompletedAt = time.Time{}
+		for i := range j.Files {
+			f := &j.Files[i]
+			if f.Skipped && !n.wanted(old, f.Placement) && n.wanted(&j, f.Placement) {
+				f.Skipped, f.Note = false, ""
+			}
+		}
+		if len(j.Archives) == 0 {
+			j.Planned = false
+		}
+	}
 	n.jobs[j.Hash] = &j
 	n.mu.Unlock()
 	err := n.save()
@@ -745,7 +773,10 @@ func (n *Native) plan(ctx context.Context, c *Clients, j *NativeJob, files []qbi
 		src = append(src, importer.SourceFile{Rel: rel, Size: f.Size})
 		index[rel] = f.Index
 	}
-	nf, skips := n.placements(j, title, src, index)
+	nf, skips := j.Files, j.Skipped
+	if len(nf) == 0 {
+		nf, skips = n.placements(j, title, src, index)
+	}
 	keep := map[int]bool{}
 	var subs []int
 	for _, f := range nf {
@@ -773,13 +804,19 @@ func (n *Native) plan(ctx context.Context, c *Clients, j *NativeJob, files []qbi
 			})
 		}
 	}
-	var skipIdx []int
+	var skipIdx, enable []int
 	for _, f := range files {
 		if !keep[f.Index] {
 			skipIdx = append(skipIdx, f.Index)
+		} else if !j.Watch && len(j.Wanted) > 0 && f.Priority == qbit.PrioSkip && importer.Classify(f.Name) == importer.ClassVideo {
+			enable = append(enable, f.Index)
 		}
 	}
 	if err := c.QBit.SetFilePriority(ctx, j.Hash, skipIdx, qbit.PrioSkip); err != nil {
+		n.clientError(j, err)
+		return
+	}
+	if err := c.QBit.SetFilePriority(ctx, j.Hash, enable, qbit.PrioNormal); err != nil {
 		n.clientError(j, err)
 		return
 	}
@@ -833,8 +870,12 @@ func (n *Native) placements(j *NativeJob, title importer.Title, src []importer.S
 			f.SubIndexes = append(f.SubIndexes, idx(s.File.Rel))
 		}
 		if j.Kind == media.TV && !n.wanted(j, p) {
-			unrequested = append(unrequested, i)
-			episodes[p.Season] = append(episodes[p.Season], p.Episodes...)
+			if len(j.Wanted) > 0 {
+				f.Skipped, f.Note = true, "outside the selection"
+			} else {
+				unrequested = append(unrequested, i)
+				episodes[p.Season] = append(episodes[p.Season], p.Episodes...)
+			}
 		}
 		nf = append(nf, f)
 	}

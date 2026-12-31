@@ -189,11 +189,16 @@ func TestBadReleaseFailsTheWholeDownload(t *testing.T) {
 	a, fq, show := replaceApp(t)
 	ctx := context.Background()
 	n := a.Native
+	show.Episodes = append(show.Episodes, importer.Episode{Season: 1, Number: 2, AirDate: "2020-01-02"})
+	if err := n.Store().PutTitle(show); err != nil {
+		t.Fatal(err)
+	}
 	a.Hooks.BeforeImport(func(context.Context, importer.Candidate) error {
 		return importer.BadRelease("failed verification: the video is a slideshow")
 	})
-	if _, err := a.Auto(ctx, AutoRequest{Kind: media.TV, SeriesID: NativeID(show), EpisodeIDs: []int{10001}}); err != nil {
-		t.Fatal(err)
+	if res, err := a.Grab(ctx, GrabRequest{Kind: media.TV, SeriesID: NativeID(show), EpisodeIDs: []int{10001, 10002},
+		Release: Release{Title: "Show.S01.1080p.WEB-DL-DEAD", MagnetURL: "magnet:?xt=urn:btih:" + deadHash}}); err != nil || !res.OK {
+		t.Fatal(res, err)
 	}
 	writeLib(t, filepath.Join(filepath.Dir(a.DataDir), "downloads", "Show.S01E01.1080p.WEB-DL-DEAD.mkv"))
 	fq.mu.Lock()
@@ -210,7 +215,7 @@ func TestBadReleaseFailsTheWholeDownload(t *testing.T) {
 	if !fq.has(goodHash) || fq.has(deadHash) {
 		t.Fatal("not replaced after a failed verification")
 	}
-	e, ok := n.blocklist.Match("Show.S01E01.1080p.WEB-DL-DEAD", "")
+	e, ok := n.blocklist.Match("Show.S01.1080p.WEB-DL-DEAD", "")
 	if !ok || !strings.Contains(e.Reason, "slideshow") {
 		t.Fatalf("blocklist entry %+v", e)
 	}

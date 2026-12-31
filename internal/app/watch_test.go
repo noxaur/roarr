@@ -696,3 +696,29 @@ func TestWatchFailureDoesNotAttachToMovieQueue(t *testing.T) {
 		t.Fatalf("activity rows: %+v", rows)
 	}
 }
+
+func TestWatchFirstSelectsAssignedFilesOnly(t *testing.T) {
+	var mu sync.Mutex
+	var calls []string
+	a := sonarrPackApp(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v2/torrents/info":
+			fmt.Fprintf(w, `[{"hash":%q,"state":"downloading","seq_dl":true}]`, goodHash)
+		case "/api/v2/torrents/files":
+			fmt.Fprint(w, `[{"index":0,"name":"Show.S01E01.mkv","priority":1},{"index":1,"name":"Show.S01E02.mkv","priority":1}]`)
+		case "/api/v2/torrents/filePrio":
+			mu.Lock()
+			calls = append(calls, r.FormValue("hash")+":"+r.FormValue("id")+"="+r.FormValue("priority"))
+			mu.Unlock()
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	a.Watch.Track(WatchJob{Hash: goodHash, Title: "Show.S01", SeriesID: 7, Wanted: []int{71}, Covers: []int{70, 71}})
+	a.Watch.tick(t.Context())
+	mu.Lock()
+	defer mu.Unlock()
+	if !reflect.DeepEqual(calls, []string{goodHash + ":0=0", goodHash + ":1=7"}) {
+		t.Fatalf("priorities %v, jobs %+v", calls, a.Watch.Jobs())
+	}
+}

@@ -67,7 +67,7 @@ type WatchFile struct {
 	Size       int64   `json:"size"`
 	Progress   float64 `json:"progress"`
 	Priority   int     `json:"priority"`
-	Skipped    bool    `json:"skipped,omitempty"` // already in library, not downloaded
+	Skipped    bool    `json:"skipped,omitempty"`
 	Imported   bool    `json:"imported,omitempty"`
 	ImportedAt string  `json:"importedAt,omitempty"`
 	Error      string  `json:"error,omitempty"`
@@ -516,10 +516,13 @@ func (w *WatchFirst) plan(ctx context.Context, c *Clients, j *WatchJob, files []
 					file.Episode = e.Number
 				}
 				file.EpisodeIDs = append(file.EpisodeIDs, e.ID)
-				need = need || wanted[e.ID] || !e.HasFile
+				need = need || wanted[e.ID] || len(wanted) == 0 && !e.HasFile
 			}
 		}
 		if len(file.EpisodeIDs) == 0 {
+			if len(wanted) > 0 {
+				skip = append(skip, f.Index)
+			}
 			continue // names no episode Sonarr lists
 		}
 		if !need {

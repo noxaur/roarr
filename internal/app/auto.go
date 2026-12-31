@@ -268,7 +268,8 @@ func (s *Session) grabPlan(ctx context.Context, kind media.Kind, wanted []int, r
 	for i, rel := range rels {
 		byKey[rel.Key] = i
 	}
-	settled := make(map[int]bool)
+	requested := set(wanted)
+	blocked := make(map[int]bool)
 	for round := 0; round < 4 && len(wanted) > 0; round++ {
 		var plan release.Plan
 		if kind == media.Movie {
@@ -283,7 +284,7 @@ func (s *Session) grabPlan(ctx context.Context, kind media.Kind, wanted []int, r
 		} else {
 			opts := options(rels)
 			for i, opt := range opts {
-				if slices.ContainsFunc(opt.Covers, func(id int) bool { return settled[id] }) {
+				if slices.ContainsFunc(opt.Covers, func(id int) bool { return blocked[id] }) {
 					opts[i].Rejected = true
 				}
 			}
@@ -298,9 +299,9 @@ func (s *Session) grabPlan(ctx context.Context, kind media.Kind, wanted []int, r
 				res.Missing = append(res.Missing, p.Fills...)
 				continue
 			}
-			// Picks have disjoint fills, but a pack can still download
-			// episodes from a pick whose submission we couldn't confirm.
-			if len(uncertain) > 0 && slices.ContainsFunc(rels[i].Covers, func(id int) bool { return uncertain[id] }) {
+			// Keep the initial assignments, but recheck alternatives as
+			// each submission settles, including within a split retry.
+			if slices.ContainsFunc(rels[i].Covers, func(id int) bool { return uncertain[id] || round > 0 && blocked[id] }) {
 				wanted = append(wanted, p.Fills...)
 				continue
 			}
@@ -317,14 +318,16 @@ func (s *Session) grabPlan(ctx context.Context, kind media.Kind, wanted []int, r
 			if gr.Retryable {
 				wanted = append(wanted, p.Fills...)
 			} else {
-				// A replacement pack also downloads its extras. Keep it
-				// away from successful and uncertain submissions.
 				for _, id := range p.Fills {
-					settled[id] = true
+					blocked[id] = true
 				}
-				if err != nil || gr.Unconfirmed {
-					for _, id := range rels[i].Covers {
-						uncertain[id], settled[id] = true, true
+				for _, id := range rels[i].Covers {
+					if err != nil || gr.Unconfirmed {
+						uncertain[id], blocked[id] = true, true
+					} else if gr.OK && !requested[id] {
+						// Avoid sharing extras between packs. A requested
+						// episode only counts if it was actually assigned.
+						blocked[id] = true
 					}
 				}
 				if !gr.OK {

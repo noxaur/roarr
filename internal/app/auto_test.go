@@ -379,11 +379,20 @@ func TestAutoSkipsNamedQueuedEpisodesWithoutExpandingSelection(t *testing.T) {
 	if err != nil || res.Message != "Nothing is missing." || len(a.Native.Jobs()) != 1 {
 		t.Fatalf("queued episode: %+v %v", res, err)
 	}
-	setSearchResults(t, a, arr.SearchResult{Title: "Show.S01E02.720p.WEB-DL-GRP", IndexerID: 1, Protocol: "torrent", Seeders: ptr(10), Size: 1 << 30, MagnetURL: "magnet:?xt=urn:btih:" + goodHash})
+	setSearchResults(t, a, arr.SearchResult{Title: "Show.S01.720p.WEB-DL-GRP", IndexerID: 1, Protocol: "torrent", Seeders: ptr(10), Size: 1 << 30, MagnetURL: "magnet:?xt=urn:btih:" + goodHash})
+	q.files[goodHash] = []qbit.File{
+		{Index: 0, Name: "Show.S01E01.mkv", Priority: 1},
+		{Index: 1, Name: "Show.S01E02.mkv", Priority: 1},
+	}
 	req.EpisodeIDs = []int{10001, 10002}
 	res, err = a.Auto(t.Context(), req)
 	if err != nil || len(res.Grabs) != 1 || len(res.Missing) != 0 || !q.has(goodHash) {
 		t.Fatalf("remaining unmonitored selection: %+v %v", res, err)
+	}
+	a.Native.tick(t.Context())
+	job := a.Native.jobs[goodHash]
+	if !reflect.DeepEqual(job.Wanted, [][2]int{{1, 2}}) || len(job.Files) != 2 || !job.Files[0].Skipped || job.Files[1].Skipped {
+		t.Fatalf("pack picked up queued episode: %+v", job)
 	}
 }
 
@@ -478,5 +487,59 @@ func TestGetMissingSkipsQueuedEpisodesAndIncludesMonitoredSpecials(t *testing.T)
 	res, err := a.Auto(t.Context(), req)
 	if err != nil || len(res.Grabs) != 1 || res.Grabs[0].Fills != 1 || len(res.Missing) != 0 || !q.has(goodHash) {
 		t.Fatalf("special: %+v, %v", res, err)
+	}
+}
+
+func TestGrabPlanPackAssignments(t *testing.T) {
+	one := Release{Key: "one", Score: 100, Covers: []int{1}}
+	pack := Release{Key: "pack", Score: 80, Covers: []int{1, 2}}
+	for _, tc := range []struct {
+		name    string
+		wanted  []int
+		rels    []Release
+		refused string
+		want    []release.Pick
+		missing []int
+	}{
+		{
+			"split fallback", []int{1, 2, 3}, []Release{
+				one,
+				{Key: "bad", Score: 90, Covers: []int{2, 3}},
+				{Key: "two", Score: 75, Covers: []int{2}},
+				{Key: "overlap", Score: 60, Covers: []int{2, 3}},
+				{Key: "three", Score: 40, Covers: []int{3}},
+			}, "bad",
+			[]release.Pick{{Key: "one", Fills: []int{1}}, {Key: "bad", Fills: []int{2, 3}}, {Key: "two", Fills: []int{2}}, {Key: "three", Fills: []int{3}}}, nil,
+		},
+		{
+			"shared unrequested episode", []int{1, 3}, []Release{
+				pack,
+				{Key: "bad", Score: 60, Covers: []int{3}},
+				{Key: "overlap", Score: 75, Covers: []int{2, 3}},
+				{Key: "three", Score: 40, Covers: []int{3}},
+			}, "bad",
+			[]release.Pick{{Key: "bad", Fills: []int{3}}, {Key: "pack", Fills: []int{1}}, {Key: "three", Fills: []int{3}}}, nil,
+		},
+		{
+			"unassigned episode needs a replacement", []int{1, 2}, []Release{
+				one, pack, {Key: "other", Score: 55, Covers: []int{1}},
+			}, "one",
+			[]release.Pick{{Key: "one", Fills: []int{1}}, {Key: "pack", Fills: []int{2}}, {Key: "other", Fills: []int{1}}}, nil,
+		},
+		{
+			"unassigned episode still missing", []int{1, 2}, []Release{one, pack}, "one",
+			[]release.Pick{{Key: "one", Fills: []int{1}}, {Key: "pack", Fills: []int{2}}}, []int{1},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got []release.Pick
+			res := newSession().grabPlan(t.Context(), media.TV, tc.wanted, tc.rels, 0, func(r Release, ids []int) (GrabResult, error) {
+				got = append(got, release.Pick{Key: r.Key, Fills: ids})
+				return GrabResult{OK: r.Key != tc.refused, Retryable: r.Key == tc.refused}, nil
+			})
+			if !reflect.DeepEqual(got, tc.want) || !slices.Equal(res.Missing, tc.missing) {
+				t.Fatalf("submitted %+v, missing %v", got, res.Missing)
+			}
+		})
 	}
 }

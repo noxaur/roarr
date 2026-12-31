@@ -181,3 +181,103 @@ it("holds filtered picks for review without losing the plan or a manual choice",
   results.set(hd.key, { ok: true, message: "sent" });
   expect(sheetSelection(plan, [uhd], automatic, results)).toMatchObject({ hidden: 0, picksToGrab: [] });
 });
+
+describe("episode assignments across Get attempts", () => {
+  const pick = (key: string, score: number, ...covers: number[]) => ({ ...rel(covers), key, score });
+  const ok = { ok: true, message: "queued" };
+  const refused = { ok: false, retryable: true, message: "expired" };
+  const a = pick("A", 100, 1);
+  const b = pick("B", 96, 2);
+  const pack = pick("P", 80, 1, 2);
+  const c = pick("C", 42, 2);
+
+  it.each([
+    { all: [a, pick("B", 90, 2, 3), pick("C", 75, 2), pick("Q", 60, 2, 3), pick("D", 40, 3)], wanted: [1, 2, 3],
+      calls: [["A", [1]], ["B", [2, 3]], ["C", [2]], ["D", [3]]] },
+    { all: [pick("P", 100, 1, 2), pick("B", 60, 3), pick("Q", 80, 2, 3), pick("C", 40, 3)], wanted: [1, 3],
+      calls: [["P", [1]], ["B", [3]], ["C", [3]]] },
+    { all: [pick("B", 100, 1), pack, pick("D", 55, 1)], wanted: [1, 2],
+      calls: [["B", [1]], ["P", [2]], ["D", [1]]] },
+  ])("keeps fallback assignments disjoint for $wanted", async ({ all, wanted, calls }) => {
+    const sent: unknown[] = [];
+    const out = await grabWithRetries(planFor(all, wanted, "tv").picks, all, wanted, "tv", {}, async (r, opts) => {
+      sent.push([r.key, opts.fills]);
+      return r.key === "B" ? refused : ok;
+    });
+    expect(out.error).toBeUndefined();
+    expect(sent).toEqual(calls);
+  });
+
+  it.each([ok, { ...ok, unconfirmed: true }, { ok: false, message: "lost" }])(
+    "keeps earlier submissions out of automatic alternatives for one remaining sheet row (%o)", async (first) => {
+      const all = [a, b, pack, c];
+      const plan = planFor(all, [1, 2], "tv");
+      const history = new Map([["A", { ...first, fills: [1] }], ["B", { ...refused, fills: [2] }]]);
+      const { picksToGrab } = sheetSelection(plan, all, new Set(["A", "B"]), history);
+      expect(picksToGrab).toEqual([{ release: b, fills: [2] }]);
+      const calls: unknown[] = [];
+      await grabWithRetries(picksToGrab, all, [1, 2], "tv", {}, async (r, opts) => {
+        calls.push([r.key, opts.fills]);
+        return r === b ? refused : ok;
+      }, history);
+      expect(calls).toEqual([["B", [2]], ["C", [2]]]);
+    },
+  );
+
+  it("keeps a successful substitute across card and sheet presses without marking the refusal successful", async () => {
+    const all = [a, b, pack, c];
+    const plan = planFor(all, [1, 2], "tv");
+    const history = new Map<string, typeof ok & { fills: number[] }>();
+    const calls: string[] = [];
+    const press = () => grabWithRetries(plan.picks, all, [1, 2], "tv", {}, async (r, opts) => {
+      calls.push(r.key);
+      const result = r === b && calls.length === 2 ? refused : ok;
+      history.set(r.key, { ...result, fills: opts.fills });
+      return result;
+    }, new Map(history));
+    expect((await press()).sent).toBe(2);
+    expect((await press()).sent).toBe(0);
+    expect(calls).toEqual(["A", "B", "C"]);
+    expect(sheetSelection(plan, all, new Set(["A", "B"]), history).selected).toEqual([]);
+    expect(history.get("B")?.ok).toBe(false);
+  });
+
+  it("trims confirmed and queued IDs, allows changed assignments and explicit alternatives", async () => {
+    const all = [a, b, pack, c];
+    const prior = new Map([["P", { ...ok, fills: [1], covers: [1, 2] }]]);
+    const calls: unknown[] = [];
+    const submit = async (r: Release, opts: { fills: number[] }) => {
+      calls.push([r.key, opts.fills]);
+      return ok;
+    };
+    await grabWithRetries([{ release: a, fills: [1] }], all, [1], "tv", {}, submit, prior);
+    await grabWithRetries([{ release: pack, fills: [1, 2] }], all, [1, 2], "tv", {}, submit, prior);
+    await grabWithRetries([{ release: pack, fills: [1, 2] }], all, [1, 2], "tv", {}, submit, undefined, new Set([2]));
+    await grabWithRetries([a], all, [1], "tv", { force: true }, submit, prior);
+    expect(calls).toEqual([["P", [2]], ["P", [1]], ["A", [1]]]);
+  });
+
+  it("protects uncertain coverage even after a release disappears from the results", async () => {
+    const previous = new Map([["P", { ...ok, unconfirmed: true, fills: [1], covers: [1, 2] }]]);
+    const out = await grabWithRetries([{ release: b, fills: [2] }], [b, c], [2], "tv", {}, async () => {
+      throw new Error("must not resubmit");
+    }, previous);
+    expect(out.error?.unconfirmed).toBe(true);
+  });
+
+  it("allows the planned pack after a definite episode-level refusal", async () => {
+    const all = [a, pack, c];
+    const calls: string[] = [];
+    await grabWithRetries(planFor(all, [1, 2], "tv").picks, all, [1, 2], "tv", {}, async (r) => {
+      calls.push(r.key);
+      return r === a ? { ok: false, message: "declined", rejections: ["Episode is not wanted"] } : ok;
+    });
+    expect(calls).toEqual(["A", "P"]);
+  });
+
+  it("reports an uncertain second manual choice even if the first one succeeded", async () => {
+    const out = await grabWithRetries([b, c], [b, c], [2], "tv", {}, async (r) => r === b ? ok : { ...ok, unconfirmed: true });
+    expect(out.sent).toBe(1);
+    expect(out.error?.unconfirmed).toBe(true);
+  });
+});
