@@ -199,3 +199,33 @@ it("keeps a review press on the visible release when a filtered pick arrives", a
   await click(footer);
   expect(api.grab).toHaveBeenCalledWith(expect.objectContaining({ release: hd }));
 });
+
+it("keeps an accepted substitute when a new release leads the next selection", async () => {
+  const first = { ...single, key: "first", covers: [4], score: 93 };
+  const fallback = { ...first, key: "fallback", score: 72 };
+  await render(true, [single, first, fallback]);
+  vi.mocked(api.grab).mockResolvedValueOnce(success).mockResolvedValueOnce({ ok: false, message: "expired", retryable: true });
+  await click(get());
+  await click(button("button[data-sel='3']"));
+  await render(true, [single, first, fallback, { ...first, key: "new", score: 110 }]);
+  expect(get().disabled).toBe(true);
+  await click(get());
+  expect(vi.mocked(api.grab).mock.calls.map(([body]) => [body.release.key, body.episodeIds])).toEqual([
+    ["single", [3]], ["first", [4]], ["fallback", [4]],
+  ]);
+});
+
+it("keeps the first assignment out of the last row's sheet retry", async () => {
+  const refused = { ...single, key: "refused", covers: [4], score: 93 };
+  const pack = { ...single, key: "pack", covers: [3, 4], score: 70 };
+  await render(true, [single, refused, pack]);
+  vi.mocked(api.grab).mockResolvedValueOnce(success).mockResolvedValue({ ok: false, message: "expired", retryable: true });
+  await click(get());
+  await click(button("aside button[data-variant=outline][data-size=default]"));
+  const footer = button("[role=dialog] button[data-size=lg]");
+  expect(footer.textContent).toContain("Get 1 release");
+  await click(footer);
+  expect(vi.mocked(api.grab).mock.calls.map(([body]) => [body.release.key, body.episodeIds])).toEqual([
+    ["single", [3]], ["refused", [4]], ["refused", [4]],
+  ]);
+});
