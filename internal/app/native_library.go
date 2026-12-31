@@ -1034,7 +1034,7 @@ func (n *Native) startSearch(key string, fn func(ctx context.Context)) bool {
 }
 
 func (a *App) logAuto(ctx context.Context, t importer.Title, req AutoRequest) {
-	res, err := a.Auto(ctx, req)
+	res, err := a.runAuto(ctx, req)
 	if err != nil {
 		slog.Warn("missing search failed", "title", t.Title, "err", err)
 		return
