@@ -5,7 +5,7 @@ import { api } from "@/lib/api";
 import { speed } from "@/lib/format";
 import { Link, useRouter } from "@/lib/router";
 import { useShell } from "@/lib/shell";
-import { forgetLocalCopy, isActive, problemCount, useStore } from "@/lib/store";
+import { forgetLocalCopy, isActive, problemCount, useActivity, useStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuShortcut, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { totalSpeed } from "./Downloads";
@@ -52,7 +52,8 @@ const Count = ({ n, tone }: { n: number; tone: "bad" | "miss" }) =>
 
 export function Nav({ authMode }: { authMode: string }) {
   const { path } = useRouter();
-  const { activity, verify, pendingRequests } = useStore();
+  const { verify, pendingRequests } = useStore();
+  const { activity } = useActivity();
   const { openSearch, toggleDownloads } = useShell();
   const active = activity.filter(isActive);
   const problems = problemCount(activity, verify);

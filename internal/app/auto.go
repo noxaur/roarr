@@ -489,8 +489,8 @@ func options(rels []Release) []release.Option {
 	return out
 }
 
-// While Auto waits, copy only what the planner reads. As for the final
-// grab, rank before applying the cutoff since input order breaks ties.
+// While Auto waits, copy only what the planner reads, in the same order
+// as the final grab.
 func (a *App) episodeOptions(s *Session, upgrade bool, dst []release.Option) []release.Option {
 	var prefs release.Prefs
 	if upgrade {
