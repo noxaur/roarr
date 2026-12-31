@@ -173,6 +173,11 @@ func newNative(a *App, dir string) *Native {
 	if loadState(n.path, &jobs) {
 		for _, j := range jobs {
 			if j.Kind.Valid() {
+				// Older versions saved this stall before trying the import.
+				// Only reopen unresolved stalls, never a verification failure.
+				if j.unresolvedStall() && (!j.Planned || j.hasPendingImport()) {
+					j.State, j.Bad, j.Message = "importing", false, ""
+				}
 				n.jobs[j.Hash] = j
 			}
 		}
@@ -570,10 +575,6 @@ func (n *Native) advance(ctx context.Context, c *Clients, j *NativeJob) {
 		n.clientError(j, err)
 		return
 	}
-	if t.Progress < 1 && strings.HasPrefix(t.State, "stalledDL") && n.since(j.ProgressAt) > stallAfter {
-		n.failRelease(j, fmt.Sprintf("no data arrived for %s: nobody seeds this release", stallAfter))
-		return
-	}
 	if len(files) == 0 {
 		// A magnet has no file list until peers send the metadata, and a
 		// stopped torrent never asks for it.
@@ -586,7 +587,7 @@ func (n *Native) advance(ctx context.Context, c *Clients, j *NativeJob) {
 			return
 		}
 		n.set(j, func() { j.Message = "waiting for torrent metadata from peers" })
-		if n.since(j.Created) >= 30*time.Minute {
+		if n.since(j.Created) >= 30*time.Minute && !j.hasPendingImport() {
 			n.failRelease(j, "no peer ever sent the torrent's metadata")
 		}
 		return
@@ -630,6 +631,9 @@ func (n *Native) advance(ctx context.Context, c *Clients, j *NativeJob) {
 	if !j.Planned || j.final() {
 		return
 	}
+	// Replacement deletes the whole torrent. Give finished videos their
+	// import pass first, and keep their sources across local retries.
+	stalled := t.Progress < 1 && strings.HasPrefix(t.State, "stalledDL") && n.since(j.ProgressAt) > stallAfter
 	j.Message = "" // a successful poll clears any previous client error
 	pending, failed, imported, subsWaiting := 0, 0, 0, 0
 	var lastErr, spaceErr string
@@ -650,8 +654,11 @@ func (n *Native) advance(ctx context.Context, c *Clients, j *NativeJob) {
 			pending++
 		}
 	}
+	packed := len(j.Archives) > 0 && !j.Unpacked
 	switch {
-	case len(j.Archives) > 0 && !j.Unpacked:
+	case stalled && (packed || pending > 0 || subsWaiting > 0) && !j.hasPendingImport():
+		j.State, j.Message, j.Bad = "failed", stallReason(), true
+	case packed:
 		j.State = "downloading"
 		j.Message = "the release is packed in archives; roarr unpacks them when the download is complete"
 	case pending == 0 && failed > 0:
@@ -674,6 +681,15 @@ func (n *Native) advance(ctx context.Context, c *Clients, j *NativeJob) {
 	default:
 		j.State = "downloading"
 	}
+}
+
+func (j *NativeJob) hasPendingImport() bool {
+	for _, f := range j.Files {
+		if !f.Imported && !f.Skipped && (f.Progress >= 1 || !f.SpaceRetry.IsZero()) {
+			return true
+		}
+	}
+	return false
 }
 
 func (n *Native) clientError(j *NativeJob, err error) {
@@ -726,6 +742,14 @@ func (n *Native) since(t time.Time) time.Duration {
 // stallAfter is how long a started torrent may receive nothing before
 // roarr gives up on the release.
 var stallAfter = time.Hour
+
+func stallReason() string {
+	return fmt.Sprintf("no data arrived for %s: nobody seeds this release", stallAfter)
+}
+
+func (j *NativeJob) unresolvedStall() bool {
+	return j.State == "failed" && j.Bad && j.Replacement == "" && j.Message == stallReason()
+}
 
 // plan maps the torrent's files to placements, decides what to skip and
 // sets file priorities accordingly. A release that holds no video but
