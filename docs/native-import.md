@@ -406,6 +406,12 @@ file keeps its episode assignments even if the name says otherwise. A
 path that was mapped during takeover must still be inside the library
 when it is replaced, since the configured roots can change.
 
+An episode selection allows replacement only for those episodes. If a
+file for E03 also contains E02 and the library already has an unrequested
+E02 from another release, roarr skips the whole file, even at higher
+quality. Keeping both would let the new download take over E02's warning
+on the show page. If E02 is missing, the pair can fill both gaps.
+
 | Situation | Result |
 |---|---|
 | Same file (same hardlink) | Skipped: "already in the library". |

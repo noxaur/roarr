@@ -1057,6 +1057,7 @@ func (n *Native) importReady(ctx context.Context, j *NativeJob, t qbit.Torrent, 
 	n.libMu.Lock()
 	defer n.libMu.Unlock()
 	im := n.Importer()
+	wanted := set(j.Wanted)
 	changed := 0
 	for _, i := range ready {
 		n.mu.Lock()
@@ -1068,10 +1069,12 @@ func (n *Native) importReady(ctx context.Context, j *NativeJob, t qbit.Torrent, 
 		p := f.Placement
 		p.Video.Path = n.resolve(t, p.Video.Rel)
 		p.Subtitles = finishedSubs(f)
-		replace := j.Kind == media.Movie || n.wanted(j, p)
 		// Verification judges subtitles by name and size, so ones still
 		// downloading count.
-		res, err := im.Import(ctx, importer.Request{Title: title, Placement: p, Release: j.Release, Hash: j.Hash, Replace: replace, Subtitles: f.Placement.Subtitles})
+		res, err := im.Import(ctx, importer.Request{
+			Title: title, Placement: p, Release: j.Release, Hash: j.Hash,
+			Replace: j.Kind == media.Movie, ReplaceEpisodes: wanted, Subtitles: f.Placement.Subtitles,
+		})
 		// A restart can leave the library commit ahead of native.json.
 		if res.Skipped && res.Path != "" {
 			if rec, ok := n.store.Record(res.Path); ok && rec.Hash == j.Hash && rec.TitleKey == j.TitleKey {

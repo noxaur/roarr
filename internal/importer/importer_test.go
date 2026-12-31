@@ -946,6 +946,61 @@ func TestImportKeepsUnknownAndMultiEpisodeFiles(t *testing.T) {
 	}
 }
 
+func TestImportReplacesOnlySelectedEpisodes(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		old    []int // recorded assignment of the old file, nil for a hand-placed video
+		wanted map[[2]int]bool
+		skip   bool
+	}{
+		{"hand-placed E02", nil, map[[2]int]bool{{1, 3}: true, {2, 2}: true}, true},
+		{"recorded pair", []int{2, 3}, map[[2]int]bool{{1, 3}: true}, true},
+		{"no selection", []int{2}, map[[2]int]bool{}, true},
+		{"both requested", []int{2, 3}, map[[2]int]bool{{1, 2}: true, {1, 3}: true}, false},
+		{"only E03 exists and was requested", []int{3}, map[[2]int]bool{{1, 3}: true}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			im, dir, hooks := newImporter(t)
+			show := showTitle(3)
+			old := filepath.Join(im.TitleFolder(show), "Season 01", "The.Show.S01E02.720p.HDTV.mkv")
+			write(t, old, "original")
+			if tc.old != nil {
+				if err := im.Store().Put(FileRecord{TitleKey: show.Key(), Season: 1, Episodes: tc.old, Path: old, Rank: -1}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			src := filepath.Join(dir, "The.Show.S01E02-E03.1080p.WEB-DL.mkv")
+			write(t, src, "new")
+			p := Placement{Video: SourceFile{Rel: filepath.Base(src), Path: src}, Season: 1, Episodes: []int{2, 3}}
+			checked := false
+			hooks.BeforeImport(func(context.Context, Candidate) error { checked = true; return nil })
+			res, err := im.Import(t.Context(), Request{Title: show, Placement: p, Hash: "new", ReplaceEpisodes: tc.wanted})
+			if err != nil || res.Skipped != tc.skip || checked == tc.skip {
+				t.Fatalf("import %+v, %v, before hook ran %t", res, err, checked)
+			}
+			store, err := OpenStore(im.Store().path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.skip {
+				if b, err := os.ReadFile(old); err != nil || string(b) != "original" || !strings.Contains(res.Reason, "S01E02") {
+					t.Fatalf("expected to keep E02: %q, %v, %+v", b, err, res)
+				}
+				if _, ok := store.Record(old); ok != (tc.old != nil) {
+					t.Fatalf("ownership changed: %+v", store.Files(show.Key()))
+				}
+				return
+			}
+			if _, err := os.Stat(old); !os.IsNotExist(err) {
+				t.Fatalf("requested replacement left old file: %v", err)
+			}
+			if r, ok := store.Record(res.Path); !ok || r.Hash != "new" || !slices.Equal(r.Episodes, p.Episodes) || store.FileCount() != 1 {
+				t.Fatalf("replacement ownership: %+v", store.Files(show.Key()))
+			}
+		})
+	}
+}
+
 func TestImportMovieAndBeforeHook(t *testing.T) {
 	im, dir, hooks := newImporter(t)
 	block := true
