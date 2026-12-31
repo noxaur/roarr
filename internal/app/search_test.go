@@ -45,7 +45,7 @@ func TestTitleCacheReturnsIndependentInfo(t *testing.T) {
 
 func TestTitleCacheBounds(t *testing.T) {
 	var c titleCache
-	for _, title := range []string{strings.Repeat("a", 513), "[Group] Show (01-1000) [1080p]"} {
+	for _, title := range []string{strings.Repeat("a", 513), "[Group] Show (01-1000) [1080p]", "Show S01 + S02E01-E200", "Show Complete Series except S02E01-E200"} {
 		if got := c.parse(title); !reflect.DeepEqual(got, release.Parse(title)) || len(c.byTitle) != 0 {
 			t.Fatalf("oversized release should be parsed without retaining it: %q", title)
 		}
@@ -72,6 +72,49 @@ func searchApp(t testing.TB, rows []arr.SearchResult) *App {
 		t.Fatal(err)
 	}
 	return &App{Settings: store, clients: &Clients{Search: engine}, Native: &Native{blocklist: openBlocklist("")}}
+}
+
+func TestSearchSizesMultiEpisodeReleasesByCoverage(t *testing.T) {
+	an := newAnnotator(Target{Kind: media.TV, Series: testShow()}, release.DefaultPrefs(), noLanguages)
+	for tag, allowed := range map[string]bool{
+		"S01E01+E03":      true,
+		"S01E01E03":       true,
+		"S01 (01 and 03)": true,
+		"S01E01+E01":      false,
+		"S01E01+E99":      false,
+	} {
+		r := an.annotate(arr.SearchResult{Title: "The.Expanse." + tag + ".1080p.WEB-DL", Size: 10e9, Protocol: "torrent", Seeders: ptr(20), MagnetURL: "magnet:?xt=urn:btih:" + goodHash}, nil)
+		if r.Rejected == allowed || allowed && !slices.Equal(r.Covers, []int{1, 3}) {
+			t.Errorf("%s covers %v, rejected %v (%v)", tag, r.Covers, r.Rejected, r.Reasons)
+		}
+	}
+}
+
+func TestSearchAbsoluteNumbersNeedKnownSeasons(t *testing.T) {
+	d := testShow()
+	d.Synthetic, d.Anime = true, true
+	for j := range d.Seasons {
+		for k := range d.Seasons[j].Episodes {
+			e := &d.Seasons[j].Episodes[k]
+			e.ID = SyntheticID(e.Season, e.Number)
+		}
+	}
+	check := func(want ...int) {
+		t.Helper()
+		an := newAnnotator(Target{Kind: media.TV, Series: d}, release.DefaultPrefs(), noLanguages)
+		r := an.annotate(arr.SearchResult{Title: "[Grp] The Expanse - 11 [1080p]", Size: 1e9, Protocol: "torrent", Seeders: ptr(20), MagnetURL: "magnet:?xt=urn:btih:" + goodHash}, nil)
+		if !slices.Equal(r.Covers, want) {
+			t.Errorf("covered %v, want %v", r.Covers, want)
+		}
+	}
+	check(SyntheticID(2, 1))
+	d.incompleteSeasons = true
+	check()
+	d.incompleteSeasons = false
+	d.Seasons[0].Episodes = nil
+	check()
+	d.Seasons[1].Episodes[0].Absolute = 11
+	check(SyntheticID(2, 1))
 }
 
 func TestSearchRescoresRepeatedTitles(t *testing.T) {

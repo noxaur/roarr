@@ -236,7 +236,7 @@ func (c *titleCache) lookup(title string) (release.Info, *cachedTitle) {
 		// occasionally parse the same new title in parallel.
 		info := release.Parse(title)
 		// A short title can expand to thousands of episode numbers.
-		if len(info.Seasons)+len(info.Episodes)+len(info.Absolute) > 128 {
+		if info.NumberCount() > 128 {
 			return info, nil
 		}
 		entry = c.add(title, info)

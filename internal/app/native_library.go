@@ -384,7 +384,7 @@ func (a *App) nativeSeriesDetail(ctx context.Context, id int, fresh bool) (*Seri
 	t, tv := a.nativeSeriesMeta(ctx, t, fresh)
 	im := n.Importer()
 	st := n.scanShow(t, im.OnDisk(t), showDetails)
-	d := &SeriesDetail{LibraryItem: st.libraryItem(t), InLibrary: true, Seasons: st.seasons, Path: im.TitleFolder(t)}
+	d := &SeriesDetail{LibraryItem: st.libraryItem(t), InLibrary: true, Seasons: st.seasons, Path: im.TitleFolder(t), incompleteSeasons: t.Partial}
 	if tv != nil {
 		d.Overview, d.Fanart, d.Status = tv.Overview, seerr.Poster(tv.BackdropPath, "w1280"), tv.Status
 		if d.Poster == "" {
