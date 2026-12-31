@@ -384,16 +384,21 @@ Limits:
 
 ## Matching rules
 
-- **Video file names:** `S01E02`, `S01E02E03`, `1x02` and anime absolute
-  numbers. The parser is `internal/release`.
+- **Episode sets.** Search and import share the release parser. In
+  `S01E01-E03E05` only the dash fills a range, so E04 stays missing.
+  Explicit parts and exceptions narrow pack coverage. A release may span
+  seasons, but each video has one season folder. A video naming episodes
+  in different seasons is skipped because placing it in either folder
+  would lose the other season's numbers.
 - **Season from a folder:** if the file name has only `E05`, `Episode 5`
   or `05 - Title`, roarr uses the season from the parent folder
   (`Season 2/`). If no folder gives a season, roarr uses the pack name.
-- **Absolute numbers:** roarr calculates them from the episode order
-  when the metadata has none (TMDB has none). It does this only when the
-  episode list is complete. If one TMDB season cannot be loaded, roarr
-  uses no TMDB episode list. If the list can still miss a season, files
-  named only by an absolute number match nothing.
+- **Absolute numbers.** A unique number in the metadata identifies its
+  episode, including specials. For anime, roarr can also count regular
+  episodes from S01E01 when the list is complete and all known numbers
+  agree. A gap could shift every later episode. When `S02 - 06` could
+  name two different episodes by season and absolute number, roarr
+  leaves it unmatched.
 - **Episodes not in the metadata:** a file that names such an episode
   (for example, a new episode that TMDB does not list yet) is still
   placed. roarr keeps all episode numbers from the name. The placement
