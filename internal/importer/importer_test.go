@@ -1263,3 +1263,50 @@ func TestImportRestoresOldVideoWhenRecordCannotBeSaved(t *testing.T) {
 		})
 	}
 }
+
+func TestPlanTVEpisodeSets(t *testing.T) {
+	title := showTitle(5, 5)
+	for _, tc := range []struct {
+		name   string
+		season int
+		want   []int
+	}{
+		{"S01E01-E03E05", 1, []int{1, 2, 3, 5}},
+		{"S01E01+E03", 1, []int{1, 3}},
+		{"S01E02-S01E04", 1, []int{2, 3, 4}},
+		{"Season 1 Part 1 (Episodes 01-03)", 1, []int{1, 2, 3}},
+		{"Special 02", 0, []int{2}},
+		{"S01 except E03", 0, nil},
+		{"S01E05+S02E01", 0, nil},
+		{"S01 + S02E01-E02", 0, nil},
+	} {
+		name := "The Show " + tc.name + " 1080p"
+		ps, skips := PlanTV(rels(name+".mkv"), name, title)
+		if len(tc.want) == 0 {
+			if len(ps) != 0 || len(skips) != 1 {
+				t.Errorf("%q placed as %+v", name, ps)
+			}
+		} else if len(ps) != 1 || ps[0].Season != tc.season || !reflect.DeepEqual(ps[0].Episodes, tc.want) {
+			t.Errorf("%q placed as %+v, want S%d %v", name, ps, tc.season, tc.want)
+		}
+	}
+}
+
+func TestPlanTVCoverageConstraints(t *testing.T) {
+	title := showTitle(5, 5)
+	ps, _ := PlanTV(rels("Season 1/E01+E03.mkv", "Season 1/E04.mkv", "Season 2/01.mkv"), "Show Complete Series except S02", title)
+	if got := placements(ps); !slices.Equal(got, []string{"S01E01E03", "S01E04"}) {
+		t.Fatalf("placements %v", got)
+	}
+	title.Anime = true
+	title.Episodes[5].Absolute = 6
+	ps, _ = PlanTV(rels("[Grp] Show - 03 [1080p].mkv", "[Grp] Show 06 [1080p].mkv", "[Grp] Show (04-07).mkv"), "Show", title)
+	if got := placements(ps); !slices.Equal(got, []string{"S01E03", "S02E01"}) {
+		t.Fatalf("placements %v", got)
+	}
+	title.Partial = true
+	ps, _ = PlanTV(rels("[Grp] Show - 03 [1080p].mkv", "[Grp] Show 06 [1080p].mkv"), "Show", title)
+	if got := placements(ps); !slices.Equal(got, []string{"S02E01"}) {
+		t.Fatalf("partial metadata %v", got)
+	}
+}

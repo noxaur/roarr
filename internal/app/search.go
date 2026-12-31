@@ -187,7 +187,7 @@ func (c *titleCache) parse(title string) release.Info {
 		// occasionally parse the same new title in parallel.
 		info = release.Parse(title)
 		// A short title can expand to thousands of episode numbers.
-		if len(info.Seasons)+len(info.Episodes)+len(info.Absolute) > 128 {
+		if info.NumberCount() > 128 {
 			return info
 		}
 		c.add(title, info)
