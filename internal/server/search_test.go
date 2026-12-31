@@ -283,7 +283,7 @@ func TestColdSeriesSearch(t *testing.T) {
 			queries.Add(1)
 			switch q := r.URL.Query().Get("query"); q {
 			case "{TvdbId:280619}{Season:02}{Episode:01}":
-				io.WriteString(w, `[{"title":"The.Expanse.S02E01.1080p.WEB-DL.H264-GRP","tvdbId":280619,"seeders":10,"size":1073741824,"protocol":"torrent","infoHash":"abc"}]`)
+				io.WriteString(w, `[{"title":"The.Expanse.S02E01.1080p.WEB-DL.H264-GRP","tvdbId":280619,"seeders":10,"size":1073741824,"protocol":"torrent","infoHash":"abc","downloadUrl":"https://fixture.invalid/episode"}]`)
 			case "{TvdbId:280619}{Season:02}":
 				io.WriteString(w, "[]")
 			default:
@@ -300,7 +300,7 @@ func TestColdSeriesSearch(t *testing.T) {
 		}
 		body, err := io.ReadAll(res.Body)
 		res.Body.Close()
-		if err != nil || !strings.Contains(string(body), `"covers":[91]`) || !strings.Contains(string(body), `"type":"done"`) || strings.Count(string(body), `"cached":true`) != 2*i {
+		if err != nil || !strings.Contains(string(body), `"rejected":false`) || !strings.Contains(string(body), `"covers":[91]`) || !strings.Contains(string(body), `"type":"done"`) || strings.Count(string(body), `"cached":true`) != 2*i {
 			t.Fatalf("search %d: %s, %v", i, body, err)
 		}
 	}
