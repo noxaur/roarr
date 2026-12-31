@@ -114,7 +114,7 @@ func (v *Verification) beforeImport(ctx context.Context, c importer.Candidate) e
 		// A missing executable can stay down for hours. Avoid repeating
 		// metadata requests and rewriting verify.json every two seconds.
 		if _, err := exec.LookPath(v.Tools().FFprobe); err != nil {
-			return previous.retry()
+			return probeWait(previous.Verdict.Summary)
 		}
 	}
 
@@ -129,16 +129,21 @@ func (v *Verification) beforeImport(ctx context.Context, c importer.Candidate) e
 	}
 	switch {
 	case f.pending():
-		return f.retry()
+		return probeWait(f.Verdict.Summary)
 	case f.Verdict.Level == verify.Fail:
 		return importer.BadRelease("failed verification: " + f.Verdict.Summary)
 	}
 	return nil
 }
 
-func (f nativeVerification) retry() error {
-	return fmt.Errorf("Waiting for verification. Retrying automatically. %s: %w", f.Verdict.Summary, importer.ErrRetryLater)
+// A missing probe can outlast the grace period for a missing source file.
+type probeWait string
+
+func (w probeWait) Error() string {
+	return "Waiting for verification. Retrying automatically. " + string(w)
 }
+
+func (probeWait) Unwrap() error { return importer.ErrRetryLater }
 
 func (v *Verification) checkNative(ctx context.Context, hash string, f *nativeVerification, path string) error {
 	file := verify.File{Name: filepath.Base(f.Source), Path: path}

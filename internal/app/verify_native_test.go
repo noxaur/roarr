@@ -193,6 +193,22 @@ func TestNativeVerifyPack(t *testing.T) {
 	}
 }
 
+func TestNativeProbeWaitDoesNotExtendMissingFileTimeout(t *testing.T) {
+	a, _ := nativeMovieApp(t, string(silentVideo))
+	j := a.Native.jobs["abc"]
+	src := filepath.Join(filepath.Dir(a.DataDir), "downloads", j.Release, j.Release+".mkv")
+	if err := os.Remove(src); err != nil {
+		t.Fatal(err)
+	}
+	a.Native.tick(t.Context())
+	a.Native.started = time.Now().Add(-time.Hour)
+	j.CompletedAt = a.Native.started
+	a.Native.tick(t.Context())
+	if j.State != "failed" || j.Bad || !strings.Contains(j.Message, "never imported") {
+		t.Fatalf("a missing source entered the verification wait: %+v", j)
+	}
+}
+
 func TestNativeProbeSettings(t *testing.T) {
 	for _, tc := range []struct {
 		name                string

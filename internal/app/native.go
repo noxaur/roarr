@@ -1105,7 +1105,10 @@ func (n *Native) importReady(ctx context.Context, j *NativeJob, t qbit.Torrent, 
 			ff.Note = err.Error()
 		case errors.Is(err, importer.ErrRetryLater):
 			ff.Note = err.Error()
-			waiting = p.Video.Rel + ": " + ff.Note
+			var wait probeWait
+			if errors.As(err, &wait) {
+				waiting = p.Video.Rel + ": " + ff.Note
+			}
 		case errors.Is(err, importer.ErrBadRelease):
 			// The whole download is no good: stop it now rather than
 			// download the rest of a fake pack.
