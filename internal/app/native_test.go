@@ -1106,6 +1106,68 @@ func TestNativeImportRetryAfterRestart(t *testing.T) {
 	}
 }
 
+func TestNativeWaitsForFinalNameInActiveFolder(t *testing.T) {
+	dir := t.TempDir()
+	const video = "Show.S01E01.mkv"
+	const sub = "Show.S01E01.en.srt"
+	fq := &fakeQBit{prio: map[string]string{},
+		torrent: qbit.Torrent{Hash: goodHash, State: "downloading", Progress: 0.5, SavePath: "/downloads", DownloadPath: "/downloads/temp"},
+		files: []qbit.File{{Name: video, Progress: 1, Size: 5}, {Name: sub, Index: 1, Progress: 1, Size: 5},
+			{Name: "Show.S01E02.mkv", Index: 2, Size: 5}}}
+	a := nativeTestApp(t, dir, fq)
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	title := importer.Title{Kind: media.TV, Title: "Show", TmdbID: 7}
+	check(a.Native.store.PutTitle(title))
+	check(a.Native.Track(NativeJob{Hash: goodHash, Kind: media.TV, TitleKey: title.Key(), Release: "Show.S01"}))
+	dl := filepath.Join(dir, "downloads")
+	src := filepath.Join(dl, "temp", video)
+	writeLib(t, src+".!qB")
+	check(os.WriteFile(src, []byte("stale"), 0o644))
+	writeLib(t, filepath.Join(dl, "temp", sub))
+	for _, name := range []string{video, sub} {
+		check(os.WriteFile(filepath.Join(dl, name), []byte("stale"), 0o644))
+	}
+	var checked []string
+	a.Hooks.BeforeImport(func(_ context.Context, c importer.Candidate) error {
+		checked = append(checked, c.Source)
+		return nil
+	})
+	for range 32 {
+		a.Native.tick(t.Context())
+	}
+	if f := a.Native.Jobs()[0].Files[0]; f.Error != "" || f.Attempts != 0 || len(checked) != 0 {
+		t.Fatalf("premature import: %+v, checked %q", f, checked)
+	}
+	check(os.Rename(src+".!qB", src))
+	n := newNative(a, a.DataDir)
+	n.tick(t.Context())
+	r := n.store.Files(title.Key())
+	if len(r) != 1 || r[0].Source != src || len(r[0].Subtitles) != 1 || !reflect.DeepEqual(checked, []string{src}) {
+		t.Fatalf("wrong source: %+v, checked %q", r, checked)
+	}
+	for _, path := range []string{r[0].Path, r[0].Subtitles[0]} {
+		if b, err := os.ReadFile(path); err != nil || string(b) != "video" {
+			t.Fatalf("%s = %q, %v", path, b, err)
+		}
+	}
+	// Once the pack finishes, the final folder takes precedence.
+	next := fq.files[2].Name
+	writeLib(t, filepath.Join(dl, next))
+	check(os.WriteFile(filepath.Join(dl, "temp", next), []byte("stale"), 0o644))
+	fq.mu.Lock()
+	fq.files[2].Progress, fq.torrent.Progress, fq.torrent.State = 1, 1, "uploading"
+	fq.mu.Unlock()
+	n.tick(t.Context())
+	if j := n.Jobs()[0]; j.State != "done" || !reflect.DeepEqual(checked, []string{src, filepath.Join(dl, next)}) {
+		t.Fatalf("finished pack: %+v, checked %q", j, checked)
+	}
+}
+
 func TestNativeExtendsActivePackAssignments(t *testing.T) {
 	for _, watch := range []bool{true, false} {
 		t.Run(map[bool]string{true: "watch-first", false: "normal"}[watch], func(t *testing.T) {
