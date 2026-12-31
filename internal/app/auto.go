@@ -238,7 +238,7 @@ func (a *App) autoMovies(ctx context.Context, r AutoRequest, movies []*MovieDeta
 		return AutoResult{Message: "Nothing is missing."}, nil
 	}
 	sess, waited, err := a.searchUntilStable(ctx, Target{Kind: media.Movie, Movies: movies}, Scope{}, func(s *Session) any {
-		return pickMovies(len(movies), a.cutoff(r, s.All()))
+		return a.liveMoviePicks(s, len(movies), r.Upgrade)
 	})
 	if err != nil {
 		return AutoResult{}, err
@@ -360,6 +360,27 @@ func (s *Session) grabPlan(ctx context.Context, kind media.Kind, wanted []int, r
 type moviePicks struct {
 	wanted int
 	best   map[int]string
+}
+
+// While waiting, only the winning keys matter. A merge can replace a
+// release in place, so reconsider the current rows on every batch.
+func (a *App) liveMoviePicks(s *Session, wanted int, upgrade bool) moviePicks {
+	var prefs release.Prefs
+	if upgrade {
+		prefs = a.Settings.Get().Prefs
+	}
+	best := make(map[int]string, wanted)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, r := range s.seen {
+		if r.Rejected || r.MovieID == 0 || r.Score <= 0 || upgrade && !prefs.AtCutoff(r.Info) {
+			continue
+		}
+		if key, ok := best[r.MovieID]; !ok || r.ranksBefore(s.seen[key]) {
+			best[r.MovieID] = r.Key
+		}
+	}
+	return moviePicks{wanted: wanted, best: best}
 }
 
 func pickMovies(wanted int, rels []Release) moviePicks {
