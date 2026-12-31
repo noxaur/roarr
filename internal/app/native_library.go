@@ -725,6 +725,11 @@ func (a *App) nativeRemoveTitle(ctx context.Context, kind media.Kind, id int, de
 		n.Remove(h)
 	}
 	if deleteFiles {
+		// A partial deletion must not trigger a missing search for the files
+		// that were successfully removed.
+		if _, err := n.store.UpdateTitle(key, func(x *importer.Title) { x.Unmonitored = true }); err != nil {
+			return err
+		}
 		n.libMu.Lock() // an import that is running finishes first
 		var paths []string
 		for _, f := range n.store.Files(key) {
@@ -732,13 +737,22 @@ func (a *App) nativeRemoveTitle(ctx context.Context, kind media.Kind, id int, de
 		}
 		var res importer.DeleteResult
 		res, err = n.Importer().Delete(paths)
-		n.libMu.Unlock()
 		if err == nil {
+			var gone []string
 			for p, why := range res.Refused {
-				err = fmt.Errorf("could not delete %s: %s", p, why)
-				break
+				// A former root may be outside the current library. Never
+				// delete there, but allow a retry after manual removal.
+				if _, statErr := os.Lstat(p); errors.Is(statErr, os.ErrNotExist) {
+					gone = append(gone, p)
+					continue
+				}
+				err = errors.Join(err, fmt.Errorf("could not delete %s: %s", p, why))
+			}
+			if len(gone) > 0 {
+				err = errors.Join(err, n.store.Forget(gone...))
 			}
 		}
+		n.libMu.Unlock()
 	}
 	// Keep the title reachable for a retry if any file was refused.
 	if err == nil {
