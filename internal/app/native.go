@@ -625,7 +625,7 @@ func (n *Native) advance(ctx context.Context, c *Clients, j *NativeJob) {
 			n.forgetShows()
 		}
 	}
-	n.importReady(ctx, j, t, byIdx)
+	waiting := n.importReady(ctx, j, t, byIdx)
 
 	n.mu.Lock()
 	if n.retiredLocked(j) {
@@ -686,6 +686,9 @@ func (n *Native) advance(ctx context.Context, c *Clients, j *NativeJob) {
 		return
 	case spaceErr != "":
 		j.State, j.Message = "importing", "Waiting for library space. Retrying every minute. "+spaceErr
+		j.CompletedAt = time.Time{}
+	case waiting != "":
+		j.State, j.Message = "importing", waiting
 		j.CompletedAt = time.Time{}
 	case !j.CompletedAt.IsZero() && n.since(j.CompletedAt) > 30*time.Minute:
 		j.State, j.Message = "failed", fmt.Sprintf("%d file(s) were never imported", pending)
@@ -1085,7 +1088,7 @@ func fileExists(p string) bool {
 
 // importReady imports every finished, not yet imported file, and places
 // subtitles that finished after their video.
-func (n *Native) importReady(ctx context.Context, j *NativeJob, t qbit.Torrent, byIdx map[int]qbit.File) {
+func (n *Native) importReady(ctx context.Context, j *NativeJob, t qbit.Torrent, byIdx map[int]qbit.File) (waiting string) {
 	title, ok := n.store.Title(j.TitleKey)
 	if !ok {
 		return
@@ -1164,6 +1167,10 @@ func (n *Native) importReady(ctx context.Context, j *NativeJob, t qbit.Torrent, 
 			ff.Note = err.Error()
 		case errors.Is(err, importer.ErrRetryLater):
 			ff.Note = err.Error()
+			var wait probeWait
+			if errors.As(err, &wait) {
+				waiting = p.Video.Rel + ": " + ff.Note
+			}
 		case errors.Is(err, importer.ErrBadRelease):
 			// The whole download is no good: stop it now rather than
 			// download the rest of a fake pack.
@@ -1226,6 +1233,7 @@ func (n *Native) importReady(ctx context.Context, j *NativeJob, t qbit.Torrent, 
 		n.refreshTitle(title, j.ArrID, false)
 		n.forgetShows()
 	}
+	return waiting
 }
 
 // forgetShows drops cached show pages: their on-disk and queued state
