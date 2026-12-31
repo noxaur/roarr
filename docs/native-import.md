@@ -245,6 +245,11 @@ v2 hash on older servers. An accepted hybrid keeps both IDs across restarts
 until the first successful lookup. A magnet without a usable ID is refused before
 submission because roarr could lose track of a stopped download.
 
+An indexer's download link can expire while another copy of the same
+torrent is still available. A direct grab can try eligible cross-post
+links until it resolves the selected hash. Retries stop before submission
+because a lost reply can mean qBittorrent already accepted the torrent.
+
 Both import modes retry watch-first setup before starting a stopped pack.
 A stopped magnet with an empty file list has to start first to fetch metadata.
 Client and storage errors stay on the job while polling continues. A failed
