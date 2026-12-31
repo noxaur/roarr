@@ -5,7 +5,7 @@ import { api, type VerifyRecord } from "@/lib/api";
 import { errText } from "@/lib/actions";
 import { useStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
-import { headline, outcome, problems, tag } from "@/lib/verify";
+import { type EpisodeCheck, headline, outcome, probePending, problems, tag } from "@/lib/verify";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useConfirm } from "./Confirm";
@@ -70,10 +70,10 @@ export function useVerdictActions() {
     });
   };
 
-  const keep = (r: VerifyRecord) =>
+  const keep = (r: EpisodeCheck) =>
     go("keep", async () => {
       try {
-        await api.verifyDismiss(r.hash);
+        await api.verifyDismiss(r.hash, r.rejected ? undefined : r.fileName);
         toast.success(r.rejected ? "Replacement notice dismissed" : `Kept ${r.title}`);
       } catch (e) {
         toast.error(errText(e));
@@ -106,17 +106,21 @@ export function VerdictActions({ r, size = "sm", className }: { r: VerifyRecord;
   const { busy, recheck, regrab, keep } = useVerdictActions();
   return (
     <div className={cn("flex flex-wrap items-center gap-2", className)}>
-      <Button size={size} variant="outline" disabled={!!busy} onClick={() => regrab(r)}>
-        {busy === "regrab" ? <Spinner /> : <RotateCcw />} Try another release
-      </Button>
+      {!probePending(r) && (
+        <Button size={size} variant="outline" disabled={!!busy} onClick={() => regrab(r)}>
+          {busy === "regrab" ? <Spinner /> : <RotateCcw />} Try another release
+        </Button>
+      )}
       {!r.rejected && (
         <Button size={size} variant="outline" disabled={!!busy} onClick={() => recheck(r)}>
           {busy === "recheck" ? <Spinner /> : <RefreshCw />} Re-check
         </Button>
       )}
-      <Button size={size} variant="ghost" disabled={!!busy} onClick={() => keep(r)}>
-        {busy === "keep" ? <Spinner /> : <Check />} {r.rejected ? "Dismiss" : "Keep anyway"}
-      </Button>
+      {!probePending(r) && (
+        <Button size={size} variant="ghost" disabled={!!busy} onClick={() => keep(r)}>
+          {busy === "keep" ? <Spinner /> : <Check />} {r.rejected ? "Dismiss" : "Keep anyway"}
+        </Button>
+      )}
     </div>
   );
 }
@@ -137,7 +141,7 @@ export function VerdictBadge({ r, className }: { r: VerifyRecord; className?: st
           className={cn("shrink-0 cursor-pointer rounded-[2px] outline-none focus-visible:ring-2 focus-visible:ring-ring/60", className)}
           aria-label={`${r.title}: ${tag(r)}`}
         >
-          <Spec tone={outcome(r) === "warn" ? "miss" : "bad"}>{tag(r)}</Spec>
+          <Spec tone={probePending(r) ? "live" : outcome(r) === "warn" ? "miss" : "bad"}>{tag(r)}</Spec>
         </button>
       </PopoverTrigger>
       <PopoverContent align="start" className="w-[min(92vw,380px)] p-4" onClick={stop} onPointerDown={stop} onMouseDown={stop}>
