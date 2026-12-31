@@ -53,11 +53,21 @@ func subLang(token string) string {
 
 // ParseClaims reads a release title.
 func ParseClaims(title string) Claims {
+	return ParseClaimsWithInfo(title, nil)
+}
+
+// ParseClaimsWithInfo reuses release.Parse(title) when available. The verifier
+// strips more video extensions than the release parser, which can change the group.
+func ParseClaimsWithInfo(title string, info *release.Info) Claims {
 	title = strings.TrimSpace(title)
 	if ext := path.Ext(title); videoExts[strings.ToLower(ext)] {
 		title = strings.TrimSuffix(title, ext)
+		info = nil
 	}
-	info := release.Parse(title)
+	if info == nil {
+		parsed := release.Parse(title)
+		info = &parsed
+	}
 	c := Claims{Resolution: info.Resolution, Codec: info.Codec, HDR: info.HDR, TenBit: info.BitDepth10, Multi: info.Multi, HardSubbed: info.HardSubbed}
 
 	// A leading [Group] is already outside the tags we scan.
