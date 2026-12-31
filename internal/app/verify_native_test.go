@@ -44,7 +44,7 @@ func TestNativeVerifyPack(t *testing.T) {
 		outage              bool
 	}{
 		{"later fake", video, audio, false},
-		{"probe returns to fake", video, audio, true},
+		{"probe returns to fake", silent, audio, true},
 		{"probe returns to good video", video, video, true},
 		{"early warning", silent, video, false},
 		{"late warning", video, silent, false},
@@ -131,6 +131,20 @@ func TestNativeVerifyPack(t *testing.T) {
 				act := a.Native.activity()
 				if r.State != "pending" || r.Verdict == nil || r.Verdict.Level != verify.Skip || r.Blocked() || len(act) != 1 || !strings.Contains(strings.Join(act[0].Messages, " "), "ffprobe") {
 					t.Fatalf("missing retry state: %+v, activity %+v", r, act)
+				}
+				if tc.first == silent {
+					// Keeping E01's warning must not let E02-E03 skip its probe.
+					if _, err := a.Verify.Dismiss(goodHash); !errors.Is(err, ErrVerifyNotReady) {
+						t.Fatalf("accepted an unresolved probe: %v", err)
+					}
+					name := filepath.Base(a.Native.Jobs()[0].Files[0].Dest)
+					if _, err := a.Verify.DismissFile(goodHash, name); err != nil {
+						t.Fatal(err)
+					}
+					a = boot()
+					if got := a.Verify.mustRecord(goodHash); got.Dismissed || got.State != "pending" || got.FileVerdicts[name] != nil {
+						t.Fatalf("dismissal affected a pending sibling: %+v", got)
+					}
 				}
 			}
 			a.Native.tick(t.Context())
@@ -235,7 +249,7 @@ func TestNativeRecheckAfterCleanup(t *testing.T) {
 	}
 	// A pre-upgrade skip is the only surviving record of the download.
 	old := savedVerification{VerifyRecord: &VerifyRecord{
-		Hash: goodHash, Source: "roarr", Kind: show.Kind, TmdbID: show.TmdbID, Title: show.Title, State: "done", Added: time.Now(),
+		Hash: goodHash, Source: "roarr", Kind: show.Kind, TmdbID: show.TmdbID, Title: show.Title, State: "done", Added: time.Now().Add(-8 * 24 * time.Hour),
 		Verdict: &verify.Verdict{Level: verify.Skip, File: file.Source, Checks: []verify.Check{{Name: "streams", Level: verify.Skip, Reason: "ffprobe could not start"}}},
 	}, OutputPath: file.Source, Sidecars: []verify.Sidecar{{Name: "Show.S01E01.en.srt", Lang: "eng", Size: 800}}}
 	b, err := json.Marshal([]savedVerification{old})
@@ -283,6 +297,10 @@ func TestNativeRecheckAfterCleanup(t *testing.T) {
 	if err != nil || !r.Failed() || r.Regrab != nil || r.Rejected || len(qb.got()) != 0 || !fileExists(file.Path) {
 		t.Fatalf("manual recheck changed the library or scheduled replacement: %+v, %v", r, err)
 	}
+	v.tools, v.runner = verify.Tools{FFprobe: filepath.Join(dir, "offline")}, verify.ExecRunner{}
+	if _, err := v.Recheck(t.Context(), goodHash); err == nil || !newVerification(a, a.DataDir).mustRecord(goodHash).Failed() {
+		t.Fatal("a probe outage cleared an established failure")
+	}
 }
 
 func TestNativeDismissalDoesNotClearAnotherVideo(t *testing.T) {
@@ -306,5 +324,43 @@ func TestNativeDismissalDoesNotClearAnotherVideo(t *testing.T) {
 	writeLib(t, c.Source)
 	if err := v.beforeImport(t.Context(), c); !errors.Is(err, importer.ErrBadRelease) || !v.mustRecord(goodHash).Failed() {
 		t.Fatalf("dismissal accepted a sibling: %v", err)
+	}
+}
+
+func TestNativePendingWithFailedSibling(t *testing.T) {
+	a, _, dir := nativeLibraryApp(t)
+	show := importer.Title{Kind: media.TV, TmdbID: 7, Title: "Show"}
+	first := importer.FileRecord{Hash: goodHash, TitleKey: show.Key(), Season: 1, Episodes: []int{1},
+		Source: filepath.Join(dir, "downloads", "Show.S01E01.mkv"), Path: filepath.Join(dir, "tv", "Show - S01E01.mkv")}
+	writeLib(t, first.Path)
+	writeLib(t, first.Source)
+	if err := a.Native.Store().Put(first); err != nil {
+		t.Fatal(err)
+	}
+	v := newVerification(a, a.DataDir)
+	v.tools.FFprobe = filepath.Join(dir, "offline")
+	c := importer.Candidate{Hash: goodHash, Title: show, Source: first.Source, Dest: first.Path}
+	if err := v.beforeImport(t.Context(), c); !errors.Is(err, importer.ErrRetryLater) {
+		t.Fatal(err)
+	}
+	if err := os.Remove(first.Source); err != nil {
+		t.Fatal(err)
+	}
+	c.Source, c.Dest = filepath.Join(dir, "downloads", "Show.S01E02.mkv"), filepath.Join(dir, "tv", "Show - S01E02.mkv")
+	writeLib(t, c.Source)
+	v.tools, v.runner = verify.Tools{FFprobe: "test"}, probeRunner(`{"streams":[{"codec_type":"audio"}]}`)
+	if err := v.beforeImport(t.Context(), c); !errors.Is(err, importer.ErrBadRelease) {
+		t.Fatal(err)
+	}
+	v = newVerification(a, a.DataDir)
+	v.tools, v.runner = verify.Tools{FFprobe: "test"}, silentVideo
+	v.tick(t.Context())
+	r := newVerification(a, a.DataDir).mustRecord(goodHash)
+	warn := r.FileVerdicts[filepath.Base(first.Path)]
+	if !r.Failed() || r.Verdict.File != c.Source || warn == nil || warn.Level != verify.Warn {
+		t.Fatalf("pending check did not recover independently: %+v", r)
+	}
+	if r, err := v.DismissFile(goodHash, filepath.Base(first.Path)); err != nil || !r.Failed() || len(r.FileVerdicts) != 1 {
+		t.Fatalf("keeping E01 cleared E02's failure: %+v, %v", r, err)
 	}
 }

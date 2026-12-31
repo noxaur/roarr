@@ -719,6 +719,10 @@ async function handle(req, res) {
     }
     if (m[3] === "dismiss") {
       if (process.env.MOCK_DISMISS_ERROR) return json(res, { error: process.env.MOCK_DISMISS_ERROR }, 500);
+      const rec = verifyRecord(r);
+      const file = u.searchParams.get("file");
+      if (rec.source === "roarr" && (file ? !rec.fileVerdicts?.[file] || rec.fileVerdicts[file].level === "skip" : rec.state === "pending"))
+        return json(res, { error: "the download is not ready to verify" }, 409);
       r.dismissed = true;
       r.rejected = false;
       publishFeed(verifyMessage());

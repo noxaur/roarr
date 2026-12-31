@@ -573,7 +573,7 @@ polling Sonarr and Radarr, which see nothing of a native import.
   reach this hook, so it uses their local paths and matched subtitles.
   - A failure stops the release and starts [replacement](#failed-downloads-and-the-blocklist).
     Previously imported episodes stay. Warnings and optional picture
-    skips allow import. A dismissal covers only files already checked.
+    skips allow import. A dismissal covers only the selected video.
   - A skipped stream probe leaves the file pending. This wait is visible
     in Downloads and survives the import timeout because a missing tool
     says nothing about the media. See [verification](verify.md) for

@@ -32,6 +32,10 @@ func (f nativeVerification) pending() bool {
 	})
 }
 
+func (r *VerifyRecord) pendingProbe() bool {
+	return slices.ContainsFunc(r.native, nativeVerification.pending)
+}
+
 // A failed release still needs replacement. Otherwise show an outstanding
 // probe before warnings, and never let a later pass hide either one.
 func (f nativeVerification) priority() int {
@@ -51,17 +55,12 @@ func (f nativeVerification) priority() int {
 }
 
 func (r *VerifyRecord) setNative(f nativeVerification) {
+	if f.pending() {
+		f.Dismissed = false
+	}
 	i := slices.IndexFunc(r.native, func(old nativeVerification) bool {
 		return old.Source == f.Source || f.Dest != "" && old.Dest == f.Dest
 	})
-	if r.Dismissed && len(r.native) > 0 && i < 0 {
-		// Accepting a warning on an early episode says nothing about
-		// a different video that finishes later.
-		for k := range r.native {
-			r.native[k].Dismissed = true
-		}
-		r.Dismissed = false
-	}
 	if i < 0 {
 		r.native = append(r.native, f)
 	} else {
@@ -72,7 +71,7 @@ func (r *VerifyRecord) setNative(f nativeVerification) {
 			f = other
 		}
 	}
-	r.State, r.Verdict, r.outputPath, r.sidecars = "done", f.Verdict, f.Source, f.Sidecars
+	r.State, r.Verdict, r.outputPath, r.sidecars, r.Dismissed = "done", f.Verdict, f.Source, f.Sidecars, f.Dismissed
 	if f.pending() {
 		r.State = "pending"
 	}
@@ -89,7 +88,7 @@ func (v *Verification) beforeImport(ctx context.Context, c importer.Candidate) e
 		// Auto mode must not forget an outstanding probe after a restart
 		// without ffprobe. An explicit off still takes effect immediately.
 		r, ok := v.Record(hash)
-		if v.app.Settings.Get().Verify.Enabled != nil || !ok || r.Source != "roarr" || r.State != "pending" {
+		if v.app.Settings.Get().Verify.Enabled != nil || !ok || !r.pendingProbe() {
 			return nil
 		}
 	}
@@ -106,7 +105,7 @@ func (v *Verification) beforeImport(ctx context.Context, c importer.Candidate) e
 			break
 		}
 	}
-	dismissed := previous.Dismissed || r.Dismissed && (previous.Verdict != nil || c.Source == "")
+	dismissed := previous.Dismissed || r.Dismissed && c.Source == ""
 	v.mu.Unlock()
 	if dismissed {
 		return nil
@@ -119,7 +118,7 @@ func (v *Verification) beforeImport(ctx context.Context, c importer.Candidate) e
 		}
 	}
 
-	f := nativeVerification{Source: c.Source, Dest: c.Dest, TitleKey: c.Title.Key()}
+	f := nativeVerification{Source: c.Source, Dest: c.Dest, TitleKey: c.Title.Key(), Verdict: previous.Verdict}
 	for _, s := range c.Subtitles {
 		f.Sidecars = append(f.Sidecars, verify.Sidecar{Name: s.File.Rel, Lang: verify.NormLang(s.Info.Lang), Forced: s.Info.Forced, Size: s.File.Size})
 	}

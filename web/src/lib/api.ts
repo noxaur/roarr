@@ -728,7 +728,8 @@ export const api = {
   verify: ({ summary = false } = {}) => call<VerifyList>("GET", `/api/verify${summary ? "?summary=1" : ""}`),
   verifyRecheck: (hash: string) => call<VerifyRecord>("POST", `/api/verify/${encodeURIComponent(hash)}/recheck`, {}),
   verifyRegrab: (hash: string) => call<VerifyRecord>("POST", `/api/verify/${encodeURIComponent(hash)}/regrab`, {}),
-  verifyDismiss: (hash: string) => call<VerifyRecord>("POST", `/api/verify/${encodeURIComponent(hash)}/dismiss`, {}),
+  verifyDismiss: (hash: string, file?: string) =>
+    call<VerifyRecord>("POST", `/api/verify/${encodeURIComponent(hash)}/dismiss${file ? `?file=${encodeURIComponent(file)}` : ""}`, {}),
   transcode: () => call<TranscodeStatus>("GET", "/api/transcode"),
   transcodeSummary: () => call<TranscodeStatus>("GET", "/api/transcode?summary=1"),
   transcodeFor: (kind: Kind, titleId: number) => call<TranscodeStatus>("GET", `/api/transcode?kind=${kind}&titleId=${titleId}`),

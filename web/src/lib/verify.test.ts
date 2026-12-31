@@ -138,6 +138,7 @@ describe("matching", () => {
     const checks = forEpisodes([pack], { id: 1 }, [{ id: 1, file: one }, { id: 2, file: combined }, { id: 3, file: combined }]);
     expect([...checks.keys()]).toEqual([2, 3]);
     expect(checks.get(2)?.verdict).toBe(warn);
+    expect(checks.get(2)?.fileName).toBe("Show - S01E02-E03.mkv");
     expect(outcome(checks.get(3)!)).toBe("warn");
   });
   it("keeps movie warnings separate across library and download changes", () => {

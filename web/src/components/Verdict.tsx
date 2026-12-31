@@ -5,7 +5,7 @@ import { api, type VerifyRecord } from "@/lib/api";
 import { errText } from "@/lib/actions";
 import { useStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
-import { headline, outcome, probePending, problems, tag } from "@/lib/verify";
+import { type EpisodeCheck, headline, outcome, probePending, problems, tag } from "@/lib/verify";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useConfirm } from "./Confirm";
@@ -70,10 +70,10 @@ export function useVerdictActions() {
     });
   };
 
-  const keep = (r: VerifyRecord) =>
+  const keep = (r: EpisodeCheck) =>
     go("keep", async () => {
       try {
-        await api.verifyDismiss(r.hash);
+        await api.verifyDismiss(r.hash, r.rejected ? undefined : r.fileName);
         toast.success(r.rejected ? "Replacement notice dismissed" : `Kept ${r.title}`);
       } catch (e) {
         toast.error(errText(e));

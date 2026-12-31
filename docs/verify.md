@@ -54,6 +54,8 @@ probe, a warning, an optional skip or a pass. Episode pages use both the
 download ID and the library filename so a warning follows only the
 affected file, including every episode it covers. In a Sonarr or Radarr
 library the mapped path and title must match the native import record.
+Keeping a warning accepts only that video. A pending probe cannot be
+dismissed, even if another episode in the same pack can.
 
 ## Audio and subtitle languages
 
@@ -117,7 +119,8 @@ library record with the same title, hash and original source can supply
 the video. If both copies are gone the verdict stands. The import loop
 retries outstanding probes before placement. The verifier retries those
 already in the library, including skips saved by earlier versions, without
-starting automatic replacement.
+starting automatic replacement. An outstanding probe survives queue
+expiry and a failure on a different video in the pack.
 
 Other clients can leave the queue before a recheck, so roarr keeps the
 completed output path in

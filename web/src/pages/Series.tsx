@@ -9,7 +9,7 @@ import { useGrabber, useLivePlan } from "@/lib/releases";
 import { usePointerSelect } from "@/lib/select";
 import { useKeeper, useStore } from "@/lib/store";
 import { baseName, jobTag, useConverting } from "@/lib/transcode";
-import { forEpisodes, isBlocking, tag } from "@/lib/verify";
+import { forEpisodes, isBlocking, probePending, tag } from "@/lib/verify";
 import { useSearch } from "@/lib/useSearch";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -426,17 +426,21 @@ function SeriesView({ d, reload, prefetch, watchFirst }: { d: SeriesDetail; relo
         </C.Label>
         {record && (
           <>
-            <C.Item onSelect={() => verdict.regrab(record)}>
-              <RotateCcw /> Re-grab
-            </C.Item>
+            {!probePending(record) && (
+              <C.Item onSelect={() => verdict.regrab(record)}>
+                <RotateCcw /> Re-grab
+              </C.Item>
+            )}
             {!record.rejected && (
               <C.Item onSelect={() => verdict.recheck(record)}>
                 <RefreshCw /> Re-check
               </C.Item>
             )}
-            <C.Item onSelect={() => verdict.keep(record)}>
-              <ShieldCheck /> {record.rejected ? "Dismiss" : "Keep anyway"}
-            </C.Item>
+            {!probePending(record) && (
+              <C.Item onSelect={() => verdict.keep(record)}>
+                <ShieldCheck /> {record.rejected ? "Dismiss" : "Keep anyway"}
+              </C.Item>
+            )}
             <C.Sep />
           </>
         )}

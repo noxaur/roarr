@@ -91,6 +91,8 @@ function sameTitle(r: VerifyRecord, title: Title) {
 
 // A native download can cover several files. A different download may
 // already have replaced just one of them.
+export type EpisodeCheck = VerifyRecord & { fileName?: string };
+
 export function forEpisodes(records: VerifyRecord[], show: Title, episodes: Pick<EpisodeDetail, "id" | "file">[]) {
   const native = new Map<string, VerifyRecord>();
   const sonarr = new Map<number, VerifyRecord>();
@@ -104,15 +106,15 @@ export function forEpisodes(records: VerifyRecord[], show: Title, episodes: Pick
       }
     }
   }
-  const checks = new Map<number, VerifyRecord>();
+  const checks = new Map<number, EpisodeCheck>();
   for (const e of episodes) {
     const hash = e.file?.downloadId;
-    let r = hash ? native.get(lower(hash)) : sonarr.get(e.id);
+    let r: EpisodeCheck | undefined = hash ? native.get(lower(hash)) : sonarr.get(e.id);
     if (r?.fileVerdicts && e.file) {
       const name = e.file.path.split(/[\\/]/).pop()!;
       const verdict = r.fileVerdicts[name];
       if (!verdict) continue;
-      r = { ...r, verdict, state: verdict.level === "skip" ? "pending" : "done" };
+      r = { ...r, fileName: name, verdict, state: verdict.level === "skip" ? "pending" : "done" };
     }
     if (r && isFlagged(r)) checks.set(e.id, r);
   }

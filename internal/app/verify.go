@@ -124,7 +124,7 @@ func newVerification(a *App, dir string) *Verification {
 				r.native = entry.Native
 				if len(r.native) == 0 && r.Verdict != nil {
 					// Before per-file checks, only the first import was recorded.
-					r.setNative(nativeVerification{Source: cmp.Or(r.outputPath, r.Verdict.File), Sidecars: r.sidecars, Verdict: r.Verdict})
+					r.setNative(nativeVerification{Source: cmp.Or(r.outputPath, r.Verdict.File), Sidecars: r.sidecars, Verdict: r.Verdict, Dismissed: r.Dismissed})
 				}
 			}
 			if r.State == "checking" {
@@ -251,9 +251,14 @@ func (v *Verification) annotate(rel Release, otherHashes ...string) Release {
 	return rel
 }
 
-// Dismiss accepts a download despite its verdict; the release is no longer
-// hidden.
+// Dismiss accepts the download's current verdict.
 func (v *Verification) Dismiss(hash string) (VerifyRecord, error) {
+	return v.DismissFile(hash, "")
+}
+
+// DismissFile accepts a single native episode file when its badge shows
+// a different verdict from the one on the download.
+func (v *Verification) DismissFile(hash, filename string) (VerifyRecord, error) {
 	v.saveMu.Lock()
 	defer v.saveMu.Unlock()
 	v.mu.Lock()
@@ -264,7 +269,29 @@ func (v *Verification) Dismiss(hash string) (VerifyRecord, error) {
 	}
 	// Searches must still see the rejection while the write is in flight.
 	dismissed := *r
-	dismissed.Dismissed, dismissed.Rejected = true, false
+	apply := func(rec *VerifyRecord) { rec.Dismissed, rec.Rejected = true, false }
+	if len(r.native) > 0 {
+		i := slices.IndexFunc(r.native, func(f nativeVerification) bool {
+			if filename != "" {
+				return filepath.Base(f.Dest) == filename
+			}
+			return f.Source == r.outputPath
+		})
+		if i < 0 || r.native[i].pending() {
+			v.mu.Unlock()
+			return VerifyRecord{}, ErrVerifyNotReady
+		}
+		dismissed.native = slices.Clone(r.native)
+		f := r.native[i]
+		f.Dismissed = true
+		apply = func(rec *VerifyRecord) {
+			if rec.native[i].Verdict == f.Verdict {
+				rec.Rejected = false
+				rec.setNative(f)
+			}
+		}
+	}
+	apply(&dismissed)
 	b, err := v.marshalLocked(&dismissed)
 	v.mu.Unlock()
 	if err == nil {
@@ -275,7 +302,7 @@ func (v *Verification) Dismiss(hash string) (VerifyRecord, error) {
 	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	r.Dismissed, r.Rejected = true, false
+	apply(r)
 	v.rev++
 	return copyRecord(r), nil
 }
@@ -360,7 +387,7 @@ func (v *Verification) tick(ctx context.Context) {
 	dirty := v.dirty
 	var pending []VerifyRecord
 	for _, r := range v.recs {
-		if r.State == "pending" {
+		if r.State == "pending" || r.State == "done" && r.pendingProbe() {
 			pending = append(pending, copyRecord(r))
 		}
 	}
@@ -557,7 +584,9 @@ func (v *Verification) prune() {
 	for k, r := range v.recs {
 		old := r.State == "done" && time.Since(r.Added) > 30*24*time.Hour ||
 			r.State == "pending" && time.Since(r.Added) > 7*24*time.Hour && time.Since(r.seen) > time.Hour
-		if old {
+		// A completed native download awaiting ffprobe can outlive both
+		// the queue and the seed. Its library copy can still be checked.
+		if old && !r.pendingProbe() {
 			delete(v.recs, k)
 			v.rev++
 			v.dirty = true
@@ -655,9 +684,14 @@ func (v *Verification) run(ctx context.Context, hash string, files []verify.File
 		minutes = v.runtime(ctx, r)
 	}
 	vd := vf.Verify(ctx, verify.Target{Release: r.Release, Kind: r.Kind, RuntimeMin: minutes, Languages: langs.AudioLanguages, Subtitles: langs.SubtitleLanguages, Sidecars: sidecars, Files: files})
-	if ctx.Err() != nil {
+	err := ctx.Err()
+	if err == nil && native != nil && native.Verdict != nil && native.Verdict.Level == verify.Fail && vd.Level == verify.Skip {
+		// A tool outage during recheck cannot clear a known failure.
+		err = errors.New(vd.Summary)
+	}
+	if err != nil {
 		v.update(hash, func(rec *VerifyRecord) { rec.State = r.State })
-		return ctx.Err()
+		return err
 	}
 	saved := v.update(hash, func(rec *VerifyRecord) {
 		if native != nil {
