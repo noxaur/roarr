@@ -842,8 +842,11 @@ func (a *App) markLibrary(it *DiscoverItem) {
 
 // showForMatching converts a detail into the release package's Show.
 func showForMatching(d *SeriesDetail) release.Show {
-	s := release.Show{Titles: append([]string{d.Title}, d.Aliases...), Year: d.Year, Anime: d.Anime}
+	s := release.Show{Titles: append([]string{d.Title}, d.Aliases...), Year: d.Year, Anime: d.Anime, Partial: d.incompleteSeasons}
 	for _, sn := range d.Seasons {
+		if sn.Number > 0 && len(sn.Episodes) == 0 {
+			s.Partial = true
+		}
 		for _, e := range sn.Episodes {
 			s.Episodes = append(s.Episodes, release.Episode{ID: e.ID, Season: e.Season, Number: e.Number, Absolute: e.Absolute, HasFile: e.HasFile})
 		}
