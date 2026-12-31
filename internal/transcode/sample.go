@@ -115,11 +115,12 @@ func (m *Manager) forecast(ctx context.Context, src Info, path string, args []st
 		if share <= minimum {
 			return fmt.Errorf("video accounts for only %.1f%% of the file (need %.0f%% savings)", share, minimum)
 		}
-		if fps >= 23 && fps <= 25 && v.Width >= 1280 && v.Width <= 1920 && v.Height <= 1080 {
-			bpp := min(videoBytes/duration, sampledBytesPerSecond) * 8 / (fps * float64(v.Width*v.Height))
-			if bpp <= .07 {
-				return fmt.Errorf("already compact AVC (%.3f video bits per pixel per frame)", bpp)
-			}
+		// Limit the early cutoff to the measured 1080p24 reference rate.
+		// Higher frame rates and resolutions need not scale linearly.
+		pixels := min(float64(v.Width)*float64(v.Height), 1920*1080) * min(fps, 24)
+		rate := min(videoBytes/duration, sampledBytesPerSecond) * 8
+		if rate <= .07*pixels {
+			return fmt.Errorf("already compact AVC (%.2f Mbit/s of video)", rate/1e6)
 		}
 		return nil
 	}
@@ -141,6 +142,7 @@ func (m *Manager) forecast(ctx context.Context, src Info, path string, args []st
 	}
 	seconds := 4 * float64(len(samples))
 	videoBytes := float64(src.Size)
+	unknown := false
 	for _, track := range src.Streams {
 		if track.Index == v.Index {
 			continue
@@ -152,10 +154,18 @@ func (m *Manager) forecast(ctx context.Context, src Info, path string, args []st
 			}
 			copied += s.copied[track.Index]
 		}
-		videoBytes -= max(trackBytes(track, duration), float64(copied)*duration/seconds)
+		known := trackBytes(track, duration)
+		videoBytes -= max(known, float64(copied)*duration/seconds)
+		if copied == 0 && known == 0 && declared == 0 {
+			// Sparse subtitles can fall entirely outside the windows.
+			// Do not credit all unaccounted bytes to video.
+			unknown = true
+		}
 	}
 	if declared > 0 {
 		videoBytes = min(videoBytes, declared)
+	} else if unknown {
+		videoBytes = min(videoBytes, float64(before)*duration/seconds)
 	}
 	if videoBytes <= 0 {
 		return 0, fmt.Errorf("cannot estimate the video share of the file")

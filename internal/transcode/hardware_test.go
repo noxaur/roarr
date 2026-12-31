@@ -10,11 +10,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/noxaur/roarr/internal/verify"
 )
 
-const avcSource = `{"streams":[{"index":0,"codec_type":"video","codec_name":"h264","profile":"High","pix_fmt":"yuv420p","width":1920,"height":1080,"field_order":"progressive","avg_frame_rate":"1/1","start_time":"0.000000"}],"format":{"format_name":"matroska","duration":"960"}}`
+const avcSource = `{"streams":[{"index":0,"codec_type":"video","codec_name":"h264","profile":"High","pix_fmt":"yuv420p","width":8,"height":8,"field_order":"progressive","avg_frame_rate":"1/1","start_time":"0.000000"}],"format":{"format_name":"matroska","duration":"960"}}`
 
 func TestHardwareProfileArgs(t *testing.T) {
 	for _, tt := range []struct {
@@ -26,7 +27,7 @@ func TestHardwareProfileArgs(t *testing.T) {
 	} {
 		args := BuildArgs(Options{Preset: 8, CRF: 30, FilmGrain: 7}, tt.enc, mustInfo(t, []byte(avcSource)), "in.mkv", "out.tmp")
 		if !has(args, "-hwaccel", tt.device) || !has(args, "-hwaccel_output_format", tt.device, "-i", "in.mkv") ||
-			!has(args, "-copyts") || !has(args, "-fps_mode:v", "passthrough") || !has(args, "-map", "0", "-c", "copy") ||
+			!has(args, "-copyts") || !has(args, "-enc_time_base:v", "demux") || !has(args, "-fps_mode:v", "passthrough") || !has(args, "-map", "0", "-c", "copy") ||
 			!has(args, strings.Fields("-c:v:0 "+tt.enc+" "+tt.options)...) || has(args, "-crf:v:0") {
 			t.Errorf("unexpected recipe %v", args)
 		}
@@ -34,9 +35,11 @@ func TestHardwareProfileArgs(t *testing.T) {
 }
 
 type trialRunner struct {
-	attempts []string
-	decoded  []string
-	enc      string
+	success   bool
+	onAttempt func(context.Context)
+	attempts  []string
+	decoded   []string
+	enc       string
 }
 
 func (r *trialRunner) Output(ctx context.Context, name string, args ...string) ([]byte, error) {
@@ -52,10 +55,16 @@ func (r *trialRunner) Run(ctx context.Context, nice int, name string, args []str
 	}
 	if has(args, "-abort_on", "empty_output") {
 		r.decoded = append(r.decoded, r.enc)
+		if r.success {
+			return nil
+		}
 		return errors.New("bad decode")
 	}
 	r.enc = args[slices.Index(args, "-c:v:0")+1]
 	r.attempts = append(r.attempts, r.enc)
+	if r.onAttempt != nil {
+		r.onAttempt(ctx)
+	}
 	switch r.enc {
 	case EncNVENC:
 		return errors.New("no GPU")
@@ -162,6 +171,7 @@ type hardwareRunner struct {
 	fakeRunner
 	sampleSize    int
 	full, decodes int
+	shifted       bool
 }
 
 func (r *hardwareRunner) Output(ctx context.Context, name string, args ...string) ([]byte, error) {
@@ -187,6 +197,17 @@ func (r *hardwareRunner) Run(ctx context.Context, nice int, name string, args []
 		return nil
 	}
 	if !has(args, "-t", "4") {
+		line("#tb 0: 1/1000")
+		if !has(args, "-c:v:0") {
+			if r.shifted {
+				line("0, 0, 10, 41, 100, 0x12345678")
+			} else {
+				line("0, 0, 0, 41, 100, 0x12345678")
+			}
+			return nil
+		}
+		line("0, 0, 0, 41, 100, 0x12345678")
+		args = args[:len(args)-len(packetArgs)]
 		r.full++
 	}
 	if line == nil {
@@ -211,6 +232,7 @@ func TestHardwareGatesAndOriginal(t *testing.T) {
 		{"linked during encode", 40, 400, 15, Failed, 1, 3},
 		{"pause sample", 40, 400, 15, Queued, 0, 0},
 		{"sample failure", 40, 400, 15, Skipped, 0, 0},
+		{"timestamp shift", 40, 400, 15, Failed, 1, 0},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			r := &hardwareRunner{sampleSize: tt.sample}
@@ -232,6 +254,8 @@ func TestHardwareGatesAndOriginal(t *testing.T) {
 				m.beforeSwap = seed
 			case "pause sample":
 				r.onRun = func() { m.SetPaused(true) }
+			case "timestamp shift":
+				r.shifted = true
 			case "sample failure":
 				r.runErr = errors.New("device gone")
 			}
@@ -261,8 +285,10 @@ func TestPlaybackHold(t *testing.T) {
 		held    bool
 	}{{true, nil, true}, {false, errors.New("offline"), true}, {false, nil, false}} {
 		m.Playback = func(context.Context) (bool, error) { return tt.playing, tt.err }
-		m.checkPlayback(t.Context())
+		m.mu.Lock()
+		m.checkPlaybackLocked(t.Context())
 		m.applyHoldLocked()
+		m.mu.Unlock()
 		if st := m.Status(); st.Held != tt.held || (st.PlaybackHold != "") != tt.held || j.Paused != tt.held {
 			t.Errorf("unexpected hold %+v", st)
 		}
@@ -273,16 +299,116 @@ func TestPlaybackHold(t *testing.T) {
 }
 
 func TestCopiedPacketTiming(t *testing.T) {
-	src := newPacketDigest()
-	src.add("frame=103")
-	src.add("#tb 0: 1/1000")
-	src.add("0, 500, 500, 3000, 9, 0x1a780396")
-	for _, row := range []string{"0, 521, 521, 3000, 9, 0x1a780396", "0, 500, 500, 3000, 9, 0x00000000", ""} {
-		out := newPacketDigest()
-		out.add("#tb 0: 1/1000")
-		out.add(row)
-		if src.matches(out) {
+	digest := func(video, sub string) *packetDigest {
+		d := newPacketDigest()
+		d.add("frame=103")
+		d.add("#tb 0: 1/1000")
+		d.add("#tb 1: 1/1000")
+		d.add(video)
+		d.add(sub)
+		return d
+	}
+	video := "0, 2458, 2510, 41, 100, 0x00000011"
+	sub := "1, 500, 500, 3000, 9, 0x1a780396"
+	src := digest(video, sub)
+	if !src.matches(digest("0, 2510, 2510, 41, 20, 0x00000022", sub)) {
+		t.Fatal("rejected re-encoded picture")
+	}
+	for _, row := range []string{"1, 521, 521, 3000, 9, 0x1a780396", "1, 500, 500, 3000, 9, 0x00000000", ""} {
+		if src.matches(digest(video, row)) {
 			t.Fatalf("accepted changed or missing subtitle: %q", row)
 		}
+	}
+	if src.matches(digest("0, 2458, 2500, 41, 100, 0x00000011", sub)) {
+		t.Fatal("accepted rounded picture timestamp")
+	}
+}
+
+func TestMatroskaStatistics(t *testing.T) {
+	src := mustInfo(t, []byte(avcSource))
+	src.Streams[0].Tags = map[string]string{"BPS": "12345", "NUMBER_OF_BYTES-eng": "1481400", "DURATION-eng": "00:16:00.000000000", "_STATISTICS_TAGS": "BPS", "title": "keep"}
+	args := BuildArgs(Options{}, EncAVC, src, "video.mkv", "out")
+	for key := range src.Streams[0].Tags {
+		if has(args, "-metadata:s:v:0", key+"=") != (key != "title") {
+			t.Errorf("wrong handling for %s", key)
+		}
+	}
+	out := mustInfo(t, []byte(avcSource))
+	out.Size = 100
+	out.Streams[0].Tags = map[string]string{"DURATION": "00:16:00.000000000", "title": "keep"}
+	if err := Verify(src, out, EncAVC); err != nil {
+		t.Fatal(err)
+	}
+	out.Streams[0].Tags["BPS"] = "12345"
+	if err := Verify(src, out, EncAVC); err == nil {
+		t.Fatal("accepted stale bitrate")
+	}
+	delete(out.Streams[0].Tags, "BPS")
+	delete(out.Streams[0].Tags, "title")
+	if err := Verify(src, out, EncAVC); err == nil {
+		t.Fatal("lost track title")
+	}
+}
+
+func TestPlaybackDuringDetection(t *testing.T) {
+	r := &trialRunner{success: true}
+	m := New(r, testTools, t.TempDir())
+	m.SetOptions(Options{Enabled: true, Mode: "h264"})
+	r.onAttempt = func(context.Context) { m.Submit(Item{Path: "arrived.mkv"}) }
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	m.Playback = func(context.Context) (bool, error) {
+		st := m.Status()
+		if st.Available {
+			cancel()
+			if st.Counts.Queued != 1 {
+				t.Errorf("import started before checking playback: %+v", st)
+			}
+			return true, nil
+		}
+		return false, nil
+	}
+	m.Loop(ctx)
+	if st := m.Status(); !st.Held || st.Counts.Queued != 1 {
+		t.Fatalf("expected playback hold: %+v", st)
+	}
+}
+
+func TestHoldDuringDetection(t *testing.T) {
+	for _, hold := range []string{"pause", "schedule", "disable"} {
+		t.Run(hold, func(t *testing.T) {
+			r := &trialRunner{success: true}
+			m := New(r, testTools, t.TempDir())
+			opts := Options{Enabled: true, Mode: "auto"}
+			m.SetOptions(opts)
+			r.onAttempt = func(ctx context.Context) {
+				switch hold {
+				case "pause":
+					m.SetPaused(true)
+				case "schedule":
+					n := m.now()
+					minute := n.Hour()*60 + n.Minute()
+					closed := opts
+					closed.Schedule = []Window{{From: (minute + 2) % 1440, To: (minute + 3) % 1440}}
+					m.SetOptions(closed)
+				case "disable":
+					m.SetOptions(Options{Mode: "auto"})
+				}
+				if ctx.Err() == nil {
+					t.Error("trial still running")
+				}
+			}
+			m.Detect(t.Context())
+			if st := m.Status(); st.Available || st.Error != "" || len(r.attempts) != 1 {
+				t.Fatalf("unexpected detection %+v attempts %v", st, r.attempts)
+			}
+			r.onAttempt = nil
+			m.SetPaused(false)
+			m.SetOptions(opts)
+			m.Detect(t.Context())
+			if !m.Status().Available {
+				t.Fatal("trial did not retry")
+			}
+		})
 	}
 }

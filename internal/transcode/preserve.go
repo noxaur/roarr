@@ -10,6 +10,7 @@ import (
 	"maps"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -74,6 +75,11 @@ func verifyHardware(src, out Info, enc string) error {
 			}
 			continue
 		}
+		for key := range b.Tags {
+			if trackStatistic(key) && !strings.EqualFold(key, "duration") {
+				return fmt.Errorf("unexpected video statistics tag %s", key)
+			}
+		}
 		if a.Width != b.Width || a.Height != b.Height || a.FieldOrder != b.FieldOrder ||
 			normalized(a.SAR, "1:1") != normalized(b.SAR, "1:1") ||
 			normalized(a.ColorRange, "tv") != normalized(b.ColorRange, "tv") ||
@@ -115,9 +121,24 @@ func normalized(value, fallback string) string {
 	return value
 }
 
+// mkvmerge statistics describe the old bitstream. FFmpeg versions differ
+// on whether they copy or discard them. The muxer writes a fresh DURATION.
+func trackStatistic(key string) bool {
+	name, lang, localized := strings.Cut(strings.ToUpper(key), "-")
+	if localized && len(lang) != 3 {
+		return false
+	}
+	switch name {
+	case "BPS", "NUMBER_OF_BYTES", "NUMBER_OF_FRAMES", "DURATION",
+		"_STATISTICS_WRITING_APP", "_STATISTICS_WRITING_DATE_UTC", "_STATISTICS_TAGS":
+		return true
+	}
+	return false
+}
+
 func preservedTags(before, after map[string]string, stream bool) error {
 	for key, value := range before {
-		if strings.EqualFold(key, "encoder") || (stream && strings.EqualFold(key, "duration")) {
+		if strings.EqualFold(key, "encoder") || (stream && trackStatistic(key)) {
 			continue
 		}
 		if got, ok := after[key]; !ok || got != value {
@@ -130,11 +151,14 @@ func preservedTags(before, after map[string]string, stream bool) error {
 // framecrc includes the copied packet data checksum, timestamps, duration,
 // codec and extradata. Tee it out during the encode so we never reread the
 // source. Only a result worth installing gets a second pass (no decoding).
-var packetArgs = []string{"-map", "0:a?", "-map", "0:s?", "-c", "copy", "-f", "framecrc", "pipe:1"}
+var packetArgs = []string{"-map", "0:v:0", "-map", "0:a?", "-map", "0:s?", "-c", "copy", "-f", "framecrc", "pipe:1"}
 
 type packetDigest struct {
 	hash.Hash
-	packets int
+	packets  int
+	video    []int64
+	timeBase string
+	invalid  bool
 }
 
 func newPacketDigest() *packetDigest { return &packetDigest{Hash: sha256.New()} }
@@ -144,7 +168,27 @@ func (d *packetDigest) add(line string) bool {
 	if len(line) == 0 || (line[0] != '#' && (line[0] < '0' || line[0] > '9')) {
 		return false
 	}
-	if line[0] != '#' {
+	// Video is always stream zero in this output. Encoders reorder
+	// packets differently, so compare picture times in presentation order.
+	switch {
+	case strings.HasPrefix(line, "#tb 0:"):
+		d.timeBase = line
+		return true
+	case line[0] == '#' && strings.Contains(line, " 0:"):
+		return true
+	case strings.HasPrefix(line, "0,"):
+		fields := strings.SplitN(line, ",", 4)
+		if len(fields) < 4 {
+			d.invalid = true
+			return true
+		}
+		pts, err := strconv.ParseInt(strings.TrimSpace(fields[2]), 10, 64)
+		if err != nil {
+			d.invalid = true
+		}
+		d.video = append(d.video, pts)
+		return true
+	case line[0] != '#':
 		d.packets++
 	}
 	d.Write([]byte(line))
@@ -152,5 +196,8 @@ func (d *packetDigest) add(line string) bool {
 }
 
 func (d *packetDigest) matches(other *packetDigest) bool {
-	return d.packets > 0 && d.packets == other.packets && bytes.Equal(d.Sum(nil), other.Sum(nil))
+	slices.Sort(d.video)
+	slices.Sort(other.video)
+	return !d.invalid && !other.invalid && len(d.video) > 0 && d.timeBase != "" && d.timeBase == other.timeBase &&
+		slices.Equal(d.video, other.video) && d.packets == other.packets && bytes.Equal(d.Sum(nil), other.Sum(nil))
 }

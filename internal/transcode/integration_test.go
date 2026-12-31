@@ -143,9 +143,20 @@ func TestHardwareFFmpeg(t *testing.T) {
 				t.Fatal(err)
 			}
 			generate("-f", "concat", "-i", "list", "-f", "lavfi", "-i", "anullsrc=d=904:r=48000", "-i", "one.srt",
-				"-map", "0:v", "-map", "1:a", "-map", "2:s", "-c", "copy", "-c:a", "flac", "-metadata:s:a", "language=eng", path)
+				"-map", "0:v", "-map", "1:a", "-map", "2:s", "-c", "copy", "-c:a", "flac", "-metadata:s:a", "language=eng",
+				"-bsf:v", `setts=pts=PTS+10*eq(N\,60)`, "-metadata:s:v", "BPS=1200000", "-metadata:s:v", "title=Picture", path)
 		} else {
 			generate("-f", "concat", "-i", "list", "-c", "copy", path)
+		}
+		checkJitter := func() {
+			t.Helper()
+			b, err := m.run.Output(t.Context(), m.tools.FFprobe, "-v", "error", "-read_intervals", "0%+3", "-select_streams", "v:0", "-show_entries", "packet=pts_time", "-of", "csv=p=0", path)
+			if err != nil || !strings.Contains(string(b), "2.510000") {
+				t.Fatalf("missing off-cadence picture at 2.510s: %v %s", err, b)
+			}
+		}
+		if name == "high" {
+			checkJitter()
 		}
 		st, err := os.Stat(path)
 		if err != nil {
@@ -164,6 +175,7 @@ func TestHardwareFFmpeg(t *testing.T) {
 		}
 		switch name {
 		case "high":
+			checkJitter()
 			if j.State != Done || j.PredictedSavings < 35 || j.SavedBytes <= 0 || os.SameFile(st, cur) {
 				t.Fatal("high-rate input was not converted")
 			}

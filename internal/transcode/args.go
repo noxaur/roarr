@@ -81,7 +81,14 @@ func BuildArgs(opts Options, enc string, info Info, in, out string) []string {
 	}
 	args = append(args, "-map_chapters", "0", "-map_metadata", "0")
 	if enc == EncNVENC || enc == EncHEVC || enc == EncAVC {
-		args = append(args, "-avoid_negative_ts", "disabled", "-fps_mode:v", "passthrough")
+		args = append(args, "-avoid_negative_ts", "disabled", "-fps_mode:v", "passthrough", "-enc_time_base:v", "demux")
+		if v, ok := info.Video(); ok {
+			for key := range v.Tags {
+				if trackStatistic(key) {
+					args = append(args, "-metadata:s:v:0", key+"=")
+				}
+			}
+		}
 	}
 
 	cover := false

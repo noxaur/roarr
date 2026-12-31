@@ -136,12 +136,16 @@ func ParseProbe(b []byte) (*Probe, error) {
 // Tag reads a tag case-insensitively. Matroska writes statistics tags with a
 // language suffix ("NUMBER_OF_FRAMES-eng"); those match too.
 func (s Stream) Tag(key string) string {
+	var localized string
 	for k, v := range s.Tags {
-		if strings.EqualFold(k, key) || len(k) > len(key) && strings.EqualFold(k[:len(key)], key) && k[len(key)] == '-' {
+		if strings.EqualFold(k, key) {
 			return v
 		}
+		if len(k) > len(key) && strings.EqualFold(k[:len(key)], key) && k[len(key)] == '-' {
+			localized = v
+		}
 	}
-	return ""
+	return localized
 }
 
 // Lang is the stream's language as an ISO 639-2/T code, or "" when the tag is

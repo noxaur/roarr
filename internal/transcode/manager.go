@@ -114,6 +114,7 @@ type Manager struct {
 	kick         chan struct{}
 	paused       bool
 	playbackHold string
+	trialCancel  context.CancelFunc
 	active       map[*Job]*active
 	workers      sync.WaitGroup // running process calls
 	stopped      chan struct{}  // closed when Loop returns
@@ -158,6 +159,9 @@ func (m *Manager) SetOptions(o Options) {
 	}
 	if o.Mode != m.opts.Mode || (o.hardware() && o.Enabled != m.opts.Enabled) {
 		m.enc, m.encErr, m.playbackHold = "", "", ""
+		if m.trialCancel != nil {
+			m.trialCancel()
+		}
 		for _, a := range m.active {
 			a.cancel()
 		}
@@ -189,6 +193,9 @@ func (m *Manager) heldLocked() bool {
 // queued again.
 func (m *Manager) applyHoldLocked() {
 	held := m.heldLocked()
+	if held && m.trialCancel != nil {
+		m.trialCancel()
+	}
 	for j, a := range m.active {
 		if a.stopping || j.Paused == held {
 			continue
@@ -219,6 +226,26 @@ func (m *Manager) wake() {
 func (m *Manager) Detect(ctx context.Context) {
 	m.mu.Lock()
 	opts := m.opts
+	if opts.hardware() {
+		if !opts.Enabled || m.paused || !Open(opts.Schedule, m.now()) {
+			m.mu.Unlock()
+			return
+		}
+		m.checkPlaybackLocked(ctx)
+		if m.heldLocked() || m.opts.Mode != opts.Mode || !m.opts.Enabled {
+			m.mu.Unlock()
+			return
+		}
+		// The scheduler waits for detection, so enforce the closing
+		// minute even if it arrives while a driver is opening.
+		now := m.now()
+		if end := NextChange(m.opts.Schedule, now); !end.IsZero() {
+			ctx, m.trialCancel = context.WithTimeout(ctx, end.Sub(now))
+		} else {
+			ctx, m.trialCancel = context.WithCancel(ctx)
+		}
+		defer m.trialCancel()
+	}
 	m.mu.Unlock()
 	var enc string
 	var err error
@@ -229,6 +256,12 @@ func (m *Manager) Detect(ctx context.Context) {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if opts.hardware() {
+		m.trialCancel = nil
+		if ctx.Err() != nil || m.heldLocked() {
+			return
+		}
+	}
 	if opts.Mode != m.opts.Mode || opts.Enabled != m.opts.Enabled {
 		return
 	}
@@ -448,10 +481,8 @@ func (m *Manager) Loop(ctx context.Context) {
 	t := time.NewTicker(15 * time.Second) // the schedule is followed to the minute
 	defer t.Stop()
 	for {
-		m.checkPlayback(ctx)
 		m.mu.Lock()
-		m.applyHoldLocked()
-		detect := m.enc == "" && m.encErr == "" && (!m.opts.hardware() || m.opts.Enabled && !m.heldLocked())
+		detect := m.enc == "" && m.encErr == ""
 		m.mu.Unlock()
 		if detect {
 			m.Detect(ctx)
@@ -471,8 +502,17 @@ func (m *Manager) Loop(ctx context.Context) {
 func (m *Manager) Wait() { <-m.stopped }
 
 func (m *Manager) startReady(ctx context.Context) {
+	checked := false
 	for {
 		m.mu.Lock()
+		// An import can arrive while the hardware trial is running.
+		if !checked && m.opts.hardware() && m.opts.Enabled && m.enc != "" && slices.ContainsFunc(m.jobs, func(j *Job) bool {
+			return j.State == Queued || j.State == Running
+		}) {
+			m.checkPlaybackLocked(ctx)
+			checked = true
+		}
+		m.applyHoldLocked()
 		if m.saveErr != nil {
 			m.mu.Unlock()
 			if m.save() != nil {
@@ -635,10 +675,8 @@ func (m *Manager) process(ctx context.Context, j *Job, opts Options, enc string)
 			return
 		}
 		opts.MinSavings = max(25, opts.MinSavings)
-		if len(src.Streams) > 1 {
-			copied = newPacketDigest()
-			args = append(args, packetArgs...)
-		}
+		copied = newPacketDigest()
+		args = append(args, packetArgs...)
 	}
 	err = run(ctx, args, func(line string) {
 		if copied != nil && copied.add(line) {
@@ -715,13 +753,11 @@ func (m *Manager) process(ctx context.Context, j *Job, opts Options, enc string)
 		return
 	}
 	if opts.hardware() {
-		if copied != nil {
-			result := newPacketDigest()
-			check := append([]string{"-nostdin", "-v", "error", "-xerror", "-copyts", "-i", tmp}, packetArgs...)
-			err = run(ctx, check, func(line string) { result.add(line) }, false)
-			if err == nil && !copied.matches(result) {
-				err = errors.New("audio or subtitle packets or timing changed")
-			}
+		result := newPacketDigest()
+		check := append([]string{"-nostdin", "-v", "error", "-xerror", "-copyts", "-i", tmp}, packetArgs...)
+		err = run(ctx, check, func(line string) { result.add(line) }, false)
+		if err == nil && (!copied.matches(result) || len(src.Streams) > 1 && copied.packets == 0) {
+			err = errors.New("video timing or copied audio or subtitle packets changed")
 		}
 		for _, at := range []float64{0, dur / 2, dur - 1} {
 			if err != nil {

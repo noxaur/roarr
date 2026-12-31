@@ -58,6 +58,9 @@ func (m *Manager) detectHardware(ctx context.Context, opts Options) (string, err
 	}
 
 	for _, enc := range encoders {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 		err := run(BuildArgs(opts, enc, info, src, dst))
 		if err == nil {
 			var out Info
@@ -102,34 +105,21 @@ func checkProfile(info Info, enc string) error {
 
 // No session details leave the Jellyfin client. A configured server that
 // cannot report playback is a hold, so the next poll can release it.
-func (m *Manager) checkPlayback(ctx context.Context) {
+func (m *Manager) checkPlaybackLocked(ctx context.Context) {
 	if m.Playback == nil {
 		return
 	}
-	m.mu.Lock()
-	check := false
-	if m.opts.hardware() && m.opts.Enabled {
-		for _, j := range m.jobs {
-			if j.State == Running || j.State == Queued {
-				check = true
-				break
-			}
-		}
-	}
 	m.mu.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
 	reason := ""
-	if check {
-		ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
-		defer cancel()
-		if busy, err := m.Playback(ctx); err != nil {
-			reason = "Cannot check Jellyfin playback. Check the server and API key."
-		} else if busy {
-			reason = "Waiting for Jellyfin playback to finish"
-		}
+	if busy, err := m.Playback(ctx); err != nil {
+		reason = "Cannot check Jellyfin playback. Check the server and API key."
+	} else if busy {
+		reason = "Waiting for Jellyfin playback to finish"
 	}
 	m.mu.Lock()
-	if m.opts.hardware() {
+	if m.opts.hardware() && m.opts.Enabled {
 		m.playbackHold = reason
 	}
-	m.mu.Unlock()
 }

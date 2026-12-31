@@ -158,3 +158,26 @@ func TestForecastRealFFmpeg(t *testing.T) {
 		t.Fatalf("saved=%.2f%% err=%v runs=%d", saved, err, n)
 	}
 }
+
+func TestCompactHDAt30FPS(t *testing.T) {
+	src := mustInfo(t, []byte(avcSource))
+	src.Size = 50_000_000
+	v := &src.Streams[0]
+	v.Width, v.Height, v.AvgFrameRate, v.BitRate = 1280, 720, "30/1", "380000"
+	r := &fakeRunner{}
+	m := New(r, testTools, t.TempDir())
+	if _, err := m.forecast(t.Context(), src, "clip", nil, 35, nil); err == nil || !strings.Contains(err.Error(), "compact") || len(r.names) != 0 {
+		t.Fatalf("compact video passed: %v %v", err, r.names)
+	}
+}
+
+func TestUnsampledSubtitles(t *testing.T) {
+	src := mustInfo(t, []byte(avcSource))
+	src.Size = 120_000
+	src.Streams = append(src.Streams, verify.Stream{Index: 1, CodecType: "subtitle"})
+	m := New(&hardwareRunner{sampleSize: 60}, testTools, t.TempDir())
+	saved, err := m.forecast(t.Context(), src, "clip", []string{"-i", "clip", "out"}, 35, func(context.Context, []string) error { return nil })
+	if err != nil || saved != 32 {
+		t.Fatalf("saved %.2f%% err %v", saved, err)
+	}
+}

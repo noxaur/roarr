@@ -28,22 +28,28 @@ moving the original aside.
 
 A fixed amount of sampling costs too much on short clips. For long titles,
 video track statistics or three bounded packet reads can rule out compact
-AVC before encoding. Container bitrate would mistake extra audio for
-expensive video. Each independent encode covers four seconds from the
+AVC before encoding. The early cutoff of 0.07 video bits per pixel per
+frame stops scaling at 1080p and 24 fps, since larger or faster pictures
+may need proportionally fewer bits. Container bitrate would mistake extra
+audio for expensive video. Each independent encode covers four seconds from the
 keyframe actually reached. Presentation timestamps and frame counts must
 agree even when packets arrive out of order. Estimate the whole-file saving
 as the fractional reduction in summed video packet bytes times the video
-share of the source, reserving space for copied tracks. Missing evidence,
+share of the source, reserving space for copied tracks. When a sparse
+subtitle has no size and misses every window, use the declared or sampled
+video rate to limit that share. Missing evidence,
 irregular cadence or a growing sample stops the job. This avoids a full
 preflight read on network storage. The forecast needs more margin than
 the final size check because a few scenes can miss expensive credits.
 Neither check establishes perceptual transparency.
 
-Timestamp passthrough avoids shifting video relative to audio priming or
-subtitle cues. During the full encode a second FFmpeg output streams
-checksums, codec data and timestamps of copied packets into a digest.
-Only a candidate worth keeping is read back for comparison. This checks
-the tracks without a second source read or keeping a packet list in memory.
+Timestamp passthrough with the input time base avoids rounding frames to a
+nominal cadence. During the full encode a second FFmpeg output streams
+checksums, codec data and timestamps of copied packets into a digest. Only
+picture timestamps need sorting, because codecs can reorder frames. Only a
+candidate worth keeping is read back for comparison, avoiding a second
+source read. Matroska track statistics describe the old bitstream, so
+the encoder clears them and the muxer calculates a new duration.
 The picture needs the selected profile, geometry, timing and colour, plus
 successful decodes at the beginning, middle and end. Tags, dispositions
 and chapter contents must survive. A failure leaves the source in place.
@@ -151,9 +157,10 @@ leaves the job queued until it can try again before encoding.
 One hardware worker limits competition for the video engine. CPU niceness
 alone cannot protect playback. When Jellyfin can report sessions, playback
 and a failed session check both use the existing pause and schedule hold.
-A full encode can resume in place. Timed samples would expire while
-suspended, so they restart from the queue, as do jobs on platforms without
-process suspension.
+A full encode can resume in place. Timed trials and samples would expire
+while suspended, so they restart, as do jobs on platforms without process
+suspension. Playback is checked again after detection because an import
+can arrive while the trial runs.
 
 ## Tools and the probe
 
