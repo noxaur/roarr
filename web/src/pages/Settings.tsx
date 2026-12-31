@@ -6,6 +6,7 @@ import { errText } from "@/lib/actions";
 import { cached, forgetTitles, peek, put } from "@/lib/cache";
 import { countChanges, withTakeover } from "@/lib/settings";
 import { cn } from "@/lib/utils";
+import { useRouter } from "@/lib/router";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -54,7 +55,7 @@ export function SettingsPage() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [checking, setChecking] = useState(false);
-  const [tab, setTab] = useState(() => location.hash.slice(1) || "picking");
+  const { navigate, hash } = useRouter();
   const [desktop] = useState(() => matchMedia("(min-width: 48rem)"));
   const [vertical, setVertical] = useState(desktop.matches);
   useEffect(() => {
@@ -160,11 +161,8 @@ export function SettingsPage() {
 
   return (
     <Tabs
-      value={tab}
-      onValueChange={(v) => {
-        setTab(v);
-        history.replaceState(null, "", `#${v}`);
-      }}
+      value={hash.slice(1) || "picking"}
+      onValueChange={(v) => navigate(`#${v}`, { replace: true })}
       orientation={vertical ? "vertical" : "horizontal"}
       className="grid gap-8 md:grid-cols-[220px_minmax(0,1fr)] md:gap-12"
     >

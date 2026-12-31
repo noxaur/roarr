@@ -185,18 +185,31 @@ export function StoreProvider({ children, user }: { children: ReactNode; user?: 
 
   useEffect(() => {
     const writer = snapshotWriter(user);
+    let frame: number | undefined;
+    const cancelPreview = () => {
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      frame = undefined;
+    };
     const machine = new LiveSync({
       initial: { etag: snapshot?.etag ?? "", items: snapshot?.items ?? [], errors: snapshot?.errors ?? {} },
-      onPreview: (items) => {
-        // Show the first screen and edits immediately. A fast finish can
-        // supersede work on a larger preview.
-        if (previewLength.current && items.length > previewLength.current) startTransition(() => setLibrary(items));
+      onPreview: (items, singleSource) => {
+        // A single service's titles can sort anywhere in the combined shelf.
+        // Let a combined batch arriving in the same frame take its place.
+        const growing = frame === undefined && previewLength.current && items.length > previewLength.current;
+        cancelPreview();
+        if (singleSource && items.length) {
+          frame = requestAnimationFrame(() => {
+            frame = undefined;
+            setLibrary(items);
+          });
+        } else if (growing) startTransition(() => setLibrary(items));
         else setLibrary(items);
         previewLength.current = items.length;
         setLoaded(false);
         setLibraryFailure("");
       },
       onState: (s) => {
+        cancelPreview();
         setLibrary(s.items);
         setLibraryErrors(s.errors);
         writer.schedule(s);
@@ -224,6 +237,7 @@ export function StoreProvider({ children, user }: { children: ReactNode; user?: 
     sync.current = machine;
     machine.start();
     return () => {
+      cancelPreview();
       writer.cancel();
       machine.destroy();
       sync.current = null;

@@ -62,7 +62,7 @@ const canGet = extract(({ document, window }) => {
   const selected = document.querySelectorAll('main button[data-sel][aria-pressed=true]');
   return document.querySelectorAll("main button[data-sel]").length === 18 &&
     document.querySelectorAll('main button[aria-label*=": not aired"]:disabled').length === 2 &&
-    selected.length === 1 && selected[0].ariaLabel?.startsWith("S02E08 ") === true;
+    selected.length === 1 && selected[0].ariaLabel?.startsWith("Season 2, episode 08, ") === true;
 });
 const getEpisode = clicks.filter(a => typeof a === "object" && "Click" in a &&
   a.Click.fingerprint.textContent?.startsWith("Get S02E08") === true);

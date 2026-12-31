@@ -104,9 +104,9 @@ export function ImportTab({ s, saved, locked, update, onTakeover }: Edit & Takeo
           </Field>
         </>
       )}
-      {st && <Takeover st={st} saved={saved} onTakeover={onTakeover} refresh={() => api.imports().then(setSt)} />}
       {st && st.mode === "native" && <ImportJobs st={st} />}
       {st && (st.mode === "native" || (st.blocklist ?? []).length > 0) && <Blocklist items={st.blocklist ?? []} onRemoved={(id) => setSt({ ...st, blocklist: st.blocklist.filter((b) => b.id !== id) })} />}
+      {st && <Takeover st={st} saved={saved} onTakeover={onTakeover} refresh={() => api.imports().then(setSt)} />}
     </>
   );
 }

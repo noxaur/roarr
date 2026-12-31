@@ -119,6 +119,45 @@ defaults and runs the media verifier on every episode.
 
 Results: [../docs/experiments.md](../docs/experiments.md).
 
+## Lighthouse
+
+From the repository root, use Node 22.19 or newer and set `CHROME_PATH` to a
+Chrome or Chromium executable. The runner also finds the Playwright headless
+shell installed for Bombadil. No Docker stack or running roarr is needed.
+
+```sh
+make build
+npm ci --prefix lab/lighthouse
+out=$(mktemp -d)
+node lab/lighthouse/run.mjs "$out/current"
+```
+
+To compare builds, save the first production bundle before rebuilding. Use
+the same runner, Chrome and fixtures for both. Each output directory must
+be new.
+
+```sh
+cp -R internal/webui/dist "$out/before"
+# Make the change, then build the second version.
+make build
+cp -R internal/webui/dist "$out/after"
+node lab/lighthouse/run.mjs "$out/comparison" "$out/before" "$out/after"
+```
+
+Open `report.md` in the output directory for score ranges, median metrics,
+failed binary checks and links to every raw Lighthouse JSON. Three fresh
+navigations per build and scenario run serially, reversing the build order
+each round. Set `RUNS=1` for a smoke test. Keep the raw reports outside the
+checkout. Run `node --test lab/lighthouse/report.test.mjs` to check aggregation.
+
+The loopback server uses roarr's static handler for both builds and the
+in-memory mock for HTTP and WebSocket APIs. The test covers desktop routes
+and Admin fragments, representative mobile routes and a 2,000-title shelf
+on both devices. A missing page, incorrect tab or incomplete fixture fails
+the run. The mock has synthetic data and no external artwork. The numbers
+measure UI startup under Lighthouse's simulated throttling, excluding real
+upstream latency and production socket compression.
+
 ## qBittorrent storage
 
 Run `sh lab/scripts/qbit-storage.sh` with Docker running. This standalone

@@ -648,7 +648,7 @@ export function Home({ kind }: { kind?: Kind }) {
           </button>
         ))}
         {!complete && library.length > 0 && (
-          <span role="status" className="ml-2 self-center text-[13px] text-muted-foreground">
+          <span role="status" className="ml-2 flex min-h-8 items-center text-[13px] text-muted-foreground">
             Loading titles… {library.length.toLocaleString()}
           </span>
         )}

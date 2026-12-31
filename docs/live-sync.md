@@ -44,8 +44,10 @@ omit the flag because they only understand consecutive batches.
 
 The preview has no etag and contributes nothing to batch offsets or server
 lookups. The combined sort can put those titles anywhere. The browser
-keeps their local edits visible and skips repeats while showing the growing
-prefix, then replaces the entire preview with the complete server copy.
+paints the first service's titles on the next frame so a combined batch
+that arrives in the same frame can take their place without moving links
+under the pointer. It keeps local edits visible and skips repeats while
+showing the growing prefix, then replaces it with the complete server copy.
 
 Each batch carries `items` and their zero-based `offset`. Only the last
 carries `etag` and `errors`. A nonempty `from` and a `remove` list on that

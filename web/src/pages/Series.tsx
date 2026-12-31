@@ -692,6 +692,9 @@ function SeriesView({ d, reload, prefetch, watchFirst }: { d: SeriesDetail; relo
                       {s.episodes.map((e) => {
                         const { swept, st, on } = episodeDisplay(e);
                         const code = label(e.id);
+                        const absolute = d.anime && e.absolute;
+                        const number = absolute || pad(e.number);
+                        const episode = absolute ? code : `${seasonName}, episode ${number}`;
                         const rec = checks.get(e.id);
                         const failed = !!rec && isBlocking(rec);
                         const delay = swept ? (gotHere.indexOf(e) / Math.max(1, gotHere.length)) * 300 : 0;
@@ -702,7 +705,7 @@ function SeriesView({ d, reload, prefetch, watchFirst }: { d: SeriesDetail; relo
                             data-sel={e.aired ? String(e.id) : undefined}
                             disabled={!e.aired}
                             aria-pressed={on}
-                            aria-label={`${code} ${e.title}: ${st === "have" ? "on disk" : st === "live" ? "downloading" : st === "miss" ? "missing" : "not aired"}${failed ? `, ${tag(rec)}` : ""}`}
+                            aria-label={`${episode}, ${e.title}: ${st === "have" ? "on disk" : st === "live" ? "downloading" : st === "miss" ? "missing" : "not aired"}${failed ? `, ${tag(rec)}` : ""}`}
                             title={`${code} ${e.title}${e.file ? `\n${[e.file.quality, e.file.codec, bytes(e.file.size)].filter(Boolean).join(" ")}` : ""}`}
                             onClick={(ev) => {
                               if (pointer.swallowClick()) return;
@@ -720,7 +723,7 @@ function SeriesView({ d, reload, prefetch, watchFirst }: { d: SeriesDetail; relo
                               on && "after:opacity-100",
                             )}
                           >
-                            {d.anime && e.absolute ? e.absolute : pad(e.number)}
+                            {number}
                           </button>
                         );
                       })}

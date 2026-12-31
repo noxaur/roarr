@@ -146,14 +146,14 @@ function AccountMenu({ authMode, mobile }: { authMode: string; mobile?: boolean 
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <button
-          aria-label={`Account menu for ${name}`}
           className={cn(
             "flex cursor-pointer items-center gap-3 rounded-[2px] text-left text-[13px] text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60",
             mobile ? "size-8 justify-center" : "h-6 px-3",
           )}
         >
-          <span className="grid size-6 place-items-center rounded-[2px] bg-accent text-[12px] font-semibold text-foreground uppercase">{name.slice(0, 1)}</span>
-          {!mobile && <span className="min-w-0 flex-1 truncate">{name}</span>}
+          <span aria-hidden className="grid size-6 place-items-center rounded-[2px] bg-accent text-[12px] font-semibold text-foreground uppercase">{name.slice(0, 1)}</span>
+          <span className="sr-only">Account menu for </span>
+          <span className={mobile ? "sr-only" : "min-w-0 flex-1 truncate"}>{name}</span>
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent side={mobile ? "bottom" : "top"} align={mobile ? "end" : "start"} className="w-52">

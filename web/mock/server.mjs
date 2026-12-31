@@ -22,6 +22,19 @@ const movies = [
   { id: 14, title: "Perfect Days", year: 2023, hasFile: false, tmdbId: 976893, queued: true },
 ];
 
+const size = Number(process.env.MOCK_LIBRARY_SIZE || 9);
+if (!Number.isSafeInteger(size) || size < 9) throw new Error("MOCK_LIBRARY_SIZE must be an integer of at least 9");
+while (shows.length + movies.length < size) {
+  const id = 100 + shows.length + movies.length;
+  const title = `Title ${id}`;
+  const year = 1980 + id % 45;
+  if (shows.length > movies.length) {
+    movies.push({ id, title, year, tmdbId: 1_000_000 + id, hasFile: id % 3 !== 0, size: id % 3 ? 5e9 : 0 });
+  } else {
+    shows.push({ id, title, year, status: "ended", seasons: [10], have: [id % 11], queued: [] });
+  }
+}
+
 const pad = (n) => String(n).padStart(2, "0");
 const episodeTotal = (episodes) => episodes.filter((e) => e.hasFile || (e.aired && e.monitored)).length;
 let epId = 1000;
@@ -137,13 +150,19 @@ function wsFrame(text) {
 function wsSend(socket, message) {
   if (socket.destroyed || !socket.writable) return;
   if (socket.streamLibrary && (message.type === "snapshot" || message.type === "patch")) {
-    // A small first batch lets the nine-title fixture exercise the live protocol.
+    // Keep the nine-title fixture streaming too.
     const { items, upsert, etag, errors, from, remove } = message;
     const titles = items ?? upsert;
-    if (titles.length > 4) {
+    let batch = titles.length > 64 ? 64 : 4;
+    if (titles.length > batch) {
       const ordered = [...titles].sort((a, b) => (a.title < b.title ? -1 : a.title > b.title ? 1 : 0));
-      socket.write(wsFrame(JSON.stringify({ type: "batch", offset: 0, items: ordered.slice(0, 4) })));
-      message = { type: "batch", offset: 4, items: ordered.slice(4), etag, errors, from, remove };
+      let offset = 0;
+      while (offset + batch < ordered.length) {
+        socket.write(wsFrame(JSON.stringify({ type: "batch", offset, items: ordered.slice(offset, offset + batch) })));
+        offset += batch;
+        batch = Math.min(4096, batch * 4);
+      }
+      message = { type: "batch", offset, items: ordered.slice(offset), etag, errors, from, remove };
     }
   }
   socket.write(wsFrame(JSON.stringify(message)));
@@ -191,12 +210,13 @@ const activity = {
   errors: {},
 };
 
+const withRequests = process.env.MOCK_REQUESTS === "1";
 const settings = {
   settings: {
     sonarr: { url: "http://sonarr:8989", apiKey: "xxx" },
     radarr: { url: "http://radarr:7878", apiKey: "xxx" },
     prowlarr: { url: "http://prowlarr:9696", apiKey: "xxx" },
-    seerr: { url: "", apiKey: "" },
+    seerr: withRequests ? { url: "http://seerr:5055", apiKey: "xxx" } : { url: "", apiKey: "" },
     jellyfin: { url: "", apiKey: "" },
     qbittorrent: { url: "http://qbit:8080", username: "admin", password: "x" },
     authMode: "none",
@@ -288,7 +308,11 @@ const verifyMessage = () => ({
 const standaloneMode = () => settings.settings.import.mode === "native" && !!settings.settings.import.standalone;
 const appStatus = () => ({ version: "mock", importMode: settings.settings.import.mode, standalone: standaloneMode(), library: keepers(), seerrAutoFetch: settings.settings.behaviour.seerrAutoFetch || standaloneMode(), languages: LANGUAGES });
 const statusMessage = () => ({ type: "status", ...appStatus() });
-const requestsMessage = () => ({ type: "requests", pending: null });
+const seerrConfigured = () => !!settings.settings.seerr?.url?.trim();
+const requests = withRequests ? [
+  { id: 1, status: "pending", kind: "movie", title: "Dune", year: 2021, tmdbId: 438631, requestedBy: "Sam", createdAt: ago(25), available: "pending", inLibrary: false },
+] : [];
+const requestsMessage = () => ({ type: "requests", pending: seerrConfigured() ? requests.filter(r => r.status === "pending").length : null });
 const publishFeed = (message) => {
   for (const socket of liveSockets) wsSend(socket, message);
 };
@@ -705,6 +729,7 @@ async function handle(req, res) {
     json(res, settings);
     publishFeed(verifyMessage());
     publishFeed(statusMessage());
+    publishFeed(requestsMessage());
     return;
   }
   if (route === "GET /api/settings") return json(res, settings);
@@ -794,9 +819,21 @@ async function handle(req, res) {
     startTakeover();
     return json(res, takeoverPlan(), 202);
   }
-  if (route === "GET /api/status") return json(res, { ...appStatus(), services: { prowlarr: { configured: true, ok: true, version: "2.0", ms: 12 }, sonarr: { configured: true, ok: true, version: "4.0", ms: 20 }, radarr: { configured: true, ok: true, version: "6.0", ms: 18 }, seerr: { configured: false, ok: false }, jellyfin: { configured: false, ok: false }, qbittorrent: { configured: true, ok: false, error: "connection refused" } } });
-  if (route === "GET /api/requests") return json(res, { items: [], configured: false, autoFetch: appStatus().seerrAutoFetch });
-  if (/^POST \/api\/requests\/\d+\/(approve|decline)$/.test(route)) return json(res, { error: "seerr is not configured" }, 424);
+  const seerr = seerrConfigured();
+  if (route === "GET /api/status") return json(res, { ...appStatus(), services: { prowlarr: { configured: true, ok: true, version: "2.0", ms: 12 }, sonarr: { configured: true, ok: true, version: "4.0", ms: 20 }, radarr: { configured: true, ok: true, version: "6.0", ms: 18 }, seerr: { configured: seerr, ok: seerr }, jellyfin: { configured: false, ok: false }, qbittorrent: { configured: true, ok: false, error: "connection refused" } } });
+  if (route === "GET /api/requests") {
+    const filter = u.searchParams.get("filter") || "all";
+    const items = seerr ? requests.filter(r => filter === "all" || r.status === filter) : [];
+    return json(res, { items, configured: seerr, autoFetch: appStatus().seerrAutoFetch });
+  }
+  if ((m = route.match(/^POST \/api\/requests\/(\d+)\/(approve|decline)$/))) {
+    if (!seerr) return json(res, { error: "seerr is not configured" }, 424);
+    const request = requests.find(r => r.id === +m[1]);
+    if (!request) return notFound(res, "request not found");
+    request.status = m[2] === "approve" ? "approved" : "declined";
+    publishFeed(requestsMessage());
+    return json(res, { ok: true });
+  }
   if ((m = route.match(/^GET \/api\/profiles\/(tv|movie)$/)) && keepers()[m[1]] === "roarr") return json(res, { error: "roarr has no quality profiles" }, 424);
   if (/^GET \/api\/profiles\/(tv|movie)$/.test(route)) return json(res, { profiles: [{ id: 1, name: "HD-1080p" }, { id: 2, name: "Ultra-HD" }] });
   if (route === "GET /api/discover") {

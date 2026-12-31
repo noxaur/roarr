@@ -3,12 +3,16 @@ import { request } from "node:http";
 import { beforeEach, expect, onTestFinished, test, vi } from "vitest";
 
 let server, base;
-beforeEach(async () => {
+async function startServer() {
   vi.resetModules();
   ({ server } = await import("./server.mjs"));
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   base = `http://127.0.0.1:${server.address().port}/api`;
+}
+
+beforeEach(async () => {
+  await startServer();
   return () => server.close();
 });
 
@@ -18,9 +22,9 @@ async function api(path, body, method = body ? "POST" : "GET") {
   return res.json();
 }
 
-async function live() {
+async function live(query = "") {
   const upgrade = once(server, "upgrade");
-  const ws = new WebSocket(base.replace("http:", "ws:") + "/live");
+  const ws = new WebSocket(base.replace("http:", "ws:") + "/live" + query);
   const messages = on(ws, "message");
   const [, socket] = await upgrade;
   onTestFinished(() => socket.destroy());
@@ -32,6 +36,39 @@ async function live() {
     }
   };
 }
+
+test("large fixture streams the whole library and keeps the request badge in sync", async () => {
+  expect(await api("/requests")).toMatchObject({ configured: false, items: [] });
+  server.close();
+  vi.stubEnv("MOCK_LIBRARY_SIZE", "2000");
+  vi.stubEnv("MOCK_REQUESTS", "1");
+  onTestFinished(() => vi.unstubAllEnvs());
+  await startServer();
+  const next = await live("?stream=1");
+  const items = [];
+  for (const count of [64, 256, 1024, 656]) {
+    const batch = await next("batch");
+    expect(batch.offset).toBe(items.length);
+    expect(batch.items).toHaveLength(count);
+    items.push(...batch.items);
+    expect(!!batch.etag).toBe(items.length === 2000);
+  }
+  expect(new Set(items.map(i => i.key)).size).toBe(2000);
+  expect(items.filter(i => i.kind === "tv")).toHaveLength(1000);
+  expect(await next("requests")).toMatchObject({ pending: 1 });
+  const { items: [request] } = await api("/requests?filter=pending");
+  expect(request.title).toBe("Dune");
+  await api(`/requests/${request.id}/approve`, {});
+  expect(await next("requests")).toMatchObject({ pending: 0 });
+  expect((await api("/requests?filter=pending")).items).toHaveLength(0);
+  expect((await api("/requests?filter=approved")).items).toMatchObject([{ id: request.id }]);
+
+  const { settings } = await api("/settings");
+  await api("/settings", { ...settings, seerr: { url: "", apiKey: "" } }, "PUT");
+  expect(await next("requests")).toMatchObject({ pending: null });
+  expect((await api("/status")).services.seerr.configured).toBe(false);
+  expect(await api("/requests")).toMatchObject({ configured: false, items: [] });
+});
 
 test("re-grab publishes a pending check before the confirmed result", async () => {
   const next = await live();
