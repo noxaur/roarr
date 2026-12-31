@@ -96,10 +96,15 @@ func TestEpisodeSets(t *testing.T) {
 		tag  string
 		want []int
 	}{
+		{"S01E01-03E05", []int{101, 102, 103, 105}},
 		{"S01E01-E03E05", []int{101, 102, 103, 105}},
 		{"S01E01E03-E05", []int{101, 103, 104, 105}},
 		{"S01E01-E03-E05", []int{101, 102, 103, 104, 105}},
 		{"S01E01+E03", sparse},
+		{"S01 (01 and 03)", sparse},
+		{"Season 1 (S01E01-E03)", []int{101, 102, 103}},
+		{"[S01E01] [S02E01]", []int{101, 201}},
+		{"S01-S03 except S01 (E02) + S03", []int{101, 103, 104, 105, 201, 202, 203, 204, 205}},
 		{"S01E01,E03", sparse},
 		{"S01E01.S01E03", sparse},
 		{"S01E02-S01E04", []int{102, 103, 104}},
@@ -116,6 +121,8 @@ func TestEpisodeSets(t *testing.T) {
 		{"S01 except E02-E04", []int{101, 105}},
 		{"S01 except unknown", nil},
 		{"S01 Part 1", nil},
+		{"S01 (Part 1)", nil},
+		{"Season 1 (Part 1 - Episodes 1–3)", []int{101, 102, 103}},
 		{"Complete Series S01 Part 1", nil},
 		{"S01 (Episodes 1 and 3)", sparse},
 		{"S01 (English)", []int{101, 102, 103, 104, 105}},
@@ -152,6 +159,9 @@ func TestAbsoluteCoverage(t *testing.T) {
 	check("03", 21)
 	check("e03", 21)
 	check("(02-03)", 12, 21)
+	check("(01-03) except #02", 11, 21)
+	check("- 03 (S02E01)", 21)
+	check("- 03 (S02E02)")
 	show.Episodes[1].Absolute = 3
 	check("- 02", 12)
 	show.Episodes[1].Absolute = 720
@@ -159,6 +169,7 @@ func TestAbsoluteCoverage(t *testing.T) {
 	check("- 02")
 	show.Episodes[2].Absolute = 720
 	check("- 720")
+	check("S02 #720", 21)
 	show.Episodes[2].Absolute = 16
 	check("- 16", 1)
 	show.Episodes[1].Absolute = 0
@@ -172,12 +183,15 @@ func TestAbsoluteCoverage(t *testing.T) {
 func TestAmbiguousSeasonNumber(t *testing.T) {
 	s := Show{Anime: true, Episodes: []Episode{
 		{ID: 21, Season: 2, Number: 1, Absolute: 6},
+		{ID: 22, Season: 2, Number: 2, Absolute: 7},
 		{ID: 26, Season: 2, Number: 6, Absolute: 11},
+		{ID: 27, Season: 2, Number: 7, Absolute: 12},
 	}}
 	for name, want := range map[string][]int{
-		"[Grp] Show S02 - 06 [1080p]": nil,
-		"[Grp] Show S02 #06 [1080p]":  {21},
-		"[Grp] Show S02E06 [1080p]":   {26},
+		"[Grp] Show S02 - 06 [1080p]":    nil,
+		"[Grp] Show S02 - 06-07 [1080p]": nil,
+		"[Grp] Show S02 #06 [1080p]":     {21},
+		"[Grp] Show S02E06 [1080p]":      {26},
 	} {
 		if got := Covers(Parse(name), s); !slices.Equal(got, want) {
 			t.Errorf("%s covers %v, want %v", name, got, want)

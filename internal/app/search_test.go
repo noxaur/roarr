@@ -357,7 +357,7 @@ func TestNativeSearchChecksBothHybridIDs(t *testing.T) {
 
 func TestSearchSizesMultiEpisodeReleasesByCoverage(t *testing.T) {
 	an := newAnnotator(Target{Kind: media.TV, Series: testShow()}, release.DefaultPrefs(), noLanguages)
-	for tag, allowed := range map[string]bool{"S01E01+E03": true, "S01E01E03": true, "S01E01+E01": false, "S01E01+E99": false} {
+	for tag, allowed := range map[string]bool{"S01E01+E03": true, "S01E01E03": true, "S01E01+E01": false, "S01E01+E99": false, "S01 (01 and 03)": true} {
 		r := an.annotate(arr.SearchResult{Title: "The.Expanse." + tag + ".1080p.WEB-DL", Size: 10e9, Protocol: "torrent", Seeders: ptr(20)}, nil)
 		if r.Rejected == allowed || allowed && !slices.Equal(r.Covers, []int{1, 3}) {
 			t.Errorf("%s covers %v, rejected %v (%v)", tag, r.Covers, r.Rejected, r.Reasons)

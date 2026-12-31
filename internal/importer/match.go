@@ -209,13 +209,13 @@ func FolderSeason(rel string) int {
 func EpisodesOf(rel string, pack release.Info, show release.Show, anime bool) (season int, eps []int, verified bool) {
 	rel = strings.TrimSuffix(strings.ReplaceAll(rel, `\`, "/"), ".!qB")
 	base := path.Base(rel)
-	info := release.Parse(base)
-	if len(info.Seasons) > 1 || info.Complete || info.FullSeason {
-		return 0, nil, false // a placement represents specific episodes in one season
-	}
 	dirSeason := FolderSeason(rel)
 	if dirSeason < 0 && len(pack.Seasons) == 1 {
 		dirSeason = pack.Seasons[0]
+	}
+	info := release.ParseInSeason(base, dirSeason)
+	if len(info.Seasons) > 1 || info.Complete || info.FullSeason {
+		return 0, nil, false // a placement represents specific episodes in one season
 	}
 	switch {
 	case len(info.Seasons) > 0 && len(info.Episodes) > 0:
@@ -224,16 +224,14 @@ func EpisodesOf(rel string, pack release.Info, show release.Show, anime bool) (s
 		info.Seasons, info.Episodes, info.Absolute = []int{dirSeason}, info.Absolute, nil
 	case len(info.Absolute) > 0:
 	case dirSeason >= 0:
-		if ns := release.EpisodesInSeason(base, dirSeason); len(ns) > 0 {
-			info.Seasons, info.Episodes = []int{dirSeason}, ns
-		} else if n := leadingNumber(base); n > 0 {
+		if n := leadingNumber(base); n > 0 {
 			info.Seasons, info.Episodes = []int{dirSeason}, []int{n}
 		}
 	}
 	if len(info.Episodes) == 0 && len(info.Absolute) == 0 {
 		return 0, nil, false // a file never stands for a whole season
 	}
-	if len(info.Seasons) > 0 && len(info.Episodes) > 0 {
+	if len(info.Seasons) > 0 && len(info.Episodes) > 0 && !info.UsesAbsolute() {
 		// Explicit numbers in the name are kept as they are, even the ones
 		// the metadata does not list (yet): a S01E01E02 file holds E02 too.
 		season = info.Seasons[0]

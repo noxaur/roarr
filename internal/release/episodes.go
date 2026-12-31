@@ -8,38 +8,43 @@ import (
 )
 
 const (
-	episodeTag = `E(?:p(?:isode)?s?)?\s*(\d{1,4}(?:E\d{1,4})*)`
+	episodeRun = `(\d{1,4}(?:E\d{1,4})*)`
+	episodeTag = `E(?:p(?:isode)?s?)?\s*` + episodeRun
 	seasonTag  = `(?:S(?:easons?\s*)?(\d{1,2})(?:[ -]*` + episodeTag + `)?|(\d{1,2})x(\d{2,3})|Special\s+(\d{1,3}))`
 	listJoin   = `(?:\+(?:\s*(?:movies?|ovas?|oads?)\s*\+)*|&|and|,)`
 )
 
 var (
-	firstTag       = regexp.MustCompile(`(?i)\b` + seasonTag + `\b`)
-	nextTag        = regexp.MustCompile(`(?i)^\s*(?:(-|~|to)|(` + listJoin + `))?\s*(?:` + seasonTag + `|` + episodeTag + `|(\d{1,4}))\b`)
-	partTag        = regexp.MustCompile(`(?i)^[ -]*(?:(?:part|pt)\s*(?:\d+|[ivx]+|one|two)?|partial)\b`)
-	subsetTag      = regexp.MustCompile(`(?i)^\s*[\[(]\s*(?:(E(?:p(?:isode)?s?)?\s*\d)|(\d{1,4})\s*[-~,+&])`)
-	episodeOnlyTag = regexp.MustCompile(`(?i)\b` + episodeTag + `\b`)
-	exceptTag      = regexp.MustCompile(`(?i)\b(?:except|excluding)\b`)
+	firstTag          = regexp.MustCompile(`(?i)\b` + seasonTag + `\b`)
+	nextTag           = regexp.MustCompile(`(?i)^[\s)\]]*(?:([-–~]|to)|(` + listJoin + `))?[\s(\[]*(?:` + seasonTag + `|` + episodeTag + `|` + episodeRun + `)\b`)
+	partTag           = regexp.MustCompile(`(?i)^[ -]*(?:[\[(]\s*)?(?:(?:part|pt)\s*(?:\d+|[ivx]+|one|two)?|partial)\b[\])]?`)
+	subsetTag         = regexp.MustCompile(`(?i)^\s*[\[(]\s*(\d{1,4})\s*(?:[-–~,+&]|and\b|to\b)`)
+	episodeOnlyTag    = regexp.MustCompile(`(?i)\b` + episodeTag + `\b`)
+	absoluteException = regexp.MustCompile(`^#(\d{1,4})(?:\s*[-–~]\s*#?(\d{1,4}))?\b`)
+	exceptTag         = regexp.MustCompile(`(?i)\b(?:except|excluding)\b`)
 )
 
-// A nil list means the whole season. Keep the common single-season list
-// in Info.Episodes. Only mixed packs need lists for subsequent seasons.
+// A nil list means the whole season. An empty list is a part with
+// unknown contents. Its season still helps place numbered files.
 type seasonSet map[int][]int
 
 func (i *Info) addSeason(sn int, episodes []int) {
 	if !slices.Contains(i.Seasons, sn) {
 		i.Seasons = append(i.Seasons, sn)
 	}
-	if len(episodes) == 0 {
+	if episodes == nil {
 		return
 	}
+	if prev := i.episodesIn(sn); prev != nil {
+		episodes = append(prev, episodes...)
+	}
 	if sn == i.Seasons[0] {
-		i.Episodes = append(i.Episodes, episodes...)
+		i.Episodes = episodes
 	} else {
 		if i.other == nil {
 			i.other = seasonSet{}
 		}
-		i.other[sn] = append(i.other[sn], episodes...)
+		i.other[sn] = episodes
 	}
 }
 
@@ -53,34 +58,41 @@ func (i *Info) parseSeasons(s string, anime bool) (start, end int) {
 	start, end = loc[0], loc[0]
 	season, previous := -1, -1
 	for {
-		m := nextTag.FindStringSubmatch(s[end:])
+		rest := s[end:]
+		m := nextTag.FindStringSubmatchIndex(rest)
 		if m == nil {
 			break
 		}
-		span := m[1] != ""
+		field := func(n int) string {
+			if m[2*n] < 0 {
+				return ""
+			}
+			return rest[m[2*n]:m[2*n+1]]
+		}
+		span, list := field(1) != "", field(2) != ""
 		sn, ep := season, ""
 		switch {
-		case m[3] != "":
-			sn, ep = atoi(m[3]), m[4]
-		case m[5] != "":
-			sn, ep = atoi(m[5]), m[6]
-		case m[7] != "":
-			sn, ep = 0, m[7]
-		case m[8] != "":
-			ep = m[8]
-		case !span && m[2] == "":
+		case field(3) != "": // S01 or S01E02
+			sn, ep = atoi(field(3)), field(4)
+		case field(5) != "": // 1x02
+			sn, ep = atoi(field(5)), field(6)
+		case field(7) != "":
+			sn, ep = 0, field(7)
+		case field(8) != "":
+			ep = field(8)
+		case !span && !list:
 			return start, end
 		case previous >= 0:
-			if n := atoi(m[9]); isYear(n) || isResolution(n) {
+			ep = field(9)
+			if n := atoi(ep); isYear(n) || isResolution(n) {
 				return start, end
 			}
-			ep = m[9]
-		case len(m[9]) <= 2:
-			sn = atoi(m[9])
+		case len(field(9)) <= 2:
+			sn = atoi(field(9))
 		default:
 			return start, end
 		}
-		end += len(m[0])
+		end += m[1]
 		if ep == "" {
 			if span && previous < 0 {
 				for n := season + 1; n < sn; n++ {
@@ -94,16 +106,16 @@ func (i *Info) parseSeasons(s string, anime bool) (start, end int) {
 			end += len(part)
 			sub := subsetTag.FindStringSubmatchIndex(s[end:])
 			switch {
-			case sub != nil && sub[2] >= 0:
-				end += sub[2] // parse the E... list on the next iteration
 			case sub != nil && (!anime || part != ""):
-				previous = atoi(s[end+sub[4] : end+sub[5]])
-				end += sub[5]
+				previous = atoi(s[end+sub[2] : end+sub[3]])
+				end += sub[3]
 				if isYear(previous) || isResolution(previous) {
 					return start, end
 				}
 				i.addSeason(sn, []int{previous})
-			case part == "":
+			case part != "":
+				i.addSeason(sn, []int{})
+			default:
 				i.addSeason(sn, nil)
 			}
 			continue
@@ -124,21 +136,6 @@ func (i *Info) parseSeasons(s string, anime bool) (start, end int) {
 	return start, end
 }
 
-// EpisodesInSeason applies the same list grammar to "Season 2/E01+E03.mkv".
-func EpisodesInSeason(name string, season int) []int {
-	s := sepRe.ReplaceAllString(name, " ")
-	loc := episodeOnlyTag.FindStringIndex(s)
-	if loc == nil {
-		return nil
-	}
-	var info Info
-	info.parseSeasons("S"+strconv.Itoa(season)+s[loc[0]:], false)
-	if len(info.Seasons) != 1 {
-		return nil
-	}
-	return info.Episodes
-}
-
 func (i *Info) episodesIn(sn int) []int {
 	if len(i.Seasons) > 0 && sn == i.Seasons[0] {
 		return i.Episodes
@@ -150,11 +147,21 @@ func (i *Info) episodesIn(sn int) []int {
 // enumeration says nothing about other files found in the download.
 func (i *Info) Excludes(season, number int) bool {
 	episodes, ok := i.except[season]
-	return ok && (len(episodes) == 0 || slices.Contains(episodes, number))
+	return ok && (episodes == nil || slices.Contains(episodes, number))
 }
 
 func (i *Info) parseExceptions(s string) bool {
 	s = strings.TrimSpace(s)
+	if len(i.Absolute) > 0 {
+		if m := absoluteException.FindStringSubmatch(s); m != nil {
+			first, last := atoi(m[1]), atoi(m[1])
+			if m[2] != "" {
+				last = atoi(m[2])
+			}
+			i.Absolute = slices.DeleteFunc(i.Absolute, func(n int) bool { return first <= n && n <= last })
+			return len(i.Absolute) > 0
+		}
+	}
 	if len(i.Seasons) == 1 && (strings.HasPrefix(s, "E") || strings.HasPrefix(s, "e")) {
 		s = "S" + strconv.Itoa(i.Seasons[0]) + " " + s
 	}
@@ -164,7 +171,11 @@ func (i *Info) parseExceptions(s string) bool {
 	}
 	i.except = seasonSet{}
 	for _, sn := range excluded.Seasons {
-		i.except[sn] = excluded.episodesIn(sn)
+		eps := excluded.episodesIn(sn)
+		if eps != nil && len(eps) == 0 {
+			return false
+		}
+		i.except[sn] = eps
 	}
 	return true
 }
