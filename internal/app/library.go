@@ -74,6 +74,7 @@ type Library struct {
 	started, published uint64
 	retryOnError       uint64
 	errors             map[string]string
+	coldTV, coldMovies bool
 	kick               chan struct{}
 	subs               map[chan Patch]struct{}
 	last               Patch
@@ -82,6 +83,7 @@ type Library struct {
 func newLibrary(a *App) *Library {
 	return &Library{
 		app: a, errors: map[string]string{},
+		coldTV: true, coldMovies: true,
 		kick: make(chan struct{}, 1), subs: map[chan Patch]struct{}{},
 	}
 }
@@ -170,9 +172,11 @@ func (l *Library) changeSources(old, next *Clients) {
 	}
 	errs := maps.Clone(l.errors)
 	if tv {
+		l.coldTV = l.coldTV && old.Sonarr == nil
 		delete(errs, "sonarr")
 	}
 	if movie {
+		l.coldMovies = l.coldMovies && old.Radarr == nil
 		delete(errs, "radarr")
 	}
 	var kept []LibraryItem
@@ -199,7 +203,18 @@ func (l *Library) retryFailedLoad() {
 	defer l.mu.Unlock()
 	if l.started > l.published {
 		l.retryOnError = l.started
-	} else if len(l.errors) > 0 {
+	} else {
+		l.retryAfterDiscoveryLocked()
+	}
+}
+
+func (l *Library) coldFailuresLocked() (bool, bool) {
+	return l.coldTV && l.errors["sonarr"] != "", l.coldMovies && l.errors["radarr"] != ""
+}
+
+func (l *Library) retryAfterDiscoveryLocked() {
+	// Startup retries already cover cold failures without querying healthy sources.
+	if tv, movies := l.coldFailuresLocked(); !tv && !movies && len(l.errors) > 0 {
 		l.Refresh(context.Background())
 	}
 }
@@ -218,7 +233,21 @@ func requireList[T any](items []T, err error) ([]T, error) {
 
 // Load reloads synchronously.
 func (l *Library) Load(ctx context.Context) {
+	l.load(ctx, false)
+}
+
+// load reports whether any source still hasn't answered since startup.
+func (l *Library) load(ctx context.Context, retry bool) bool {
 	l.mu.Lock()
+	loadTV, loadMovies := true, true
+	if retry {
+		loadTV, loadMovies = l.coldFailuresLocked()
+		// A partial retry must never supersede a full refresh in flight.
+		if l.started != l.published || !loadTV && !loadMovies {
+			l.mu.Unlock()
+			return loadTV || loadMovies
+		}
+	}
 	l.started++
 	load := l.started
 	l.mu.Unlock()
@@ -230,10 +259,10 @@ func (l *Library) Load(ctx context.Context) {
 		movies              []arr.Movie
 		seriesErr, movieErr error
 	)
-	if c.Sonarr != nil {
+	if loadTV && c.Sonarr != nil {
 		wg.Go(func() { series, seriesErr = requireList(c.Sonarr.AllSeries(ctx)) })
 	}
-	if c.Radarr != nil {
+	if loadMovies && c.Radarr != nil {
 		wg.Go(func() { movies, movieErr = requireList(c.Radarr.Movies(ctx)) })
 	}
 	wg.Wait()
@@ -258,19 +287,40 @@ func (l *Library) Load(ctx context.Context) {
 		it.Source = movie
 		items = append(items, it)
 	}
-	items = l.app.appendNativeItems(items)
+	if !retry {
+		items = l.app.appendNativeItems(items)
+	}
 	l.mu.Lock()
 	if load > l.published {
 		l.published = load
-		l.applyLocked(items, errs)
-		if load == l.retryOnError && len(errs) > 0 {
-			l.Refresh(ctx)
+		l.coldTV = l.coldTV && series == nil
+		l.coldMovies = l.coldMovies && movies == nil
+		if retry {
+			// A cold source has never supplied rows. All existing rows stay.
+			next := maps.Clone(l.errors)
+			if loadTV {
+				delete(next, "sonarr")
+			}
+			if loadMovies {
+				delete(next, "radarr")
+			}
+			maps.Copy(next, errs)
+			if !maps.Equal(next, l.errors) {
+				l.installLocked(append(items, l.items...), next)
+			}
+		} else {
+			l.applyLocked(items, errs)
+		}
+		if load == l.retryOnError {
+			l.retryAfterDiscoveryLocked()
 		}
 	}
+	coldTV, coldMovies := l.coldFailuresLocked()
 	l.mu.Unlock()
 	for k, v := range errs {
 		slog.Warn("library refresh failed", "service", k, "err", v)
 	}
+	return coldTV || coldMovies
 }
 
 // applyLocked installs a freshly loaded library and delivers the change to
@@ -377,16 +427,41 @@ func sortKey(it LibraryItem) string {
 }
 
 func (l *Library) loop(ctx context.Context) {
-	l.Load(ctx)
+	if ctx.Err() != nil {
+		return
+	}
+	// Publishing an empty snapshot before discovery would clear a cached shelf.
+	if l.app.C().waitingForLibrary(l.app.Settings.Get()) {
+		select {
+		case <-ctx.Done():
+			return
+		case <-l.kick:
+		}
+	}
+	cold := l.load(ctx, false)
 	t := time.NewTicker(90 * time.Second)
 	defer t.Stop()
+	backoff := time.Second
 	for {
+		var retry <-chan time.Time
+		if cold && backoff > 0 && backoff <= 32*time.Second {
+			retry = time.After(backoff)
+		}
+		retryOnly := false
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+			backoff = 0
+		case <-retry:
+			retryOnly = true
+			backoff *= 2
 		case <-l.kick:
-			time.Sleep(300 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(300 * time.Millisecond):
+			}
 			// This load covers kicks during the delay. Keep any that arrive during Load.
 			select {
 			case <-l.kick:
@@ -394,7 +469,7 @@ func (l *Library) loop(ctx context.Context) {
 			}
 		}
 		lctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		l.Load(lctx)
+		cold = l.load(lctx, retryOnly)
 		cancel()
 	}
 }
