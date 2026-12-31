@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/noxaur/roarr/internal/importer"
 	"github.com/noxaur/roarr/internal/media"
 	"github.com/noxaur/roarr/internal/verify"
 )
@@ -327,7 +328,7 @@ func TestProcessReplacesOriginal(t *testing.T) {
 	f := &fakeRunner{outSize: 400, outProbe: probeJSON("av1", 100, 2, 3, 4, "")}
 	m, j, path := setup(t, f, 1000, probeJSON("hevc", 100, 2, 3, 4, ""))
 	var done Job
-	m.OnDone(func(j Job) { done = j })
+	m.OnDone(func(j Job, _, _ os.FileInfo) { done = j })
 	m.process(context.Background(), j, m.opts, EncSVT)
 	if j.State != Done || size(t, path) != 400 || j.SavedBytes != 600 || m.saved != 600 {
 		t.Fatalf("state %s (%s), size %d, saved %d", j.State, j.Message, size(t, path), j.SavedBytes)
@@ -869,7 +870,7 @@ func TestBackupCleanupFailurePreservesProofAndRescans(t *testing.T) {
 	m, j, path, f := setupConversion(t)
 	bak, tmp := backupPath(path), tempPath(path)
 	var rescans int
-	m.OnDone(func(Job) { rescans++ })
+	m.OnDone(func(Job, os.FileInfo, os.FileInfo) { rescans++ })
 	m.removeBackupFn = func(string) error { return os.ErrPermission }
 	m.enc = EncSVT
 	m.startReady(context.Background())
@@ -878,7 +879,7 @@ func TestBackupCleanupFailurePreservesProofAndRescans(t *testing.T) {
 		t.Fatalf("job %+v, rescans %d", j, rescans)
 	}
 	again := New(f, testTools, filepath.Dir(m.path))
-	again.OnDone(func(Job) { rescans++ })
+	again.OnDone(func(Job, os.FileInfo, os.FileInfo) { rescans++ })
 	again.removeBackupFn = m.removeBackupFn
 	again.recoverSwaps()
 	result, err := os.Lstat(tmp)
@@ -964,5 +965,45 @@ func TestLiveOutputLinkWithoutBackup(t *testing.T) {
 	}
 	if size(t, path) != 1000 || size(t, tmp) != 1000 {
 		t.Error("the library link lost its only target")
+	}
+}
+
+func TestConvertedNativeVideoAcceptsLateTrack(t *testing.T) {
+	m, j, src, f := setupConversion(t)
+	dir := t.TempDir()
+	st, err := importer.OpenStore(filepath.Join(dir, "library.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := importer.Config{MovieRoot: dir}
+	im := importer.New(cfg, st, nil)
+	req := importer.Request{Title: importer.Title{Kind: media.Movie, Title: "Film", TmdbID: 1}, Hash: "hash", Release: "Film", Placement: importer.Placement{Video: importer.SourceFile{Rel: "Film.mkv", Path: src}}}
+	res, err := im.Import(t.Context(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.Path = res.Path
+	f.probes[j.Path] = f.probes[src]
+	m.OnDone(func(job Job, input, output os.FileInfo) {
+		if err := st.Converted(job.Path, input, output); err != nil {
+			t.Fatal(err)
+		}
+	})
+	m.process(t.Context(), j, m.opts, EncSVT)
+	if j.State != Done {
+		t.Fatalf("conversion: %+v", j)
+	}
+	st, err = importer.OpenStore(filepath.Join(dir, "library.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	im = importer.New(cfg, st, nil)
+	sub := importer.SubtitleRef{File: importer.SourceFile{Rel: "Film.srt", Path: src + ".srt"}}
+	if err := os.WriteFile(sub.File.Path, []byte("sub"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	placed, _, err := im.AddSubtitles(j.Path, req.Hash, req.Release, []importer.SubtitleRef{sub})
+	if err != nil || len(placed) != 1 {
+		t.Fatalf("late track: %v, %v", placed, err)
 	}
 }

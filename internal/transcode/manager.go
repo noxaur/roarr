@@ -97,7 +97,7 @@ type Manager struct {
 	path    string // state file
 	loadErr error  // input could not be read or moved aside
 	tools   verify.Tools
-	onDone  func(Job)
+	onDone  func(Job, os.FileInfo, os.FileInfo)
 
 	mu      sync.Mutex
 	opts    Options
@@ -143,7 +143,7 @@ func New(r Runner, tools verify.Tools, dir string) *Manager {
 }
 
 // OnDone registers a callback for files that were replaced by a smaller one.
-func (m *Manager) OnDone(f func(Job)) { m.onDone = f }
+func (m *Manager) OnDone(f func(Job, os.FileInfo, os.FileInfo)) { m.onDone = f }
 
 func (m *Manager) SetOptions(o Options) {
 	m.mu.Lock()
@@ -622,11 +622,12 @@ func (m *Manager) process(ctx context.Context, j *Job, opts Options, enc string)
 	installed = true
 	expected = ost // a repeated event must not requeue our own output
 	warning := m.cleanupSwap(path)
-	m.converted(j, src.Size, out.Size, warning)
+	m.converted(j, st, ost, warning)
 	slog.Info("transcode: converted", "file", filepath.Base(path), "saved", src.Size-out.Size, "encoder", enc)
 }
 
-func (m *Manager) converted(j *Job, before, after int64, warning string) {
+func (m *Manager) converted(j *Job, input, result os.FileInfo, warning string) {
+	before, after := input.Size(), result.Size()
 	saved := before - after
 	m.mu.Lock()
 	m.saved += saved
@@ -634,7 +635,7 @@ func (m *Manager) converted(j *Job, before, after int64, warning string) {
 	m.mu.Unlock()
 	m.finish(j, Done, warning)
 	if m.onDone != nil {
-		m.onDone(*j)
+		m.onDone(*j, input, result)
 	}
 }
 
@@ -762,7 +763,7 @@ func (m *Manager) recoverSwaps() {
 				// Died after the result was linked in: finish the swap.
 				warning := m.cleanupSwap(path)
 				if waiting {
-					m.converted(j, old.Size(), cur.Size(), warning)
+					m.converted(j, old, cur, warning)
 					waiting, changed = false, true
 					slog.Info("transcode: finished an interrupted swap", "file", filepath.Base(path), "saved", old.Size()-cur.Size())
 				} else if j.State == Done && j.Message != warning {
