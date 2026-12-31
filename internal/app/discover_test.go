@@ -20,54 +20,64 @@ import (
 
 func TestDiscover(t *testing.T) {
 	const (
-		primary = `{"results":[{"id":2,"mediaType":"movie","title":"Solar","voteAverage":8,"mediaInfo":{"status":2}}]}`
-		show    = `[{"title":"Solar stories","tvdbId":101}]`
-		movie   = `[{"title":"Solar","tmdbId":2}]`
-		down    = "unavailable"
-		ms      = time.Millisecond
+		primary = `{"results":[
+			{"id":2,"mediaType":"movie","title":"Solar","voteAverage":8,"mediaInfo":{"status":2}},
+			{"id":3,"mediaType":"tv","name":"Solar stories","posterPath":"/sun.jpg","firstAirDate":"2019-05-02","mediaInfo":{"tvdbId":101}}
+		]}`
+		show  = `[{"title":"Solar stories","tvdbId":101}]`
+		movie = `[{"title":"Solar","tmdbId":2}]`
+		down  = "unavailable"
+		ms    = time.Millisecond
 	)
-	ranked := []DiscoverItem{{Kind: media.Movie, Title: "Solar", TmdbID: 2, Rating: 8, Requested: true}}
+	ranked := []DiscoverItem{
+		{Kind: media.Movie, Title: "Solar", TmdbID: 2, Rating: 8, Requested: true},
+		{Kind: media.TV, Title: "Solar stories", Year: 2019, Poster: "https://image.tmdb.org/t/p/w342/sun.jpg", TmdbID: 3, TvdbID: 101, InLibrary: true, LibraryID: 7},
+	}
 	fallback := []DiscoverItem{
 		{Kind: media.TV, Title: "Solar stories", TvdbID: 101, InLibrary: true, LibraryID: 7},
 		{Kind: media.Movie, Title: "Solar", TmdbID: 2},
 	}
+	type counts struct{ seerr, sonarr, radarr, canceled int32 }
 	for _, tc := range []struct {
 		name                  string
 		seerrDelay            time.Duration
 		seerr, sonarr, radarr string
 		want                  []DiscoverItem
 		elapsed               time.Duration
-		arrCalls, canceled    int32
+		requests              counts
 	}{
-		{"healthy", 290 * ms, primary, show, movie, ranked, 290 * ms, 0, 0},
-		{"empty Seerr result", 100 * ms, `{"results":[]}`, show, movie, nil, 100 * ms, 0, 0},
-		{"only Seerr", time.Second, primary, "", "", ranked, time.Second, 0, 0},
-		{"Seerr wins after lookups start", 400 * ms, primary, show, movie, ranked, 400 * ms, 2, 2},
-		{"stalled Seerr", 30 * time.Second, primary, show, movie, fallback, 425 * ms, 2, 1},
-		{"early failure", 10 * ms, down, show, movie, fallback, 85 * ms, 2, 0},
-		{"failure during lookups", 400 * ms, down, show, movie, fallback, 425 * ms, 2, 0},
-		{"empty fallback", time.Second, primary, "[]", "[]", ranked, time.Second, 2, 0},
-		{"both failed", time.Second, primary, down, down, ranked, time.Second, 2, 0},
-		{"Radarr failed", time.Second, primary, show, down, ranked, time.Second, 2, 0},
-		{"Sonarr failed", time.Second, primary, down, movie, ranked, time.Second, 2, 0},
-		{"late failure keeps partial results", time.Second, down, show, down, fallback[:1], time.Second, 2, 0},
-		{"only Sonarr", time.Second, primary, show, "", ranked, time.Second, 0, 0},
-		{"only Radarr after failure", time.Second, down, "", movie, fallback[1:], 1075 * ms, 1, 0},
-		{"no Seerr", 0, "", show, movie, fallback, 75 * ms, 2, 0},
+		{"healthy", 290 * ms, primary, show, movie, ranked, 290 * ms, counts{1, 0, 0, 0}},
+		{"empty Seerr result", 100 * ms, `{"results":[]}`, show, movie, nil, 100 * ms, counts{1, 0, 0, 0}},
+		{"only Seerr", time.Second, primary, "", "", ranked, time.Second, counts{1, 0, 0, 0}},
+		{"Seerr wins after lookups start", 400 * ms, primary, show, movie, ranked, 400 * ms, counts{1, 1, 1, 2}},
+		{"stalled Seerr", 30 * time.Second, primary, show, movie, fallback, 425 * ms, counts{1, 1, 1, 1}},
+		{"early failure", 10 * ms, down, show, movie, fallback, 85 * ms, counts{1, 1, 1, 0}},
+		{"failure during lookups", 400 * ms, down, show, movie, fallback, 425 * ms, counts{1, 1, 1, 0}},
+		{"empty fallback", time.Second, primary, "[]", "[]", ranked, time.Second, counts{1, 1, 1, 0}},
+		{"both failed", time.Second, primary, down, down, ranked, time.Second, counts{1, 1, 1, 0}},
+		{"Radarr failed", time.Second, primary, show, down, ranked, time.Second, counts{1, 1, 1, 0}},
+		{"Sonarr failed", time.Second, primary, down, movie, ranked, time.Second, counts{1, 1, 1, 0}},
+		{"late failure keeps partial results", time.Second, down, show, down, fallback[:1], time.Second, counts{1, 1, 1, 0}},
+		{"deadline keeps partial results", 30 * time.Second, primary, show, down, fallback[:1], 15 * time.Second, counts{1, 1, 1, 1}},
+		{"one empty lookup is still healthy", 30 * time.Second, primary, "[]", movie, fallback[1:], 425 * ms, counts{1, 1, 1, 1}},
+		{"only Sonarr", time.Second, primary, show, "", ranked, time.Second, counts{1, 0, 0, 0}},
+		{"only Radarr after failure", time.Second, down, "", movie, fallback[1:], 1075 * ms, counts{1, 0, 1, 0}},
+		{"no Seerr", 0, "", show, movie, fallback, 75 * ms, counts{0, 1, 1, 0}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				var calls, canceled atomic.Int32
+				var seerrCalls, sonarrCalls, radarrCalls, canceled atomic.Int32
 				handler := handlerTransport(func(w http.ResponseWriter, r *http.Request) {
 					delay, body := 75*ms, tc.seerr
 					switch r.URL.Path {
 					case "/api/v1/search":
+						seerrCalls.Add(1)
 						delay = tc.seerrDelay
 					case "/api/v3/series/lookup":
-						calls.Add(1)
+						sonarrCalls.Add(1)
 						body = tc.sonarr
 					case "/api/v3/movie/lookup":
-						calls.Add(1)
+						radarrCalls.Add(1)
 						body = tc.radarr
 					default:
 						t.Errorf("unexpected request %s", r.URL)
@@ -99,14 +109,17 @@ func TestDiscover(t *testing.T) {
 				a := testApp(t, c)
 				a.Library = newLibrary(a)
 				a.Library.apply([]LibraryItem{{Key: "tv:7", Kind: media.TV, ID: 7, TvdbID: 101}}, nil)
+				ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+				defer cancel()
 				start := time.Now()
-				got, err := a.Discover(t.Context(), "Solar")
+				got, err := a.Discover(ctx, "Solar")
 				synctest.Wait()
 				if err != nil || !slices.Equal(got, tc.want) || time.Since(start) != tc.elapsed {
 					t.Errorf("got %+v, %v in %v, want %+v in %v", got, err, time.Since(start), tc.want, tc.elapsed)
 				}
-				if calls.Load() != tc.arrCalls || canceled.Load() != tc.canceled {
-					t.Errorf("got %d Arr requests and %d cancellations, want %d and %d", calls.Load(), canceled.Load(), tc.arrCalls, tc.canceled)
+				gotCalls := counts{seerrCalls.Load(), sonarrCalls.Load(), radarrCalls.Load(), canceled.Load()}
+				if gotCalls != tc.requests {
+					t.Errorf("requests = %+v, want %+v", gotCalls, tc.requests)
 				}
 			})
 		})

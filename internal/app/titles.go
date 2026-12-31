@@ -743,14 +743,21 @@ func (a *App) Discover(ctx context.Context, q string) ([]DiscoverItem, error) {
 			}
 			return out, nil
 		}
-		if ctx.Err() != nil || (c.Sonarr == nil && c.Radarr == nil) {
+		if ready != nil {
+			<-ready
+			// A deadline can still leave useful hits from one service.
+			if ctx.Err() == context.DeadlineExceeded && len(items) == 0 {
+				return nil, err
+			}
+		} else if ctx.Err() != nil || (c.Sonarr == nil && c.Radarr == nil) {
 			return nil, err
 		}
 	}
-	if ready != nil {
-		<-ready
-	} else {
+	if ready == nil {
 		items, lookupErr = a.discoverArr(ctx, c, q)
+	}
+	if ctx.Err() == context.Canceled {
+		return nil, context.Canceled
 	}
 	// Without Seerr, keep any hits even if one lookup failed.
 	if len(items) > 0 {
