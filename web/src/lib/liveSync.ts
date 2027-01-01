@@ -325,8 +325,9 @@ export class LiveSync {
       return;
     }
     if (result.changed) {
-      // Cached title details can predate a local edit or belong to a different library.
-      if (this.optimistic || msg.type === "snapshot" || (msg.type === "patch" && (!msg.from || msg.remove.length))) forgetTitles();
+      // Cached details can predate an edit made locally or while disconnected.
+      const replay = this.status === "connecting" && msg.type === "patch" && msg.upsert.length > 0;
+      if (this.optimistic || replay || msg.type === "snapshot" || (msg.type === "patch" && (!msg.from || msg.remove.length))) forgetTitles();
       this.optimistic = undefined;
       this.resetPreview();
       this.state = result.state;
