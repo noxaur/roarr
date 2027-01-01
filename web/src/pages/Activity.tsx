@@ -1,14 +1,14 @@
-import { memo, useCallback } from "react";
+import { memo, useCallback, useLayoutEffect, useRef } from "react";
 import { Ban, ExternalLink, ListChecks, MoreHorizontal, RefreshCw, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { api, type ActivityItem, type VerifyRecord, type WatchJob } from "@/lib/api";
 import { autoGet, errText, withPick } from "@/lib/actions";
 import { bytes, epCode, pct, speed } from "@/lib/format";
 import { Link, useRouter } from "@/lib/router";
-import { downloadGroups, downloadMessages, retryRequest, statusText } from "@/lib/activity";
+import { downloadGroups, downloadMessages, retryRequest, sameCheck, statusText } from "@/lib/activity";
 import { useActivity, useStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
-import { headline, hrefOf, isBlocking, isFlagged, tag } from "@/lib/verify";
+import { headline, hrefOf, isBlocking, tag } from "@/lib/verify";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { useConfirm } from "@/components/Confirm";
@@ -22,8 +22,14 @@ export function ActivityPage() {
   const confirm = useConfirm();
   const remove = useRemoveDownload();
 
+  // A library patch can change a retry target without changing any visible row.
+  const latestLibrary = useRef(library);
+  useLayoutEffect(() => {
+    latestLibrary.current = library;
+  }, [library]);
+
   const retry = useCallback(async (item: ActivityItem) => {
-    const request = retryRequest(item, library);
+    const request = retryRequest(item, latestLibrary.current);
     if (!request) {
       toast.error("Couldn’t identify the download. Pick a release manually from the menu.");
       return;
@@ -46,7 +52,7 @@ export function ActivityPage() {
     const res = await autoGet(request, item.title);
     reloadActivity();
     if (res) setTimeout(() => reloadLibrary(), 1500);
-  }, [confirm, library, reloadActivity, reloadLibrary]);
+  }, [confirm, reloadActivity, reloadLibrary]);
 
   const { attention, rest, done, recOf, needs } = downloadGroups(activity, verify);
 
@@ -152,7 +158,7 @@ const Row = memo(function Row({ a, rec, attention, onRemove, onRetry }: RowProps
           <span className="text-sm font-medium">{title}</span>
           {a.subtitle && <span className="font-mono text-xs text-muted-foreground">{a.subtitle}</span>}
           {status && <span className={cn("text-xs", attention ? "text-bad" : "text-muted-foreground")}>{status}</span>}
-          {rec && isFlagged(rec) && !failed && <VerdictBadge r={rec} />}
+          {rec && !failed && <VerdictBadge r={rec} />}
         </div>
         {failed ? (
           <VerdictChecks r={rec} className="mt-2" />
@@ -193,7 +199,8 @@ const Row = memo(function Row({ a, rec, attention, onRemove, onRetry }: RowProps
       <div className="col-start-2 row-start-1 self-start md:col-start-3 md:self-center">{menu}</div>
     </div>
   );
-});
+}, (prev, next) => prev.a === next.a && prev.attention === next.attention &&
+  prev.onRemove === next.onRemove && prev.onRetry === next.onRetry && sameCheck(prev.rec, next.rec));
 
 /** A finished download that failed its check: same row shape, verdict actions. */
 const CheckRow = memo(function CheckRow({ r }: { r: VerifyRecord }) {
@@ -220,7 +227,7 @@ const CheckRow = memo(function CheckRow({ r }: { r: VerifyRecord }) {
       <VerdictActions r={r} />
     </div>
   );
-});
+}, (prev, next) => sameCheck(prev.r, next.r));
 
 function WatchStrip({ w }: { w: WatchJob }) {
   const files = w.files ?? [];
