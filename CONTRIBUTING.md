@@ -16,6 +16,12 @@ Thank you for your help. This page tells you how to set up, check and submit a c
 - `cd web && node mock/server.mjs` serves a fake API without a roarr or an upstream. It has a small library, a release list that exercises the language and subtitle columns, and a queue with stuck items.
 - `make image` builds the Docker image. Add `--build-arg FFMPEG=false` to `docker build` to leave out ffmpeg.
 
+## Sharing a development machine
+
+Linux builds seed a fresh `web/node_modules` from the last matching local npm install in `$XDG_CACHE_HOME/roarr/npm` (default `~/.cache/roarr/npm`). Each checkout gets a private copy. Removing the local marker still forces npm to reinstall. Vite reuses matching Brotli files from the previous build.
+
+On Linux with `flock`, Make admits one heavy command per user, or two when at least eight CPUs and 4 GiB are available and recent CPU pressure is below 10%. `make bench` reserves both slots and waits up to a minute for CPU pressure to fall. Without Linux pressure metrics the gate only coordinates participating commands. Wrap standalone jobs with `scripts/compute work <command>` or `scripts/compute bench <command>` to join the same queue. Other processes can still affect measurements.
+
 ## The lab
 
 `make lab` starts a real Sonarr, Radarr, Prowlarr and qBittorrent in Docker, with seven fake Torznab indexers. No real tracker is contacted. `make lab-down` stops it. `lab/README.md` has the URLs, the credentials and the behaviour of each fake indexer.

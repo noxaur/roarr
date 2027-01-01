@@ -35,7 +35,7 @@ roarr is one Go binary that embeds the React UI. Searching fans out to Prowlarr 
 ## Checks
 
 - When agents share a machine, use the same checkout for read-only work. Give each worker focused checks and have one agent run the full build and test suite on the integrated change.
-- Stagger dependency installs and builds across worktrees. Run timing benchmarks away from competing builds and tests. If the host is busy, repeat with alternating baseline and changed runs and report CPU time or allocations alongside elapsed time.
+- Use the Make targets for heavy work. Wrap standalone builds, installs and full test runs in `scripts/compute work <command>` and timing runs in `scripts/compute bench <command>`. Keep benchmark setup outside the timed command. Alternate baseline and changed runs and report CPU time or allocations alongside elapsed time.
 
 - Build: run `make build`. It builds the UI into `internal/webui/dist` and the binary into `bin/roarr`.
 - Test: run `make test`. It runs `go vet`, the Go tests, the TypeScript check and Vitest. Test the real implementation instead of copying its logic into the test.

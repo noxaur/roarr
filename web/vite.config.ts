@@ -1,8 +1,9 @@
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { brotliCompressSync, constants, gzipSync } from "node:zlib";
+import { brotliCompressSync, brotliDecompressSync, constants, gzipSync } from "node:zlib";
 import type { Plugin } from "vite";
 import { defineConfig } from "vitest/config";
 import react from "@vitejs/plugin-react";
@@ -36,9 +37,26 @@ function preloadFonts(): Plugin {
 // roarr serves these files from the binary as they are. Compressing them once
 // at build time costs nothing per request (see server.static).
 function precompress(): Plugin {
+  const previous = new Map<string, Buffer>();
+  const digest = (raw: Buffer) => createHash("sha256").update(raw).digest("hex");
   return {
     name: "roarr-precompress",
     apply: "build",
+    buildStart() {
+      // Vite empties outDir before writing. Index the last build by decoded
+      // content so a changed filename or a damaged sidecar cannot give a stale hit.
+      previous.clear();
+      if (!existsSync(outDir)) return;
+      for (const entry of readdirSync(outDir, { recursive: true, withFileTypes: true })) {
+        if (!entry.isFile() || !entry.name.endsWith(".br")) continue;
+        try {
+          const data = readFileSync(join(entry.parentPath, entry.name));
+          previous.set(digest(brotliDecompressSync(data)), data);
+        } catch {
+          // Rebuild missing or corrupt entries.
+        }
+      }
+    },
     closeBundle() {
       for (const entry of readdirSync(outDir, { recursive: true, withFileTypes: true })) {
         if (!entry.isFile()) continue;
@@ -46,7 +64,7 @@ function precompress(): Plugin {
         if (!/\.(js|css|html|svg|json)$/.test(f)) continue;
         const raw = readFileSync(f);
         if (raw.length < 1024) continue;
-        writeFileSync(`${f}.br`, brotliCompressSync(raw, { params: { [constants.BROTLI_PARAM_QUALITY]: 11, [constants.BROTLI_PARAM_SIZE_HINT]: raw.length } }));
+        writeFileSync(`${f}.br`, previous.get(digest(raw)) ?? brotliCompressSync(raw, { params: { [constants.BROTLI_PARAM_QUALITY]: 11, [constants.BROTLI_PARAM_SIZE_HINT]: raw.length } }));
         writeFileSync(`${f}.gz`, gzipSync(raw, { level: 9 }));
       }
     },

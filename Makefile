@@ -2,6 +2,12 @@ VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 
 .PHONY: build web test test-go bombadil bombadil-suite lab lab-down bench swarm image
 
+# Acquire once for the entire target, including prerequisites and sub-makes.
+ifeq ($(ROARR_ADMITTED),)
+build web test test-go bombadil bombadil-suite lab bench swarm image:
+	+@scripts/compute $(if $(filter bench,$@),bench,work) $(MAKE) --no-print-directory $@
+else
+
 ## build: web UI + single binary into ./bin/roarr
 build: web
 	CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=$(VERSION)" -o bin/roarr ./cmd/roarr
@@ -36,9 +42,6 @@ lab:
 	docker compose -f lab/docker-compose.yml up -d --build
 	python3 lab/scripts/bootstrap.py
 
-lab-down:
-	docker compose -f lab/docker-compose.yml --profile swarm --profile full down
-
 bench:
 	go run ./lab/bench -n 5
 
@@ -64,3 +67,8 @@ $(PAYLOAD): lab/swarm/generate.sh
 	docker run --rm -i --network none -v "$(CURDIR)/$@.tmp:/out" -w /out \
 	  --entrypoint sh lscr.io/linuxserver/ffmpeg -s "$(PACK)" < lab/swarm/generate.sh
 	mv "$@.tmp" "$@"
+
+endif
+
+lab-down:
+	docker compose -f lab/docker-compose.yml --profile swarm --profile full down

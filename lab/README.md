@@ -72,7 +72,7 @@ and import tests.
   90% time. Medians use observed samples and average the middle pair for
   an even count.
 - To isolate the first search, restart roarr and Prowlarr, wait for both
-  services, then run `go run ./lab/bench -s roarr -n 1 -json /tmp/episode.json`.
+  services, then run `scripts/compute bench go run ./lab/bench -s roarr -n 1 -json /tmp/episode.json`.
   Repeat the restart with `-s roarr-pack` for a whole season. These searches
   share a season query. Restart only roarr to measure with Prowlarr still
   warm. Check the cached batch and mock request counts on each pair.
@@ -127,9 +127,9 @@ shell installed for Bombadil. No Docker stack or running roarr is needed.
 
 ```sh
 make build
-npm ci --prefix lab/lighthouse
+scripts/compute work npm ci --prefix lab/lighthouse
 out=$(mktemp -d)
-node lab/lighthouse/run.mjs "$out/current"
+scripts/compute bench node lab/lighthouse/run.mjs "$out/current"
 ```
 
 To compare builds, save the first production bundle before rebuilding. Use
@@ -141,7 +141,7 @@ cp -R internal/webui/dist "$out/before"
 # Make the change, then build the second version.
 make build
 cp -R internal/webui/dist "$out/after"
-node lab/lighthouse/run.mjs "$out/comparison" "$out/before" "$out/after"
+scripts/compute bench node lab/lighthouse/run.mjs "$out/comparison" "$out/before" "$out/after"
 ```
 
 Open `report.md` in the output directory for score ranges, median metrics,
