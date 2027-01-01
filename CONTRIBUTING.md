@@ -57,12 +57,21 @@ BOMBADIL_PATH=/tv/1 npm run bombadil -- --width 390 --height 844 --reproduce /tm
 
 ## Releasing
 
-The `image` workflow builds the Docker image for `linux/amd64` and `linux/arm64` and pushes it to `ghcr.io/noxaur/roarr`.
+Each tested `main` build publishes one amd64/arm64 image to
+`ghcr.io/noxaur/roarr`. Look up its index digest with
+`docker buildx imagetools inspect ghcr.io/noxaur/roarr:sha-<commit>`.
+Both full and seven-character commit IDs work. The binary reports the full
+commit even after promotion. PRs and `v*` tags only run checks under the
+new workflow. Avoid tagging commits from before this change or rerunning
+their publishing jobs. Those still use the old rules and can move `latest`.
 
-- Each push to `main` publishes `latest` and a short-SHA tag.
-- A tag such as `v1.2.3` publishes `1.2.3` and `1.2`. The tag name is also the version that the binary reports.
+To ship a build you've tried, open **Actions → Release stable → Run workflow**
+on `main`. Enter its `sha256:…` index digest and a new version such as
+`1.2.3`. This tags that exact image as `1.2.3`, `1.2`, `stable` and `latest`.
+If interrupted, start a fresh run with the same digest and version.
+Choose a newer commit and version than the last release. For a regression,
+revert on `main` and promote the tested fix with a new patch number.
+[Individual installs can roll back immediately](README.md#image-updates).
 
-```sh
-git tag v1.2.3
-git push origin v1.2.3
-```
+For the one-time transition, enter the current `latest` digest and
+`initialize` as the version. This only creates a missing `stable` alias.
