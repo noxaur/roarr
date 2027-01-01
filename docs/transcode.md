@@ -145,6 +145,13 @@ Leftovers are looked for only beside the files of jobs in the state file.
 Scanning the libraries was rejected: it costs a walk of every media folder
 at each start, and a swap can only have happened to a file that has a job.
 
+The two metadata checks and one removal attempt per queued episode can each
+cost a round trip to network storage. A complete, bounded directory listing
+can rule out both swap names for regular files it shows. Any dotfile triggers
+the usual checks so case folding cannot hide a swap. Missing paths always
+get checked directly, even if the backup was absent from the listing. Small
+batches, read errors and oversized directories also use the direct checks.
+
 Only a regular file at the library path can prove a hard link. A symlink
 can depend on the backup or temporary name. Even without a backup, recovery
 and the next conversion must keep a temporary file that the library link

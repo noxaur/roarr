@@ -68,25 +68,37 @@ const SETTINGS_FRESH = 60_000;
 export const loadSettings = () => cached("settings", api.settings, SETTINGS_FRESH);
 export const savedBehaviour = () => peek<Awaited<ReturnType<typeof api.settings>>>("settings", SETTINGS_FRESH)?.settings.behaviour;
 
+// Leave two of the browser's six HTTP/1.1 connections for the chosen title
+// and its search. Drop excess hints instead of queuing them ahead of a click.
+const MAX_SPECULATIVE = 4;
+const speculative = new Set<Promise<unknown>>();
+
 /** Starts loading the code and the data that the page at `to` needs. */
-export function prefetch(to: string) {
+export function prefetch(to: string, intent: "speculative" | "press" = "speculative") {
   const u = new URL(to, location.origin);
   const path = u.pathname;
   const quiet = (p: Promise<unknown>) => p.catch(() => {});
+  const detail = <Args extends unknown[]>(load: (...args: Args) => Promise<unknown>, ...args: Args) => {
+    if (intent === "press") return quiet(load(...args));
+    if (speculative.size >= MAX_SPECULATIVE) return;
+    const read = load(...args);
+    speculative.add(read);
+    quiet(read.finally(() => speculative.delete(read)));
+  };
   let m: Record<string, string> | null;
   if (path.startsWith("/tv/")) quiet(loadSettings());
   if ((m = match("/tv/tvdb/:tvdb", path))) {
     quiet(pages.series());
-    quiet(loadSeriesByTvdb(+m.tvdb, +(u.searchParams.get("tmdb") ?? 0) || undefined));
+    detail(loadSeriesByTvdb, +m.tvdb, +(u.searchParams.get("tmdb") ?? 0) || undefined);
   } else if ((m = match("/tv/:id", path))) {
     quiet(pages.series());
-    quiet(loadSeries(+m.id));
+    detail(loadSeries, +m.id);
   } else if ((m = match("/movie/tmdb/:tmdb", path))) {
     quiet(pages.movie());
-    quiet(loadMovieByTmdb(+m.tmdb));
+    detail(loadMovieByTmdb, +m.tmdb);
   } else if ((m = match("/movie/:id", path))) {
     quiet(pages.movie());
-    quiet(loadMovie(+m.id));
+    detail(loadMovie, +m.id);
   } else if (path === "/downloads" || path === "/activity") quiet(pages.activity());
   else if (path === "/requests") quiet(pages.requests());
   else if (path === "/admin" || path === "/settings") {

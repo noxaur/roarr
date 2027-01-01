@@ -61,6 +61,8 @@ type Store struct {
 	d    storeData
 
 	filesByTitle         map[string]map[string]*FileRecord
+	episodeNames         episodeNameCache
+	episodesPending      bool
 	upgradeChecksPending bool
 }
 
@@ -144,6 +146,7 @@ func (s *Store) saveLocked() error {
 	if err := os.Rename(tmp, s.path); err != nil {
 		return err
 	}
+	s.episodesPending = false
 	s.upgradeChecksPending = false
 	return nil
 }
@@ -258,6 +261,33 @@ func (s *Store) UpdateTitle(key string, fn func(*Title)) (bool, error) {
 	fn(&t)
 	s.d.setTitle(key, t)
 	return true, s.saveLocked()
+}
+
+// RefreshEpisodes applies a background lookup only if its metadata is
+// still current. Keep edits to monitoring and other fields on the live title.
+func (s *Store) RefreshEpisodes(previous Title, update func(*Title)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := previous.Key()
+	t, ok := s.d.Titles[key]
+	if !ok || t.Unmonitored || t.TMDB() != previous.TMDB() || t.MetaAt != previous.MetaAt ||
+		t.Poster != previous.Poster || t.Partial != previous.Partial || !slices.Equal(t.Episodes, previous.Episodes) {
+		return
+	}
+	update(&t)
+	s.d.setTitle(key, t)
+	s.episodesPending = s.Persistent()
+}
+
+// FlushEpisodes checkpoints background refreshes. Any successful write
+// also saves pending upgrade checks, but each loop controls its own cadence.
+func (s *Store) FlushEpisodes() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.episodesPending {
+		return nil
+	}
+	return s.saveLocked()
 }
 
 // BeginUpgradeCheck marks the current title unless it was removed,

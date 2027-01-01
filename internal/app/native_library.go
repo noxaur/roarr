@@ -197,8 +197,8 @@ const (
 	showDetails
 )
 
-// Monitoring and automatic searches need the ordered episodes, but only
-// the show page needs titles and parsed file quality.
+// Monitoring and searches need ordered episodes. Only the show page
+// needs parsed file quality.
 func (n *Native) showSeasons(t importer.Title) []SeasonDetail {
 	return n.scanShow(t, n.Importer().OnDisk(t), showEpisodes).seasons
 }
@@ -245,10 +245,9 @@ func (n *Native) scanShow(t importer.Title, files []importer.LibraryFile, view s
 		if view == showCounts {
 			continue
 		}
-		d := EpisodeDetail{ID: importer.EpisodeID(se[0], se[1]), Season: se[0], Number: se[1], Absolute: e.Absolute, AirDate: e.AirDate,
+		d := EpisodeDetail{ID: importer.EpisodeID(se[0], se[1]), Season: se[0], Number: se[1], Absolute: e.Absolute, Title: e.Title, AirDate: e.AirDate,
 			Aired: isAired, HasFile: has, Monitored: monitored, Queued: queued[se]}
 		if view == showDetails {
-			d.Title = e.Title
 			if d.Title == "" {
 				d.Title = fmt.Sprintf("Episode %d", se[1])
 			}
@@ -366,32 +365,41 @@ func (a *App) appendNativeItems(items []LibraryItem) []LibraryItem {
 	return items
 }
 
-func (a *App) nativeSeriesMeta(ctx context.Context, t importer.Title, fresh bool) (importer.Title, *seerr.TV) {
-	c := a.C()
-	if c.Seerr == nil || t.TMDB() == 0 {
-		return t, nil
-	}
-	tv, err := c.Seerr.TV(ctx, t.TMDB())
-	if err != nil {
-		slog.Warn("native library: TMDB lookup failed; using stored metadata", "title", t.Title, "err", err)
-		return t, nil
-	}
-	if fresh || len(t.Episodes) == 0 || t.Partial || metaStale(t.MetaAt) {
-		t = a.refreshShowMeta(ctx, t, &tv)
-	}
-	return t, &tv
+func freshEpisodes(t importer.Title) bool {
+	return len(t.Episodes) > 0 && !t.Partial && !metaStale(t.MetaAt)
 }
 
-func (a *App) nativeSeriesDetail(ctx context.Context, id int, fresh bool) (*SeriesDetail, error) {
+func (a *App) nativeSeriesMeta(ctx context.Context, t importer.Title, fresh bool) (importer.Title, *seerr.TV) {
+	tv, update := a.lookupSeriesMeta(ctx, t, fresh)
+	if update != nil {
+		_, err := a.Native.store.UpdateTitle(t.Key(), func(x *importer.Title) {
+			update(x)
+			t = *x
+		})
+		if err != nil {
+			slog.Warn("native library: could not save library.json", "err", err)
+		}
+	}
+	return t, tv
+}
+
+func (a *App) nativeSeriesDetail(ctx context.Context, id int, read seriesRead) (*SeriesDetail, error) {
 	source := a.C()
 	n := a.Native
 	t, err := n.titleByID(media.TV, id)
 	if err != nil {
 		return nil, err
 	}
-	t, tv := a.nativeSeriesMeta(ctx, t, fresh)
+	view := showDetails
+	if read == seriesSearch {
+		view = showEpisodes
+	}
+	var tv *seerr.TV
+	if read != seriesSearch || !freshEpisodes(t) {
+		t, tv = a.nativeSeriesMeta(ctx, t, read == seriesRefresh)
+	}
 	im := n.Importer()
-	st := n.scanShow(t, im.OnDisk(t), showDetails)
+	st := n.scanShow(t, im.OnDisk(t), view)
 	d := &SeriesDetail{LibraryItem: st.libraryItem(t), InLibrary: true, Seasons: st.seasons, Path: im.TitleFolder(t), incompleteSeasons: t.Partial}
 	if tv != nil {
 		d.Overview, d.Fanart, d.Status = tv.Overview, seerr.Poster(tv.BackdropPath, "w1280"), tv.Status
@@ -405,8 +413,9 @@ func (a *App) nativeSeriesDetail(ctx context.Context, id int, fresh bool) (*Seri
 	if d.Seasons == nil {
 		d.Seasons = []SeasonDetail{}
 	}
-	if source.Sonarr == nil {
-		a.cacheDetail(source, cachedDetail{series: d}, d.Key)
+	// A fallback page must not mask episodes recovered by a concurrent search.
+	if source.Sonarr == nil && (source.Seerr == nil || t.TMDB() == 0 || freshEpisodes(t)) {
+		a.cacheDetail(source, cachedDetail{series: d, searchOnly: read == seriesSearch}, d.Key)
 	}
 	return d, nil
 }
@@ -461,21 +470,33 @@ func metaStale(at string) bool {
 	return err != nil || time.Since(t) > metaMaxAge
 }
 
-// refreshShowMeta loads a native show's episode list from TMDB again, so
-// new episodes and air dates are known. The name and year stay.
-func (a *App) refreshShowMeta(ctx context.Context, t importer.Title, tv *seerr.TV) importer.Title {
+// lookupSeriesMeta does the network work before the caller updates the
+// current title under the store lock. Only the background pass batches saves.
+func (a *App) lookupSeriesMeta(ctx context.Context, t importer.Title, fresh bool) (*seerr.TV, func(*importer.Title)) {
+	c := a.C().Seerr
+	if c == nil || t.TMDB() == 0 {
+		return nil, nil
+	}
+	tv, err := c.TV(ctx, t.TMDB())
+	if err != nil {
+		slog.Warn("native library: TMDB lookup failed; using stored metadata", "title", t.Title, "err", err)
+		return nil, nil
+	}
+	if !fresh && freshEpisodes(t) {
+		return &tv, nil
+	}
 	var seasons []int
 	for _, s := range tv.Seasons {
 		seasons = append(seasons, s.SeasonNumber)
 	}
-	eps, err := seerrEpisodes(ctx, a.C().Seerr, t.TMDB(), seasons)
+	eps, err := seerrEpisodes(ctx, c, t.TMDB(), seasons)
 	if err != nil {
 		slog.Warn("native library: episode list not refreshed", "title", t.Title, "err", err)
-		return t
+		return &tv, nil
 	}
 	eps = a.Native.keepNumbering(t, eps)
 	poster := seerr.Poster(tv.PosterPath, "w342")
-	_, err = a.Native.store.UpdateTitle(t.Key(), func(x *importer.Title) {
+	return &tv, func(x *importer.Title) {
 		x.Episodes, x.Partial, x.MetaAt = eps, false, time.Now().UTC().Format(time.RFC3339)
 		if x.TvdbID == 0 {
 			x.TvdbID = tv.ExternalIDs.TvdbID
@@ -483,12 +504,7 @@ func (a *App) refreshShowMeta(ctx context.Context, t importer.Title, tv *seerr.T
 		if poster != "" {
 			x.Poster = poster
 		}
-		t = *x
-	})
-	if err != nil {
-		slog.Warn("native library: could not save library.json", "err", err)
 	}
-	return t
 }
 
 func (a *App) nativeMovieMeta(ctx context.Context, t importer.Title, fresh bool) *seerr.Movie {
@@ -995,10 +1011,10 @@ func (a *App) missingRequest(ctx context.Context, t importer.Title, all bool) (A
 		return AutoRequest{Kind: media.Movie, MovieTmdb: []int{t.TmdbID}, Monitored: !all}, 1, nil
 	}
 	var seasons []SeasonDetail
-	if tracked && t.Kind == media.TV && id > 0 && len(t.Episodes) > 0 && !t.Partial && !metaStale(t.MetaAt) {
+	if tracked && t.Kind == media.TV && id > 0 && freshEpisodes(t) {
 		seasons = a.Native.showSeasons(t)
 	} else {
-		d, err := a.nativeSeriesDetail(ctx, id, false)
+		d, err := a.nativeSeriesDetail(ctx, id, seriesPage)
 		if err != nil {
 			return AutoRequest{}, 0, err
 		}
@@ -1226,6 +1242,9 @@ func (n *Native) airLoop(ctx context.Context) {
 		if time.Since(metaAt) > metaMaxAge {
 			metaAt = time.Now()
 			n.refreshShows(ctx)
+			if ctx.Err() != nil {
+				return
+			}
 		}
 		n.searchAired(ctx, last, time.Now())
 	}
@@ -1257,9 +1276,17 @@ func airedSearchInterval(airDate string, now time.Time) time.Duration {
 	return airedSearchEvery(int(now.Sub(aired).Hours() / 24))
 }
 
+func (n *Native) flushEpisodes() {
+	if err := n.store.FlushEpisodes(); err != nil {
+		slog.Warn("native library: could not save episode refreshes", "err", err)
+	}
+}
+
 // refreshShows reloads the episode lists of monitored native shows whose
 // list is older than metaMaxAge, one show at a time.
 func (n *Native) refreshShows(ctx context.Context) {
+	defer n.flushEpisodes()
+	lookups := 0
 	for _, t := range n.store.Titles() {
 		if t.Kind != media.TV || t.Unmonitored || NativeID(t) == 0 || !metaStale(t.MetaAt) {
 			continue
@@ -1270,11 +1297,19 @@ func (n *Native) refreshShows(ctx context.Context) {
 		if t.TMDB() == 0 || n.app.C().Seerr == nil {
 			continue
 		}
-		tctx, cancel := context.WithTimeout(ctx, time.Minute)
 		if current, ok := n.store.Title(t.Key()); ok {
-			n.app.nativeSeriesMeta(tctx, current, false)
+			tctx, cancel := context.WithTimeout(ctx, time.Minute)
+			_, update := n.app.lookupSeriesMeta(tctx, current, false)
+			cancel()
+			if update != nil {
+				n.store.RefreshEpisodes(current, update)
+			}
+			// Failed lookups also take time when Seerr is down.
+			lookups++
+			if lookups%32 == 0 {
+				n.flushEpisodes()
+			}
 		}
-		cancel()
 		select {
 		case <-ctx.Done():
 			return
@@ -1290,12 +1325,19 @@ func (n *Native) refreshShows(ctx context.Context) {
 func (n *Native) searchAired(ctx context.Context, last map[string]time.Time, now time.Time) {
 	a := n.app
 	for _, t := range n.store.Titles() {
+		if ctx.Err() != nil {
+			return
+		}
 		if t.Kind != media.TV || t.Unmonitored || NativeID(t) == 0 {
 			continue
 		}
-		// Episodes found only on disk have no air date and already have a file.
+		key := t.Key()
+		elapsed := now.Sub(last[key])
+		// Only scan disk and the queue if a known episode could be due.
+		// Episodes found only on disk already have a file.
 		if !slices.ContainsFunc(t.Episodes, func(e importer.Episode) bool {
-			return airedSearchInterval(e.AirDate, now) > 0
+			d := airedSearchInterval(e.AirDate, now)
+			return d > 0 && elapsed >= d
 		}) {
 			continue
 		}
@@ -1314,8 +1356,7 @@ func (n *Native) searchAired(ctx context.Context, last map[string]time.Time, now
 				}
 			}
 		}
-		key := t.Key()
-		if len(ids) == 0 || now.Sub(last[key]) < every || !n.claimSearch(key) {
+		if len(ids) == 0 || elapsed < every || !n.claimSearch(key) {
 			continue
 		}
 		last[key] = now

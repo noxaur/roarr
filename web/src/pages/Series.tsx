@@ -173,9 +173,9 @@ function SeriesView({ d, reload, prefetch, watchFirst }: { d: SeriesDetail; relo
   const relevant = useCallback(
     (r: Release) => {
       if (!r.covers || r.covers.length === 0) return d.synthetic === true && r.match;
-      return r.covers.some((id) => wanted.has(id));
+      return r.covers.some((id) => wanted.has(id)) && r.covers.every((id) => wanted.has(id) || (roarr && sel.has(id) && byId.get(id)?.queued));
     },
-    [wanted, d.synthetic],
+    [wanted, d.synthetic, roarr, sel, byId],
   );
   const plan = useLivePlan(search, relevant, selArr, "tv");
 

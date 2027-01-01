@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -131,6 +132,61 @@ func TestActivityReusesTitlesWithCurrentQueueDetails(t *testing.T) {
 	}
 }
 
+func TestRemoveActivityPack(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		status  int
+		deletes int32
+	}{
+		{"removed", http.StatusOK, 1},
+		{"refused", http.StatusInternalServerError, 1},
+		{"dropped reply", 0, 1},
+		{"still queued after two 404s", http.StatusNotFound, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var deletes atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.Method + " " + r.URL.Path {
+				case "GET /api/v3/queue":
+					fmt.Fprintf(w, `{"totalRecords":4,"records":[
+						{"id":7,"downloadId":"%s","seriesId":5},
+						{"id":8,"downloadId":"another","seriesId":5},
+						{"id":9,"downloadId":"%s","seriesId":5},
+						{"id":10,"seriesId":5}]}`, badHash, strings.ToUpper(badHash))
+				case "DELETE /api/v3/queue/7":
+					deletes.Add(1)
+					if r.URL.Query().Get("removeFromClient") != "true" || r.URL.Query().Get("blocklist") != "false" {
+						t.Errorf("pack removal %s", r.URL)
+					}
+					if tc.status == 0 {
+						panic(http.ErrAbortHandler)
+					}
+					w.WriteHeader(tc.status)
+				default:
+					t.Errorf("unexpected %s %s", r.Method, r.URL)
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+			a, q, _ := nativeLibraryApp(t)
+			a.clients.Sonarr = arr.NewSonarr(srv.URL, "k")
+			a.Watch = newWatchFirst(a, a.DataDir)
+			a.Watch.Track(WatchJob{Hash: badHash, SeriesID: 5})
+			err := a.RemoveActivity(t.Context(), "sonarr:"+badHash, false)
+			if deletes.Load() != tc.deletes || (err == nil) != (tc.status == http.StatusOK) {
+				t.Fatalf("pack requests %d, err %v, torrents deleted %v, jobs left %d", deletes.Load(), err, q.got(), len(a.Watch.Jobs()))
+			}
+			if err != nil {
+				if len(q.got()) != 0 || len(a.Watch.Jobs()) != 1 {
+					t.Fatalf("failed removal deleted %v, jobs %+v", q.got(), a.Watch.Jobs())
+				}
+			} else if !slices.Equal(q.got(), []string{badHash + ":true"}) || len(a.Watch.Jobs()) != 0 {
+				t.Fatalf("deleted %v, jobs %+v", q.got(), a.Watch.Jobs())
+			}
+		})
+	}
+}
+
 func TestRemoveActivityBlocklistsDirectWatchPack(t *testing.T) {
 	a, q, _ := nativeLibraryApp(t)
 	a.Watch = newWatchFirst(a, a.DataDir)
@@ -165,6 +221,9 @@ func TestRemoveActivityEvictsMovieQueueState(t *testing.T) {
 			}
 			fmt.Fprintf(w, `{"totalRecords":1,"records":[{"id":7,"downloadId":"ABC","movieId":5,"movie":%s}]}`, movie)
 		case "DELETE /api/v3/queue/7":
+			if r.URL.Query().Get("removeFromClient") != "true" || r.URL.Query().Get("blocklist") != "true" || r.Body != nil {
+				t.Errorf("unexpected single removal %s, body %v", r.URL, r.Body)
+			}
 			removed.Store(true)
 		default:
 			t.Errorf("unexpected %s %s", r.Method, r.URL)

@@ -34,14 +34,15 @@ func TestRecoveryOnlyStartsInterruptedManagedDownloads(t *testing.T) {
 				{Hash: "native", State: "error"}, {Hash: "watch", State: "error"}, {Hash: "arr", State: "error"},
 				{Hash: "other", State: "error"}, {Hash: "finished", State: "error", Progress: 1},
 				{Hash: "stopped", State: "stoppedDL"}, {Hash: "paused", State: "pausedDL"}, {Hash: "missing", State: "missingFiles"},
-				{Hash: "retired", State: "error"},
+				{Hash: "retired", State: "error"}, {Hash: "claimed", State: "error"}, {Hash: "done", State: "error"},
+				{Hash: "NATIVE", State: "error"}, {Hash: "ALL", State: "error"}, {Hash: "watch|other", State: "error"},
 			})
 		case "/api/v3/queue":
-			w.Write([]byte(`{"totalRecords":1,"records":[{"downloadId":"ARR"}]}`))
+			w.Write([]byte(`{"totalRecords":3,"records":[{"downloadId":"ARR"},{"downloadId":"native"},{"downloadId":"absent"}]}`))
 		case "/api/v2/torrents/start":
 			mu.Lock()
 			defer mu.Unlock()
-			starts = append(starts, r.FormValue("hashes"))
+			starts = append(starts, r.PostFormValue("hashes"))
 		default:
 			t.Errorf("unexpected request %s", r.URL)
 		}
@@ -50,17 +51,74 @@ func TestRecoveryOnlyStartsInterruptedManagedDownloads(t *testing.T) {
 	a := testApp(t, &Clients{QBit: qbit.New(server.URL, "", ""), Sonarr: arr.NewSonarr(server.URL, "k")})
 	a.Native = newNative(a, t.TempDir())
 	a.Watch = newWatchFirst(a, t.TempDir())
-	for _, h := range []string{"native", "stopped", "paused", "finished", "missing", "retired"} {
+	for _, h := range []string{"native", "stopped", "paused", "finished", "missing", "retired", "claimed", "all", "watch|other"} {
 		a.Native.Track(NativeJob{Hash: h, Kind: media.Movie})
 	}
 	a.Native.jobs["retired"].State = "failed"
+	a.Native.jobs["claimed"].replacing = true
 	a.Watch.Track(WatchJob{Hash: "watch"})
+	a.Watch.jobs["done"] = &WatchJob{Hash: "done", State: "done"}
 	a.recoverDownloads(t.Context())
 	mu.Lock()
 	defer mu.Unlock()
-	slices.Sort(starts)
-	if !slices.Equal(starts, []string{"arr", "native", "watch"}) {
+	if len(starts) != 1 {
+		t.Fatalf("expected one start, got %v", starts)
+	}
+	got := strings.Split(starts[0], "|")
+	slices.Sort(got)
+	if !slices.Equal(got, []string{"arr", "native", "watch"}) {
 		t.Fatalf("restarted %v", starts)
+	}
+}
+
+func TestRecoveryRepollsAfterDroppedBatch(t *testing.T) {
+	var rows []qbit.Torrent
+	var want []string
+	for i := range 1001 {
+		h := fmt.Sprintf("%040x", i+1)
+		rows = append(rows, qbit.Torrent{Hash: h, State: "error", Progress: 0.5})
+		want = append(want, h)
+	}
+	var mu sync.Mutex
+	var batches [][]string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch r.URL.Path {
+		case "/api/v2/torrents/info":
+			json.NewEncoder(w).Encode(rows)
+		case "/api/v2/torrents/start":
+			batches = append(batches, strings.Split(r.PostFormValue("hashes"), "|"))
+			if len(batches) == 1 {
+				panic(http.ErrAbortHandler)
+			}
+		default:
+			t.Errorf("unexpected request %s", r.URL)
+		}
+	}))
+	defer server.Close()
+	a := testApp(t, &Clients{QBit: qbit.New(server.URL, "", "")})
+	a.Native = newNative(a, t.TempDir())
+	a.Watch = newWatchFirst(a, t.TempDir())
+	for _, h := range want {
+		a.Native.jobs[h] = &NativeJob{Hash: h, State: "downloading"}
+	}
+	a.recoverDownloads(t.Context())
+	mu.Lock()
+	got := slices.Concat(batches...)
+	slices.Sort(got)
+	if len(batches) != 2 || !slices.Equal(got, want) {
+		mu.Unlock()
+		t.Fatalf("first poll sent %d hashes in %d batches", len(got), len(batches))
+	}
+	retry := batches[0][0]
+	rows = []qbit.Torrent{{Hash: retry, State: "error"}}
+	mu.Unlock()
+	a.recoverDownloads(t.Context())
+	mu.Lock()
+	defer mu.Unlock()
+	if len(batches) != 3 || !slices.Equal(batches[2], []string{retry}) {
+		t.Fatalf("expected only %s on the next poll, got %v", retry, batches[2:])
 	}
 }
 

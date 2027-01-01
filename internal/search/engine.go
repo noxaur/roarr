@@ -193,6 +193,9 @@ func (e *Engine) refreshIndexers(r *ixRefresh) {
 		close(disDone)
 	}()
 	all, err := e.Prowlarr.AllIndexers(ctx)
+	if err != nil {
+		cancel()
+	}
 	<-disDone
 	on := []arr.Indexer{} // nil means not loaded yet
 	for _, i := range all {
@@ -205,7 +208,7 @@ func (e *Engine) refreshIndexers(r *ixRefresh) {
 	})
 
 	e.mu.Lock()
-	if disErr != nil {
+	if err == nil && disErr != nil {
 		// Keep what was known rather than treating every indexer as healthy.
 		slog.Debug("indexer status lookup failed", "err", disErr)
 		dis = map[int]time.Time{}

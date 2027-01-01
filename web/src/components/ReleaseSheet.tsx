@@ -54,10 +54,10 @@ export interface ReleaseSheetProps {
 }
 
 /** The season's cells, unlit where this release does not cover them. */
-function Covers({ r, cells }: { r: Release; cells: { id: number; tone: Tone }[] }) {
-  const covers = new Set(r.covers ?? []);
+const Covers = memo(function Covers({ ids, cells }: { ids?: number[]; cells: { id: number; tone: Tone }[] }) {
+  const covers = new Set(ids);
   return <CellStrip cells={cells.map((c) => covers.has(c.id) ? c.tone : "none")} />;
-}
+});
 
 /**
  * Every release the indexers returned for the current selection, as a
@@ -516,6 +516,7 @@ const Row = memo(function Row({
   const nFills = (r.covers ?? []).filter((id) => want.has(id)).length;
   const extras = (r.covers?.length ?? 0) - nFills;
   const cover = coverLabel(r, p);
+  const coverage = cells.length > 0 && <Covers ids={r.covers} cells={cells} />;
   const tags = [resName(i.resolution), i.source, codecName(i.codec), i.hdr, i.tenBit && "10bit"].filter(Boolean) as string[];
   const audioBits = [i.audio, i.channels].filter(Boolean).join(" ");
   const sent = result?.ok;
@@ -569,7 +570,7 @@ const Row = memo(function Row({
         }}
       >
         <span className="grid place-items-center">{box}</span>
-        {cells.length > 0 && <Covers r={r} cells={cells} />}
+        {coverage}
         <span className="min-w-0 truncate font-mono text-[12px]" title={r.title}>
           {r.title}
         </span>
@@ -592,7 +593,7 @@ const Row = memo(function Row({
         <span className="pt-1">{box}</span>
         <button className="min-w-0 flex-1 cursor-pointer text-left outline-none focus-visible:underline" aria-expanded={open} onClick={onToggle}>
           <span className="block font-mono text-[12px] leading-5 break-all">{r.title}</span>
-          {cells.length > 0 && <Covers r={r} cells={cells} />}
+          {coverage}
           <span className="mt-2 flex flex-wrap gap-1">
             {cover && <Spec>{cover}</Spec>}
             {tags.map((v) => (

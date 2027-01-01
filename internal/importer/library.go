@@ -3,7 +3,10 @@ package importer
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
+	"strings"
+	"sync"
 
 	"github.com/noxaur/roarr/internal/media"
 	"github.com/noxaur/roarr/internal/release"
@@ -88,13 +91,57 @@ func (im *Importer) onDisk(t Title, records []FileRecord) []LibraryFile {
 			if seen[p] {
 				continue
 			}
-			i := release.Parse(filepath.Base(p))
-			if len(i.Seasons) == 0 || len(i.Episodes) == 0 {
-				continue
+			numbers := im.store.episodeNames.parse(filepath.Base(p))
+			if len(numbers.episodes) > 0 {
+				add(p, numbers.season, numbers.episodes)
 			}
-			add(p, i.Seasons[0], i.Episodes)
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
 	return out
+}
+
+const maxEpisodeNames = 4096
+
+type episodeNumbers struct {
+	season   int
+	episodes []int
+}
+
+// Importers follow the current settings, so the store keeps this across scans.
+// Only the exact basename goes into Parse. File presence and size can change.
+type episodeNameCache struct {
+	mu     sync.Mutex
+	byName map[string]episodeNumbers
+}
+
+func (c *episodeNameCache) parse(name string) episodeNumbers {
+	c.mu.Lock()
+	numbers, ok := c.byName[name]
+	c.mu.Unlock()
+	if !ok {
+		info := release.Parse(name)
+		if len(info.Seasons) > 0 {
+			numbers = episodeNumbers{info.Seasons[0], info.Episodes}
+		}
+		if len(name) > 255 || len(numbers.episodes) > 64 {
+			return numbers
+		}
+		c.mu.Lock()
+		if c.byName == nil {
+			c.byName = make(map[string]episodeNumbers)
+		}
+		if len(c.byName) == maxEpisodeNames {
+			// Evict an arbitrary name. FIFO can miss every file on an
+			// ordered scan just larger than the cache.
+			for old := range c.byName {
+				delete(c.byName, old)
+				break
+			}
+		}
+		c.byName[strings.Clone(name)] = numbers
+		c.mu.Unlock()
+	}
+	numbers.episodes = slices.Clone(numbers.episodes)
+	return numbers
 }

@@ -162,6 +162,128 @@ func TestNativeLibraryShowCounts(t *testing.T) {
 	}
 }
 
+func TestNativeSeriesTargetUsesStoredEpisodes(t *testing.T) {
+	a, _, _ := nativeLibraryApp(t)
+	var calls atomic.Int32
+	a.clients.Seerr = seerr.New("http://seerr", "k")
+	a.clients.Seerr.HTTP.Transport = handlerTransport(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.URL.Path == "/api/v1/tv/7/season/1" {
+			fmt.Fprint(w, `{"episodes":[{"episodeNumber":1,"name":"Updated pilot"}]}`)
+			return
+		}
+		fmt.Fprint(w, `{"overview":"Show overview","seasons":[{"seasonNumber":1}]}`)
+	})
+	show := importer.Title{Kind: media.TV, Title: "Show", Aliases: []string{"Alias"}, Anime: true, Year: 2020,
+		TmdbID: 7, TvdbID: 70, MetaAt: time.Now().Format(time.RFC3339), Added: "2019-01-01", Ignore: []int{10001},
+		Episodes: []importer.Episode{
+			{Season: 1, Number: 1, Title: "Pilot", Absolute: 11, AirDate: "2020-01-01"},
+			{Season: 1, Number: 2, Title: "Next", Absolute: 12, AirDate: "2020-01-08"},
+		}}
+	file := importer.FileRecord{TitleKey: show.Key(), Season: 1, Episodes: []int{1}, Release: "Show.S01E01.1080p.WEB-DL-GRP",
+		Path: filepath.Join(a.Native.Importer().TitleFolder(show), "Season 01", "Show - S01E01.mkv")}
+	writeLib(t, file.Path)
+	if err := a.Native.Store().Adopt([]importer.Title{show}, []importer.FileRecord{file}); err != nil {
+		t.Fatal(err)
+	}
+	a.Native.Track(NativeJob{Hash: "active", Kind: media.TV, TitleKey: show.Key(), Wanted: [][2]int{{1, 2}}})
+
+	ctx := t.Context()
+	target, err := a.SeriesTarget(ctx, 0, 70, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	match := showForMatching(target)
+	if calls.Load() != 0 || !target.InLibrary || target.ID != 7 || target.Have != 1 || target.Total != 2 ||
+		!slices.Equal(match.Titles, []string{"Show", "Alias"}) || !match.Anime || match.Year != 2020 || match.Partial {
+		t.Fatalf("search target %+v, Seerr calls %d", target, calls.Load())
+	}
+	if e := episode(target, 1, 1); e.ID != 10001 || e.Title != "Pilot" || e.Absolute != 11 || !e.HasFile || e.File != nil || e.Monitored {
+		t.Fatalf("on disk %+v", e)
+	}
+	if e := episode(target, 1, 2); e.ID != 10002 || !e.Aired || !e.Monitored || !e.Queued || e.HasFile {
+		t.Fatalf("queued %+v", e)
+	}
+	if d, err := a.SeriesTarget(ctx, 7, 0, 0); err != nil || d != target {
+		t.Fatalf("repeat search missed the cache: %v", err)
+	}
+	grab, err := a.nativeShow(ctx, GrabRequest{SeriesID: 7, EpisodeIDs: []int{10001}, Release: Release{Title: file.Release}})
+	if err != nil || len(grab.Title.Episodes) != 2 || grab.Title.Episodes[0].Title != "Pilot" || calls.Load() != 0 {
+		t.Fatalf("grab after search %+v, Seerr calls %d, err %v", grab, calls.Load(), err)
+	}
+	page, err := a.Series(ctx, 7, false)
+	if err != nil || page.Overview != "Show overview" || calls.Load() != 1 {
+		t.Fatalf("page after search %+v, Seerr calls %d, err %v", page, calls.Load(), err)
+	}
+	if f := episode(page, 1, 1).File; f == nil || f.Resolution != 1080 {
+		t.Fatalf("file on page %+v", f)
+	}
+	if d, err := a.SeriesTarget(ctx, 7, 0, 0); err != nil || d != page {
+		t.Fatalf("search missed the cached page: %v", err)
+	}
+	if d, err := a.Series(ctx, 7, true); err != nil || episode(d, 1, 1).Title != "Updated pilot" || calls.Load() != 3 {
+		t.Fatalf("forced refresh %+v, Seerr calls %d, err %v", d, calls.Load(), err)
+	}
+}
+
+func TestNativeSearchRecoversDuringPageFallback(t *testing.T) {
+	a, _, _ := nativeLibraryApp(t)
+	show := importer.Title{Kind: media.TV, Title: "Show", TmdbID: 7, Partial: true,
+		Episodes: []importer.Episode{{Season: 1, Number: 1}}}
+	if err := a.Native.Store().PutTitle(show); err != nil {
+		t.Fatal(err)
+	}
+	started, resume := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	a.clients.Seerr = seerr.New("http://seerr", "k")
+	a.clients.Seerr.HTTP.Transport = handlerTransport(func(w http.ResponseWriter, r *http.Request) {
+		switch calls.Add(1) {
+		case 1:
+			close(started)
+			<-resume
+			fmt.Fprint(w, `{"seasons":[{"seasonNumber":1}]}`)
+		case 2:
+			http.Error(w, "offline", http.StatusServiceUnavailable)
+		case 3:
+			fmt.Fprint(w, `{"episodes":[{"episodeNumber":1},{"episodeNumber":2}]}`)
+		default:
+			t.Errorf("unexpected repeat request %s", r.URL.Path)
+		}
+	})
+	result := make(chan *SeriesDetail, 1)
+	go func() {
+		d, _ := a.SeriesTarget(t.Context(), 7, 0, 0)
+		result <- d
+	}()
+	<-started
+	page, err := a.Series(t.Context(), 7, false)
+	close(resume)
+	recovered := <-result
+	if err != nil || !page.incompleteSeasons || recovered == nil || recovered.incompleteSeasons || len(recovered.Seasons[0].Episodes) != 2 {
+		t.Fatalf("page %+v, err %v, search %+v", page, err, recovered)
+	}
+	if next, err := a.SeriesTarget(t.Context(), 7, 0, 0); err != nil || next != recovered {
+		t.Fatalf("fallback hid refreshed episodes: %+v, %v", next, err)
+	}
+}
+
+func TestNativeSeriesTargetKeepsPartialListOnFailure(t *testing.T) {
+	a, _, _ := nativeLibraryApp(t)
+	show := importer.Title{Kind: media.TV, Title: "Show", TmdbID: 7, Partial: true,
+		Episodes: []importer.Episode{{Season: 2, Number: 3, Title: "Stored"}}}
+	if err := a.Native.Store().PutTitle(show); err != nil {
+		t.Fatal(err)
+	}
+	a.clients.Seerr = seerr.New("http://seerr", "k")
+	a.clients.Seerr.HTTP.Transport = handlerTransport(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "offline", http.StatusServiceUnavailable)
+	})
+	d, err := a.SeriesTarget(t.Context(), 7, 0, 0)
+	if err != nil || !showForMatching(d).Partial || episode(d, 2, 3).ID != 20003 {
+		t.Fatalf("search without Seerr: %+v, %v", d, err)
+	}
+}
+
 func TestNativePackQuality(t *testing.T) {
 	a, _, _ := nativeLibraryApp(t)
 	show := importer.Title{Kind: media.TV, Title: "Show", TmdbID: 7, Monitor: []int{10001, 10002, 10003, 10004, 10005, 10006, 10007, 10009}}
@@ -839,6 +961,51 @@ func TestSearchAiredChecksMissingEpisodes(t *testing.T) {
 	}
 }
 
+func TestSearchAiredUsesShortestMissingInterval(t *testing.T) {
+	a, fq, show := replaceApp(t)
+	n := a.Native
+	pause := missingPause
+	missingPause = 0
+	defer func() { missingPause = pause }()
+
+	now := time.Date(2026, time.March, 22, 12, 0, 0, 0, time.Local)
+	previous := now.Add(-time.Hour)
+	last := map[string]time.Time{show.Key(): previous}
+	setDate := func(date string) {
+		t.Helper()
+		_, err := n.Store().UpdateTitle(show.Key(), func(x *importer.Title) {
+			x.Added = "2020-01-01"
+			x.Episodes = []importer.Episode{
+				{Season: 1, Number: 1, AirDate: "2026-03-12"},
+				{Season: 1, Number: 2, AirDate: date},
+			}
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	setDate("2026-03-18")
+	n.searchAired(t.Context(), last, now)
+	if last[show.Key()] != previous {
+		t.Fatal("searched before either missing episode was due")
+	}
+
+	setDate("2026-03-22")
+	path := filepath.Join(n.Importer().TitleFolder(show), "Season 01", "Show - S01E02.mkv")
+	writeLib(t, path)
+	n.searchAired(t.Context(), last, now)
+	if last[show.Key()] != previous {
+		t.Fatal("an episode on disk shortened the retry interval")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	n.searchAired(t.Context(), last, now)
+	if !fq.has(deadHash) {
+		t.Fatal("the newly due episode should trigger a search that also grabs the older gap")
+	}
+}
+
 func writeMovieZip(t *testing.T, arc string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(arc), 0o755); err != nil {
@@ -1099,7 +1266,7 @@ func TestMissingRequestFollowsFileOwnership(t *testing.T) {
 	missing(second, 10001, 10002)
 }
 
-func TestMissingRequestRefreshesEpisodes(t *testing.T) {
+func TestNativeSearchRefreshesEpisodes(t *testing.T) {
 	now := time.Now()
 	eps := []importer.Episode{{Season: 1, Number: 1, AirDate: "2020-01-01"}}
 	for _, tc := range []struct {
@@ -1112,9 +1279,14 @@ func TestMissingRequestRefreshesEpisodes(t *testing.T) {
 		{"partial", now, true, eps},
 		{"empty", now, false, nil},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		setup := func(t *testing.T) (*App, importer.Title) {
 			a, _, _ := nativeLibraryApp(t)
 			var calls []string
+			t.Cleanup(func() {
+				if !slices.Equal(calls, []string{"/api/v1/tv/7", "/api/v1/tv/7/season/1"}) {
+					t.Errorf("Seerr calls %v, want one show and one season", calls)
+				}
+			})
 			a.clients.Seerr = seerr.New("http://seerr", "k")
 			a.clients.Seerr.HTTP.Transport = handlerTransport(func(w http.ResponseWriter, r *http.Request) {
 				calls = append(calls, r.URL.Path)
@@ -1130,10 +1302,18 @@ func TestMissingRequestRefreshesEpisodes(t *testing.T) {
 			if err := a.Native.Store().PutTitle(show); err != nil {
 				t.Fatal(err)
 			}
-			req, count, err := a.missingRequest(t.Context(), show, false)
-			if !slices.Equal(calls, []string{"/api/v1/tv/7", "/api/v1/tv/7/season/1"}) {
-				t.Errorf("Seerr calls %v, want one show and one season", calls)
+			return a, show
+		}
+		t.Run(tc.name+"/target", func(t *testing.T) {
+			a, show := setup(t)
+			d, err := a.SeriesTarget(t.Context(), show.TmdbID, 0, 0)
+			if err != nil || d.TvdbID != 70 || d.incompleteSeasons || episode(d, 1, 2).ID != 10002 {
+				t.Fatalf("target after refresh: %+v, err %v", d, err)
 			}
+		})
+		t.Run(tc.name+"/missing", func(t *testing.T) {
+			a, show := setup(t)
+			req, count, err := a.missingRequest(t.Context(), show, false)
 			if err != nil || count != 1 || !slices.Equal(req.EpisodeIDs, []int{10002}) || req.TvdbID != 70 || req.TmdbID != 7 {
 				t.Fatalf("missing after refresh: %+v, count %d, err %v", req, count, err)
 			}

@@ -422,6 +422,10 @@ func TestAutoUsesSavedWatchJobWhileSonarrQueueIsEmpty(t *testing.T) {
 	pack := arr.SearchResult{Title: "Show.S01-S02.1080p.WEB-DL-A", IndexerID: 1, Protocol: "torrent", Seeders: ptr(50), Size: 6 << 30, MagnetURL: "magnet:?xt=urn:btih:" + deadHash}
 	setSearchResults(t, a, pack)
 	req := AutoRequest{Kind: media.TV, SeriesID: 7, EpisodeIDs: []int{70, 72}}
+	if res, err := a.Auto(t.Context(), req); err != nil || len(res.Grabs) > 0 || adds.Load() != 0 {
+		t.Fatalf("grabbed an unrequested episode: %+v %v", res, err)
+	}
+	req.EpisodeIDs = []int{70, 71, 72}
 	if res, err := a.Auto(t.Context(), req); err != nil || len(res.Grabs) != 1 || !q.has(deadHash) || !res.Grabs[0].Result.WatchFirst {
 		t.Fatalf("first auto: %+v %v", res, err)
 	}
@@ -510,6 +514,25 @@ func TestGrabPlanProtectsUncertainPackExtras(t *testing.T) {
 	})
 	if !slices.Equal(res.Missing, []int{1, 2}) {
 		t.Fatalf("missing %v", res.Missing)
+	}
+}
+
+func TestAutoChoosesOnlyRequestedSeason(t *testing.T) {
+	a, q, show := replaceApp(t)
+	show.Episodes = append(show.Episodes,
+		importer.Episode{Season: 1, Number: 2, AirDate: "2020-01-08"},
+		importer.Episode{Season: 2, Number: 1, AirDate: "2021-01-01"},
+	)
+	if err := a.Native.Store().PutTitle(show); err != nil {
+		t.Fatal(err)
+	}
+	setSearchResults(t, a,
+		arr.SearchResult{Title: "Show.S01-S02.1080p.WEB-DL-A", IndexerID: 1, Protocol: "torrent", Seeders: ptr(200), Size: 6 << 30, MagnetURL: "magnet:?xt=urn:btih:" + deadHash},
+		arr.SearchResult{Title: "Show.S01.720p.WEB-DL-B", IndexerID: 1, Protocol: "torrent", Seeders: ptr(10), Size: 2 << 30, MagnetURL: "magnet:?xt=urn:btih:" + goodHash},
+	)
+	res, err := a.Auto(t.Context(), AutoRequest{Kind: media.TV, SeriesID: NativeID(show), Seasons: []int{1}})
+	if err != nil || len(res.Grabs) != 1 || len(res.Missing) != 0 || !q.has(goodHash) || q.has(deadHash) {
+		t.Fatalf("wanted only the S01 pack: %+v %v", res, err)
 	}
 }
 

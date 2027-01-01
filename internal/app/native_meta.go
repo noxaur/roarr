@@ -42,13 +42,19 @@ func (a *App) nativeShow(ctx context.Context, g GrabRequest) (*nativeTarget, err
 	c := a.C()
 	var d *SeriesDetail
 	var err error
-	if g.SeriesID > 0 && (c.Sonarr != nil || a.nativeLib(media.TV)) {
+	if a.nativeLib(media.TV) {
+		d, err = a.SeriesTarget(ctx, g.SeriesID, g.TvdbID, g.TmdbID)
+	} else if g.SeriesID > 0 && c.Sonarr != nil {
 		d, err = a.Series(ctx, g.SeriesID, false)
 	} else {
 		d, err = a.SeriesByTvdb(ctx, g.TvdbID, g.TmdbID)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("looking up the show: %w", err)
+	}
+	wanted, covers := realEpisodes(d, g)
+	if err := g.checkSelection(d, wanted, covers); err != nil {
+		return nil, err
 	}
 	t := importer.Title{Kind: media.TV, Title: d.Title, Poster: d.Poster, Year: d.Year, TmdbID: d.TmdbID, TvdbID: d.TvdbID, ImdbID: d.ImdbID, Aliases: d.Aliases, Anime: d.Anime}
 	if t.TmdbID == 0 {

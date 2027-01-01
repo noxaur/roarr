@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/noxaur/roarr/internal/arr"
+	"github.com/noxaur/roarr/internal/importer"
 	"github.com/noxaur/roarr/internal/media"
 )
 
@@ -191,6 +192,11 @@ func (c *Clients) librarySource(k media.Kind) string {
 func (l *Library) changeSources(old, next *Clients) {
 	tv := old.librarySource(media.TV) != next.librarySource(media.TV)
 	movie := old.librarySource(media.Movie) != next.librarySource(media.Movie)
+	// Without an Arr client, turning native imports off removes the source.
+	if old.nativeImport != next.nativeImport {
+		tv = tv || next.Sonarr == nil
+		movie = movie || next.Radarr == nil
+	}
 	if !tv && !movie {
 		return
 	}
@@ -305,6 +311,16 @@ func (l *Library) load(ctx context.Context, retry bool) bool {
 		seriesErr, movieErr error
 	)
 	bothPending := c.Sonarr != nil && c.Radarr != nil
+	offerPreview := func(rows []LibraryItem) {
+		if l.preview != nil {
+			// The first stream can still fail.
+			otherPreview = rows
+			return
+		}
+		previewKind = rows[0].Kind
+		l.preview = rows
+		l.sendLocked(LibraryUpdate{Preview: rows})
+	}
 	preview := func(kind media.Kind, shows []arr.Series, films []arr.Movie, done bool) {
 		if previewSize == 0 {
 			return
@@ -318,9 +334,7 @@ func (l *Library) load(ctx context.Context, retry bool) bool {
 			if previewKind == kind && shows == nil && films == nil {
 				l.withdrawPreviewLocked()
 				if otherPreview != nil {
-					l.preview = otherPreview
-					previewKind = l.preview[0].Kind
-					l.sendLocked(LibraryUpdate{Preview: l.preview})
+					offerPreview(otherPreview)
 				}
 			}
 			otherPreview = nil
@@ -330,17 +344,8 @@ func (l *Library) load(ctx context.Context, retry bool) bool {
 			}
 			bothPending = false
 		}
-		if n := len(shows) + len(films); n > 0 && n <= previewSize {
-			if l.preview != nil {
-				// The first stream can still fail while both are in flight.
-				if !done && bothPending {
-					otherPreview = c.libraryItems(shows, films)
-				}
-				return
-			}
-			previewKind = kind
-			l.preview = c.libraryItems(shows, films)
-			l.sendLocked(LibraryUpdate{Preview: l.preview})
+		if n := len(shows) + len(films); n > 0 && n <= previewSize && (l.preview == nil || bothPending) {
+			offerPreview(c.libraryItems(shows, films))
 		}
 	}
 	if loadTV && c.Sonarr != nil {
@@ -358,6 +363,15 @@ func (l *Library) load(ctx context.Context, retry bool) bool {
 			}))
 			preview(media.Movie, nil, movies, true)
 		})
+	}
+	if previewSize > 0 && ctx.Err() == nil {
+		if rows := l.app.nativePreview(ctx, c); len(rows) > 0 {
+			l.mu.Lock()
+			if load > l.published && l.etag == "" && ctx.Err() == nil {
+				offerPreview(rows)
+			}
+			l.mu.Unlock()
+		}
 	}
 	wg.Wait()
 
@@ -404,6 +418,38 @@ func (l *Library) load(ctx context.Context, retry bool) bool {
 		slog.Warn("library refresh failed", "service", k, "err", v)
 	}
 	return coldTV || coldMovies
+}
+
+// Preview the recorded files. The one disk scan stays after the Arr request
+// so the final list includes edits and files that changed during the wait.
+func (a *App) nativePreview(ctx context.Context, c *Clients) []LibraryItem {
+	var kind media.Kind
+	switch {
+	case c.Sonarr != nil && a.nativeLib(media.Movie):
+		kind = media.Movie
+	case c.Radarr != nil && a.nativeLib(media.TV):
+		kind = media.TV
+	default:
+		return nil
+	}
+	n := a.Native
+	titles := n.store.Titles()
+	rows := make([]LibraryItem, 0, min(len(titles), LibraryFirstBatch))
+	for _, t := range titles {
+		if ctx.Err() != nil || len(rows) == LibraryFirstBatch {
+			break
+		}
+		if t.Kind != kind || NativeID(t) == 0 {
+			continue
+		}
+		records := n.store.Files(t.Key())
+		files := make([]importer.LibraryFile, len(records))
+		for i, r := range records {
+			files[i] = importer.LibraryFile{Size: r.Size, Season: r.Season, Episodes: r.Episodes}
+		}
+		rows = append(rows, n.libraryItem(t, files))
+	}
+	return rows
 }
 
 func (c *Clients) libraryItems(series []arr.Series, movies []arr.Movie) []LibraryItem {

@@ -245,7 +245,7 @@ func (n *Native) rssMatchTitles(ctx context.Context, titles []importer.Title, ps
 		} else {
 			missing, upgrade, show, unknown := n.rssWants(t, hits)
 			if at, err := time.Parse(time.RFC3339, t.MetaAt); unknown && (err != nil || time.Since(at) > time.Hour) {
-				if _, err := a.nativeSeriesDetail(ctx, NativeID(t), true); err == nil {
+				if _, err := a.nativeSeriesDetail(ctx, NativeID(t), seriesRefresh); err == nil {
 					if cur, ok := n.store.Title(t.Key()); ok {
 						t = cur
 					}
@@ -317,7 +317,7 @@ func (m *rssMatcher) matches(p *rssItem) bool {
 		}
 		return m.matchesName(p.name)
 	}
-	if len(i.Seasons) > 0 || len(i.Absolute) > 0 {
+	if !i.SingleMovie() {
 		return false
 	}
 	if r.TmdbID != 0 && t.TmdbID != 0 {

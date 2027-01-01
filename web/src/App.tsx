@@ -12,7 +12,7 @@ import { DownloadsDrawer } from "./components/Downloads";
 import { Nav, isAdminPath, isDownloadsPath } from "./components/Nav";
 import { SearchPalette, type Command } from "./components/SearchPalette";
 import { ShortcutsDialog } from "./components/Shortcuts";
-import { ShellCtx, keyIsBusy } from "./lib/shell";
+import { ShellCtx, hasOverlay, keyIsBusy } from "./lib/shell";
 import { undoLast } from "./lib/undo";
 import { Home } from "./pages/Home";
 import { Login } from "./pages/Login";
@@ -111,7 +111,7 @@ function Shell({ authMode }: { authMode: string }) {
         return;
       }
       // D also closes the drawer it opened.
-      if (e.key.toLowerCase() === "d" && !mod && document.querySelector("[data-downloads]") && !(e.target instanceof HTMLInputElement)) {
+      if (e.key.toLowerCase() === "d" && !mod && hasOverlay("[data-downloads]") && !(e.target instanceof HTMLInputElement)) {
         e.preventDefault();
         setDownloads(false);
         return;
