@@ -92,9 +92,9 @@ def wait_for_sync(command_id):
     while (remaining := deadline - time.monotonic()) > 0:
         try:
             command = call(PROWLARR, "GET", f"/command/{command_id}", api="v1", optional=True, timeout=remaining)
-        except (TimeoutError, urllib.error.URLError):
-            return
-        if not command or command["status"] not in ("queued", "started"):
+        except OSError:
+            command = None
+        if command and command["status"] not in ("queued", "started"):
             return
         time.sleep(min(0.25, max(0, deadline - time.monotonic())))
 

@@ -29,6 +29,12 @@ class BootstrapTest(unittest.TestCase):
         self.assertEqual([args[0].selector for args, _ in request.call_args_list], ["/api/v1/command/42"] * 3)
         self.assertEqual(sleep.call_count, 2)
 
+    def test_transient_sync_poll_failures_do_not_end_the_wait(self):
+        states = [ConnectionResetError(), failure(503), response({"status": "started"}), response({"status": "completed"})]
+        with patch("urllib.request.urlopen", side_effect=states) as request:
+            bootstrap.wait_for_sync(42)
+        self.assertEqual(request.call_count, 4)
+
     def test_sync_already_complete_or_still_running_at_deadline(self):
         for status in ("completed", "started"):
             with patch("urllib.request.urlopen", return_value=response({"status": status})), \
