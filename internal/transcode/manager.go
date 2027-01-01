@@ -925,23 +925,26 @@ func (m *Manager) recoverSwaps() {
 		dir, _ := filepath.Split(j.Path)
 		counts[dir]++
 	}
-	skip := make(map[string]bool, len(jobs))
+	seen := make(map[string]bool, len(jobs))
+	clean := map[string]bool{}
 	changed := false
 	for i := len(jobs) - 1; i >= 0; i-- { // newest first: a path's waiting job is its last
 		j := jobs[i]
 		path := j.Path
 		dir, _ := filepath.Split(path)
 		if n := counts[dir]; n >= 8 && path == filepath.Clean(path) {
-			skipCleanFiles(dir, n, skip)
+			skipCleanFiles(dir, n, clean)
 			delete(counts, dir)
 		}
-		if skip[path] {
+		if seen[path] || clean[path] {
 			continue
 		}
-		skip[path] = true
+		seen[path] = true
 		waiting := j.State == Queued
 		bak, tmp := backupPath(path), tempPath(path)
 		if old, err := os.Lstat(bak); err == nil {
+			// Recovery can change the library and invoke import callbacks.
+			clear(clean)
 			msg := ""
 			cur, err := os.Lstat(path)
 			switch {
