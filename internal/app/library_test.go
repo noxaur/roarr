@@ -867,3 +867,44 @@ func TestLibrarySwitchRejectsPreviousSeries(t *testing.T) {
 		t.Fatalf("show removal from old page: %v", err)
 	}
 }
+
+func TestLibraryPreviewReplacesFailedStream(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := &Clients{Sonarr: arr.NewSonarr("http://sonarr", "k"), Radarr: arr.NewRadarr("http://radarr", "k")}
+		shows, sonarr := io.Pipe()
+		movies, radarr := io.Pipe()
+		defer sonarr.Close()
+		defer radarr.Close()
+		c.Sonarr.HTTP.Transport = libraryStream{shows}
+		c.Radarr.HTTP.Transport = libraryStream{movies}
+		l := newLibrary(testApp(t, c))
+		_, _, updates, cancel := l.Subscribe()
+		defer cancel()
+		go l.Load(t.Context())
+
+		fmt.Fprint(sonarr, libraryPrefix(), ",")
+		synctest.Wait()
+		if got := len(updates); got != 1 {
+			t.Fatalf("wanted one Sonarr preview, got %d", got)
+		}
+		<-updates
+
+		fmt.Fprint(radarr, libraryPrefix(), ",")
+		synctest.Wait()
+		sonarr.CloseWithError(io.ErrUnexpectedEOF)
+		synctest.Wait()
+
+		withdrawn := <-updates
+		if withdrawn.Preview == nil || len(withdrawn.Preview) != 0 {
+			t.Fatal("wanted withdrawal of the failed Sonarr preview")
+		}
+		select {
+		case next := <-updates:
+			if len(next.Preview) != LibraryFirstBatch || next.Preview[0].Kind != media.Movie {
+				t.Fatalf("wrong replacement preview of %d items", len(next.Preview))
+			}
+		default:
+			t.Error("shelf is blank although the still-pending Radarr stream already decoded 64 movies")
+		}
+	})
+}

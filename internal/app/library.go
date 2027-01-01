@@ -299,6 +299,7 @@ func (l *Library) load(ctx context.Context, retry bool) bool {
 	var (
 		wg                  sync.WaitGroup
 		previewKind         media.Kind
+		otherPreview        []LibraryItem
 		series              []arr.Series
 		movies              []arr.Movie
 		seriesErr, movieErr error
@@ -316,14 +317,27 @@ func (l *Library) load(ctx context.Context, retry bool) bool {
 		if done {
 			if previewKind == kind && shows == nil && films == nil {
 				l.withdrawPreviewLocked()
+				if otherPreview != nil {
+					l.preview = otherPreview
+					previewKind = l.preview[0].Kind
+					l.sendLocked(LibraryUpdate{Preview: l.preview})
+				}
 			}
+			otherPreview = nil
 			// A complete short list only helps while the other side is pending.
 			if !bothPending {
 				return
 			}
 			bothPending = false
 		}
-		if n := len(shows) + len(films); l.preview == nil && n > 0 && n <= previewSize {
+		if n := len(shows) + len(films); n > 0 && n <= previewSize {
+			if l.preview != nil {
+				// The first stream can still fail while both are in flight.
+				if !done && bothPending {
+					otherPreview = c.libraryItems(shows, films)
+				}
+				return
+			}
 			previewKind = kind
 			l.preview = c.libraryItems(shows, films)
 			l.sendLocked(LibraryUpdate{Preview: l.preview})
