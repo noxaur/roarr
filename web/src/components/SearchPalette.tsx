@@ -49,15 +49,16 @@ export function SearchPalette({ open, onOpenChange, commands = [] }: { open: boo
   useEffect(() => {
     setAnswer(null);
     if (!open || !key) return;
-    let alive = true;
+    const controller = new AbortController();
+    const { signal } = controller;
     const t = setTimeout(() => {
-      cached(key, () => api.discover(term), DISCOVERY_TTL).then(
-        (r) => alive && setAnswer({ term, results: r.results }),
-        (e) => alive && setAnswer({ term, error: errText(e) }),
+      cached(key, () => api.discover(term, signal), DISCOVERY_TTL).then(
+        (r) => !signal.aborted && setAnswer({ term, results: r.results }),
+        (e) => !signal.aborted && setAnswer({ term, error: errText(e) }),
       );
     }, 150);
     return () => {
-      alive = false;
+      controller.abort();
       clearTimeout(t);
     };
   }, [open, term, key]);
