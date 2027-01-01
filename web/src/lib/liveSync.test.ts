@@ -564,6 +564,40 @@ describe("LiveSync", () => {
     expect(sync.state).toEqual(state({ etag: "3", items: [show] }));
   });
 
+  it("discards stale title details when a reconnect replays missed edits without removals", async () => {
+    const a = item("tv:1", "Andor", { tvdbId: 42 });
+    const b = item("tv:2", "Beacon", { id: 2 });
+    const { sync, sockets } = setup(state({ items: [a, b] }));
+    sync.start();
+    sockets[0].message({ type: "current", etag: "1" });
+    put(a.key, a);
+    put("settings", "saved");
+    const loading = cached("tvdb:42:0", async () => a);
+    sockets[0].fail();
+    sync.wake();
+    const updated = { ...a, monitored: false };
+    sockets[1].message({ type: "patch", from: "1", etag: "3", upsert: [updated, { ...b, have: 1 }], remove: [], errors: {} });
+    await loading;
+    expect(sync.state.items[0]).toEqual(updated);
+    expect(peek(a.key)).toBeUndefined();
+    expect(peek("tvdb:42:0")).toBeUndefined();
+    expect(peek("settings")).toBe("saved");
+    sync.destroy();
+  });
+
+  it("keeps warm title details on current and error-only reconnects and ordinary live updates", () => {
+    const { sync, sockets } = setup();
+    sync.start();
+    put("movie:5", "warm");
+    sockets[0].message({ type: "current", etag: "1" });
+    sockets[0].message({ type: "patch", from: "1", etag: "2", upsert: [item("tv:1", "New")], remove: [], errors: {} });
+    sockets[0].fail();
+    sync.wake();
+    sockets[1].message({ type: "patch", from: "2", etag: "3", upsert: [], remove: [], errors: { radarr: "down" } });
+    expect(peek("movie:5")).toBe("warm");
+    sync.destroy();
+  });
+
   it("confirms successive edits on the same socket and takes the full server row even on disagreement", async () => {
     const a = item("tv:1", "Andor");
     const b = item("tv:2", "Beacon");
