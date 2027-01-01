@@ -37,15 +37,17 @@ export function RequestsPage() {
   const [busy, setBusy] = useState<Record<number, string>>({});
 
   useEffect(() => {
-    let current = true;
-    api.requests(filter).then(
+    const controller = new AbortController();
+    const { signal } = controller;
+    api.requests(filter, signal).then(
       (data) => {
         const inbox = { ...data, statusAtLoad: appStatus, revision };
-        if (current) setPage((p) => p.revision === revision ? { filter, revision, inbox } : p);
+        if (!signal.aborted) setPage((p) => p.revision === revision ? { filter, revision, inbox } : p);
       },
       (e) => {
+        if (signal.aborted && e?.name === "AbortError") return;
         const error = { message: errText(e) || "Couldn’t load requests.", revision };
-        const active = current;
+        const active = !signal.aborted;
         setPage((p) => {
           // Another decision may have started a reload without replacing the stale rows yet.
           if (active && p.revision === revision) return { ...p, error };
@@ -54,7 +56,7 @@ export function RequestsPage() {
         });
       },
     );
-    return () => { current = false; };
+    return () => controller.abort();
   }, [filter, revision]);
 
   const act = async (r: RequestItem, action: "approve" | "decline" | "get") => {
