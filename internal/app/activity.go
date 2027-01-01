@@ -77,18 +77,20 @@ func (a *App) Activity(ctx context.Context) ([]ActivityItem, map[string]string) 
 	}
 	wg.Wait()
 
-	groups := map[string]*ActivityItem{}
+	type queueKey struct{ source, id string }
+	groups := map[queueKey]*ActivityItem{}
 	episodes := map[string][][2]int{}
-	var order []string
+	var order []*ActivityItem
 	add := func(source string, r arr.QueueRecord) {
-		id := r.DownloadID
+		downloadID := strings.ToLower(r.DownloadID)
+		id := downloadID
 		if id == "" {
 			id = fmt.Sprintf("q%d", r.ID)
 		}
-		key := source + ":" + strings.ToLower(id)
+		key := queueKey{source, id}
 		g, ok := groups[key]
 		if !ok {
-			g = &ActivityItem{ID: key, Source: source, Release: r.Title, DownloadID: strings.ToLower(r.DownloadID), Client: r.DownloadClient, Status: queueStatus(r)}
+			g = &ActivityItem{ID: source + ":" + id, Source: source, Release: r.Title, DownloadID: downloadID, Client: r.DownloadClient, Status: queueStatus(r)}
 			g.titleID = cmp.Or(r.SeriesID, r.MovieID)
 			if r.Series != nil {
 				g.titleID = cmp.Or(r.Series.ID, r.SeriesID)
@@ -115,14 +117,14 @@ func (a *App) Activity(ctx context.Context) ([]ActivityItem, map[string]string) 
 				g.Messages = append(g.Messages, r.ErrorMessage)
 			}
 			groups[key] = g
-			order = append(order, key)
+			order = append(order, g)
 		}
 		g.QueueIDs = append(g.QueueIDs, r.ID)
 		if r.Episode != nil {
 			if r.Episode.ID > 0 {
 				g.EpisodeIDs = append(g.EpisodeIDs, r.Episode.ID)
 			}
-			episodes[key] = append(episodes[key], [2]int{r.Episode.SeasonNumber, r.Episode.EpisodeNumber})
+			episodes[g.ID] = append(episodes[g.ID], [2]int{r.Episode.SeasonNumber, r.Episode.EpisodeNumber})
 		}
 	}
 	for _, q := range queues {
@@ -133,9 +135,9 @@ func (a *App) Activity(ctx context.Context) ([]ActivityItem, map[string]string) 
 
 	// Live speed + exact progress from qBittorrent when we can see it.
 	var hashes []string
-	for _, k := range order {
-		if h := groups[k].DownloadID; len(h) == 40 {
-			hashes = append(hashes, h)
+	for _, g := range order {
+		if len(g.DownloadID) == 40 {
+			hashes = append(hashes, g.DownloadID)
 		}
 	}
 	live := map[string]qbit.Torrent{}
@@ -148,17 +150,7 @@ func (a *App) Activity(ctx context.Context) ([]ActivityItem, map[string]string) 
 			}
 		}
 	}
-	jobs := a.Watch.Jobs()
-	watch := map[string]WatchJob{}
-	for _, j := range jobs {
-		if j.Hash != "" {
-			watch[j.Hash] = j
-		}
-	}
-
-	out := make([]ActivityItem, 0, len(order))
-	for _, k := range order {
-		g := groups[k]
+	for _, g := range order {
 		if g.Size > 0 {
 			g.Progress = 1 - float64(g.SizeLeft)/float64(g.Size)
 		}
@@ -169,45 +161,40 @@ func (a *App) Activity(ctx context.Context) ([]ActivityItem, map[string]string) 
 				g.Messages = append(g.Messages, err.Error())
 			}
 		}
-		if j, ok := watch[g.DownloadID]; ok && g.Source == "sonarr" {
-			g.Watch = &j
-			if j.State == "failed" {
-				g.Status = "failed"
+	}
+
+	// Finished packs still supply import details while Sonarr lists them.
+	jobs := a.Watch.jobSnapshot(func(j *WatchJob) bool {
+		return j.State != "done" || groups[queueKey{"sonarr", j.Hash}] != nil
+	})
+	for i := range jobs {
+		j := &jobs[i]
+		g := groups[queueKey{"sonarr", j.Hash}]
+		if g == nil {
+			g = &ActivityItem{titleID: j.SeriesID, ID: "watch:" + jobKey(j), Source: "sonarr", Kind: media.TV, Title: j.SeriesTitle, Release: j.Title, Status: "downloading", Progress: j.Progress, Speed: j.Speed, Href: fmt.Sprintf("/tv/%d", j.SeriesID), DownloadID: j.Hash}
+			if li, ok := a.Library.Find(fmt.Sprintf("tv:%d", j.SeriesID)); ok {
+				g.Poster = li.Poster
 			}
+			order = append(order, g)
 		}
-		if g.Kind == media.TV {
-			g.Subtitle = describeDownload(a.activityTitles.parse(g.Release), episodes[k])
+		g.Watch = j
+		if j.State == "failed" {
+			g.Status = "failed"
 		}
-		if g.Size == 0 && g.Watch != nil {
-			for _, f := range g.Watch.Files {
+		if g.Size == 0 {
+			for _, f := range j.Files {
 				g.Size += f.Size
 				g.SizeLeft += int64(float64(f.Size) * (1 - f.Progress))
 			}
 		}
-		out = append(out, *g)
 	}
-	// Watch-first jobs whose download already left the queue still show
-	// until they are done, so the per-episode import trail stays visible.
-	for _, j := range jobs {
-		if j.State == "done" {
-			continue
+
+	out := make([]ActivityItem, len(order))
+	for i, g := range order {
+		if g.Kind == media.TV {
+			g.Subtitle = describeDownload(a.activityTitles.parse(g.Release), episodes[g.ID])
 		}
-		if j.Hash != "" && groups["sonarr:"+j.Hash] != nil {
-			continue
-		}
-		it := ActivityItem{titleID: j.SeriesID, ID: "watch:" + jobKey(&j), Source: "sonarr", Kind: media.TV, Title: j.SeriesTitle, Release: j.Title, Status: "downloading", Progress: j.Progress, Speed: j.Speed, Href: fmt.Sprintf("/tv/%d", j.SeriesID), DownloadID: j.Hash, Watch: &j}
-		it.Subtitle = describeDownload(a.activityTitles.parse(j.Title), nil)
-		if j.State == "failed" {
-			it.Status = "failed"
-		}
-		for _, f := range j.Files {
-			it.Size += f.Size
-			it.SizeLeft += int64(float64(f.Size) * (1 - f.Progress))
-		}
-		if li, ok := a.Library.Find(fmt.Sprintf("tv:%d", j.SeriesID)); ok {
-			it.Poster = li.Poster
-		}
-		out = append(out, it)
+		out[i] = *g
 	}
 	out = append(out, a.Native.activity()...)
 	sort.SliceStable(out, func(i, j int) bool { return rank(out[i].Status) < rank(out[j].Status) })
