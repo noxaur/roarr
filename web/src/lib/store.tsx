@@ -81,6 +81,18 @@ export function snapshotWriter(user?: string) {
   const owner = session;
   let pending: Snapshot | null = null;
   let quota: { count: number; retryAt: number } | undefined;
+  let first = true;
+  let changedAt = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  // A tab can go idle between every patch. Wait for a quiet spell without
+  // moving the deadline for a continuous stream.
+  function saveWhenIdle(deadline: number) {
+    const wait = Math.min(changedAt + 200, deadline) - performance.now();
+    if (wait > 0) timer = setTimeout(() => saveWhenIdle(deadline), Math.ceil(wait));
+    else if (window.requestIdleCallback) window.requestIdleCallback(flush, { timeout: 500 });
+    else timer = setTimeout(flush);
+  }
 
   function flush() {
     const s = pending;
@@ -103,10 +115,13 @@ export function snapshotWriter(user?: string) {
 
   return {
     schedule(s: Snapshot) {
-      if (!pending) (window.requestIdleCallback ?? setTimeout)(flush);
+      changedAt = performance.now();
+      if (!pending) saveWhenIdle(first ? changedAt : changedAt + 2_000);
+      first = false;
       pending = s;
     },
     cancel() {
+      clearTimeout(timer);
       pending = null;
     },
   };

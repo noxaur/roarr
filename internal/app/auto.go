@@ -147,9 +147,25 @@ func (a *App) runAuto(ctx context.Context, r AutoRequest) (AutoResult, error) {
 
 func (a *App) autoEpisodes(ctx context.Context, r AutoRequest, d *SeriesDetail, wanted []int) (AutoResult, error) {
 	sc := scopeFor(d, wanted)
+	// Preserve explicit selections already in the native queue. The
+	// importer skips those files when assigning the remaining episodes.
+	selected := wanted
+	if len(r.EpisodeIDs) > 0 && !r.MissingOnly && a.Backend().Name() == "native" {
+		selected = r.EpisodeIDs
+	}
+	allowed := release.WithinSelection(selected)
+	if r.Monitored && a.Backend().Name() == "native" {
+		// Background native jobs assign only the monitored files from a pack.
+		allowed = showForMatching(d).SeasonSelection(wanted)
+	}
 	var opts []release.Option
 	sess, waited, err := a.searchUntilStable(ctx, Target{Kind: media.TV, Series: d}, sc, r.maxGrabTime, func(s *Session) (any, int) {
 		opts = a.episodeOptions(s, r.Upgrade, opts)
+		for j := range opts {
+			if !allowed(opts[j].Covers) {
+				opts[j].Rejected = true
+			}
+		}
 		plan := release.PlanEpisodes(wanted, opts)
 		// A healthier copy can reorder picks without changing their fills.
 		// Only compare in key order. grabPlan replans in rank order.
@@ -167,7 +183,13 @@ func (a *App) autoEpisodes(ctx context.Context, r AutoRequest, d *SeriesDetail, 
 			}
 		}
 	}
-	return sess.grabPlan(ctx, r.Kind, wanted, a.cutoff(r, sess.All()), waited, func(rel Release, ids []int) (GrabResult, error) {
+	rels := a.cutoff(r, sess.All())
+	for j := range rels {
+		if !allowed(rels[j].Covers) {
+			rels[j].Rejected = true
+		}
+	}
+	return sess.grabPlan(ctx, r.Kind, wanted, rels, waited, func(rel Release, ids []int) (GrabResult, error) {
 		if r.Monitored {
 			ids = a.Native.stillMonitored(media.TV, d.ID, ids)
 			if len(ids) == 0 {
