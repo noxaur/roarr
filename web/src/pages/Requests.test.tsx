@@ -14,8 +14,9 @@ const movie = (id: number, status = "pending"): RequestItem => ({
 const inbox = (...items: RequestItem[]) => ({ items, configured: true, autoFetch: false });
 function deferred<T>() {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => { resolve = done; });
-  return { promise, resolve };
+  let reject!: (e: Error) => void;
+  const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail; });
+  return { promise, resolve, reject };
 }
 
 let root: ReturnType<typeof createRoot>;
@@ -156,4 +157,23 @@ it("lets a new list correct the previous live auto-fetch setting", async () => {
   vi.mocked(api.requests).mockResolvedValueOnce(inbox(movie(2)));
   await click(button("Decline"));
   expect(button("Approve only")).toBeDefined();
+});
+
+it.each(["before", "after"])("handles a failed refresh %s a newer list arrives", async (order) => {
+  const failed = deferred<ReturnType<typeof inbox>>();
+  const fresh = deferred<ReturnType<typeof inbox>>();
+  vi.mocked(api.requests).mockReturnValueOnce(failed.promise).mockReturnValueOnce(fresh.promise);
+  await click(button("Decline"));
+  await click(button("Approve only"));
+  expect(button("Approve and get").disabled).toBe(false);
+  const fail = () => act(async () => failed.reject(new Error("offline")));
+  if (order === "before") {
+    await fail();
+    expect(button("Approve and get").disabled).toBe(true);
+    expect(button("Retry").disabled).toBe(true);
+  }
+  await act(async () => fresh.resolve(inbox(movie(3))));
+  if (order === "after") await fail();
+  expect(button("Approve and get").disabled).toBe(false);
+  expect(button("Retry")).toBeUndefined();
 });

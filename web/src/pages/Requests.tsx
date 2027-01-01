@@ -19,18 +19,18 @@ const FILTERS = [
   ["all", "All"],
 ] as const;
 type Filter = (typeof FILTERS)[number][0];
-type Inbox = Awaited<ReturnType<typeof api.requests>> & { statusAtLoad: AppStatus | null };
+type Inbox = Awaited<ReturnType<typeof api.requests>> & { statusAtLoad: AppStatus | null; revision: number };
 interface Page {
   filter: Filter;
   revision: number;
   inbox?: Inbox;
-  error?: string;
-  retrying?: boolean;
+  error?: { message: string; revision: number };
 }
 
 export function RequestsPage() {
   const { reloadActivity, reloadLibrary, appStatus } = useStore();
-  const [{ filter, revision, inbox, error, retrying }, setPage] = useState<Page>({ filter: "pending", revision: 0 });
+  const [{ filter, revision, inbox, error }, setPage] = useState<Page>({ filter: "pending", revision: 0 });
+  const retrying = error && error.revision < revision;
   const { items, configured = true } = inbox ?? {};
   // Only a status message received since this load began supersedes the list.
   const autoFetch = appStatus && appStatus !== inbox?.statusAtLoad ? appStatus.seerrAutoFetch : inbox?.autoFetch;
@@ -38,12 +38,21 @@ export function RequestsPage() {
 
   useEffect(() => {
     let current = true;
-    const finish = (result: { inbox: Inbox } | { error: string }) => {
-      if (current) setPage((p) => p.revision === revision ? { filter, revision, inbox: p.inbox, ...result } : p);
-    };
     api.requests(filter).then(
-      (inbox) => finish({ inbox: { ...inbox, statusAtLoad: appStatus } }),
-      (e) => finish({ error: errText(e) || "Couldn’t load requests." }),
+      (data) => {
+        const inbox = { ...data, statusAtLoad: appStatus, revision };
+        if (current) setPage((p) => p.revision === revision ? { filter, revision, inbox } : p);
+      },
+      (e) => {
+        const error = { message: errText(e) || "Couldn’t load requests.", revision };
+        const active = current;
+        setPage((p) => {
+          // Another decision may have started a reload without replacing the stale rows yet.
+          if (active && p.revision === revision) return { ...p, error };
+          if (p.inbox && p.inbox.revision < revision && !p.error) return { ...p, error };
+          return p;
+        });
+      },
     );
     return () => { current = false; };
   }, [filter, revision]);
@@ -54,7 +63,7 @@ export function RequestsPage() {
       await api.requestAction(r.id, action === "decline" ? "decline" : "approve");
       const status = action === "decline" ? "declined" : "approved";
       setPage(({ filter, revision, inbox, error }) => ({
-        filter, revision: revision + 1, error, retrying: !!error,
+        filter, revision: revision + 1, error,
         inbox: inbox && {
           ...inbox,
           items: filter === "all" || filter === status
@@ -104,8 +113,8 @@ export function RequestsPage() {
         {error && (
           <Notice className="sticky top-2 z-10">
             <div className="flex items-center justify-between gap-3">
-              <span>{error}</span>
-              <Button variant="outline" size="sm" disabled={retrying} onClick={() => setPage((p) => ({ ...p, revision: p.revision + 1, retrying: true }))}>
+              <span>{error.message}</span>
+              <Button variant="outline" size="sm" disabled={retrying} onClick={() => setPage((p) => ({ ...p, revision: p.revision + 1 }))}>
                 {retrying && <Spinner />} Retry
               </Button>
             </div>
