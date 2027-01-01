@@ -8,7 +8,7 @@
 # and Radarr are discovered from Prowlarr's app links when left out.
 services:
   roarr:
-    image: ghcr.io/noxaur/roarr:latest
+    image: ghcr.io/noxaur/roarr:stable
     container_name: roarr
     restart: unless-stopped
     ports:

@@ -16,7 +16,7 @@ One Docker image, one port, one volume.
 # docker-compose.yml
 services:
   roarr:
-    image: ghcr.io/noxaur/roarr:latest
+    image: ghcr.io/noxaur/roarr:stable
     restart: unless-stopped
     ports: ["3847:3847"]
     volumes: [roarr-config:/config]
@@ -55,6 +55,17 @@ as roarr. Settings, connections included, can also be changed under
 environment variable is locked there. Saving other settings preserves the
 value underneath each override. Remove the variable and restart to use the
 saved value again.
+
+### Image updates
+
+`stable` is the default. Existing installs on `latest` get the same manual
+releases. To try each tested build of `main`, change just the roarr image
+to `ghcr.io/noxaur/roarr:nightly`. To switch back, use `:stable`. To pin a
+specific build, use `ghcr.io/noxaur/roarr@sha256:<index digest>`.
+
+Back up `/config` before trying a nightly. Apply either change with
+`docker compose up -d --no-deps --pull always roarr`. Repeat to update,
+or point your container updater at that service.
 
 ### Configuration
 
