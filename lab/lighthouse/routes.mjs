@@ -15,6 +15,17 @@ export const scenarios = [
   name, mobile, large, id: `${mobile ? "mobile" : "desktop"}-${name}${large ? "-large" : ""}`,
 }));
 
+export function selectScenarios(ids) {
+  if (ids === undefined) return scenarios;
+  const requested = new Set(ids.split(","));
+  for (const id of requested) {
+    if (!scenarios.some(s => s.id === id)) {
+      throw new Error(`Unknown scenario "${id}". Choose from ${scenarios.map(s => s.id).join(", ")}`);
+    }
+  }
+  return scenarios.filter(s => requested.has(s.id));
+}
+
 // Runs in the measured page. A 200 can also be the SPA fallback or a loading skeleton.
 export function checkPage(name, large) {
   const main = document.querySelector("main");

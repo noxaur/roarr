@@ -150,6 +150,11 @@ navigations per build and scenario run serially, reversing the build order
 each round. Set `RUNS=1` for a smoke test. Keep the raw reports outside the
 checkout. Run `node --test lab/lighthouse/report.test.mjs` to check aggregation.
 
+For a focused iteration set `SCENARIOS=desktop-tv,mobile-home-large`. Use
+comma-separated IDs from the raw filenames, without the build, run and JSON
+suffixes. Each selected route keeps the same audits and run count. The report
+marks partial coverage. Omit this variable for the full comparison.
+
 The loopback server uses roarr's static handler for both builds and the
 in-memory mock for HTTP and WebSocket APIs. The test covers desktop routes
 and Admin fragments, representative mobile routes and a 2,000-title shelf
