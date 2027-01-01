@@ -317,7 +317,7 @@ func (m *rssMatcher) matches(p *rssItem) bool {
 		}
 		return m.matchesName(p.name)
 	}
-	if len(i.Seasons) > 0 || len(i.Absolute) > 0 {
+	if !i.SingleMovie() {
 		return false
 	}
 	if r.TmdbID != 0 && t.TmdbID != 0 {
