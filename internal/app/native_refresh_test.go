@@ -256,3 +256,35 @@ func TestShutdownWaitsForEpisodeCheckpoint(t *testing.T) {
 		}
 	})
 }
+
+func TestRefreshShowsRetriesFailedBatchAtShutdown(t *testing.T) {
+	a, path := refreshLibrary(t, 2)
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		a.Verify = &Verification{}
+		a.startTranscode(ctx)
+		a.clients.Seerr.HTTP.Transport = handlerTransport(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/v1/tv/101" {
+				if err := os.Mkdir(path+".tmp", 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			serveShow(w, r)
+		})
+		a.Native.refreshShows(ctx)
+		if savedLibrary(t, path).Titles()[0].MetaAt != "" {
+			t.Fatal("failed batch replaced the library")
+		}
+		if err := os.Remove(path + ".tmp"); err != nil {
+			t.Fatal(err)
+		}
+		cancel()
+		a.Wait()
+		for _, show := range savedLibrary(t, path).Titles() {
+			if show.MetaAt == "" || show.Episodes[0].Title != "Updated" {
+				t.Fatalf("shutdown lost the refresh for %d after storage recovered", show.TmdbID)
+			}
+		}
+	})
+}
