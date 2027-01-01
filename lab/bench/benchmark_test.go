@@ -230,11 +230,44 @@ func TestSeasonSearchAndInterruptedRepeat(t *testing.T) {
 	if len(rows) != 2 || rows[0].Strategy != "roarr-pack-cold" || rows[1].Strategy != "roarr-pack-warm" {
 		t.Fatal(rows)
 	}
+	var out strings.Builder
+	if err := replay(&out, path); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(out.String(), "replay roarr-pack-") != 2 {
+		t.Fatal(out.String())
+	}
 	cold, warm := rows[0], rows[1]
 	if cold.Target != "The Expanse S02" || cold.Stream.FirstFull == 0 || cold.All == 0 || cold.Failed != 0 {
 		t.Fatalf("season: %+v %+v", cold, cold.Stream)
 	}
 	if warm.Stream.FirstPick == 0 || warm.Stream.FirstFull != 0 || warm.P90 != 0 || warm.All != 0 || warm.Failed != 1 {
 		t.Fatalf("interrupted repeat: %+v %+v", warm, warm.Stream)
+	}
+}
+
+func TestReplayUsesRecordedArrivalsAndReplansCrossPosts(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "runs.json")
+	for _, bad := range []string{`[]`, `[{"Stream":{"FirstPick":1}}]`, `[{"Stream":{"Wanted":[7]},"Count":1}]`} {
+		if err := os.WriteFile(path, []byte(bad), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := replay(io.Discard, path); err == nil {
+			t.Fatalf("accepted %s", bad)
+		}
+	}
+	data := `[{"Strategy":"roarr-cold","Target":"S01","Count":1,"Stream":{
+ "Wanted":[7],"FirstPick":1000000,"FirstFull":1000000,
+ "Updates":[{"At":1000000,"Options":[{"Key":"a","Rejected":true,"Score":80,"Covers":[7]}]},
+ {"At":3000000,"Options":[{"Key":"a","Score":80,"Covers":[7]}]}]}}]`
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	if err := replay(&out, path); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "pick 1.00ms → 3.00ms, full 1.00ms → 3.00ms") {
+		t.Fatal(out.String())
 	}
 }
