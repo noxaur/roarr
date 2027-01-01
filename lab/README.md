@@ -84,6 +84,12 @@ and import tests.
   server-reported query duration in milliseconds (`FirstUpstreamMS`, zero
   on cache hits). That interval includes Prowlarr and response decoding.
   It excludes the time spent waiting in roarr's indexer queue.
+- For planner iterations, save a roarr or roarr-pack run with `-json` as
+  above and use `go run ./lab/bench -replay /tmp/episode.json` offline.
+  Each stream records the requested IDs and scored options by arrival.
+  Replay compares the original and current first pick and full coverage
+  on that timeline. It cannot measure changes to search, scoring or network
+  latency. Capture again for those changes or for files without planner inputs.
 - With the lab running, `make swarm` compares download order on three
   throttled seeders. `swarm/experiment.py` sets priorities directly in
   qBittorrent, starts the timer just before the start request and polls
