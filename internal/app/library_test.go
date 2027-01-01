@@ -478,12 +478,27 @@ func TestLibraryReplayFinalValues(t *testing.T) {
 	}
 }
 
+func TestLibraryReplayRestoredTitle(t *testing.T) {
+	l := newLibrary(&App{})
+	movies := []LibraryItem{{Key: "movie:5", Kind: media.Movie, Title: "A"}}
+	l.apply(movies, nil)
+	start := l.etag
+	l.apply(nil, nil)
+	l.apply(movies, nil) // Same shelf, but the restored movie can have different details.
+	for i := range 2 {
+		l.apply(movies, map[string]string{"sonarr": fmt.Sprint(i)})
+		_, got, _, stop := l.SubscribeSince(start)
+		stop()
+		if got.From != "" {
+			t.Errorf("after %d updates, a snapshot must clear the old title details, got %+v", i+1, got)
+		}
+	}
+}
+
 func TestLibraryReplayErrorOnlyChanges(t *testing.T) {
 	l := newLibrary(&App{})
 	l.apply(nil, nil)
 	start := l.etag
-	l.apply([]LibraryItem{{Key: "temporary"}}, nil)
-	l.apply(nil, nil) // Same etag. Only changes since its latest occurrence matter.
 	for i := range 2 {
 		l.apply(nil, map[string]string{"sonarr": fmt.Sprint(i)})
 	}

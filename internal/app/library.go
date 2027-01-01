@@ -134,7 +134,7 @@ func (l *Library) SubscribeSince(since string) (LibrarySnapshot, Patch, <-chan L
 	}
 	snap := LibrarySnapshot{Etag: l.etag, Items: l.items, Errors: maps.Clone(l.errors)}
 	patch := l.last
-	if since != "" && since != patch.From {
+	if since != "" {
 		patch = l.replayLocked(since, snap)
 	}
 	return snap, patch, s, cancel
@@ -493,12 +493,14 @@ func (l *Library) publishLocked(p Patch) {
 }
 
 func (l *Library) replayLocked(since string, snap LibrarySnapshot) Patch {
-	i := len(l.history) - 1
-	for i >= 0 && l.history[i].from != since {
-		i--
-	}
+	// An etag can recur after a removal. Keep that removal in the replay
+	// decision even if a later change starts from the same shelf.
+	i := slices.IndexFunc(l.history, func(c libraryChange) bool { return c.from == since })
 	if i < 0 || since == snap.Etag {
 		return Patch{}
+	}
+	if i == len(l.history)-1 {
+		return l.last
 	}
 	p := Patch{From: since, Etag: snap.Etag, Upsert: []LibraryItem{}, Remove: []string{}, Errors: snap.Errors}
 	seen := map[string]bool{}

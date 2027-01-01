@@ -90,8 +90,9 @@ keys and etags. Each upsert or removal costs one of 32 slots. An error-only
 change also costs one so a failing service cannot grow the history. Eviction
 drops whole changes, and a change over the limit clears the history.
 
-A reconnect with a matching nonempty `since` gets one patch from the most
-recent occurrence of that etag. Looking up the affected keys in the current
+A reconnect with a matching nonempty `since` gets one patch from the first
+retained occurrence of that etag. The same shelf can recur after a removal,
+so starting later could hide a reused ID. Looking up the keys in the current
 index folds repeated edits into their final values in shelf order without
 keeping old shelves. If every removed ID has returned, a snapshot clears
 cached title details that an upsert alone would leave behind.
