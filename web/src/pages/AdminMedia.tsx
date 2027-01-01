@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { ChevronRight, Pause, Play, Plus, X } from "lucide-react";
 import { api, type Blocked, type ImportsSummary, type NativeJobSummary, type ScheduleWindow, type Settings, type TakeoverPlan, type TakeoverState, type TranscodeJob, type TranscodeStatus, type VerifyList } from "@/lib/api";
 import { toast } from "sonner";
@@ -20,7 +20,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 type Edit = { s: Settings; locked: Record<string, boolean>; update: (f: (x: Settings) => void) => void };
 
 /** Polls an endpoint while the tab is open. The setter takes a fresher answer, such as one from an action. */
-function usePoll<T>(load: () => Promise<T>, ms: number): [T | null, (v: T) => void] {
+function usePoll<T>(load: () => Promise<T>, ms: number) {
   const [v, setV] = useState<T | null>(null);
   useEffect(() => {
     let stop = false;
@@ -35,7 +35,7 @@ function usePoll<T>(load: () => Promise<T>, ms: number): [T | null, (v: T) => vo
       clearInterval(t);
     };
   }, [load, ms]);
-  return [v, setV];
+  return [v, setV] as const;
 }
 
 function PathMap({ value, locked, placeholder, onChange }: { value?: string; locked?: boolean; placeholder: string; onChange: (v: string) => void }) {
@@ -66,6 +66,9 @@ export function ImportTab({ s, saved, locked, update, onTakeover }: Edit & Takeo
   const im = s.import;
   const native = im.mode === "native";
   const [st, setSt] = usePoll(api.imports, 4000);
+  const onRemoved = useCallback((id: string) => {
+    setSt((current) => current && { ...current, blocklist: (current.blocklist ?? []).filter((b) => b.id !== id) });
+  }, [setSt]);
   const set = (f: (i: Settings["import"]) => void) => update((x) => f(x.import));
 
   return (
@@ -103,7 +106,7 @@ export function ImportTab({ s, saved, locked, update, onTakeover }: Edit & Takeo
         </>
       )}
       {st && st.mode === "native" && <ImportJobs st={st} />}
-      {st && (st.mode === "native" || (st.blocklist ?? []).length > 0) && <Blocklist items={st.blocklist ?? []} onRemoved={(id) => setSt({ ...st, blocklist: st.blocklist.filter((b) => b.id !== id) })} />}
+      {st && (st.mode === "native" || (st.blocklist ?? []).length > 0) && <Blocklist items={st.blocklist ?? []} onRemoved={onRemoved} />}
       {st && <Takeover st={st} saved={saved} onTakeover={onTakeover} refresh={() => api.imports().then(setSt)} />}
     </>
   );
@@ -247,7 +250,7 @@ function TakeoverResult({ t }: { t: TakeoverState }) {
 
 // ---- Blocklist -----------------------------------------------------------------
 
-function Blocklist({ items, onRemoved }: { items: Blocked[]; onRemoved: (id: string) => void }) {
+const Blocklist = memo(function Blocklist({ items, onRemoved }: { items: Blocked[]; onRemoved: (id: string) => void }) {
   return (
     <section className="mt-8">
       <SectionHead title="Blocklist" className="mb-2">
@@ -272,7 +275,7 @@ function Blocklist({ items, onRemoved }: { items: Blocked[]; onRemoved: (id: str
       ))}
     </section>
   );
-}
+});
 
 const jobTone = (j: NativeJobSummary): Tone => (j.state === "failed" ? "bad" : j.state === "done" ? "have" : j.state === "waiting" ? "none" : "live");
 

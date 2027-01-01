@@ -266,6 +266,9 @@ func TestLiveLibraryStream(t *testing.T) {
 		case 1:
 			shows[0].Monitored = true
 		case 2:
+			shows[0].Monitored = true
+			shows[1].Monitored = true
+		case 3:
 			shows = shows[:count-1]
 			for i := range 300 {
 				shows[i].Monitored = true
@@ -385,12 +388,27 @@ func TestLiveLibraryStream(t *testing.T) {
 			break
 		}
 	}
+	c.CloseNow()
 	version.Store(2)
 	a.Library.Load(ctx)
+	reconnect := "?stream=1&since=" + url.QueryEscape(cold.Etag)
+	c = dial(reconnect)
+	var replay libraryPatch
+	read(c, &replay)
+	if replay.Type != "patch" || replay.From != cold.Etag || replay.Etag == p.Etag ||
+		len(replay.Upsert) != 2 || replay.Upsert[0].ID != 399 || replay.Upsert[1].ID != 400 ||
+		!replay.Upsert[0].Monitored || !replay.Upsert[1].Monitored || replay.Remove == nil || replay.Errors == nil {
+		t.Fatalf("missing combined patch after disconnect: %+v", replay)
+	}
+	version.Store(3)
+	a.Library.Load(ctx)
 	change := stream(c)
-	if change.From != p.Etag || !reflect.DeepEqual(change.Remove, []string{"tv:1"}) ||
-		len(change.Items) != 299 || change.Items[0].ID != 101 || change.Items[298].ID != 399 {
+	if change.From != replay.Etag || !reflect.DeepEqual(change.Remove, []string{"tv:1"}) ||
+		len(change.Items) != 298 || change.Items[0].ID != 101 || change.Items[297].ID != 398 {
 		t.Fatalf("large patch from %q: %d upserts, removed %v", change.From, len(change.Items), change.Remove)
+	}
+	if stale := stream(dial(reconnect)); stale.From != "" || stale.Etag != change.Etag || len(stale.Items) != count {
+		t.Fatal("reconnect across a large change did not get the current snapshot")
 	}
 }
 
@@ -449,6 +467,8 @@ func TestLibraryDeleteTargetsDisplayedServer(t *testing.T) {
 		return page.Source
 	}
 	previous := detail(101)
+	before, _, _, stop := a.Library.Subscribe()
+	stop()
 	settings := a.Settings.Get()
 	settings.Radarr.URL = next
 	b, err := json.Marshal(settings)
@@ -457,6 +477,20 @@ func TestLibraryDeleteTargetsDisplayedServer(t *testing.T) {
 	}
 	request("PUT", "/api/settings", string(b), 200)
 	current := detail(202)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	conn, _, err := websocket.Dial(ctx, roarr.URL+"/api/live?since="+url.QueryEscape(before.Etag), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.CloseNow()
+	var snap librarySnapshot
+	if err := wsjson.Read(ctx, conn, &snap); err != nil {
+		t.Fatal(err)
+	}
+	if snap.Type != "snapshot" || len(snap.Items) != 1 || snap.Items[0].Source != current {
+		t.Fatalf("reused movie ID requires a snapshot to clear cached details: %+v", snap)
+	}
 	request("PATCH", "/api/movie/5", `{"monitored":false,"source":"`+previous+`"}`, 409)
 	request("POST", "/api/movie/5/command/search?source="+previous, "{}", 409)
 	if edited.Load() != 0 {
