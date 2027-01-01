@@ -28,6 +28,10 @@ import (
 func transcodeOptions(s config.Settings) transcode.Options {
 	t := s.Transcode
 	o := transcode.Options{Enabled: t.Enabled, Mode: t.Mode, Concurrency: t.Concurrency, Nice: t.Nice, CRF: t.CRF, Preset: t.Preset, FilmGrain: t.FilmGrain, MinSavings: t.MinSavings}
+	o.LibraryRoots = []string{s.Import.TVRoot, s.Import.MovieRoot}
+	for _, rule := range pathMap("TRANSCODE_PATH_MAP", t.PathMap) {
+		o.LibraryRoots = append(o.LibraryRoots, rule.Local)
+	}
 	for _, w := range t.Schedule {
 		from, _ := config.ParseClock(w.From)
 		to, _ := config.ParseClock(w.To)

@@ -288,3 +288,35 @@ func TestTranscodeImportsWaitsForValidHistory(t *testing.T) {
 		}
 	})
 }
+
+func TestNativeDeletionRetiresOnlyRemovedSources(t *testing.T) {
+	a, _, dir := nativeLibraryApp(t)
+	movie := importer.Title{Kind: media.Movie, Title: "Film", Year: 2001, TmdbID: 9}
+	if err := a.Native.store.PutTitle(movie); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "movies", "Film (2001)", "Film (2001).mkv")
+	writeLib(t, path)
+	if err := a.Native.store.Put(importer.FileRecord{TitleKey: movie.Key(), Path: path}); err != nil {
+		t.Fatal(err)
+	}
+	m := transcode.New(nil, verify.Tools{}, a.DataDir)
+	a.Transcode = m
+	m.SetOptions(transcode.Options{Enabled: true})
+	m.SetPaused(true)
+	m.Submit(transcode.Item{Kind: media.Movie, Path: path})
+	m.Submit(transcode.Item{Kind: media.Movie, Path: path + ".other"})
+	if len(a.TitleTranscodes(media.Movie, 9).Jobs) != 1 {
+		t.Fatal("missing native job")
+	}
+	if _, err := a.DeleteMovieFile(t.Context(), 9, DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Dir(path)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("expected the empty movie folder to be pruned")
+	}
+	st := transcode.New(nil, verify.Tools{}, a.DataDir).Status()
+	if !st.Paused || st.Counts.Queued != 1 || st.Counts.Skipped != 1 || st.Jobs[1].Path != path || len(a.TitleTranscodes(media.Movie, 9).Jobs) != 0 {
+		t.Fatalf("wrong jobs after deletion: %+v", st)
+	}
+}

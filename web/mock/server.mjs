@@ -320,7 +320,8 @@ const publishFeed = (message) => {
 // ---- Video conversion -------------------------------------------------------
 
 const encoders = { software: "libsvtav1", auto: "av1_nvenc", hevc: "hevc_vaapi", h264: "h264_vaapi" };
-const t0 = Date.now();
+let t0 = Date.now();
+let heldAt;
 let transcodePaused = false;
 const epPath = (showId, season, n) => series.find((x) => x.id === showId).seasons[season - 1].episodes[n - 1].file.path;
 const transcodeJobs = [
@@ -331,24 +332,34 @@ const transcodeJobs = [
   { id: "t5", path: epPath(2, 1, 2), title: "The Expanse S01E02", kind: "tv", titleId: 2, state: "skipped", percent: 100, srcBytes: 1.34e9, message: "saved 6%, less than 15%", queuedAt: ago(200), finishedAt: ago(120) },
   { id: "t6", path: epPath(5, 1, 1), title: "Slow Horses S01E01", kind: "tv", titleId: 5, state: "failed", percent: 41, message: "ffmpeg exited 1: Invalid data found when processing input", queuedAt: ago(300), finishedAt: ago(280) },
 ];
+function removedSource(file) {
+  const job = transcodeJobs.find((j) => j.path === file?.path && !j.finishedAt);
+  if (job) Object.assign(job, { state: "skipped", sourceRemoved: true, percent: 0, finishedAt: ago(0), message: "Source file was removed" });
+}
+
 function transcodeStatus(summary) {
   const { mode, enabled, concurrency, schedule } = settings.settings.transcode;
   const hardware = mode !== "software";
   const encoder = hardware && !enabled ? undefined : encoders[mode];
   const playbackHold = hardware && enabled && process.env.MOCK_PLAYBACK === "1" ? "Waiting for Jellyfin playback to finish" : undefined;
-  const percent = Math.min(99, ((Date.now() - t0) / 1000) % 100);
+  const outsideSchedule = !!schedule?.length && process.env.MOCK_OUTSIDE_SCHEDULE === "1";
+  const held = transcodePaused || !!playbackHold || outsideSchedule;
+  const now = Date.now();
+  if (held) heldAt ??= now;
+  else if (heldAt) {
+    t0 += now - heldAt;
+    heldAt = undefined;
+  }
+  const percent = Math.min(99, (((heldAt ?? now) - t0) / 1000) % 100);
   const jobs = transcodeJobs.map((j) => {
     if (j.state !== "running") return j;
     if (!enabled) return { ...j, state: "queued", encoder: undefined, speed: undefined, crf: undefined };
-    return { ...j, percent, paused: transcodePaused || !!playbackHold, encoder, crf: hardware ? undefined : j.crf, predictedSavings: hardware ? 52.4 : undefined };
+    return { ...j, percent, paused: held, encoder, crf: hardware ? undefined : j.crf, predictedSavings: hardware ? 52.4 : undefined };
   });
   const counts = { queued: 0, running: 0, done: 0, skipped: 0, failed: 0 };
   for (const j of jobs) counts[j.state]++;
-  if (summary) {
-    const order = { running: 0, queued: 1, failed: 2, done: 3, skipped: 4 };
-    jobs.sort((a, b) => order[a.state] - order[b.state]);
-    jobs.splice(20);
-  }
+  const pending = jobs.filter((j) => j.state === "running" || j.state === "queued");
+  const finished = jobs.filter((j) => j.finishedAt).sort((a, b) => b.finishedAt.localeCompare(a.finishedAt));
   const scheduled = (schedule ?? []).length > 0;
   const nextChange = scheduled ? new Date(Math.ceil(Date.now() / 3.6e6) * 3.6e6 + 2 * 3.6e6).toISOString() : undefined;
   return {
@@ -359,7 +370,8 @@ function transcodeStatus(summary) {
     concurrency: hardware ? 1 : concurrency,
     paused: transcodePaused,
     playbackHold,
-    held: transcodePaused || !!playbackHold,
+    held,
+    outsideSchedule,
     scheduled,
     nextChange,
     nextChangeOffset: scheduled ? 3600 : 0,
@@ -367,7 +379,7 @@ function transcodeStatus(summary) {
     zoneOffset: 3600,
     counts,
     bytesSaved: 0.71e9 + 41.2e9,
-    jobs,
+    jobs: summary ? pending.slice(0, 20) : pending.concat(finished),
   };
 }
 
@@ -887,6 +899,7 @@ async function handle(req, res) {
     const source = body?.source ?? u.searchParams.get("source");
     if (source && source !== d.source) return json(res, { error: "library server changed, reload the page and try again" }, 409);
     if (op === "DELETE ") {
+      const deleteFiles = u.searchParams.get("deleteFiles") === "1";
       // Keep the catalog entry as an external preview, without local IDs or files.
       const key = kind === "tv" ? `tvdb:${d.tvdbId}` : `tmdb:${d.tmdbId}`;
       Object.assign(d, { key, source: undefined, id: 0, inLibrary: false, monitored: false, have: 0, sizeOnDisk: 0, path: undefined, qualityProfileId: undefined });
@@ -895,10 +908,12 @@ async function handle(req, res) {
         for (const season of d.seasons) {
           season.monitored = false;
           for (const e of season.episodes) {
+            if (deleteFiles) removedSource(e.file);
             Object.assign(e, { id: -(e.season * 10000 + e.number), monitored: false, hasFile: false, file: undefined, queued: false });
           }
         }
       } else {
+        if (deleteFiles) removedSource(d.file);
         Object.assign(d, { hasFile: false, file: undefined, queued: false });
       }
       library.items = library.items.filter((x) => x !== item);
@@ -919,6 +934,7 @@ async function handle(req, res) {
     if (op === "DELETE /file" && kind === "movie") {
       if (!d.hasFile) return notFound(res, "the movie has no file");
       item.hasFile = d.hasFile = false;
+      removedSource(d.file);
       d.file = undefined;
       item.have = d.have = 0;
       item.sizeOnDisk = d.sizeOnDisk = 0;
@@ -932,7 +948,12 @@ async function handle(req, res) {
       let eps = all.filter((e) => episodeIds.includes(e.id));
       if (action === "delete") {
         eps = eps.filter((e) => e.hasFile);
-        for (const e of eps) (e.hasFile = false), (e.file = undefined), keepers().tv === "roarr" && !keepMonitored && (e.monitored = false);
+        for (const e of eps) {
+          removedSource(e.file);
+          e.hasFile = false;
+          e.file = undefined;
+          if (keepers().tv === "roarr" && !keepMonitored) e.monitored = false;
+        }
         item.have = d.have = all.filter((e) => e.aired && e.hasFile).length;
         item.sizeOnDisk = d.sizeOnDisk = all.reduce((size, e) => size + (e.file?.size ?? 0), 0);
       } else if (action === "monitor" || action === "unmonitor") for (const e of eps) e.monitored = action === "monitor";

@@ -764,7 +764,7 @@ func (a *App) nativeRemoveTitle(ctx context.Context, kind media.Kind, id int, de
 			paths = append(paths, f.Path)
 		}
 		var res importer.DeleteResult
-		res, err = n.Importer().Delete(paths)
+		res, err = n.deleteLibraryFiles(paths)
 		if err == nil {
 			var gone []string
 			for p, why := range res.Refused {
@@ -801,13 +801,22 @@ func (a *App) nativeRemoveTitle(ctx context.Context, kind media.Kind, id int, de
 	return nil
 }
 
+// Called under libMu so a later native import at the same path queues after removal.
+func (n *Native) deleteLibraryFiles(paths []string) (importer.DeleteResult, error) {
+	res, err := n.Importer().Delete(paths)
+	if n.app.Transcode != nil && len(res.Removed) > 0 {
+		n.app.Transcode.SourcesRemoved(res.Removed)
+	}
+	return res, err
+}
+
 // deleteFiles deletes library files of a title (see importer.Delete),
 // optionally removes their torrents, and asks Jellyfin to rescan. With
 // unmonitor, what was deleted stops being monitored, so the missing search
 // does not get it again; Get and Replace monitor it again.
 func (n *Native) deleteFiles(ctx context.Context, t importer.Title, paths []string, removeTorrent, unmonitor bool) (ActionResult, error) {
 	n.libMu.Lock()
-	res, err := n.Importer().Delete(paths)
+	res, err := n.deleteLibraryFiles(paths)
 	n.libMu.Unlock()
 	if err != nil {
 		return ActionResult{}, err

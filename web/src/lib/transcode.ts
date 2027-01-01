@@ -17,12 +17,19 @@ export const baseName = (p: string) => p.slice(Math.max(p.lastIndexOf("/"), p.la
 export function pendingFor(st: TranscodeStatus | null, kind: Kind, titleId: number): Map<string, TranscodeJob> {
   const m = new Map<string, TranscodeJob>();
   if (!st?.enabled) return m;
-  for (const j of st.jobs ?? []) if (isPending(j) && j.kind === kind && j.titleId === titleId) m.set(baseName(j.path), j);
+  for (const j of st.jobs ?? []) {
+    if (isPending(j) && j.kind === kind && j.titleId === titleId) {
+      m.set(baseName(j.path), st.held && !j.paused ? { ...j, paused: true } : j);
+    }
+  }
   return m;
 }
 
 export function jobTag(j: TranscodeJob): string {
-  if (j.state !== "running") return "Conversion queued";
+  if (j.state !== "running") {
+    if (j.message) return "Conversion waiting";
+    return j.paused ? "Conversion paused" : "Conversion queued";
+  }
   const codec = j.encoder === "hevc_vaapi" ? "HEVC" : j.encoder === "h264_vaapi" ? "H.264" : j.encoder?.includes("av1") ? "AV1" : "Conversion";
   return `${codec} ${j.paused ? "paused" : Math.floor(j.percent) + "%"}`;
 }
@@ -49,14 +56,13 @@ export function serverClock(iso: string, offsetSec: number, now = new Date(), at
   return at.toISOString().slice(0, 10) === here.toISOString().slice(0, 10) ? hm : `${DAY_NAMES[at.getUTCDay()]} ${hm}`;
 }
 
-/** What holds or limits the queue: "Paused", "Waiting until 23:00", "Running until 07:00"; "" when it runs freely. */
 export function holdText(st: TranscodeStatus, now = new Date()): string {
   if (!st.enabled) return "";
-  if (st.paused) return "Paused";
-  if (st.playbackHold) return st.playbackHold;
   const at = st.nextChange ? serverClock(st.nextChange, st.zoneOffset ?? 0, now, st.nextChangeOffset) : "";
-  if (st.held) return at ? `Waiting until ${at}` : "Waiting for schedule";
-  return st.scheduled && at ? `Running until ${at}` : "";
+  const closed = st.outsideSchedule ?? (st.held && !st.paused && !st.playbackHold);
+  const schedule = closed ? (at ? `Waiting until ${at}` : "Waiting for schedule") : "";
+  const holds = [st.paused && "Paused", st.playbackHold, schedule].filter(Boolean).join(" · ");
+  return holds || (st.scheduled && at ? `${st.counts.running ? "Running" : "Open"} until ${at}` : "");
 }
 
 /** Share of the source size saved, 0..1; 0 when unknown. */
@@ -69,11 +75,11 @@ export function savedShare(j: TranscodeJob): number {
  * polling only while something of this title is queued or running.
  */
 export function useConverting(kind: Kind, titleId: number): Map<string, TranscodeJob> {
-  const [jobs, setJobs] = useState<Map<string, TranscodeJob>>(new Map());
+  const [current, setCurrent] = useState<{ kind: Kind; titleId: number; jobs: Map<string, TranscodeJob> }>();
   useEffect(() => {
-    if (titleId) return watchConversions(kind, titleId, setJobs);
+    if (titleId) return watchConversions(kind, titleId, (jobs) => setCurrent({ kind, titleId, jobs }));
   }, [kind, titleId]);
-  return jobs;
+  return current?.kind === kind && current.titleId === titleId ? current.jobs : new Map();
 }
 
 export function watchConversions(kind: Kind, titleId: number, update: (jobs: Map<string, TranscodeJob>) => void) {
