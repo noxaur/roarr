@@ -42,6 +42,14 @@ Taking the first available rows in upstream order avoids a second request
 or sort. Later refreshes keep the ordinary whole-list decoder because
 the browser already has a shelf.
 
+When roarr manages one kind and an Arr server manages the other, up to
+64 native titles can fill the preview while the request is in flight.
+Their counts come from import records. The single disk scan still runs
+after the request so the final update includes edits made during the wait
+and corrects counts for files added or removed outside roarr. Disabling
+native imports also withdraws the native source, even if no Arr server
+replaces it.
+
 The server replays the preview to late subscribers. If its source fails
 midstream or the library servers change, empty `items` withdraw it.
 Only a complete list can supply rows to the final update, which still

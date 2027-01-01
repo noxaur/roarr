@@ -31,6 +31,8 @@ type Clients struct {
 	Jellyfin *jellyfin.Client
 	QBit     *qbit.Client
 	Search   *search.Engine
+
+	nativeImport bool
 }
 
 // Arr is the *arr app that keeps titles of a kind (Sonarr for shows,
@@ -147,7 +149,7 @@ func (a *App) importHooks() {
 }
 
 func (a *App) rebuild(s config.Settings) {
-	c := &Clients{}
+	c := &Clients{nativeImport: s.Import.Native()}
 	if s.Sonarr.URL != "" && !s.Import.OwnsLibrary() {
 		c.Sonarr = arr.NewSonarr(s.Sonarr.URL, s.Sonarr.APIKey)
 	}
