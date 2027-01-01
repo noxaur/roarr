@@ -40,11 +40,11 @@ function installKey() {
 // Only seed a new checkout. A deleted marker or damaged install still
 // requests a real npm ci. Never share writable files between worktrees.
 function seedArchive() {
-  if (process.env.CI || existsSync("node_modules") || process.platform !== "linux") return;
+  if (process.env.CI || process.env.ESBUILD_BINARY_PATH || existsSync("node_modules") || process.platform !== "linux") return;
   const root = process.env.XDG_CACHE_HOME || join(homedir(), ".cache");
   const config = execFileSync("npm", ["config", "list", "--json"], { encoding: "utf8" });
   const key = fingerprint(["package.json", "package-lock.json", ".npmrc"], [
-    process.version, process.arch, process.env.NODE_ENV, config,
+    "v2", process.version, process.arch, process.env.NODE_ENV, config,
   ]);
   return join(root, "roarr", "npm", key + ".tar");
 }

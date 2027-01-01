@@ -1,12 +1,24 @@
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 
-.PHONY: build web test test-go bombadil bombadil-suite lab lab-down bench swarm image
+heavy := build web test test-go bombadil bombadil-suite lab bench swarm image
+.PHONY: $(heavy) lab-down
+.DEFAULT_GOAL := build
 
-# Acquire once for the entire target, including prerequisites and sub-makes.
-ifeq ($(ROARR_ADMITTED),)
-build web test test-go bombadil bombadil-suite lab bench swarm image:
-	+@scripts/compute $(if $(filter bench,$@),bench,work) $(MAKE) --no-print-directory $@
+# Preserve Make's dependency graph across all requested goals.
+goals := $(filter $(heavy),$(or $(MAKECMDGOALS),build))
+mode := $(if $(filter bench swarm,$(goals)),bench,work)
+ifeq ($(ROARR_ADMITTED):$(mode),work:bench)
+$(error Run benchmarks outside an admitted work command)
+endif
+ifneq ($(if $(ROARR_ADMITTED),,$(goals)),)
+.PHONY: admitted
+$(goals): admitted
+admitted:
+	+@scripts/compute $(mode) $(MAKE) --no-print-directory $(goals)
 else
+ifeq ($(mode),bench)
+.NOTPARALLEL:
+endif
 
 ## build: web UI + single binary into ./bin/roarr
 build: web

@@ -51,7 +51,11 @@ function precompress(): Plugin {
         if (!entry.isFile() || !entry.name.endsWith(".br")) continue;
         try {
           const data = readFileSync(join(entry.parentPath, entry.name));
-          previous.set(digest(brotliDecompressSync(data)), data);
+          // Node's types omit the info overload. Decoding alone accepts trailing junk.
+          const decoded = brotliDecompressSync(data, { info: true }) as unknown as {
+            engine: { bytesWritten: number }; buffer: Buffer;
+          };
+          if (decoded.engine.bytesWritten === data.length) previous.set(digest(decoded.buffer), data);
         } catch {
           // Rebuild missing or corrupt entries.
         }

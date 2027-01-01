@@ -7,12 +7,16 @@ case "$mode" in
   work|bench) ;;
   *) echo "usage: scripts/compute work|bench command ..." >&2; exit 2 ;;
 esac
+if [ "${ROARR_ADMITTED:-}" = work ] && [ "$mode" = bench ]; then
+  echo "Run benchmarks outside an admitted work command" >&2
+  exit 2
+fi
 if [ ! -r /proc/meminfo ] || ! command -v flock >/dev/null || [ -n "${ROARR_ADMITTED:-}" ]; then
-  export ROARR_ADMITTED=1
+  export ROARR_ADMITTED=${ROARR_ADMITTED:-$mode}
   exec "$@"
 fi
 
-dir=${XDG_RUNTIME_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}}/roarr
+dir=$HOME/.cache/roarr
 mkdir -p "$dir"
 exec 7>"$dir/admission" 8>"$dir/first" 9>"$dir/second"
 flock 7
@@ -28,7 +32,7 @@ while [ "$mode" = work ] && [ "$(nproc)" -ge 8 ] &&
    awk '/^MemAvailable:/ { ok = $2 >= 4194304 } END { exit !ok }' /proc/meminfo && quiet; do
   if flock -n 8 || flock -n 9; then
     flock -u 7
-    export ROARR_ADMITTED=1
+    export ROARR_ADMITTED=${ROARR_ADMITTED:-$mode}
     exec "$@"
   fi
   sleep 1
@@ -47,5 +51,5 @@ if [ "$mode" = bench ]; then
     remaining=$((remaining - 1))
   done
 fi
-export ROARR_ADMITTED=1
+export ROARR_ADMITTED=${ROARR_ADMITTED:-$mode}
 exec "$@"
