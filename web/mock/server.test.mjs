@@ -2,10 +2,11 @@ import { on, once } from "node:events";
 import { request } from "node:http";
 import { beforeEach, expect, onTestFinished, test, vi } from "vitest";
 
-let server, base;
+let server, base, timing;
 async function startServer() {
   vi.resetModules();
-  ({ server } = await import("./server.mjs"));
+  ({ server, timing } = await import("./server.mjs"));
+  Object.assign(timing, { auto: async () => {}, verifyMs: 0, indexerMs: 0 });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   base = `http://127.0.0.1:${server.address().port}/api`;
@@ -235,11 +236,16 @@ async function search(query) {
 
 test("removal leaves catalog previews and rejects stale local grabs", async () => {
   const tv = { kind: "tv", seriesId: 1, tvdbId: 70001 };
-  const received = once(server, "request");
+  const started = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  timing.auto = () => {
+    started.resolve();
+    return resume.promise;
+  };
   const pending = fetch(base + "/auto", { method: "POST", body: JSON.stringify(tv) });
-  const [req] = await received;
-  if (!req.readableEnded) await once(req, "end");
+  await started.promise;
   await api("/tv/1?deleteFiles=1", undefined, "DELETE");
+  resume.resolve();
   await api("/movie/11", undefined, "DELETE");
   await api("/tv/5", undefined, "DELETE");
   expect((await fetch(base + "/activity/5104e504/replace", { method: "POST" })).status).toBe(404);
