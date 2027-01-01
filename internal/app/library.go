@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"maps"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"sync"
@@ -68,6 +69,12 @@ type LibraryUpdate struct {
 	Preview []LibraryItem
 }
 
+type libraryChange struct {
+	from    string
+	keys    []string
+	removed bool
+}
+
 type Library struct {
 	app *App
 
@@ -88,6 +95,7 @@ type Library struct {
 	subs               map[chan LibraryUpdate]struct{}
 	preview            []LibraryItem
 	last               Patch
+	history            []libraryChange
 }
 
 func newLibrary(a *App) *Library {
@@ -103,6 +111,12 @@ func newLibrary(a *App) *Library {
 // cancel may be called more than once; a subscriber that falls behind is
 // dropped (its channel closes) and must resync.
 func (l *Library) Subscribe() (LibrarySnapshot, Patch, <-chan LibraryUpdate, func()) {
+	return l.SubscribeSince("")
+}
+
+// SubscribeSince replaces the last patch with one covering all missed
+// changes when the subscriber supplies a nonempty etag.
+func (l *Library) SubscribeSince(since string) (LibrarySnapshot, Patch, <-chan LibraryUpdate, func()) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	s := make(chan LibraryUpdate, 8)
@@ -119,7 +133,11 @@ func (l *Library) Subscribe() (LibrarySnapshot, Patch, <-chan LibraryUpdate, fun
 		}
 	}
 	snap := LibrarySnapshot{Etag: l.etag, Items: l.items, Errors: maps.Clone(l.errors)}
-	return snap, l.last, s, cancel
+	patch := l.last
+	if since != "" {
+		patch = l.replayLocked(since, snap)
+	}
+	return snap, patch, s, cancel
 }
 
 // Find returns an item by key ("tv:12").
@@ -450,11 +468,66 @@ func (l *Library) diffLocked(items []LibraryItem, byKey map[string]int, errs map
 }
 
 func (l *Library) publishLocked(p Patch) {
-	l.last = Patch{}
-	if p.From != "" && len(p.Upsert)+len(p.Remove) <= 32 {
-		l.last = p
-	}
 	l.sendLocked(LibraryUpdate{Patch: p})
+	const limit = 32
+	n := len(p.Upsert) + len(p.Remove)
+	if p.From == "" || n > limit {
+		l.last, l.history = Patch{}, nil
+		return
+	}
+	l.last = p
+	keys := make([]string, 0, n)
+	for _, item := range p.Upsert {
+		keys = append(keys, item.Key)
+	}
+	keys = append(keys, p.Remove...)
+	l.history = append(l.history, libraryChange{from: p.From, keys: keys, removed: len(p.Remove) > 0})
+	budget := limit
+	for i, change := range slices.Backward(l.history) {
+		budget -= max(1, len(change.keys)) // Error-only changes also occupy a slot.
+		if budget < 0 {
+			l.history = slices.Delete(l.history, 0, i+1)
+			break
+		}
+	}
+}
+
+func (l *Library) replayLocked(since string, snap LibrarySnapshot) Patch {
+	// An etag can recur after a removal. Keep that removal in the replay
+	// decision even if a later change starts from the same shelf.
+	i := slices.IndexFunc(l.history, func(c libraryChange) bool { return c.from == since })
+	if i < 0 || since == snap.Etag {
+		return Patch{}
+	}
+	if i == len(l.history)-1 {
+		return l.last
+	}
+	p := Patch{From: since, Etag: snap.Etag, Upsert: []LibraryItem{}, Remove: []string{}, Errors: snap.Errors}
+	seen := map[string]bool{}
+	removed := false
+	for _, change := range l.history[i:] {
+		removed = removed || change.removed
+		for _, key := range change.keys {
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			if index, ok := l.byKey[key]; ok {
+				p.Upsert = append(p.Upsert, l.items[index])
+			} else {
+				p.Remove = append(p.Remove, key)
+			}
+		}
+	}
+	// Only a removal or snapshot tells the browser to discard cached
+	// title details when a different title reuses the same local ID.
+	if removed && len(p.Remove) == 0 {
+		return Patch{}
+	}
+	sort.Slice(p.Upsert, func(i, j int) bool {
+		return l.byKey[p.Upsert[i].Key] < l.byKey[p.Upsert[j].Key]
+	})
+	return p
 }
 
 // A full subscriber buffer drops the connection so it can resync.
