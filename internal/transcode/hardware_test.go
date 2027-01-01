@@ -417,3 +417,60 @@ func TestHoldDuringDetection(t *testing.T) {
 		})
 	}
 }
+
+func TestHardwareWaitsForNativeSeed(t *testing.T) {
+	r := &hardwareRunner{sampleSize: 40}
+	r.proc = &fakeProc{}
+	r.outSize = 400
+	r.outProbe = []byte(strings.NewReplacer("h264", "hevc", "High", "Main").Replace(avcSource))
+	m, j, path := setup(t, &r.fakeRunner, 1000, []byte(avcSource))
+	if err := os.Link(path, path+".seed"); err != nil {
+		t.Skip(err)
+	}
+	j.TitleID = 0
+	if err := m.save(); err != nil {
+		t.Fatal(err)
+	}
+	checks := 0
+	run := func() {
+		m.run = r
+		m.NativeHardlink = func(p string) bool { checks++; return p == path }
+		m.SetOptions(Options{Enabled: true, Mode: "hevc"})
+		m.enc = EncHEVC
+		m.startReady(t.Context())
+		m.workers.Wait()
+	}
+	run()
+	m.checkSources(t.Context(), 0)
+	run()
+	if checks != 1 || j.State != Queued || m.Status().Jobs[0].Message != seedWait || r.full != 0 {
+		t.Fatalf("seed was not deferred: checks=%d job=%+v", checks, j)
+	}
+	m = New(r, testTools, filepath.Dir(m.path))
+	other := filepath.Join(filepath.Dir(path), "other.mkv")
+	if err := os.WriteFile(other, make([]byte, 1000), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.probes[other] = []byte(avcSource)
+	m.SetOptions(Options{Enabled: true, Mode: "hevc"})
+	m.Submit(Item{Path: other})
+	run()
+	run()
+	if st := m.Status(); st.Counts.Queued != 1 || st.Counts.Done != 1 || checks != 2 {
+		t.Fatalf("waiting seed blocked another job after restart: %+v", st)
+	}
+	m.SetPaused(true)
+	if err := os.Remove(path + ".seed"); err != nil {
+		t.Fatal(err)
+	}
+	m.checkSources(t.Context(), 0)
+	run()
+	if st := m.Summary(); !st.Paused || st.Counts.Queued != 1 || st.Jobs[0].Message != "" || r.full != 1 {
+		t.Fatalf("seed cleanup did not respect pause: %+v", st)
+	}
+	m.SetPaused(false)
+	run()
+	if st := m.Status(); st.Counts.Done != 2 || st.Counts.Queued != 0 || r.full != 2 || size(t, path) != 400 {
+		t.Fatalf("released seed did not convert once: %+v", st)
+	}
+}

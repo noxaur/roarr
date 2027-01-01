@@ -16,6 +16,7 @@ import (
 const (
 	sourceBatch    = 64
 	removedMessage = "Source file was removed"
+	seedWait       = "Waiting for the download hardlink to be removed"
 	storageWait    = "Waiting for access to the media folder"
 	missingWait    = "Checking whether the source file was removed"
 )
@@ -110,11 +111,10 @@ func (m *Manager) checkPaused(j *Job, a *active) {
 }
 
 type sourceCheck struct {
-	job         *Job
-	version     int
-	knownDir    os.FileInfo
-	checkAccess bool
-	confirm     bool
+	job      *Job
+	version  int
+	knownDir os.FileInfo
+	waiting  string
 }
 
 func (m *Manager) checkSources(ctx context.Context, next int) int {
@@ -134,7 +134,7 @@ func (m *Manager) checkSources(ctx context.Context, next int) int {
 		if j.State == Queued {
 			checks = append(checks, sourceCheck{
 				job: j, version: j.version, knownDir: j.sourceDir,
-				checkAccess: j.waiting == storageWait, confirm: j.waiting == missingWait,
+				waiting: j.waiting,
 			})
 			n++
 		}
@@ -149,9 +149,12 @@ func (m *Manager) checkSources(ctx context.Context, next int) int {
 		}
 		j := check.job
 		file, dir := check.inspect(roots, mounted)
+		shared := check.waiting == seedWait && file != nil && file.Mode().IsRegular() && !singleLink(j.Path, file)
 		m.mu.Lock()
 		if j.State == Queued && j.version == check.version {
 			switch {
+			case shared && m.opts.hardware():
+				j.sourceDir = dir
 			case file != nil:
 				if j.waiting != "" {
 					m.wake()
@@ -189,10 +192,10 @@ func (c sourceCheck) inspect(roots []string, mounted map[string]bool) (file, dir
 	path, knownDir := c.job.Path, c.knownDir
 	file, err := os.Stat(path)
 	if err == nil {
-		if c.checkAccess && file.Mode().IsRegular() && !readable(path) {
+		if c.waiting == storageWait && file.Mode().IsRegular() && !readable(path) {
 			return nil, nil
 		}
-		if knownDir == nil || c.checkAccess {
+		if knownDir == nil || c.waiting == storageWait {
 			knownDir, _ = os.Stat(filepath.Dir(path))
 		}
 		return file, knownDir
@@ -227,7 +230,7 @@ func (c sourceCheck) inspect(roots []string, mounted map[string]bool) (file, dir
 	}
 	// A failed cancellation cleanup must not strand partial output. The
 	// first observation holds this path out of the scheduler until now.
-	if c.confirm && os.SameFile(knownDir, dir) {
+	if c.waiting == missingWait && os.SameFile(knownDir, dir) {
 		if err := discardTemp(path, tempPath(path)); err != nil {
 			return nil, nil
 		}

@@ -1,13 +1,15 @@
-# Add to docker-compose.yml for Intel VA-API on Linux amd64. Conversion stays off.
+# Linux amd64. Reuse the published binary and cache the driver layer.
 services:
   roarr:
-    image: roarr:hardware
+    image: ${COMPOSE_PROJECT_NAME}-roarr:vaapi
     pull_policy: build
     build:
       context: .
+      pull: true
       args:
         FFMPEG: hardware
+        ROARR_SOURCE: ${ROARR_IMAGE:-ghcr.io/noxaur/roarr:stable}
     devices:
-      - "${ROARR_RENDER_DEVICE:-/dev/dri/renderD128}:/dev/dri/renderD128"
+      - "${ROARR_RENDER_DEVICE:-/dev/dri/renderD128}:/dev/dri/renderD128:rw"
     group_add:
       - "${ROARR_RENDER_GID:?set ROARR_RENDER_GID to the render device's numeric group ID}"

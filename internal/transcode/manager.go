@@ -102,12 +102,13 @@ type Status struct {
 
 // Manager owns the queue.
 type Manager struct {
-	run      Runner
-	path     string // state file
-	loadErr  error  // input could not be read or moved aside
-	tools    verify.Tools
-	onDone   func(Job, os.FileInfo, os.FileInfo)
-	Playback func(context.Context) (bool, error)
+	run            Runner
+	path           string // state file
+	loadErr        error  // input could not be read or moved aside
+	tools          verify.Tools
+	onDone         func(Job, os.FileInfo, os.FileInfo)
+	Playback       func(context.Context) (bool, error)
+	NativeHardlink func(string) bool
 
 	mu           sync.Mutex
 	opts         Options
@@ -622,7 +623,7 @@ func (m *Manager) process(ctx context.Context, j *Job, opts Options, enc string)
 				j.reset()
 				j.Title, j.Kind, j.TitleID = it.Title, it.Kind, it.TitleID
 				j.waiting, j.sourceDir = "", nil
-			case j.SourceRemoved && j.waiting == "":
+			case j.SourceRemoved && (j.waiting == "" || j.waiting == seedWait):
 				j.skipRemoved()
 			default:
 				j.reset()
@@ -650,6 +651,11 @@ func (m *Manager) process(ctx context.Context, j *Job, opts Options, enc string)
 			return
 		}
 		if !file.Mode().IsRegular() || !singleLink(path, file) {
+			if file.Mode().IsRegular() && j.TitleID == 0 && m.NativeHardlink != nil && m.NativeHardlink(path) {
+				m.update(j, func(j *Job) { j.waiting = seedWait })
+				retry = true
+				return
+			}
 			m.finish(j, Skipped, "hardware conversion needs an unshared regular file (check hardlinks and active seeds)")
 			return
 		}

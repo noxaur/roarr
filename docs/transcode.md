@@ -26,6 +26,14 @@ preservation checks. Shared hardlinks cost extra blocks while the original
 is seeded, so hardware jobs check link count before work and again after
 moving the original aside.
 
+The native after-import hook runs before a torrent finishes seeding. A
+permanent skip at that point would rule out nearly every hardlink import.
+For a recorded native hardlink, the existing queue checks can read the
+link count from the same file metadata used to check for removals. This
+keeps the worker free until the library has the only link, even across
+a restart. A qBittorrent acknowledgement alone cannot tell us when the
+download link is gone because deletion is asynchronous.
+
 A fixed amount of sampling costs too much on short clips. For long titles,
 video track statistics or three bounded packet reads can rule out compact
 AVC before encoding. The early cutoff of 0.07 video bits per pixel per

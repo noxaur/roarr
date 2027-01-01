@@ -11,7 +11,7 @@ Thank you for your help. This page tells you how to set up, check and submit a c
 
 - `make build` builds the UI into `internal/webui/dist` and embeds it in `bin/roarr`. The Go build needs that folder, so build the UI before you run `go build` by hand.
 - Local builds reuse the installed UI packages and compiled assets while their inputs and outputs match. Run `make web` after removing `web/node_modules/.roarr-deps` for a clean install and rebuild.
-- `bin/roarr` starts the server on port 3847. It reads the same environment variables as the Docker image. See the configuration table in `README.md`.
+- `bin/roarr` starts the server on port 3847. It reads the same environment variables as the Docker image. See the [settings reference](CONFIGURATION.md#settings).
 - `cd web && ROARR_API=http://localhost:3847 npm run dev` gives hot reload against a running roarr.
 - `cd web && node mock/server.mjs` serves a fake API without a roarr or an upstream. It has a small library, a release list that exercises the language and subtitle columns, and a queue with stuck items.
 - `make image` builds the Docker image. Add `--build-arg FFMPEG=false` to `docker build` to leave out ffmpeg.
@@ -77,7 +77,7 @@ on `main`. Enter its `sha256:…` index digest and a new version such as
 If interrupted, start a fresh run with the same digest and version.
 Choose a newer commit and version than the last release. For a regression,
 revert on `main` and promote the tested fix with a new patch number.
-[Individual installs can roll back immediately](README.md#image-updates).
+[Individual installs can roll back immediately](CONFIGURATION.md#image-updates).
 
 For the one-time transition, enter the current `latest` digest and
 `initialize` as the version. This only creates a missing `stable` alias.
