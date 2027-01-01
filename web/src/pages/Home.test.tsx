@@ -7,7 +7,8 @@ import { ConfirmProvider } from "@/components/Confirm";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { Router } from "@/lib/router";
 import { ShellCtx } from "@/lib/shell";
-import type { LibraryItem } from "@/lib/api";
+import { createActivityFeed } from "@/lib/activity";
+import type { ActivityItem, LibraryItem } from "@/lib/api";
 import { Home, missingRequest } from "./Home";
 
 const library = Array.from({ length: 321 }, (_, id) => ({
@@ -18,9 +19,9 @@ const shelf = {
   libraryErrors: {},
   pinned: new Set<string>(),
   libraryLoaded: false,
-  activity: [],
+  activityFeed: createActivityFeed(),
 };
-vi.mock("@/lib/store", () => ({ useActivity: () => shelf, useStore: () => shelf }));
+vi.mock("@/lib/store", () => ({ useStore: () => shelf }));
 
 function render(kind?: "tv" | "movie", view = "grid") {
   vi.stubGlobal("location", new URL("http://localhost/"));
@@ -45,6 +46,7 @@ function home(kind?: "tv" | "movie") {
 afterEach(() => {
   shelf.library = library;
   shelf.libraryLoaded = false;
+  shelf.activityFeed = createActivityFeed();
   vi.unstubAllGlobals();
 });
 
@@ -168,6 +170,42 @@ it("bounds drag measurements to nearby rows and follows the shelf through a refl
   } finally {
     mouse(window, "mouseup", 20, 150);
     window.scrollTo(0, 0);
+    act(() => root.unmount());
+    container.remove();
+  }
+});
+
+it("updates an active poster without revisiting the shelf until a download enters or leaves", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("localStorage", { getItem: () => null, setItem: vi.fn() });
+  shelf.library = library.slice(0, 3);
+  shelf.libraryLoaded = true;
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  const row = { id: "a", status: "downloading", href: "/tv/1", progress: 0.4 } as ActivityItem;
+  const update = (...rows: ActivityItem[]) => act(() => shelf.activityFeed.update(rows, {}));
+  const pinned = vi.spyOn(shelf.pinned, "has");
+  try {
+    await act(async () => root.render(home()));
+    await update(row);
+    const link = container.querySelector<HTMLAnchorElement>('a[href="/tv/1"]')!;
+    const progress = () => link.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow");
+    expect(progress()).toBe("40");
+    pinned.mockClear();
+    await update({ ...row, speed: 500 });
+    await update({ ...row, progress: 0.8 });
+    expect(progress()).toBe("80");
+    await update({ ...row, progress: 0 });
+    expect(progress()).toBe("5");
+    expect(pinned).not.toHaveBeenCalled();
+
+    act(() => container.querySelector<HTMLButtonElement>('[title="Downloading (3)"]')!.click());
+    expect(container.querySelectorAll("a[data-sel]")).toHaveLength(1);
+    expect(container.querySelector("a[data-sel]")).toBe(link);
+    await update();
+    expect(container.querySelector("a[data-sel]")).toBeNull();
+  } finally {
+    pinned.mockRestore();
     act(() => root.unmount());
     container.remove();
   }

@@ -88,7 +88,7 @@ export function Link({
       onPointerDown={(e: PointerEvent<HTMLAnchorElement>) => {
         onPointerDown?.(e);
         clearTimeout(timer.current);
-        prefetch(to);
+        prefetch(to, "press");
       }}
       // Arrow keys move focus fast through the library grid: wait for it to rest.
       onFocus={(e: FocusEvent<HTMLAnchorElement>) => {

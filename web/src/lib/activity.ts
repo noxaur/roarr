@@ -7,14 +7,26 @@ import { byHash, forActivity, isBlocking, isFlagged, orphans } from "./verify";
 export function createActivityFeed() {
   const listeners = new Set<() => void>();
   let current: { activity: ActivityItem[]; activityErrors: Record<string, string> } = { activity: [], activityErrors: {} };
+  let activeHrefs: ReadonlySet<string> = new Set();
+  let progress = new Map<string, number>();
   return {
     snapshot: () => current,
+    activeHrefs: () => activeHrefs,
+    progress: (href: string) => progress.get(href),
     subscribe(listener: () => void) {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
     update(items: ActivityItem[], errors: Record<string, string>) {
       current = { activity: reuseActivity(current.activity, items), activityErrors: errors };
+      // The shelf needs a new snapshot only when titles enter or leave. Its bars read progress separately.
+      progress = new Map();
+      for (const a of items) {
+        if (a.href && isActive(a)) progress.set(a.href, Math.max(progress.get(a.href) ?? 0, a.progress));
+      }
+      if (progress.size !== activeHrefs.size || [...progress.keys()].some((href) => !activeHrefs.has(href))) {
+        activeHrefs = new Set(progress.keys());
+      }
       for (const listener of listeners) listener();
     },
   };

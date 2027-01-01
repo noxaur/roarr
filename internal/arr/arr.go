@@ -440,27 +440,31 @@ func (c *Client) DownloadQueueIDs(ctx context.Context, downloadID string) ([]int
 // Sonarr stops tracking the whole pack on the first successful delete.
 // Older bulk endpoints can delete and blocklist it once per episode.
 func (c *Client) RemoveQueueDownload(ctx context.Context, downloadID string, ids []int, blocklist bool) error {
-	if len(ids) > 1 && downloadID == "" {
+	pack := len(ids) > 1
+	if pack && downloadID == "" {
 		return errors.New("missing download ID")
 	}
 	q := url.Values{"removeFromClient": {"true"}, "blocklist": {strconv.FormatBool(blocklist)}}
-	for len(ids) > 0 {
+	for attempt := 0; len(ids) > 0; attempt++ {
 		path := fmt.Sprintf("%s/queue/%d", c.prefix, ids[0])
 		err := c.Do(ctx, http.MethodDelete, path, q, nil, nil)
 		var he *httpx.Error
 		if !errors.As(err, &he) || he.Status != http.StatusNotFound {
 			return err
 		}
-		if len(ids) == 1 {
+		if !pack {
 			return nil
 		}
-		// The episode may have disappeared. Only retry a row still
-		// linked to this download and never retry an ambiguous failure.
-		current, err := c.DownloadQueueIDs(ctx, downloadID)
-		if err != nil {
-			return err
+		// An episode can disappear while the pack remains. Retry once
+		// with a current ID, then accept a second 404 only if the pack is gone.
+		current, readErr := c.DownloadQueueIDs(ctx, downloadID)
+		if readErr != nil {
+			return readErr
 		}
-		ids = current[:min(len(current), 1)]
+		if attempt > 0 && len(current) > 0 {
+			return fmt.Errorf("download is still in the queue: %w", err)
+		}
+		ids = current
 	}
 	return nil
 }
