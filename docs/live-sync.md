@@ -181,7 +181,14 @@ arrives in one message, a client holding an etag reconnects to resync.
 A client without an etag treats its upserts as the whole shelf. The server
 started empty, so it cannot name removals from an optimistic browser copy.
 
-An optimistic edit clears the displayed and stored copy's etag. The socket
+The shelf updates immediately. The first complete copy goes to storage
+at idle. Later saves wait for 200 ms of quiet because even a one-row
+patch rewrites the whole shelf, and the tab can go idle between patches.
+After two seconds of continuous edits the latest copy gets an idle callback
+anyway, with a 500 ms timeout. A reload before the save reconnects with the
+previous stored etag.
+
+An optimistic edit clears the browser copy's etag. The socket
 keeps the last confirmed copy so one monitoring change need not reload the
 whole shelf. A patch from that version can replace or remove every edited
 title in one go. The browser applies it to the confirmed copy, so only server

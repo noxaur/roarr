@@ -91,13 +91,15 @@ list arrives. It skips a reply if the show was removed, unmonitored or
 given newer metadata during the lookup. Each save rewrites the whole
 library, so the pass saves every 32 lookups and on exit, including
 cancellation. Counting failed lookups too keeps a Seerr outage from
-delaying the save until the end of a long pass. A crash can repeat up
-to one unsaved batch of lookups.
+delaying the save until the end of a long pass. With writable storage,
+a crash can repeat up to one unsaved batch of lookups.
 
 Manual refreshes, edits and imports still save immediately. Every save
 writes the current library, including pending episode lists and upgrade
 checks, so a later flush cannot replay old titles over edits or deletions.
-A failed write leaves these updates pending for the next save.
+A failed write leaves these updates pending for the next save. Graceful
+shutdown retries any unsaved automatic refreshes in case storage
+recovered after the last checkpoint.
 
 Release matching needs episode numbers and file presence. With a complete,
 fresh episode list, a search can check disk and the queue without waiting

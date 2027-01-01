@@ -134,12 +134,14 @@ func TestActivityReusesTitlesWithCurrentQueueDetails(t *testing.T) {
 
 func TestRemoveActivityPack(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		status int
+		name    string
+		status  int
+		deletes int32
 	}{
-		{"removed", http.StatusOK},
-		{"refused", http.StatusInternalServerError},
-		{"dropped reply", 0},
+		{"removed", http.StatusOK, 1},
+		{"refused", http.StatusInternalServerError, 1},
+		{"dropped reply", 0, 1},
+		{"still queued after two 404s", http.StatusNotFound, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var deletes atomic.Int32
@@ -171,8 +173,8 @@ func TestRemoveActivityPack(t *testing.T) {
 			a.Watch = newWatchFirst(a, a.DataDir)
 			a.Watch.Track(WatchJob{Hash: badHash, SeriesID: 5})
 			err := a.RemoveActivity(t.Context(), "sonarr:"+badHash, false)
-			if deletes.Load() != 1 || (err == nil) != (tc.status == http.StatusOK) {
-				t.Fatalf("pack requests %d, err %v", deletes.Load(), err)
+			if deletes.Load() != tc.deletes || (err == nil) != (tc.status == http.StatusOK) {
+				t.Fatalf("pack requests %d, err %v, torrents deleted %v, jobs left %d", deletes.Load(), err, q.got(), len(a.Watch.Jobs()))
 			}
 			if err != nil {
 				if len(q.got()) != 0 || len(a.Watch.Jobs()) != 1 {
