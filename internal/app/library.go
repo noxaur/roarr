@@ -186,15 +186,17 @@ func (c *Clients) librarySource(k media.Kind) string {
 		sum := sha1.Sum([]byte(cl.Base))
 		return hex.EncodeToString(sum[:8])
 	}
-	if c.nativeImport {
-		return "roarr"
-	}
-	return ""
+	return "roarr"
 }
 
 func (l *Library) changeSources(old, next *Clients) {
 	tv := old.librarySource(media.TV) != next.librarySource(media.TV)
 	movie := old.librarySource(media.Movie) != next.librarySource(media.Movie)
+	// Without an Arr client, turning native imports off removes the source.
+	if old.nativeImport != next.nativeImport {
+		tv = tv || next.Sonarr == nil
+		movie = movie || next.Radarr == nil
+	}
 	if !tv && !movie {
 		return
 	}
