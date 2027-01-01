@@ -19,28 +19,29 @@ const FILTERS = [
   ["all", "All"],
 ] as const;
 type Filter = (typeof FILTERS)[number][0];
+type Inbox = Awaited<ReturnType<typeof api.requests>>;
+interface Page {
+  filter: Filter;
+  revision: number;
+  inbox?: Inbox;
+  error?: string;
+}
 
 export function RequestsPage() {
   const { reloadActivity, reloadLibrary, appStatus } = useStore();
-  const [filter, setFilter] = useState<Filter>("pending");
-  const [inbox, setInbox] = useState<Awaited<ReturnType<typeof api.requests>>>();
-  const { items, configured = true, autoFetch } = inbox ?? {};
-  const [error, setError] = useState<string | null>(null);
+  const [{ filter, revision, inbox, error }, setPage] = useState<Page>({ filter: "pending", revision: 0 });
+  const { items, configured = true } = inbox ?? {};
+  const autoFetch = appStatus?.seerrAutoFetch ?? inbox?.autoFetch;
   const [busy, setBusy] = useState<Record<number, string>>({});
-  const [revision, setRevision] = useState(0);
-  const liveAutoFetch = appStatus?.seerrAutoFetch;
-
-  useEffect(() => {
-    if (liveAutoFetch !== undefined) setInbox((r) => r && { ...r, autoFetch: liveAutoFetch });
-  }, [liveAutoFetch]);
 
   useEffect(() => {
     let current = true;
-    setInbox(undefined);
-    setError(null);
+    const finish = (result: { inbox: Inbox } | { error: string }) => {
+      if (current) setPage((p) => p.revision === revision ? { ...p, ...result } : p);
+    };
     api.requests(filter).then(
-      (r) => { if (current) setInbox(r); },
-      (e) => { if (current) setError(errText(e)); },
+      (inbox) => finish({ inbox }),
+      (e) => finish({ error: errText(e) }),
     );
     return () => { current = false; };
   }, [filter, revision]);
@@ -49,6 +50,16 @@ export function RequestsPage() {
     setBusy((b) => ({ ...b, [r.id]: action }));
     try {
       await api.requestAction(r.id, action === "decline" ? "decline" : "approve");
+      const status = action === "decline" ? "declined" : "approved";
+      setPage(({ filter, revision, inbox }) => ({
+        filter, revision: revision + 1,
+        inbox: inbox && {
+          ...inbox,
+          items: filter === "all" || filter === status
+            ? inbox.items.map((item) => item.id === r.id ? { ...item, status } : item)
+            : inbox.items.filter((item) => item.id !== r.id),
+        },
+      }));
       if (action === "get") {
         const res = await autoGet(
           r.kind === "movie"
@@ -61,7 +72,6 @@ export function RequestsPage() {
           setTimeout(() => reloadLibrary(), 1200);
         }
       } else toast.success(`${action === "approve" ? "Approved" : "Declined"} ${r.title}`);
-      setRevision((n) => n + 1);
     } catch (e) {
       toast.error(errText(e));
     } finally {
@@ -74,7 +84,7 @@ export function RequestsPage() {
   };
 
   return (
-    <Tabs value={filter} onValueChange={(v) => setFilter(v as Filter)} className="gap-0">
+    <Tabs value={filter} onValueChange={(v) => setPage((p) => ({ filter: v as Filter, revision: p.revision + 1 }))} className="gap-0">
       <PageHeader title="Requests">
         <TabsList>
           {FILTERS.map(([v, name]) => (
