@@ -9,7 +9,7 @@ import { foldedTitles, libraryHref } from "@/lib/rank";
 import { Link, useRouter } from "@/lib/router";
 import { usePointerSelect } from "@/lib/select";
 import { ARR_KEEPERS, appNames, titleKeepers } from "@/lib/keeper";
-import { keyIsBusy, LIBRARY_FILTERS as FILTERS, useShell } from "@/lib/shell";
+import { hasOverlay, keyIsBusy, LIBRARY_FILTERS as FILTERS, useShell } from "@/lib/shell";
 import { useStore } from "@/lib/store";
 import { done } from "@/lib/undo";
 import { cn } from "@/lib/utils";
@@ -337,7 +337,8 @@ export function Home({ kind }: { kind?: Kind }) {
     const on = (e: KeyboardEvent) => {
       const A = latest.current;
       const { items, cursor, selected } = A;
-      if (e.key === "Escape" && !e.defaultPrevented && !document.querySelector("[role=dialog],[role=alertdialog],[role=menu]")) {
+      if (e.key === "Escape") {
+        if (e.defaultPrevented || hasOverlay()) return;
         if (document.activeElement === findRef.current) {
           setFind("");
           findRef.current?.blur();

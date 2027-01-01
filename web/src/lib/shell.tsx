@@ -25,9 +25,18 @@ export function useShell(): Shell {
   return s;
 }
 
+// Our overlays portal to body, sometimes inside a positioning wrapper.
+// Skip the app root so a keystroke never searches the entire library.
+export function hasOverlay(selector = "[role=dialog],[role=alertdialog],[role=menu]"): boolean {
+  for (const child of document.body.children) {
+    if (child.id !== "root" && (child.matches(selector) || child.querySelector(selector))) return true;
+  }
+  return false;
+}
+
 /** True when a key press belongs to a text field or an open dialog/menu. */
 export function keyIsBusy(e: KeyboardEvent): boolean {
   const t = e.target;
   if (t instanceof HTMLElement && (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName))) return true;
-  return !!document.querySelector("[role=dialog],[role=alertdialog],[role=menu]");
+  return hasOverlay();
 }
