@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -68,41 +69,60 @@ func (a *App) Requests(ctx context.Context, filter string) ([]RequestItem, error
 		return nil, err
 	}
 	out := make([]RequestItem, len(reqs))
-	byTitle := make(map[titleKey][]int, len(reqs))
 	for i, r := range reqs {
 		kind, _ := media.Parse(r.Type)
 		status := r.Media.Status
 		if r.Is4K {
 			status = r.Media.Status4K
 		}
-		it := RequestItem{ID: r.ID, Status: requestStatus[r.Status], Kind: kind, TmdbID: r.Media.TmdbID, TvdbID: r.Media.TvdbID,
+		it := RequestItem{ID: r.ID, Status: requestStatus[r.Status], Kind: kind, TmdbID: r.Media.TmdbID,
 			RequestedBy: r.RequestedBy.DisplayName, CreatedAt: r.CreatedAt, Is4K: r.Is4K, Available: mediaStatus[status]}
 		for _, s := range r.Seasons {
 			it.Seasons = append(it.Seasons, s.SeasonNumber)
 		}
 		out[i] = it
-		key := titleKey{kind, r.Media.TmdbID}
-		byTitle[key] = append(byTitle[key], i)
 	}
-	var wg sync.WaitGroup
-	sem := make(chan struct{}, 8)
-	for key, rows := range byTitle {
-		sem <- struct{}{}
-		wg.Go(func() {
-			defer func() { <-sem }()
-			m := a.meta(ctx, c.Seerr, key)
-			for _, i := range rows {
-				out[i].Title, out[i].Year, out[i].Poster = m.title, m.year, m.poster
+
+	// Recheck links after slow detail calls in case the library changed.
+	// Each Seerr title is fetched at most once, including failed lookups.
+	details := make(map[titleKey]*titleMeta)
+	for {
+		var pending []titleKey
+		for i := range out {
+			it := &out[i]
+			d := DiscoverItem{Kind: it.Kind, TmdbID: it.TmdbID, TvdbID: reqs[i].Media.TvdbID}
+			li := a.markLibrary(&d)
+			it.InLibrary, it.LibraryID, it.TvdbID = d.InLibrary, d.LibraryID, d.TvdbID
+			// A TVDB link alone doesn't establish which TMDB title Seerr requested.
+			sameTitle := it.TmdbID > 0 && it.TmdbID == li.TmdbID && (it.Kind != media.TV || li.TvdbID == 0 || it.TvdbID == li.TvdbID && it.TvdbID > 0)
+			// Relative MediaCover paths only work on the upstream server.
+			remotePoster := strings.HasPrefix(li.Poster, "https://") || strings.HasPrefix(li.Poster, "http://")
+			if sameTitle && li.ID > 0 && li.Year > 0 && strings.TrimSpace(li.Title) != "" && remotePoster {
+				it.Title, it.Year, it.Poster = li.Title, li.Year, li.Poster
+				continue
 			}
-		})
+			key := titleKey{it.Kind, it.TmdbID}
+			if m := details[key]; m != nil {
+				it.Title, it.Year, it.Poster = m.title, m.year, m.poster
+			} else {
+				details[key] = new(titleMeta)
+				pending = append(pending, key)
+			}
+		}
+		if len(pending) == 0 {
+			return out, nil
+		}
+		var wg sync.WaitGroup
+		sem := make(chan struct{}, 8)
+		for _, key := range pending {
+			sem <- struct{}{}
+			wg.Go(func() {
+				defer func() { <-sem }()
+				*details[key] = a.meta(ctx, c.Seerr, key)
+			})
+		}
+		wg.Wait()
 	}
-	wg.Wait()
-	for i := range out {
-		d := DiscoverItem{Kind: out[i].Kind, TmdbID: out[i].TmdbID, TvdbID: out[i].TvdbID}
-		a.markLibrary(&d)
-		out[i].InLibrary, out[i].LibraryID, out[i].TvdbID = d.InLibrary, d.LibraryID, d.TvdbID
-	}
-	return out, nil
 }
 
 func (a *App) meta(ctx context.Context, s *seerr.Client, key titleKey) titleMeta {
