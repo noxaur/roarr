@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -880,6 +881,35 @@ func orDefault(f, def func(a, b string) error) func(a, b string) error {
 	return def
 }
 
+// Both swap names start with a dot, regardless of how the filesystem
+// folds case. Only skip regular files we actually saw: a missing library
+// path may need restoring even if the listing didn't show its backup.
+func skipCleanFiles(prefix string, jobs int, skip map[string]bool) {
+	d, err := os.Open(prefix)
+	if err != nil {
+		return
+	}
+	defer d.Close()
+	// Leave room for sidecars without walking a whole library for a few jobs.
+	entries, err := d.ReadDir(min(4*jobs, 256))
+	if err != nil {
+		return
+	}
+	if more, err := d.ReadDir(1); len(more) != 0 || err != io.EOF {
+		return
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".") {
+			return
+		}
+	}
+	for _, e := range entries {
+		if e.Type().IsRegular() {
+			skip[prefix+e.Name()] = true
+		}
+	}
+}
+
 // recoverSwaps repairs what a crash inside swap left next to the files of
 // known jobs. It runs before any encoder starts.
 // An original is put back when nothing is in its place. Its backup is
@@ -890,18 +920,31 @@ func (m *Manager) recoverSwaps() {
 	jobs := append([]*Job(nil), m.jobs...)
 	m.mu.Unlock()
 	noReplace, link := orDefault(m.noReplaceFn, renameNoReplace), orDefault(m.linkFn, os.Link)
-	seen := map[string]bool{}
+	counts := map[string]int{}
+	for _, j := range jobs {
+		dir, _ := filepath.Split(j.Path)
+		counts[dir]++
+	}
+	seen := make(map[string]bool, len(jobs))
+	clean := map[string]bool{}
 	changed := false
 	for i := len(jobs) - 1; i >= 0; i-- { // newest first: a path's waiting job is its last
 		j := jobs[i]
 		path := j.Path
-		if seen[path] {
+		dir, _ := filepath.Split(path)
+		if n := counts[dir]; n >= 8 && path == filepath.Clean(path) {
+			skipCleanFiles(dir, n, clean)
+			delete(counts, dir)
+		}
+		if seen[path] || clean[path] {
 			continue
 		}
 		seen[path] = true
 		waiting := j.State == Queued
 		bak, tmp := backupPath(path), tempPath(path)
 		if old, err := os.Lstat(bak); err == nil {
+			// Recovery can change the library and invoke import callbacks.
+			clear(clean)
 			msg := ""
 			cur, err := os.Lstat(path)
 			switch {
