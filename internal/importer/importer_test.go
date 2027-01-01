@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -514,6 +515,74 @@ func TestLibraryScanMatchesOnDisk(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(c)
+}
+
+func TestLibraryScanExternalEpisodes(t *testing.T) {
+	im, _, _ := newImporter(t)
+	show := showTitle()
+	dir := filepath.Join(im.TitleFolder(show), SeasonFolder(1))
+	path := filepath.Join(dir, "Show.S00E01-E03E05.mkv")
+	write(t, path, "old")
+	write(t, filepath.Join(dir, "E06.mkv"), "no season")
+	check := func(size int64, recorded bool, season int, episodes ...int) {
+		t.Helper()
+		files := New(im.cfg, im.store, nil).LibraryScan()(show)
+		if len(files) != 1 || files[0].Path != path || files[0].Size != size ||
+			(files[0].Record != nil) != recorded || files[0].Season != season || !slices.Equal(files[0].Episodes, episodes) {
+			t.Fatalf("scan = %+v, want %s size %d recorded=%v season %d episodes %v", files, path, size, recorded, season, episodes)
+		}
+		if !recorded {
+			files[0].Episodes[0] = 99
+		}
+	}
+	check(3, false, 0, 1, 2, 3, 5)
+	if _, ok := im.store.episodeNames.byName[filepath.Base(path)]; !ok {
+		t.Fatal("missing cached episode numbers for the exact basename")
+	}
+	write(t, path, "longer")
+	check(6, false, 0, 1, 2, 3, 5)
+	check(6, false, 0, 1, 2, 3, 5)
+
+	renamed := filepath.Join(dir, "Show.S02E08 + S03E04.mkv")
+	if err := os.Rename(path, renamed); err != nil {
+		t.Fatal(err)
+	}
+	path = renamed
+	check(6, false, 2, 8)
+	if err := im.store.Put(FileRecord{TitleKey: show.Key(), Path: path, Season: 1, Episodes: []int{7}}); err != nil {
+		t.Fatal(err)
+	}
+	check(6, true, 1, 7)
+	if err := im.store.Forget(path); err != nil {
+		t.Fatal(err)
+	}
+	check(6, false, 2, 8)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if files := im.OnDisk(show); len(files) != 0 {
+		t.Fatalf("after deletion got %+v", files)
+	}
+}
+
+func TestEpisodeNameCacheBounds(t *testing.T) {
+	var cache episodeNameCache
+	for _, name := range []string{"Show.S01E01-E1800.mkv", strings.Repeat("a", 256) + ".S01E01.mkv"} {
+		got, want := cache.parse(name), release.Parse(name)
+		if got.season != want.Seasons[0] || !slices.Equal(got.episodes, want.Episodes) || len(cache.byName) != 0 {
+			t.Fatalf("oversized %q should parse without being cached", name)
+		}
+	}
+	for n := 1; n <= maxEpisodeNames+1; n++ {
+		name := "S01E" + strconv.Itoa(n) + ".mkv"
+		got := cache.parse(name)
+		if got.season != 1 || !slices.Equal(got.episodes, []int{n}) {
+			t.Fatalf("%s parsed as %+v", name, got)
+		}
+	}
+	if len(cache.byName) != maxEpisodeNames {
+		t.Fatalf("cached %d names, want %d", len(cache.byName), maxEpisodeNames)
+	}
 }
 
 func TestTransferModes(t *testing.T) {
