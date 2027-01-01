@@ -111,7 +111,7 @@ export function RequestsPage() {
 
         {!configured && <Notice>Seerr is not connected. Admin, Connections.</Notice>}
         {error && (
-          <Notice className="sticky top-2 z-10">
+          <Notice className="sticky top-14 z-10 md:top-2">
             <div className="flex items-center justify-between gap-3">
               <span>{error.message}</span>
               <Button variant="outline" size="sm" disabled={retrying} onClick={() => setPage((p) => ({ ...p, revision: p.revision + 1 }))}>
