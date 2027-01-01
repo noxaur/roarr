@@ -15,7 +15,7 @@ services:
     # user: "1000:1000"
 
     environment:
-      TZ: Etc/UTC
+      TZ: ${TZ:-Etc/UTC}
       PROWLARR_URL: http://prowlarr:9696
       PROWLARR_API_KEY: change-me
 

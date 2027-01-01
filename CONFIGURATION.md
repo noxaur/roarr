@@ -65,20 +65,22 @@ every format in the mode you choose.
 ### Intel GPU
 
 On Linux amd64, save [Dockerfile](Dockerfile), [.dockerignore](.dockerignore)
-and [docker-compose.vaapi.yml](docker-compose.vaapi.yml) beside `compose.yaml`.
+and [docker-compose.vaapi.yml](docker-compose.vaapi.yml) beside your Compose file.
 The overlay uses BuildKit to combine your chosen release with the Intel
 driver. Only roarr gets the render device.
 
-```sh
-export ROARR_RENDER_DEVICE=/dev/dri/renderD128
-export ROARR_RENDER_GID=$(stat -c %g "$ROARR_RENDER_DEVICE")
-docker compose -f compose.yaml -f docker-compose.vaapi.yml up -d --build --no-deps roarr
-```
+Run `stat -c %g /dev/dri/renderD128` and set `ROARR_RENDER_GID` to that
+number in `.env`. If your Intel device has a different path, use it in
+the command and set `ROARR_RENDER_DEVICE` to that path too.
 
-Use your Intel render node if its number differs. To keep the overlay on
-future runs, put `COMPOSE_FILE=compose.yaml:docker-compose.vaapi.yml` and
-`ROARR_RENDER_GID` with its numeric value in `.env`. Include
-`ROARR_RENDER_DEVICE` if you changed it.
+Keep the overlay active across updates by adding one line to `.env`.
+
+| Setup | Line to add |
+|---|---|
+| Quick start | `COMPOSE_FILE=compose.yaml:docker-compose.vaapi.yml` |
+| Arr example | `COMPOSE_FILE=docker-compose.yml:docker-compose.vaapi.yml` |
+
+Build or update just roarr with `docker compose up -d --build --no-deps roarr`.
 
 Choose **Hardware · HEVC or H.264** in **Admin → Conversion** before enabling
 it. Check the selected encoder there when the schedule opens. If the trial
@@ -100,11 +102,12 @@ progressive 8-bit SDR H.264 video. Samples must predict **35%** savings
 and the whole file must save **25%**. A higher minimum applies to both.
 Software AV1 supports MKV, MP4 and M4V and skips AV1 and Dolby Vision.
 
-Hardware conversion waits for a file to have just one link. If your
-release skips shared files, schedule conversion after seeding. Releases
-that show **Waiting for the download hardlink to be removed** check again
-automatically. Software can replace the library copy while the seed keeps
-the original, so reported savings can exceed space freed.
+Hardware conversion requires a single link. For native torrent imports,
+**Waiting for the download hardlink to be removed** means roarr will check
+again automatically. Arr imports and older releases skip shared files,
+so schedule conversion after seeding. Software can replace the library
+copy while the seed keeps the original, so reported savings can exceed
+space freed.
 
 With a Jellyfin API key, hardware jobs wait during playback or when sessions
 are unavailable. **Pause** survives restarts. **Schedule** uses the container's
