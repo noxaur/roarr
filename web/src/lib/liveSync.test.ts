@@ -104,7 +104,7 @@ describe("applyMessage", () => {
   });
 });
 
-describe("single-item library patches", () => {
+describe("library patches", () => {
   const patch = (items: LibraryItem[], upsert: LibraryItem[], remove: string[] = []) =>
     applyMessage(state({ items }), { type: "patch", from: "1", etag: "2", upsert, remove, errors: {} }).state.items;
 
@@ -118,6 +118,63 @@ describe("single-item library patches", () => {
     expect(next[1]).toBe(updated);
     expect(before).toEqual([a, b]);
     expect(b.have).toBe(0);
+  });
+
+  function tiedLibrary(groupSize: number) {
+    let reads = 0;
+    const before = Array.from({ length: 512 }, (_, i) => ({
+      ...item(`tv:${i}`, String(Math.floor(i / groupSize)).padStart(3, "0")),
+      get sortTitle() {
+        reads++;
+        return "";
+      },
+    }));
+    return { before, reads: () => reads };
+  }
+
+  it("updates a small batch among ties without reading every sort title", () => {
+    const { before, reads } = tiedLibrary(2);
+    const first = { ...before[0], monitored: false };
+    const last = { ...before[511], have: 1 };
+    const next = patch(before, [{ ...last, have: 0 }, first, last]);
+    expect(reads()).toBeLessThan(before.length);
+    expect(next[0]).toBe(first);
+    expect(next[1]).toBe(before[1]);
+    expect(next[510]).toBe(before[510]);
+    expect(next[511]).toBe(last);
+    expect(before[0].monitored).toBe(true);
+    expect(before[511].have).toBe(0);
+  });
+
+  it("does not rescan a long tie for every upsert", () => {
+    const { before, reads } = tiedLibrary(512);
+    const upsert = before.slice(-32).map((i) => ({ ...i, have: 1 }));
+    const next = patch(before, upsert);
+    expect(reads()).toBeLessThan(before.length * 3);
+    expect(next).toEqual([...before.slice(0, -32), ...upsert]);
+  });
+
+  it("uses the original tie order when a later edit moves or adds a title", () => {
+    const a = item("tv:1", "A");
+    const b = item("tv:2", "B");
+    const c = item("tv:3", "C");
+    const before = [a, b, c];
+    const changed = { ...b, have: 1 };
+    const first = { ...a, sortTitle: "B" };
+    const last = { ...c, title: "B" };
+    const added = item("tv:4", "B");
+    expect(patch(before, [changed, last, first])).toEqual([first, changed, last]);
+    expect(patch(before, [changed, added])).toEqual([a, changed, added, c]);
+    expect(patch(before, [changed, first], [b.key])).toEqual([first, c]);
+    expect(before).toEqual([a, b, c]);
+  });
+
+  it("keeps one row per key when a batch follows a snapshot with duplicates", () => {
+    const a = item("tv:1", "A");
+    const b = item("tv:2", "B");
+    const other = item("tv:1", "C");
+    const updated = { ...a, have: 1 };
+    expect(patch([a, b, other], [b, updated])).toEqual([updated, b]);
   });
 
   it("keeps prior order on either side of a tie and puts new entries last", () => {
