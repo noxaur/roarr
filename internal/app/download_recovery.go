@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -46,7 +47,7 @@ func (a *App) recoverDownloads(ctx context.Context) {
 	for _, t := range ts {
 		// The filter also includes missingFiles. Starting those can
 		// redownload files someone intentionally moved or deleted.
-		if t.State == "error" && t.Progress < 1 {
+		if t.State == "error" && t.Progress < 1 && qbit.IsSingleHash(t.Hash) {
 			pending[strings.ToLower(t.Hash)] = true
 		}
 	}
@@ -85,11 +86,12 @@ func (a *App) recoverDownloads(ctx context.Context) {
 			}
 		}
 	}
-	for h := range tracked {
-		if err := c.QBit.Start(ctx, h); err != nil {
-			slog.WarnContext(ctx, "could not restart interrupted download", "hash", h, "err", err)
+	// Bound each form to about 43 KiB even after a large storage outage.
+	for batch := range slices.Chunk(slices.Collect(maps.Keys(tracked)), 1000) {
+		if err := c.QBit.Start(ctx, batch...); err != nil {
+			slog.WarnContext(ctx, "could not restart interrupted downloads", "count", len(batch), "err", err)
 		} else {
-			slog.InfoContext(ctx, "asked qBittorrent to retry interrupted download", "hash", h)
+			slog.InfoContext(ctx, "asked qBittorrent to retry interrupted downloads", "count", len(batch))
 		}
 	}
 }
