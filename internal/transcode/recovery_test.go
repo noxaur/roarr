@@ -102,3 +102,38 @@ func TestRecoveryInQueuedSeason(t *testing.T) {
 		})
 	}
 }
+
+func TestRecoveryRechecksFilesAfterCallback(t *testing.T) {
+	m, _, other, _ := setupConversion(t)
+	if err := os.Rename(other, backupPath(other)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(tempPath(other), []byte("encoded"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(tempPath(other), other); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	// Recovery runs newest first. Finish the interrupted swap between
+	// checking the first seven episodes and checking the oldest one.
+	for i := range 8 {
+		path := filepath.Join(dir, fmt.Sprintf("E%02d.mkv", i+1))
+		if err := os.WriteFile(path, []byte("original"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		m.jobs = append(m.jobs, &Job{Path: path, State: Queued})
+	}
+	m.jobs[0], m.jobs[1] = m.jobs[1], m.jobs[0]
+	first := m.jobs[0].Path
+	m.OnDone(func(_ Job, _, _ os.FileInfo) {
+		if err := os.Rename(first, backupPath(first)); err != nil {
+			t.Fatal(err)
+		}
+	})
+	m.recoverSwaps()
+	if data, err := os.ReadFile(first); err != nil || string(data) != "original" {
+		t.Fatalf("original missing after recovery: %q, %v", data, err)
+	}
+	assertAbsent(t, backupPath(first), backupPath(other), tempPath(other))
+}
