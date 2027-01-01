@@ -69,11 +69,11 @@ func (v *Verifier) Verify(ctx context.Context, t Target) (vd Verdict) {
 
 	payload, videos := CheckPayload(t.Files)
 	vd.add(payload)
-	primary, ok := PickPrimary(videos, t.Kind)
-	if payload.Level == Fail || !ok {
+	if payload.Level == Fail || len(videos) == 0 {
 		vd.finish()
 		return vd
 	}
+	primary, _ := PickPrimary(videos, t.Kind)
 	vd.File = primary.Path
 	if primary.Path == "" {
 		vd.add(Check{Name: "streams", Level: Skip, Reason: "roarr cannot see the download's files (set VERIFY_PATH_MAP)"})
