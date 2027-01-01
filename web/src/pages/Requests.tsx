@@ -36,15 +36,16 @@ export function RequestsPage() {
   const [busy, setBusy] = useState<Record<number, string>>({});
 
   useEffect(() => {
-    let current = true;
+    const controller = new AbortController();
+    const { signal } = controller;
     const finish = (result: { inbox: Inbox } | { error: string }) => {
-      if (current) setPage((p) => p.revision === revision ? { ...p, ...result } : p);
+      if (!signal.aborted) setPage((p) => p.revision === revision ? { ...p, ...result } : p);
     };
-    api.requests(filter).then(
+    api.requests(filter, signal).then(
       (inbox) => finish({ inbox: { ...inbox, statusAtLoad: appStatus } }),
       (e) => finish({ error: errText(e) }),
     );
-    return () => { current = false; };
+    return () => controller.abort();
   }, [filter, revision]);
 
   const act = async (r: RequestItem, action: "approve" | "decline" | "get") => {

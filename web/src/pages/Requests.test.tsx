@@ -60,6 +60,30 @@ it("keeps the next action mounted and ignores a refresh overtaken by another dec
   expect(titles()).toEqual(["Film 4", "Film 3"]);
 });
 
+it("cancels obsolete list reads on decisions, tab changes and leaving Requests", async () => {
+  vi.mocked(api.requests).mockRestore();
+  const read = vi.fn<typeof fetch>((_, init) => new Promise((_, reject) => {
+    const signal = init?.signal;
+    signal?.addEventListener("abort", () => reject(signal.reason));
+  }));
+  vi.stubGlobal("fetch", read);
+
+  await click(button("Decline"));
+  await click(button("Approve only"));
+  const [first, second] = read.mock.calls.map(([, init]) => init?.signal);
+  expect(first?.aborted).toBe(true);
+  expect(second?.aborted).toBe(false);
+  expect(button("Retry")).toBeUndefined();
+  expect(button("Decline").disabled).toBe(false);
+
+  await tab("All");
+  expect(second?.aborted).toBe(true);
+  const all = read.mock.calls[2][1]?.signal;
+  expect(all?.aborted).toBe(false);
+  await act(async () => root.render(null));
+  expect(all?.aborted).toBe(true);
+});
+
 it("only locks the pending decision and keeps a failed action retryable after a failed refresh", async () => {
   const slow = deferred<{ ok: boolean }>();
   vi.mocked(api.requestAction).mockReturnValueOnce(slow.promise).mockRejectedValueOnce(new Error("offline"));
@@ -92,13 +116,13 @@ it("applies a late approval to All, then keeps it out of a different tab", async
   await tab("All");
   expect(button("Decline").disabled).toBe(true);
   await act(async () => approval.resolve({ ok: true }));
-  expect(api.requests).toHaveBeenLastCalledWith("all");
+  expect(api.requests).toHaveBeenLastCalledWith("all", expect.any(AbortSignal));
   expect(document.querySelector("section")?.textContent).toContain("approved");
   expect(titles()).toEqual(["Film 1", "Film 4"]);
   expect(button("Decline", 1)).toBeUndefined();
   expect(button("Decline").disabled).toBe(false);
   await tab("Approved");
-  expect(api.requests).toHaveBeenLastCalledWith("approved");
+  expect(api.requests).toHaveBeenLastCalledWith("approved", expect.any(AbortSignal));
   expect(titles()).toEqual([]);
   await act(async () => refresh.resolve(inbox(movie(4))));
   expect(titles()).toEqual([]);
