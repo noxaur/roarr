@@ -859,16 +859,16 @@ func (a *App) discoverArr(ctx context.Context, c *Clients, q string) ([]Discover
 	return out, nil
 }
 
-func (a *App) markLibrary(it *DiscoverItem) {
+func (a *App) markLibrary(it *DiscoverItem) LibraryItem {
 	var li LibraryItem
 	var ok bool
-	if it.Kind == media.Movie {
+	if it.Kind == media.Movie && it.TmdbID > 0 {
 		li, ok = a.Library.FindTmdbMovie(it.TmdbID)
-	} else {
-		if it.TvdbID != 0 {
+	} else if it.Kind == media.TV {
+		if it.TvdbID > 0 {
 			li, ok = a.Library.FindTvdb(it.TvdbID)
 		}
-		if !ok && it.TmdbID != 0 {
+		if !ok && it.TmdbID > 0 {
 			li, ok = a.Library.FindTmdbShow(it.TmdbID)
 		}
 	}
@@ -878,6 +878,7 @@ func (a *App) markLibrary(it *DiscoverItem) {
 			it.TvdbID = li.TvdbID
 		}
 	}
+	return li
 }
 
 // showForMatching converts a detail into the release package's Show.

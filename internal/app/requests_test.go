@@ -124,7 +124,136 @@ func TestRequestsSharesMetadataPerTitle(t *testing.T) {
 		}
 		check("retry", 1, 0)
 		check("warm", 0, 0)
+
+		// Only Ana's request agrees with both IDs. Ben still gets Seerr's
+		// metadata even though the two rows share a TMDB ID.
+		a.Library.apply([]LibraryItem{{Key: "tv:5", Kind: media.TV, ID: 5, TmdbID: 42, TvdbID: 101, Title: "Local", Year: 2019, Poster: "/local.jpg"}}, nil)
+		want[0].Title, want[0].Year, want[0].Poster = "Local", 2019, "/local.jpg"
+		want[2].InLibrary, want[2].LibraryID = true, 5
+		check("mixed", 0, 0)
 	})
+}
+
+func TestRequestsReuseLibraryMetadata(t *testing.T) {
+	a := testInbox(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/request" {
+			t.Errorf("unexpected detail lookup %s", r.URL.Path)
+			return
+		}
+		fmt.Fprint(w, `{"results":[
+			{"id":3,"type":"tv","status":1,"media":{"tmdbId":42,"tvdbId":101,"status":4},"requestedBy":{"displayName":"Ana"},"seasons":[{"seasonNumber":2}]},
+			{"id":2,"type":"movie","status":2,"media":{"tmdbId":42,"status":5}},
+			{"id":1,"type":"tv","status":2,"is4k":true,"media":{"tmdbId":42,"status":5,"status4k":3},"requestedBy":{"displayName":"Ben"},"seasons":[{"seasonNumber":1}]}
+		]}`)
+	})
+	a.Library.apply([]LibraryItem{
+		{Key: "tv:5", Kind: media.TV, ID: 5, TmdbID: 42, TvdbID: 101, Title: "Show", Year: 2020, Poster: "/show.jpg"},
+		{Key: "movie:6", Kind: media.Movie, ID: 6, TmdbID: 42, Title: "Film", Year: 2010, Poster: "/film.jpg"},
+	}, nil)
+	want := []RequestItem{
+		{ID: 3, Kind: media.TV, Status: "pending", TmdbID: 42, TvdbID: 101, Available: "partial", RequestedBy: "Ana", Seasons: []int{2}, InLibrary: true, LibraryID: 5, Title: "Show", Year: 2020, Poster: "/show.jpg"},
+		{ID: 2, Kind: media.Movie, Status: "approved", TmdbID: 42, Available: "available", InLibrary: true, LibraryID: 6, Title: "Film", Year: 2010, Poster: "/film.jpg"},
+		{ID: 1, Kind: media.TV, Status: "approved", TmdbID: 42, TvdbID: 101, Available: "processing", Is4K: true, RequestedBy: "Ben", Seasons: []int{1}, InLibrary: true, LibraryID: 5, Title: "Show", Year: 2020, Poster: "/show.jpg"},
+	}
+	got, err := a.Requests(t.Context(), "")
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %+v, %v, want %+v", got, err, want)
+	}
+}
+
+func TestRequestsRequireCompleteMatchingMetadata(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*LibraryItem)
+	}{
+		{"no title", func(it *LibraryItem) { it.Title = "  " }},
+		{"no year", func(it *LibraryItem) { it.Year = 0 }},
+		{"no poster", func(it *LibraryItem) { it.Poster = "" }},
+		{"no TMDB", func(it *LibraryItem) { it.TmdbID = 0 }},
+		{"different TMDB", func(it *LibraryItem) { it.TmdbID = 43 }},
+		{"different TVDB", func(it *LibraryItem) { it.TvdbID = 102 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			a := testInbox(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v1/request":
+					fmt.Fprint(w, `{"results":[
+						{"id":2,"type":"tv","media":{"tmdbId":42,"tvdbId":101}},
+						{"id":1,"type":"tv","media":{"tmdbId":42,"tvdbId":101}}
+					]}`)
+				case "/api/v1/tv/42":
+					calls.Add(1)
+					fmt.Fprint(w, `{"name":"Seerr","firstAirDate":"2012-01-01","posterPath":"/remote.jpg"}`)
+				default:
+					t.Errorf("unexpected path %s", r.URL.Path)
+				}
+			})
+			it := LibraryItem{Key: "tv:5", Kind: media.TV, ID: 5, TmdbID: 42, TvdbID: 101, Title: "Local", Year: 2020, Poster: "/local.jpg"}
+			tc.change(&it)
+			a.Library.apply([]LibraryItem{it}, nil)
+			got, err := a.Requests(t.Context(), "")
+			if err != nil || len(got) != 2 || calls.Load() != 1 {
+				t.Fatalf("got %+v, %v after %d detail calls", got, err, calls.Load())
+			}
+			for _, row := range got {
+				if row.Title != "Seerr" || row.Year != 2012 || row.Poster != seerr.Poster("/remote.jpg", "w342") || row.TvdbID != 101 || row.LibraryID != 5 {
+					t.Errorf("wrong fallback or library link: %+v", row)
+				}
+			}
+		})
+	}
+}
+
+func TestRequestsIgnoreZeroMovieID(t *testing.T) {
+	a := testInbox(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/request" {
+			fmt.Fprint(w, `{"results":[{"id":1,"type":"movie","media":{"tmdbId":0}}]}`)
+			return
+		}
+		http.Error(w, "unknown", 404)
+	})
+	a.Library.apply([]LibraryItem{{Key: "movie:6", Kind: media.Movie, ID: 6, Title: "Unrelated", Year: 2010, Poster: "/film.jpg"}}, nil)
+	got, err := a.Requests(t.Context(), "")
+	if err != nil || len(got) != 1 || got[0].InLibrary || got[0].Title != "TMDB 0" {
+		t.Fatalf("zero TMDB ID: %+v, %v", got, err)
+	}
+}
+
+func TestRequestsLibrarySourceChange(t *testing.T) {
+	var a *App
+	var details atomic.Int32
+	a = testInbox(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/request":
+			fmt.Fprint(w, `{"results":[{"id":2,"type":"movie","media":{"tmdbId":42}},{"id":1,"type":"movie","media":{"tmdbId":43}}]}`)
+		case "/api/v1/movie/43":
+			a.mu.Lock()
+			a.setClientsLocked(&Clients{Seerr: a.clients.Seerr, Radarr: arr.NewRadarr("http://replacement", "k")})
+			a.mu.Unlock()
+			fmt.Fprint(w, `{"title":"Other"}`)
+		case "/api/v1/movie/42":
+			details.Add(1)
+			fmt.Fprint(w, `{"title":"Seerr"}`)
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+	})
+	it := LibraryItem{Key: "movie:6", Kind: media.Movie, ID: 6, TmdbID: 42, Title: "Original", Year: 2010, Poster: "/film.jpg"}
+	a.Library.apply([]LibraryItem{it}, nil)
+	check := func(title string, inLibrary bool) {
+		t.Helper()
+		got, err := a.Requests(t.Context(), "")
+		if err != nil || len(got) != 2 || got[0].Title != title || got[0].InLibrary != inLibrary || details.Load() != 1 {
+			t.Fatalf("want %q, inLibrary=%t, got %+v, %v after %d lookups", title, inLibrary, got, err, details.Load())
+		}
+	}
+	check("Seerr", false)
+	it.Title = "Replacement"
+	a.Library.apply([]LibraryItem{it}, nil)
+	check("Replacement", true)
+	a.Library.apply(nil, nil)
+	check("Seerr", false)
 }
 
 func TestSeerrPassRetriesFailedAutoFetch(t *testing.T) {
