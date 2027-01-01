@@ -91,12 +91,18 @@ Each subscriber has a small buffered channel. If a load cannot queue its patch
 without blocking, the server closes that channel and continues. The client
 reconnects with the etag it holds.
 
-To avoid sending the whole library for one missed edit, the server keeps
-only the latest patch, and only if it changed at most 32 keys across upserts
-and removals. A larger change clears it. This covers short disconnects without
-keeping a previous library or a growing history.
+The server keeps the latest small patch and a contiguous history of changed
+keys and etags. Each upsert or removal costs one of 32 slots. An error-only
+change also costs one so a failing service cannot grow the history. Eviction
+drops whole changes, and a change over the limit clears the history.
 
-A reconnect gets that patch only when its nonempty `since` matches `from`.
+A reconnect with a matching nonempty `since` gets one patch from the first
+retained occurrence of that etag. The same shelf can recur after a removal,
+so starting later could hide a reused ID. Looking up the keys in the current
+index folds repeated edits into their final values in shelf order without
+keeping old shelves. If every removed ID has returned, a snapshot clears
+cached title details that an upsert alone would leave behind.
+
 The server captures the snapshot and patch under the same lock that registers
 the subscriber, so a concurrent load is either in the first reply or queued
 after it.
