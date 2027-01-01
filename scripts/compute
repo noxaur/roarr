@@ -1,0 +1,55 @@
+#!/bin/sh
+# Linux worktrees share an admission lock. The kernel releases locks on exit.
+set -eu
+mode=$1
+shift
+case "$mode" in
+  work|bench) ;;
+  *) echo "usage: scripts/compute work|bench command ..." >&2; exit 2 ;;
+esac
+if [ "${ROARR_ADMITTED:-}" = work ] && [ "$mode" = bench ]; then
+  echo "Run benchmarks outside an admitted work command" >&2
+  exit 2
+fi
+if [ ! -r /proc/meminfo ] || ! command -v flock >/dev/null || [ -n "${ROARR_ADMITTED:-}" ]; then
+  export ROARR_ADMITTED=${ROARR_ADMITTED:-$mode}
+  exec "$@"
+fi
+
+dir=$HOME/.cache/roarr
+mkdir -p "$dir"
+exec 7>"$dir/admission" 8>"$dir/first" 9>"$dir/second"
+flock 7
+
+# Keep one job moving even on small or continuously busy hosts. A second
+# needs four CPUs per job, 4 GiB free and little recent scheduler pressure.
+quiet() {
+  [ ! -r /proc/pressure/cpu ] ||
+    awk '/^some / { split($2,a,"="); ok = a[2]+0 < 10 } END { exit !ok }' /proc/pressure/cpu
+}
+
+while [ "$mode" = work ] && [ "$(nproc)" -ge 8 ] &&
+   awk '/^MemAvailable:/ { ok = $2 >= 4194304 } END { exit !ok }' /proc/meminfo && quiet; do
+  if flock -n 8 || flock -n 9; then
+    flock -u 7
+    export ROARR_ADMITTED=${ROARR_ADMITTED:-$mode}
+    exec "$@"
+  fi
+  sleep 1
+done
+flock 8
+flock 9
+flock -u 7
+if [ "$mode" = bench ]; then
+  remaining=60
+  until quiet; do
+    if [ "$remaining" -eq 0 ]; then
+      echo "CPU pressure stayed high for 60s. Retry the benchmark when idle." >&2
+      exit 1
+    fi
+    sleep 1
+    remaining=$((remaining - 1))
+  done
+fi
+export ROARR_ADMITTED=${ROARR_ADMITTED:-$mode}
+exec "$@"

@@ -1,6 +1,24 @@
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 
-.PHONY: build web test test-go bombadil bombadil-suite lab lab-down bench swarm image
+heavy := build web test test-go bombadil bombadil-suite lab bench swarm image
+.PHONY: $(heavy) lab-down
+.DEFAULT_GOAL := build
+
+# Preserve Make's dependency graph across all requested goals.
+goals := $(filter $(heavy),$(or $(MAKECMDGOALS),build))
+mode := $(if $(filter bench swarm,$(goals)),bench,work)
+ifeq ($(ROARR_ADMITTED):$(mode),work:bench)
+$(error Run benchmarks outside an admitted work command)
+endif
+ifneq ($(if $(ROARR_ADMITTED),,$(goals)),)
+.PHONY: admitted
+$(goals): admitted
+admitted:
+	+@scripts/compute $(mode) $(MAKE) --no-print-directory $(goals)
+else
+ifeq ($(mode),bench)
+.NOTPARALLEL:
+endif
 
 ## build: web UI + single binary into ./bin/roarr
 build: web
@@ -36,9 +54,6 @@ lab:
 	docker compose -f lab/docker-compose.yml up -d --build
 	python3 lab/scripts/bootstrap.py
 
-lab-down:
-	docker compose -f lab/docker-compose.yml --profile swarm --profile full down
-
 bench:
 	go run ./lab/bench -n 5
 
@@ -64,3 +79,8 @@ $(PAYLOAD): lab/swarm/generate.sh
 	docker run --rm -i --network none -v "$(CURDIR)/$@.tmp:/out" -w /out \
 	  --entrypoint sh lscr.io/linuxserver/ffmpeg -s "$(PACK)" < lab/swarm/generate.sh
 	mv "$@.tmp" "$@"
+
+endif
+
+lab-down:
+	docker compose -f lab/docker-compose.yml --profile swarm --profile full down
