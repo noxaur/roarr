@@ -815,15 +815,18 @@ const ShelfItem = memo(function ShelfItem({ it, view, eager, active, selected, p
       >
         <div className={cn("relative aspect-[2/3] overflow-hidden rounded-[2px] bg-muted", selected && "ring-2 ring-white ring-offset-2 ring-offset-background")}>
           {near && <PosterImg src={it.poster} title={it.title} />}
-          <span
-            data-tick
-            aria-hidden
-            className={cn(
-              "absolute top-2 right-2 grid size-5 place-items-center rounded-[2px] border-2 border-white/80 bg-black/40 text-transparent opacity-0 transition-opacity group-hover:opacity-100",
-              selected && "border-white bg-white text-black opacity-100",
+          {/* Keep the hit target ready before the observer runs, but only animate nearby ticks. */}
+          <span data-tick aria-hidden className="absolute top-2 right-2 size-5">
+            {near && (
+              <span
+                className={cn(
+                  "shelf-tick grid size-full place-items-center rounded-[2px] border-2 border-white/80 bg-black/40 text-transparent opacity-0 transition-opacity group-hover:opacity-100",
+                  selected && "border-white bg-white text-black opacity-100",
+                )}
+              >
+                {selected && <Check className="size-3" strokeWidth={3} />}
+              </span>
             )}
-          >
-            {near && selected && <Check className="size-3" strokeWidth={3} />}
           </span>
           {pinned && (
             <span className="absolute top-2 left-2 grid size-5 place-items-center rounded-[2px] bg-black/60 text-white" title="Pinned">
@@ -885,7 +888,7 @@ const PosterCells = memo(function PosterCells({ it, downloading }: { it: Library
 function Shelf({ min, selecting, children }: { min?: number; selecting?: boolean; children: ReactNode }) {
   return (
     <div
-      className={min ? cn("grid gap-x-6 gap-y-8", selecting && "[&_[data-tick]]:opacity-100") : "border-t"}
+      className={min ? cn("grid gap-x-6 gap-y-8", selecting && "[&_.shelf-tick]:opacity-100") : "border-t"}
       style={min ? { gridTemplateColumns: `repeat(auto-fill, minmax(min(${min}px, 42vw), 1fr))` } : undefined}
     >
       {!min && (

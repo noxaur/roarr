@@ -3,10 +3,13 @@
 package arr
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/url"
@@ -31,6 +34,55 @@ func newClient(service, base, key, prefix string) *Client {
 
 func (c *Client) get(ctx context.Context, path string, q url.Values, out any) error {
 	return c.Do(ctx, http.MethodGet, c.prefix+path, q, nil, out)
+}
+
+// A preview is provisional until the whole response succeeds.
+func getList[T any](ctx context.Context, c *Client, path string, n int, preview func([]T)) ([]T, error) {
+	var rows []T
+	if n <= 0 || preview == nil {
+		err := c.get(ctx, path, nil, &rows)
+		return rows, err
+	}
+	err := c.GetStream(ctx, c.prefix+path, func(d *json.Decoder) error {
+		start, err := d.Token()
+		if err != nil {
+			return err
+		}
+		if start != json.Delim('[') {
+			return errors.New("expected a list from the server")
+		}
+		rows = make([]T, 0, n)
+		for d.More() {
+			var zero T
+			rows = append(rows, zero)
+			if err := d.Decode(&rows[len(rows)-1]); err != nil {
+				return err
+			}
+			if len(rows) == n {
+				// Skip a redundant preview if the list ends here. More would
+				// block if the upstream paused right after this row.
+				next, _ := io.ReadAll(d.Buffered())
+				if !bytes.HasPrefix(bytes.TrimSpace(next), []byte("]")) {
+					preview(rows)
+				}
+			}
+		}
+		if _, err := d.Token(); err != nil { // closing bracket
+			return err
+		}
+		// Read to EOF to catch a broken transfer even after the final ']'.
+		if _, err := d.Token(); err != io.EOF {
+			if err != nil {
+				return err
+			}
+			return errors.New("unexpected data after list")
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return rows, nil
 }
 
 func (c *Client) send(ctx context.Context, method, path string, body, out any) error {
