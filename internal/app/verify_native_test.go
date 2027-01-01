@@ -50,6 +50,7 @@ func TestNativeVerifyPack(t *testing.T) {
 		{"late warning", video, silent, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			root := t.TempDir()
 			download := filepath.Join(root, "downloads")
 			if err := os.Mkdir(download, 0755); err != nil {

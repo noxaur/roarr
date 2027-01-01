@@ -630,6 +630,8 @@ function autoResult(body) {
 const LATENCY = +(process.env.MOCK_LATENCY || 0);
 const SEARCH_ERROR = process.env.MOCK_SEARCH_ERROR;
 
+export const timing = { auto: () => delay(900), verifyMs: 900, indexerMs: 250 };
+
 export const server = createServer(async (req, res) => {
   if (LATENCY) await delay(LATENCY);
   try {
@@ -799,7 +801,7 @@ async function handle(req, res) {
       r.regrab = { at, auto: false, message: result.message, result };
       publishFeed(verifyMessage());
       json(res, verifyRecord(r));
-    }, 900);
+    }, timing.verifyMs);
     return;
   }
   if (route === "GET /api/transcode") {
@@ -966,7 +968,7 @@ async function handle(req, res) {
   }
   if (route === "POST /api/auto") {
     const body = await readBody(req);
-    await delay(900);
+    await timing.auto();
     const r = autoResult(body);
     return r ? json(res, r) : notFound(res, "title not found");
   }
@@ -1016,7 +1018,7 @@ async function handle(req, res) {
           send({ type: "done", ms: 1200, total: all.length });
           res.end();
         }
-      }, 250 * (i + 1));
+      }, timing.indexerMs * (i + 1));
     });
     return;
   }
