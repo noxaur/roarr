@@ -118,25 +118,13 @@ func (n *Native) rssSync(ctx context.Context, st map[string]*rssState) {
 		}
 		key := f.title.Key()
 		if !n.claimSearch(key) {
-			for _, r := range f.items {
-				st[rssKey(r)].retry = true
+			for _, h := range f.items {
+				st[rssKey(h.r)].retry = true
 			}
 			continue
 		}
-		// Searches take minutes: what the title wants is read again before
-		// each one (unmonitored, grabbed, deleted meanwhile), and once more
-		// after the last, to retry what is still wanted.
-		wants := func() []AutoRequest {
-			cur := n.rssMatch(ctx, f.items, nil)
-			for _, c := range cur {
-				if c.title.Key() == key {
-					return c.reqs
-				}
-			}
-			return nil
-		}
 		for _, upgrade := range []bool{false, true} {
-			for _, req := range wants() {
+			for _, req := range n.rssRecheck(ctx, key, f.items) {
 				if req.Upgrade != upgrade {
 					continue
 				}
@@ -145,9 +133,9 @@ func (n *Native) rssSync(ctx context.Context, st map[string]*rssState) {
 				cancel()
 			}
 		}
-		if len(wants()) > 0 {
-			for _, r := range f.items {
-				item := st[rssKey(r)]
+		if len(n.rssRecheck(ctx, key, f.items)) > 0 {
+			for _, h := range f.items {
+				item := st[rssKey(h.r)]
 				item.tries++
 				if item.tries <= rssTries {
 					item.retry = true
@@ -195,20 +183,36 @@ type rssFind struct {
 	title    importer.Title
 	reqs     []AutoRequest
 	indexers []int
-	items    []arr.SearchResult // the feed items behind reqs
+	items    []rssItem // the feed items behind reqs
+}
+
+// Searches can take minutes. Recheck the claimed title before each search
+// and before retrying, without counting the same poll again.
+func (n *Native) rssRecheck(ctx context.Context, key string, items []rssItem) []AutoRequest {
+	t, ok := n.store.Title(key)
+	if !ok {
+		return nil
+	}
+	found := n.rssMatchTitles(ctx, []importer.Title{t}, items, nil)
+	if len(found) == 0 || found[0].title.Key() != key {
+		return nil
+	}
+	return found[0].reqs
 }
 
 // rssMatch finds monitored titles that need missing episodes or upgrades.
-// Only the first pass updates retry state. Rechecks around a grab use the
-// current library without counting the same poll again.
-func (n *Native) rssMatch(ctx context.Context, items []arr.SearchResult, st map[string]*rssState) (out []rssFind) {
-	a := n.app
-	prefs := a.Settings.Get().Prefs
+func (n *Native) rssMatch(ctx context.Context, items []arr.SearchResult, st map[string]*rssState) []rssFind {
 	ps := make([]rssItem, 0, len(items))
 	for _, r := range items {
 		ps = append(ps, parseRSSItem(r))
 	}
-	for _, t := range n.store.Titles() {
+	return n.rssMatchTitles(ctx, n.store.Titles(), ps, st)
+}
+
+func (n *Native) rssMatchTitles(ctx context.Context, titles []importer.Title, ps []rssItem, st map[string]*rssState) (out []rssFind) {
+	a := n.app
+	prefs := a.Settings.Get().Prefs
+	for _, t := range titles {
 		if t.Unmonitored || NativeID(t) == 0 || !a.nativeLib(t.Kind) || ctx.Err() != nil {
 			continue
 		}
@@ -236,7 +240,7 @@ func (n *Native) rssMatch(ctx context.Context, items []arr.SearchResult, st map[
 					continue
 				}
 				f.indexers = addInt(f.indexers, h.r.IndexerID)
-				f.items = append(f.items, h.r)
+				f.items = append(f.items, h)
 			}
 		} else {
 			missing, upgrade, show, unknown := n.rssWants(t, hits)
@@ -277,7 +281,7 @@ func (n *Native) rssMatch(ctx context.Context, items []arr.SearchResult, st map[
 					up = addInt(up, id)
 				}
 				f.indexers = addInt(f.indexers, h.r.IndexerID)
-				f.items = append(f.items, h.r)
+				f.items = append(f.items, h)
 			}
 			req := AutoRequest{Kind: media.TV, SeriesID: NativeID(t), TvdbID: t.TvdbID, TmdbID: t.TMDB(), Monitored: true}
 			if len(miss) > 0 {

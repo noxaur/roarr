@@ -284,6 +284,103 @@ func TestNativeSeriesTargetKeepsPartialListOnFailure(t *testing.T) {
 	}
 }
 
+func TestNativePackQuality(t *testing.T) {
+	a, _, _ := nativeLibraryApp(t)
+	show := importer.Title{Kind: media.TV, Title: "Show", TmdbID: 7, Monitor: []int{10001, 10002, 10003, 10004, 10005, 10006, 10007, 10009}}
+	dir := filepath.Join(a.Native.Importer().TitleFolder(show), "Season 01")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const pack = "Show.S01.720p.HDTV.x264-GRP"
+	files := []struct {
+		name, release, source, quality string
+	}{
+		{"S01E01.mkv", pack, "S01E01.1080p.WEB-DL.mkv", "HDTV-720p"},
+		{"S01E02.mkv", pack, "", "HDTV-720p"}, // queued
+		{"S01E03.mkv", "Show.S01", "folder/S01E03.720p.HDTV.mkv", "HDTV-720p"},
+		{"S01E04.mkv", "Show.S01", "folder/S01E04.1080p.WEB-DL.mkv", "WEB-DL-1080p"},
+		{"S01E05.mkv", "Show.S01", "", ""},
+		{"S01E06.720p.mkv", "Show.S01E06.1080p.WEB-DL", "", "WEB-DL-1080p"},
+		{"S01E07.720p.WEB-DL.mkv", "", "", "WEB-DL-720p"},
+		{"S01E08.mkv", pack, "", "HDTV-720p"}, // unmonitored
+	}
+	var records []importer.FileRecord
+	for i, f := range files {
+		path := filepath.Join(dir, f.name)
+		if err := os.WriteFile(path, make([]byte, i+1), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		records = append(records, importer.FileRecord{TitleKey: show.Key(), Season: 1, Episodes: []int{i + 1}, Path: path,
+			Release: f.release, Source: f.source, Hash: fmt.Sprintf("hash%d", i), ImportedAt: time.Unix(int64(i), 0).UTC()})
+	}
+	if err := a.Native.Store().Adopt([]importer.Title{show}, records); err != nil {
+		t.Fatal(err)
+	}
+	writeLib(t, filepath.Join(dir, "Show.S01E09.720p.HDTV.mkv"))
+	if err := a.Native.Track(NativeJob{Hash: "active", Kind: media.TV, TitleKey: show.Key(), Wanted: [][2]int{{1, 2}}}); err != nil {
+		t.Fatal(err)
+	}
+
+	d, err := a.Series(t.Context(), 7, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, r := range records {
+		got := episode(d, 1, i+1).File
+		if got == nil || got.Quality != files[i].quality || got.Path != r.Path || got.Size != int64(i+1) ||
+			got.DownloadID != r.Hash || got.Added != r.ImportedAt.Format(time.RFC3339) {
+			t.Errorf("episode %d: got %+v, want %q for %+v", i+1, got, files[i].quality, r)
+		}
+	}
+	if got := episode(d, 1, 9).File; got == nil || got.Quality != "HDTV-720p" || got.DownloadID != "" {
+		t.Errorf("manual file: %+v", got)
+	}
+	// The source filename can fill in the display, but never triggers an upgrade.
+	if req, count := a.upgradeRequest(show); count != 3 || !slices.Equal(req.EpisodeIDs, []int{10001, 10007, 10009}) {
+		t.Fatalf("upgrade selected %v (%d)", req.EpisodeIDs, count)
+	}
+}
+
+func BenchmarkNativePackQuality(b *testing.B) {
+	a, _, _ := nativeLibraryApp(b)
+	show := importer.Title{Kind: media.TV, Title: "Show", TmdbID: 7}
+	dir := a.Native.Importer().TitleFolder(show)
+	var records []importer.FileRecord
+	for season := 1; season <= 20; season++ {
+		pack := fmt.Sprintf("Show.S%02d.1080p.WEB-DL.DDP5.1.x264-GRP", season)
+		for ep := 1; ep <= 20; ep++ {
+			show.Monitor = append(show.Monitor, importer.EpisodeID(season, ep))
+			path := filepath.Join(dir, fmt.Sprintf("Season %02d", season), fmt.Sprintf("Show.S%02dE%02d.mkv", season, ep))
+			writeLib(b, path)
+			records = append(records, importer.FileRecord{TitleKey: show.Key(), Season: season, Episodes: []int{ep}, Path: path, Release: pack})
+		}
+	}
+	if err := a.Native.Store().Adopt([]importer.Title{show}, records); err != nil {
+		b.Fatal(err)
+	}
+	b.Run("Series", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			a.Native.forgetShows()
+			d, err := a.Series(b.Context(), 7, false)
+			if err != nil {
+				b.Fatal(err)
+			}
+			if f := episode(d, 1, 1).File; d.Have != len(records) || f == nil || f.Resolution != 1080 {
+				b.Fatalf("have %d episodes, first file %+v", d.Have, f)
+			}
+		}
+	})
+	b.Run("upgradeRequest", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			if _, count := a.upgradeRequest(show); count != 0 {
+				b.Fatalf("unexpected upgrade count %d", count)
+			}
+		}
+	})
+}
+
 func TestNativeTitleByID(t *testing.T) {
 	dir := t.TempDir()
 	const library = `{"titles":{

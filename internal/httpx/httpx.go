@@ -72,6 +72,19 @@ func (c *Client) Configured() bool { return c != nil && c.Base != "" }
 
 // Do sends a request and decodes a JSON response into out (if non-nil).
 func (c *Client) Do(ctx context.Context, method, path string, query url.Values, body, out any) error {
+	var decode func(*json.Decoder) error
+	if out != nil {
+		decode = func(d *json.Decoder) error { return d.Decode(out) }
+	}
+	return c.do(ctx, method, path, query, body, decode)
+}
+
+// GetStream lets the caller consume a JSON response incrementally.
+func (c *Client) GetStream(ctx context.Context, path string, decode func(*json.Decoder) error) error {
+	return c.do(ctx, http.MethodGet, path, nil, nil, decode)
+}
+
+func (c *Client) do(ctx context.Context, method, path string, query url.Values, body any, decode func(*json.Decoder) error) error {
 	if !c.Configured() {
 		return &Error{Service: c.Service, Message: "not configured"}
 	}
@@ -108,11 +121,11 @@ func (c *Client) Do(ctx context.Context, method, path string, query url.Values, 
 		b, _ := io.ReadAll(io.LimitReader(res.Body, 4096))
 		return &Error{Service: c.Service, Status: res.StatusCode, Message: upstreamMessage(b, res.Status)}
 	}
-	if out == nil {
+	if decode == nil {
 		_, _ = io.Copy(io.Discard, res.Body)
 		return nil
 	}
-	if err := json.NewDecoder(res.Body).Decode(out); err != nil {
+	if err := decode(json.NewDecoder(res.Body)); err != nil {
 		return &Error{Service: c.Service, Message: "bad response: " + err.Error()}
 	}
 	return nil
