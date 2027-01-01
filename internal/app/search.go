@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"math"
 	"net/url"
-	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -306,13 +305,10 @@ func newAnnotator(t Target, prefs release.Prefs, langs func(kind media.Kind, id 
 	return a
 }
 
-// A bare "complete" can also describe a movie edition.
-var tvPack = regexp.MustCompile(`(?i)(?:\b|_)(?:complete[ ._-]+(?:tv[ ._-]+)?series|all[ ._-]+seasons)(?:\b|_)`)
-
 func (an *annotator) matchesTitle(r *arr.SearchResult, info *release.Info, movie *MovieDetail) bool {
 	var target *LibraryItem
 	if movie != nil {
-		if len(info.Seasons)+len(info.Episodes)+len(info.Absolute) > 0 || tvPack.MatchString(r.Title) {
+		if !info.SingleMovie() {
 			return false
 		}
 		target = &movie.LibraryItem
@@ -394,7 +390,10 @@ func (an *annotator) annotate(r arr.SearchResult, movie *MovieDetail) Release {
 	} else {
 		rel.Kind = string(release.Classify(rel.Info))
 		if rel.Match {
-			rel.Covers = release.Covers(rel.Info, an.show)
+			rel.Covers = release.Selectable(rel.Info, an.show)
+			if an.show.Partial && rel.Info.UsesAbsolute() {
+				rel.Covers = release.Covers(rel.Info, an.show)
+			}
 		}
 		runtime *= float64(max(1, len(rel.Covers)))
 	}
@@ -412,7 +411,10 @@ func (an *annotator) annotate(r arr.SearchResult, movie *MovieDetail) Release {
 		}
 		rel.Rejected = true
 		rel.Reasons = append(rel.Reasons, reason)
-	case movie == nil && len(rel.Covers) == 0 && !an.t.Series.Synthetic:
+	case movie == nil && an.show.Partial && rel.Info.UsesAbsolute():
+		rel.Rejected = true
+		rel.Reasons = append(rel.Reasons, "incomplete absolute numbering")
+	case movie == nil && len(rel.Covers) == 0 && (!an.t.Series.Synthetic || rel.Info.ScopeIssue != "" || rel.Info.Sample):
 		rel.Rejected = true
 		rel.Reasons = append(rel.Reasons, "episodes not recognised")
 	}

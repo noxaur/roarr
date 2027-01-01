@@ -92,7 +92,7 @@ func TestStreamTimesEligibleAndCompletePlans(t *testing.T) {
 		defer func() { client = old }()
 		client = &http.Client{Timeout: time.Second, Transport: eventStream{
 			`data: {"type":"plan"}` + "\n\n",
-			`data: {"type":"batch","batch":{"indexer":"one","ms":95},"releases":[{"key":"a","score":90,"covers":[7,8],"rejected":true},{"key":"other","score":90,"covers":[99]}]}` + "\n\n",
+			`data: {"type":"batch","batch":{"indexer":"one","ms":95},"releases":[{"key":"a","score":90,"covers":[7,8],"rejected":true},{"key":"too-wide","score":90,"covers":[7,8,99]}]}` + "\n\n",
 			`data: {"type":"batch","batch":{},"releases":[{"key":"b","score":60,"covers":[7]}]}` + "\n\n",
 			// Another source makes the previously rejected release eligible.
 			`data: {"type":"batch","batch":{},"releases":[{"key":"a","score":90,"covers":[7,8]}]}` + "\n\n",
