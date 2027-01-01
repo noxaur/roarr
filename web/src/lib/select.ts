@@ -18,6 +18,8 @@ export interface Box {
 interface Options {
   selected: Set<string>;
   onChange: (next: Set<string>) => void;
+  /** Selectable elements in row order, with nondecreasing tops and bottoms. */
+  orderedItems?: (root: HTMLElement) => HTMLCollectionOf<HTMLElement>;
   /** Start painting straight away on drag (lists) instead of drawing a box. */
   paintOnDrag?: boolean;
   /** Whether a plain click on empty space clears the selection. */
@@ -26,7 +28,7 @@ interface Options {
 
 const INTERACTIVE = "input,textarea,select,button,[role=menuitem],[role=dialog],[role=checkbox],[data-no-select]";
 
-export function usePointerSelect({ selected, onChange, paintOnDrag = false, clearOnBlankClick = true }: Options) {
+export function usePointerSelect({ selected, onChange, orderedItems, paintOnDrag = false, clearOnBlankClick = true }: Options) {
   const [box, setBox] = useState<Box | null>(null);
   const swallow = useRef(false);
   const latest = useRef(selected);
@@ -89,10 +91,22 @@ export function usePointerSelect({ selected, onChange, paintOnDrag = false, clea
           const y2 = Math.max(top, ev.clientY);
           setBox({ x: x1, y: y1, w: x2 - x1, h: y2 - y1 });
           const n = new Set(base);
-          root.querySelectorAll<HTMLElement>("[data-sel]").forEach((el) => {
+          const items = orderedItems ? orderedItems(root) : root.querySelectorAll<HTMLElement>("[data-sel]");
+          let first = 0;
+          if (orderedItems) {
+            let end = items.length;
+            while (first < end) {
+              const mid = Math.floor((first + end) / 2);
+              if (items[mid].getBoundingClientRect().bottom <= y1) first = mid + 1;
+              else end = mid;
+            }
+          }
+          for (let i = first; i < items.length; i++) {
+            const el = items[i];
             const r = el.getBoundingClientRect();
+            if (orderedItems && r.top >= y2) break;
             if (r.right > x1 && r.left < x2 && r.bottom > y1 && r.top < y2) n.add(el.dataset.sel!);
-          });
+          }
           onChange(n);
         }
       };
@@ -107,7 +121,7 @@ export function usePointerSelect({ selected, onChange, paintOnDrag = false, clea
       addEventListener("mousemove", move);
       addEventListener("mouseup", up);
     },
-    [onChange, paintOnDrag, clearOnBlankClick],
+    [onChange, orderedItems, paintOnDrag, clearOnBlankClick],
   );
 
   /** Call first in an item's onClick; true means "this click ended a drag, ignore it". */
