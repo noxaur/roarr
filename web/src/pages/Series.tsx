@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Bookmark, Check, ChevronRight, Download, ListChecks, Radar, RefreshCw, RotateCcw, ShieldCheck, Trash2 } from "lucide-react";
-import type { CSSProperties } from "react";
+import type { CSSProperties, Dispatch, ReactNode, RefObject, SetStateAction } from "react";
 import { api, type EpisodeAction, type EpisodeDetail, type Release, type SeriesDetail, type VerifyRecord } from "@/lib/api";
 import { keys, loadSeries, loadSeriesByTvdb, loadSettings, savedBehaviour } from "@/lib/prefetch";
 import { autoGet, run } from "@/lib/actions";
@@ -137,7 +137,7 @@ function SeriesView({ d, reload, prefetch, watchFirst }: { d: SeriesDetail; relo
   const liveOf = useMemo(() => {
     const m = new Map<string, { progress: number; eta?: string }>();
     if (!d.inLibrary) return m;
-    for (const a of activity) if (a.href === `/tv/${d.id}` && a.subtitle) m.set(a.subtitle, { progress: a.progress, eta: a.eta });
+    for (const a of activity) if (a.href === `/tv/${d.id}` && a.subtitle) m.set(a.subtitle, a);
     return m;
   }, [activity, d.id, d.inLibrary]);
   const confirm = useConfirm();
@@ -405,81 +405,6 @@ function SeriesView({ d, reload, prefetch, watchFirst }: { d: SeriesDetail; relo
     setSheet(true);
   };
 
-  // One episode's actions, shared by its ⋯ menu and its right-click menu.
-  const epMenu = (e: EpisodeDetail, C: MenuParts) => {
-    const code = label(e.id);
-    const record = checks.get(e.id);
-    return (
-      <>
-        <C.Label className="font-mono text-[11px] font-normal">
-          {code}
-          {e.file && <span className="mt-1 block break-all text-muted-foreground">{e.file.path}</span>}
-        </C.Label>
-        {record && (
-          <>
-            {!probePending(record) && (
-              <C.Item onSelect={() => verdict.regrab(record)}>
-                <RotateCcw /> Re-grab
-              </C.Item>
-            )}
-            {!record.rejected && (
-              <C.Item onSelect={() => verdict.recheck(record)}>
-                <RefreshCw /> Re-check
-              </C.Item>
-            )}
-            {!probePending(record) && (
-              <C.Item onSelect={() => verdict.keep(record)}>
-                <ShieldCheck /> {record.rejected ? "Dismiss" : "Keep anyway"}
-              </C.Item>
-            )}
-            <C.Sep />
-          </>
-        )}
-        {e.hasFile ? (
-          <>
-            <C.Item onSelect={() => replace([e.id])}>
-              <RefreshCw /> Replace
-            </C.Item>
-            <C.Item onSelect={() => replace([e.id], true)}>
-              <ListChecks /> Replace, pick release manually
-            </C.Item>
-          </>
-        ) : (
-          <>
-            <C.Item disabled={e.queued} onSelect={() => getNow([e.id])}>
-              <Download /> Get
-            </C.Item>
-            <C.Item disabled={e.queued} onSelect={() => choose([e.id])}>
-              <ListChecks /> Pick release manually
-            </C.Item>
-          </>
-        )}
-        {lib && (
-          <C.Item onSelect={() => episodesDo("search", [e.id], `Asking ${app}…`)}>
-            <Radar /> {app} search
-          </C.Item>
-        )}
-        <C.Sep />
-        <C.Item onSelect={() => toggle(e)}>
-          <Check /> {sel.has(e.id) ? "Deselect" : "Select"}
-        </C.Item>
-        {lib && (
-          <C.Item onSelect={() => setMonitored([e.id], !isMon(e))}>
-            <Bookmark /> {isMon(e) ? "Unmonitor" : "Monitor"}
-          </C.Item>
-        )}
-        {e.hasFile && (
-          <>
-            <C.Sep />
-            <C.Item variant="destructive" onSelect={() => deleteFiles([e.id])}>
-              <Trash2 /> Delete file
-            </C.Item>
-          </>
-        )}
-      </>
-    );
-  };
-
   // Actions for every ticked episode, when one of several is right-clicked.
   const bulkMenu = (C: MenuParts) => (
     <>
@@ -536,6 +461,15 @@ function SeriesView({ d, reload, prefetch, watchFirst }: { d: SeriesDetail; relo
     setScope("custom");
   }, []);
   const pointer = usePointerSelect({ selected: tickedKeys, onChange: onPaint, paintOnDrag: true, clearOnBlankClick: false });
+
+  // Only the open context menu needs the whole selection. Row events use
+  // the handlers from the last commit even when a row skipped that render.
+  const [contextId, setContextId] = useState<number>();
+  const actions = { toggle, setMonitored, verdict, replace, getNow, choose, episodesDo, deleteFiles, swallowClick: pointer.swallowClick };
+  const rowActions = useRef(actions);
+  useLayoutEffect(() => {
+    rowActions.current = actions;
+  });
 
   const onDiskIds = allEps.filter((e) => e.hasFile).map((e) => e.id);
   const n = selArr.length;
@@ -734,72 +668,24 @@ function SeriesView({ d, reload, prefetch, watchFirst }: { d: SeriesDetail; relo
                     <div className="mt-4 border-t">
                       {s.episodes.map((e) => {
                         const { st, on } = episodeDisplay(e);
-                        const code = label(e.id);
-                        const live = liveOf.get(epCode(e.season, e.number));
-                        const check = checks.get(e.id);
+                        const job = e.file && converting.get(baseName(e.file.path));
                         return (
-                          <ContextMenu key={e.id}>
-                            <ContextMenuTrigger asChild disabled={!e.aired}>
-                              <div
-                                data-sel={e.aired ? String(e.id) : undefined}
-                                onClick={(ev) => {
-                                  if (pointer.swallowClick()) return;
-                                  if (e.aired) toggle(e, ev.shiftKey);
-                                }}
-                                className={cn(
-                                  "group flex h-10 cursor-pointer items-center gap-4 border-b pr-1 pl-2 select-none hover:bg-card max-[380px]:gap-2",
-                                  check && "max-sm:h-auto max-sm:py-1",
-                                  on && "bg-card",
-                                  !e.aired && "cursor-default",
-                                )}
-                              >
-                                <Checkbox checked={on} disabled={!e.aired} tabIndex={-1} aria-label={`Select ${code}`} className="pointer-events-none" />
-                                <span className="w-8 shrink-0 font-mono text-[12px] text-muted-foreground tabular">
-                                  {e.absolute && d.anime ? `#${e.absolute}` : `E${pad(e.number)}`}
-                                </span>
-                                <div className="min-w-0 flex-1 sm:contents">
-                                  <div className={cn("min-w-0 flex-1 truncate text-[14px]", !e.aired && "text-muted-foreground")}>{e.title}</div>
-                                  {check && <VerdictBadge r={check} className="max-sm:max-w-full max-sm:overflow-hidden" />}
-                                </div>
-                                {e.file && converting.get(baseName(e.file.path)) && (
-                                  <Spec tone="live" className="hidden sm:inline-flex" title="Video conversion">
-                                    {jobTag(converting.get(baseName(e.file.path))!)}
-                                  </Spec>
-                                )}
-                                <span className="flex items-center gap-2 font-mono text-[12px] whitespace-nowrap text-muted-foreground tabular">
-                                  {st === "have" ? (
-                                    e.file ? bytes(e.file.size) : "on disk"
-                                  ) : st === "live" ? (
-                                    <span className="flex items-center gap-2 text-live">
-                                      {live ? (
-                                        <>
-                                          <Bar label="Downloading" value={live.progress} segments={8} className="hidden sm:flex" />
-                                          {pct(live.progress)}
-                                          {live.eta && <span className="opacity-60">·</span>}
-                                          {live.eta}
-                                        </>
-                                      ) : (
-                                        "downloading"
-                                      )}
-                                    </span>
-                                  ) : st === "miss" ? (
-                                    <span className="text-miss">missing</span>
-                                  ) : (
-                                    (e.airDate ?? "TBA")
-                                  )}
-                                </span>
-                                {lib && <MonitorToggle on={isMon(e)} label={code} onToggle={() => setMonitored([e.id], !isMon(e))} />}
-                                {e.aired ? (
-                                  <RowMenu label={`${code} actions`} className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100">
-                                    {epMenu(e, DM)}
-                                  </RowMenu>
-                                ) : (
-                                  <span className="w-8 shrink-0" />
-                                )}
-                              </div>
-                            </ContextMenuTrigger>
-                            <ContextMenuContent className="w-64">{tickedKeys.has(String(e.id)) && tickedArr.length > 1 ? bulkMenu(CM) : epMenu(e, CM)}</ContextMenuContent>
-                          </ContextMenu>
+                          <EpisodeRow
+                            key={e.id}
+                            e={e}
+                            code={label(e.id)}
+                            anime={d.anime}
+                            st={st}
+                            on={on}
+                            app={lib ? app : undefined}
+                            monitored={isMon(e)}
+                            check={checks.get(e.id)}
+                            conversion={job && jobTag(job)}
+                            live={liveOf.get(epCode(e.season, e.number))}
+                            actions={rowActions}
+                            setContextId={setContextId}
+                            bulk={contextId === e.id && on && tickedArr.length > 1 ? bulkMenu(CM) : null}
+                          />
                         );
                       })}
                     </div>
@@ -898,3 +784,172 @@ function rangeLabel(codes: string[]): string {
 type MenuParts = { Item: typeof DropdownMenuItem | typeof ContextMenuItem; Label: typeof DropdownMenuLabel | typeof ContextMenuLabel; Sep: typeof DropdownMenuSeparator | typeof ContextMenuSeparator };
 const DM: MenuParts = { Item: DropdownMenuItem, Label: DropdownMenuLabel, Sep: DropdownMenuSeparator };
 const CM: MenuParts = { Item: ContextMenuItem, Label: ContextMenuLabel, Sep: ContextMenuSeparator };
+
+interface EpisodeRowProps {
+  e: EpisodeDetail;
+  code: string;
+  anime?: boolean;
+  st: ReturnType<typeof epState>;
+  on: boolean;
+  app?: string;
+  monitored: boolean;
+  setContextId: Dispatch<SetStateAction<number | undefined>>;
+  bulk: ReactNode;
+  check?: VerifyRecord;
+  conversion?: string;
+  live?: { progress: number; eta?: string };
+  actions: RefObject<{
+    toggle: (e: EpisodeDetail, range?: boolean) => void;
+    verdict: ReturnType<typeof useVerdictActions>;
+    replace: (ids: number[], pick?: boolean) => void;
+    getNow: (ids: number[]) => void;
+    choose: (ids: number[]) => void;
+    episodesDo: (action: EpisodeAction, ids: number[], pending: string) => void;
+    deleteFiles: (ids: number[]) => void;
+    setMonitored: (ids: number[], on: boolean) => void;
+    swallowClick: () => boolean;
+  }>;
+}
+
+const EpisodeRow = memo(function EpisodeRow(row: EpisodeRowProps) {
+  const { e, code, anime, st, on, app, monitored, check, conversion, live, actions, setContextId, bulk } = row;
+  return (
+    <ContextMenu onOpenChange={(open) => { if (open) setContextId(e.id); }}>
+      <ContextMenuTrigger asChild disabled={!e.aired}>
+        <div
+          data-sel={e.aired ? String(e.id) : undefined}
+          onClick={(ev) => {
+            if (e.aired && !actions.current.swallowClick()) actions.current.toggle(e, ev.shiftKey);
+          }}
+          className={cn(
+            "group flex h-10 cursor-pointer items-center gap-4 border-b pr-1 pl-2 select-none hover:bg-card max-[380px]:gap-2",
+            check && "max-sm:h-auto max-sm:py-1",
+            on && "bg-card",
+            !e.aired && "cursor-default",
+          )}
+        >
+          <Checkbox checked={on} disabled={!e.aired} tabIndex={-1} aria-label={`Select ${code}`} className="pointer-events-none" />
+          <span className="w-8 shrink-0 font-mono text-[12px] text-muted-foreground tabular">
+            {e.absolute && anime ? `#${e.absolute}` : `E${pad(e.number)}`}
+          </span>
+          <div className="min-w-0 flex-1 sm:contents">
+            <div className={cn("min-w-0 flex-1 truncate text-[14px]", !e.aired && "text-muted-foreground")}>{e.title}</div>
+            {check && <VerdictBadge r={check} className="max-sm:max-w-full max-sm:overflow-hidden" />}
+          </div>
+          {conversion && (
+            <Spec tone="live" className="hidden sm:inline-flex" title="Video conversion">
+              {conversion}
+            </Spec>
+          )}
+          <span className="flex items-center gap-2 font-mono text-[12px] whitespace-nowrap text-muted-foreground tabular">
+            {st === "have" ? (
+              e.file ? bytes(e.file.size) : "on disk"
+            ) : st === "live" ? (
+              <span className="flex items-center gap-2 text-live">
+                {live ? (
+                  <>
+                    <Bar label="Downloading" value={live.progress} segments={8} className="hidden sm:flex" />
+                    {pct(live.progress)}
+                    {live.eta && <span className="opacity-60">·</span>}
+                    {live.eta}
+                  </>
+                ) : (
+                  "downloading"
+                )}
+              </span>
+            ) : st === "miss" ? (
+              <span className="text-miss">missing</span>
+            ) : (
+              (e.airDate ?? "TBA")
+            )}
+          </span>
+          {app && <MonitorToggle on={monitored} label={code} onToggle={() => actions.current.setMonitored([e.id], !monitored)} />}
+          {e.aired ? (
+            <RowMenu label={`${code} actions`} className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100">
+              <EpisodeMenu row={row} parts={DM} />
+            </RowMenu>
+          ) : (
+            <span className="w-8 shrink-0" />
+          )}
+        </div>
+      </ContextMenuTrigger>
+      <ContextMenuContent className="w-64" onCloseAutoFocus={() => setContextId((id) => id === e.id ? undefined : id)}>
+        {bulk ?? <EpisodeMenu row={row} parts={CM} />}
+      </ContextMenuContent>
+    </ContextMenu>
+  );
+});
+
+// One episode's actions, shared by its ⋯ menu and its right-click menu.
+function EpisodeMenu({ row, parts: C }: { row: EpisodeRowProps; parts: MenuParts }) {
+  const { e, code, check: record, app, monitored, on, actions } = row;
+  return (
+    <>
+      <C.Label className="font-mono text-[11px] font-normal">
+        {code}
+        {e.file && <span className="mt-1 block break-all text-muted-foreground">{e.file.path}</span>}
+      </C.Label>
+      {record && (
+        <>
+          {!probePending(record) && (
+            <C.Item onSelect={() => actions.current.verdict.regrab(record)}>
+              <RotateCcw /> Re-grab
+            </C.Item>
+          )}
+          {!record.rejected && (
+            <C.Item onSelect={() => actions.current.verdict.recheck(record)}>
+              <RefreshCw /> Re-check
+            </C.Item>
+          )}
+          {!probePending(record) && (
+            <C.Item onSelect={() => actions.current.verdict.keep(record)}>
+              <ShieldCheck /> {record.rejected ? "Dismiss" : "Keep anyway"}
+            </C.Item>
+          )}
+          <C.Sep />
+        </>
+      )}
+      {e.hasFile ? (
+        <>
+          <C.Item onSelect={() => actions.current.replace([e.id])}>
+            <RefreshCw /> Replace
+          </C.Item>
+          <C.Item onSelect={() => actions.current.replace([e.id], true)}>
+            <ListChecks /> Replace, pick release manually
+          </C.Item>
+        </>
+      ) : (
+        <>
+          <C.Item disabled={e.queued} onSelect={() => actions.current.getNow([e.id])}>
+            <Download /> Get
+          </C.Item>
+          <C.Item disabled={e.queued} onSelect={() => actions.current.choose([e.id])}>
+            <ListChecks /> Pick release manually
+          </C.Item>
+        </>
+      )}
+      {app && (
+        <C.Item onSelect={() => actions.current.episodesDo("search", [e.id], `Asking ${app}…`)}>
+          <Radar /> {app} search
+        </C.Item>
+      )}
+      <C.Sep />
+      <C.Item onSelect={() => actions.current.toggle(e)}>
+        <Check /> {on ? "Deselect" : "Select"}
+      </C.Item>
+      {app && (
+        <C.Item onSelect={() => actions.current.setMonitored([e.id], !monitored)}>
+          <Bookmark /> {monitored ? "Unmonitor" : "Monitor"}
+        </C.Item>
+      )}
+      {e.hasFile && (
+        <>
+          <C.Sep />
+          <C.Item variant="destructive" onSelect={() => actions.current.deleteFiles([e.id])}>
+            <Trash2 /> Delete file
+          </C.Item>
+        </>
+      )}
+    </>
+  );
+}
