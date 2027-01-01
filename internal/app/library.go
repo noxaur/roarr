@@ -186,7 +186,10 @@ func (c *Clients) librarySource(k media.Kind) string {
 		sum := sha1.Sum([]byte(cl.Base))
 		return hex.EncodeToString(sum[:8])
 	}
-	return "roarr"
+	if c.nativeImport {
+		return "roarr"
+	}
+	return ""
 }
 
 func (l *Library) changeSources(old, next *Clients) {

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/noxaur/roarr/internal/arr"
+	"github.com/noxaur/roarr/internal/config"
 	"github.com/noxaur/roarr/internal/importer"
 	"github.com/noxaur/roarr/internal/media"
 )
@@ -839,6 +840,47 @@ func TestLibraryColdNativePreview(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestLibraryColdPreviewLeavesWithNativeMode(t *testing.T) {
+	a, _, _ := nativeLibraryApp(t)
+	if err := a.Native.Store().PutTitle(importer.Title{Kind: media.Movie, TmdbID: 1, Title: "Native"}); err != nil {
+		t.Fatal(err)
+	}
+	a.Settings.Subscribe(a.rebuild)
+	if _, err := a.Settings.Update(func(s *config.Settings) {
+		s.Sonarr = config.Service{URL: "http://sonarr", APIKey: "k"}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		r, w := io.Pipe()
+		defer w.Close()
+		a.C().Sonarr.HTTP.Transport = libraryStream{r}
+		l := a.Library
+		_, _, updates, stop := l.Subscribe()
+		defer stop()
+		go l.Load(t.Context())
+		synctest.Wait()
+		if len(updates) != 1 || len((<-updates).Preview) != 1 {
+			t.Fatal("missing native movie preview")
+		}
+		if _, err := a.Settings.Update(func(s *config.Settings) { s.Import.Mode = "arr" }); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		_, _, late, cancel := l.Subscribe()
+		defer cancel()
+		if len(updates) != 1 || !reflect.DeepEqual((<-updates).Preview, []LibraryItem{}) || len(late) != 0 {
+			t.Error("native preview remained visible after disabling native imports")
+		}
+		fmt.Fprint(w, libraryPrefix(), `,{"id":99}]`)
+		w.Close()
+		synctest.Wait()
+		if len(updates) != 0 || len(late) != 0 {
+			t.Error("old load published after the mode change")
+		}
+	})
 }
 
 func TestLibraryColdNativePreviewWithdrawnOnDiscovery(t *testing.T) {
