@@ -32,7 +32,7 @@ func TestPausedQueueReconcilesAfterRestart(t *testing.T) {
 		}
 		reload := func() *Manager {
 			again := New(f, testTools, filepath.Dir(m.path))
-			again.SetOptions(Options{Enabled: true, Mode: "hevc"})
+			again.SetOptions(Options{Enabled: true, Mode: "hevc", LibraryRoots: []string{dir}})
 			return again
 		}
 		m = reload()
@@ -328,4 +328,98 @@ func TestUnreadableVideoWaitsForAccess(t *testing.T) {
 			t.Fatalf("did not retry after access restored: %+v", st)
 		}
 	})
+}
+
+func TestMountMarkerIsNotEvidenceOfMedia(t *testing.T) {
+	m, _, path, f := setupConversion(t)
+	m.SetPaused(true)
+	dir := filepath.Dir(path)
+	if err := os.Rename(dir, dir+".offline"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".keep"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	again := New(f, testTools, filepath.Dir(m.path))
+	again.SetOptions(Options{Enabled: true, LibraryRoots: []string{dir}})
+	for range 3 {
+		again.checkSources(t.Context(), 0)
+	}
+	if st := again.Status(); st.Counts.Queued != 1 || st.Jobs[0].Message != storageWait {
+		t.Fatalf("mount marker treated as a library: %+v", st.Counts)
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(dir+".offline", dir); err != nil {
+		t.Fatal(err)
+	}
+	again.checkSources(t.Context(), 0)
+	if st := again.Summary(); !st.Paused || st.Counts.Queued != 1 || st.Jobs[0].Message != "" {
+		t.Fatalf("did not recover after remount: %+v", st)
+	}
+}
+
+func TestNativeRemovalAfterReplacementImport(t *testing.T) {
+	m, _, path, _ := setupConversion(t)
+	m.SetPaused(true)
+	replaceFile(t, path, 1200)
+	if err := m.SubmitHistory([]Item{{Path: path, Kind: media.TV, Title: "Replacement", TitleID: 8}}); err != nil {
+		t.Fatal(err)
+	}
+	m.SourcesRemoved(map[string]bool{path: true})
+	if st := m.StatusFor(media.TV, 8); len(st.Jobs) != 1 || size(t, path) != 1200 {
+		t.Fatalf("earlier removal retired a new import: %+v", st.Counts)
+	}
+}
+
+func TestNativeRemovalSurvivesInterruptedWorker(t *testing.T) {
+	m, j, path, f := setupConversion(t)
+	j.State = Running
+	m.SetPaused(true)
+	if err := os.RemoveAll(filepath.Dir(path)); err != nil {
+		t.Fatal(err)
+	}
+	m.SourcesRemoved(map[string]bool{path: true})
+	again := New(f, testTools, filepath.Dir(m.path))
+	again.recoverSwaps()
+	if st := again.Status(); !st.Paused || st.Counts.Skipped != 1 || st.Counts.Queued != 0 {
+		t.Fatalf("lost a confirmed deletion before worker shutdown: %+v", st.Counts)
+	}
+}
+
+func TestPausedRemovalRetriesPartialCleanup(t *testing.T) {
+	m, _, path, _ := setupConversion(t)
+	m.SetPaused(true)
+	tmp := tempPath(path)
+	if err := os.WriteFile(tmp, []byte("partial"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Dir(path)
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(dir, 0o700)
+	if err := discardTemp(path, tmp); !os.IsPermission(err) {
+		t.Skip("cannot simulate read-only media")
+	}
+	for range 3 {
+		m.checkSources(t.Context(), 0)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		m.checkSources(t.Context(), 0)
+	}
+	if st := m.Status(); !st.Paused || st.Counts.Skipped != 1 {
+		t.Fatalf("did not finish retirement: %+v", st.Counts)
+	}
+	assertAbsent(t, tmp)
 }

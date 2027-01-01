@@ -7,7 +7,10 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
+
+	"github.com/noxaur/roarr/internal/verify"
 )
 
 const (
@@ -21,9 +24,25 @@ const (
 // also pruned the empty folder. A running worker still owns its output.
 func (m *Manager) SourcesRemoved(paths map[string]bool) {
 	m.mu.Lock()
-	changed := false
+	var checks []sourceCheck
 	for _, j := range m.jobs {
-		if !paths[j.Path] {
+		if paths[j.Path] && (j.State == Queued || j.State == Running) {
+			checks = append(checks, sourceCheck{job: j, version: j.version})
+		}
+	}
+	m.mu.Unlock()
+
+	// An Arr import can reuse the name while a native batch is deleting
+	// other files. A newer submission also invalidates this last check.
+	changed := false
+	for _, check := range checks {
+		j := check.job
+		if _, err := os.Lstat(j.Path); !errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		m.mu.Lock()
+		if j.version != check.version {
+			m.mu.Unlock()
 			continue
 		}
 		switch j.State {
@@ -31,14 +50,15 @@ func (m *Manager) SourcesRemoved(paths map[string]bool) {
 			j.skipRemoved()
 			changed = true
 		case Running:
-			j.removed, j.recheck = true, nil
+			j.SourceRemoved, j.recheck = true, nil
+			changed = true
 			if a := m.active[j]; a != nil {
 				a.stopping = true
 				a.cancel()
 			}
 		}
+		m.mu.Unlock()
 	}
-	m.mu.Unlock()
 	if changed {
 		m.save()
 	}
@@ -46,6 +66,7 @@ func (m *Manager) SourcesRemoved(paths map[string]bool) {
 
 func (j *Job) skipRemoved() {
 	j.reset()
+	j.SourceRemoved = true
 	j.waiting = ""
 	j.State, j.FinishedAt, j.Message = Skipped, time.Now(), removedMessage
 }
@@ -93,6 +114,7 @@ type sourceCheck struct {
 	version     int
 	knownDir    os.FileInfo
 	checkAccess bool
+	confirm     bool
 }
 
 func (m *Manager) checkSources(ctx context.Context, next int) int {
@@ -110,19 +132,23 @@ func (m *Manager) checkSources(ctx context.Context, next int) int {
 		j := m.jobs[next]
 		next++
 		if j.State == Queued {
-			checks = append(checks, sourceCheck{job: j, version: j.version, knownDir: j.sourceDir, checkAccess: j.waiting == storageWait})
+			checks = append(checks, sourceCheck{
+				job: j, version: j.version, knownDir: j.sourceDir,
+				checkAccess: j.waiting == storageWait, confirm: j.waiting == missingWait,
+			})
 			n++
 		}
 	}
 	m.mu.Unlock()
 
 	changed := false
+	mounted := make(map[string]bool)
 	for _, check := range checks {
 		if ctx.Err() != nil {
 			break
 		}
 		j := check.job
-		file, dir := check.inspect(roots)
+		file, dir := check.inspect(roots, mounted)
 		m.mu.Lock()
 		if j.State == Queued && j.version == check.version {
 			switch {
@@ -159,7 +185,7 @@ func readable(path string) bool {
 
 // Only count a missing directory entry. A broken symlink, an inaccessible
 // parent or a backup at the swap boundary is not proof of removal.
-func (c sourceCheck) inspect(roots []string) (file, dir os.FileInfo) {
+func (c sourceCheck) inspect(roots []string, mounted map[string]bool) (file, dir os.FileInfo) {
 	path, knownDir := c.job.Path, c.knownDir
 	file, err := os.Stat(path)
 	if err == nil {
@@ -185,20 +211,38 @@ func (c sourceCheck) inspect(roots []string) (file, dir os.FileInfo) {
 	if err != nil || !dir.IsDir() {
 		return nil, nil
 	}
-	// On startup an unmounted share can look like an empty local folder.
+	// An unmounted share can still have a local directory and marker
+	// files. Require actual media when the mount itself is the parent.
 	for _, root := range roots {
-		if knownDir == nil && root != "" && filepath.Clean(root) == parent {
-			d, err := os.Open(parent)
-			if err != nil {
-				return nil, nil
-			}
-			names, err := d.Readdirnames(1)
-			d.Close()
-			if err != nil || len(names) == 0 {
-				return nil, nil
-			}
-			break
+		if knownDir != nil || root == "" || filepath.Clean(root) != parent {
+			continue
+		}
+		if _, seen := mounted[parent]; !seen {
+			mounted[parent] = hasMedia(parent)
+		}
+		if !mounted[parent] {
+			return nil, nil
+		}
+		break
+	}
+	// A failed cancellation cleanup must not strand partial output. The
+	// first observation holds this path out of the scheduler until now.
+	if c.confirm && os.SameFile(knownDir, dir) {
+		if err := discardTemp(path, tempPath(path)); err != nil {
+			return nil, nil
 		}
 	}
 	return nil, dir
+}
+
+func hasMedia(dir string) bool {
+	d, err := os.Open(dir)
+	if err != nil {
+		return false
+	}
+	defer d.Close()
+	entries, err := d.ReadDir(sourceBatch)
+	return err == nil && slices.ContainsFunc(entries, func(e os.DirEntry) bool {
+		return e.Type().IsRegular() && verify.IsVideo(e.Name())
+	})
 }

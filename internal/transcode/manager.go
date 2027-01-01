@@ -59,10 +59,10 @@ type Job struct {
 	QueuedAt         time.Time  `json:"queuedAt"`
 	StartedAt        time.Time  `json:"startedAt,omitzero"`
 	FinishedAt       time.Time  `json:"finishedAt,omitzero"`
+	SourceRemoved    bool       `json:"sourceRemoved,omitempty"`
 
 	recheck   *Item // another import reported while this path was running
 	version   int   // invalidate a pending disk check on a new import or attempt
-	removed   bool  // deleted by the importer during this attempt
 	waiting   string
 	sourceDir os.FileInfo
 }
@@ -358,11 +358,14 @@ func (m *Manager) submit(items []Item, history bool) (bool, error) {
 			if next.Title == "" {
 				next.Title = filepath.Base(next.Path)
 			}
+			j.version++
 			if j.State == Running {
 				j.recheck = &next
 			} else {
-				j.version++
-				j.sourceDir, j.waiting = nil, ""
+				j.sourceDir = nil
+				if j.waiting != "" {
+					j.waiting = storageWait
+				}
 				if j.Title != next.Title || j.Kind != next.Kind || j.TitleID != next.TitleID {
 					j.Title, j.Kind, j.TitleID = next.Title, next.Kind, next.TitleID
 					updated = true
@@ -564,6 +567,7 @@ func (m *Manager) startReady(ctx context.Context) {
 			return
 		}
 		next.version++
+		next.SourceRemoved = false
 		next.State, next.StartedAt, next.Percent, next.Message = Running, time.Now(), 0, ""
 		next.Encoder, next.CRF, next.PredictedSavings, next.OutBytes = m.enc, 0, 0, 0
 		opts, enc := m.opts, m.enc
@@ -594,7 +598,7 @@ func (m *Manager) finish(j *Job, state, msg string) {
 
 func (j *Job) reset() {
 	j.State, j.Percent, j.Speed, j.Paused = Queued, 0, "", false
-	j.removed = false
+	j.SourceRemoved = false
 	j.StartedAt, j.FinishedAt, j.Message, j.Encoder = time.Time{}, time.Time{}, "", ""
 	j.SrcBytes, j.OutBytes, j.SavedBytes, j.CRF, j.PredictedSavings = 0, 0, 0, 0, 0
 }
@@ -612,13 +616,13 @@ func (m *Manager) process(ctx context.Context, j *Job, opts Options, enc string)
 		m.mu.Lock()
 		it := j.recheck
 		j.recheck = nil
-		if retry || j.removed && j.State != Done {
+		if retry || j.SourceRemoved && j.State != Done {
 			switch {
 			case it != nil:
 				j.reset()
 				j.Title, j.Kind, j.TitleID = it.Title, it.Kind, it.TitleID
 				j.waiting, j.sourceDir = "", nil
-			case j.removed:
+			case j.SourceRemoved && j.waiting == "":
 				j.skipRemoved()
 			default:
 				j.reset()
@@ -683,7 +687,9 @@ func (m *Manager) process(ctx context.Context, j *Job, opts Options, enc string)
 	installed := false
 	defer func() {
 		if !installed {
-			_ = discardTemp(path, tmp)
+			if err := discardTemp(path, tmp); err != nil && retry {
+				m.update(j, func(j *Job) { j.waiting = storageWait })
+			}
 		}
 	}()
 	picture, _ := src.Video()
@@ -699,7 +705,7 @@ func (m *Manager) process(ctx context.Context, j *Job, opts Options, enc string)
 		err := m.run.Run(c, opts.Nice, m.tools.FFmpeg, args, line, func(p Proc) {
 			m.mu.Lock()
 			m.active[j] = &active{input: st, proc: p, cancel: cancel, bounded: bounded}
-			if j.removed || m.opts.Mode != opts.Mode || (opts.hardware() && !m.opts.Enabled) {
+			if j.SourceRemoved || m.opts.Mode != opts.Mode || (opts.hardware() && !m.opts.Enabled) {
 				cancel()
 			}
 			m.applyHoldLocked()
@@ -998,7 +1004,9 @@ func (m *Manager) recoverSwaps() {
 			continue
 		}
 		seen[path] = true
-		waiting := j.State == Queued
+		m.mu.Lock()
+		waiting, removed := j.State == Queued, j.SourceRemoved
+		m.mu.Unlock()
 		bak, tmp := backupPath(path), tempPath(path)
 		if old, err := os.Lstat(bak); err == nil {
 			// Recovery can change the library and invoke import callbacks.
@@ -1046,6 +1054,13 @@ func (m *Manager) recoverSwaps() {
 		if waiting {
 			if err := discardTemp(path, tmp); err != nil {
 				slog.Warn("transcode: will retry temporary file cleanup when the job starts", "err", err)
+			} else if removed {
+				// Native deletion can prune the parent before a suspended
+				// worker has finished shutting down and saved its result.
+				if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+					m.update(j, (*Job).skipRemoved)
+					changed = true
+				}
 			}
 		}
 	}
@@ -1132,7 +1147,9 @@ func (m *Manager) load() error {
 	for _, j := range s.Jobs {
 		j.Paused = false
 		if j.State == Running {
+			removed := j.SourceRemoved
 			j.reset()
+			j.SourceRemoved = removed
 		}
 		m.jobs = append(m.jobs, j)
 	}
@@ -1157,7 +1174,7 @@ func (m *Manager) persist(pending []*Job) error {
 	for _, j := range m.jobs {
 		if j.State != Queued && j.State != Running {
 			finished++
-			if j.State == Skipped && j.Message == removedMessage {
+			if j.State == Skipped && j.SourceRemoved {
 				removed++
 			}
 		}
@@ -1169,7 +1186,7 @@ func (m *Manager) persist(pending []*Job) error {
 			if j.State == Queued || j.State == Running {
 				return false
 			}
-			if j.State == Skipped && j.Message == removedMessage {
+			if j.State == Skipped && j.SourceRemoved {
 				dropRemoved--
 				return dropRemoved >= 0
 			}

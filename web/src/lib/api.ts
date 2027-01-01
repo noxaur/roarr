@@ -468,6 +468,7 @@ export interface TranscodeJob {
   kind?: string;
   titleId?: number;
   state: TranscodeState;
+  sourceRemoved?: boolean;
   percent: number;
   speed?: string;
   srcBytes?: number;

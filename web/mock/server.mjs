@@ -334,7 +334,7 @@ const transcodeJobs = [
 ];
 function removedSource(file) {
   const job = transcodeJobs.find((j) => j.path === file?.path && !j.finishedAt);
-  if (job) Object.assign(job, { state: "skipped", finishedAt: ago(0), message: "Source file was removed" });
+  if (job) Object.assign(job, { state: "skipped", sourceRemoved: true, percent: 0, finishedAt: ago(0), message: "Source file was removed" });
 }
 
 function transcodeStatus(summary) {
@@ -899,6 +899,7 @@ async function handle(req, res) {
     const source = body?.source ?? u.searchParams.get("source");
     if (source && source !== d.source) return json(res, { error: "library server changed, reload the page and try again" }, 409);
     if (op === "DELETE ") {
+      const deleteFiles = u.searchParams.get("deleteFiles") === "1";
       // Keep the catalog entry as an external preview, without local IDs or files.
       const key = kind === "tv" ? `tvdb:${d.tvdbId}` : `tmdb:${d.tmdbId}`;
       Object.assign(d, { key, source: undefined, id: 0, inLibrary: false, monitored: false, have: 0, sizeOnDisk: 0, path: undefined, qualityProfileId: undefined });
@@ -907,12 +908,12 @@ async function handle(req, res) {
         for (const season of d.seasons) {
           season.monitored = false;
           for (const e of season.episodes) {
-            removedSource(e.file);
+            if (deleteFiles) removedSource(e.file);
             Object.assign(e, { id: -(e.season * 10000 + e.number), monitored: false, hasFile: false, file: undefined, queued: false });
           }
         }
       } else {
-        removedSource(d.file);
+        if (deleteFiles) removedSource(d.file);
         Object.assign(d, { hasFile: false, file: undefined, queued: false });
       }
       library.items = library.items.filter((x) => x !== item);

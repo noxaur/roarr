@@ -92,11 +92,13 @@ stays off the scheduler and the status request path. A new import or
 attempt invalidates any outstanding observation of that path.
 
 Two passes must find the entry absent in the same accessible directory,
-with no swap backup. A broken link, a changed or inaccessible parent and
-an empty configured mount point at startup all leave work waiting.
-Missing folders alone cannot distinguish a deletion from a disconnected
-library. Native deletion can supply direct evidence even when it prunes
-the parent. Confirmed removals become skips in the saved queue. They age
+with no swap backup. A broken link or a changed or inaccessible parent
+leaves work waiting. At startup, an unmounted library can still contain
+marker files. If the parent itself is a configured root, require a video
+in a bounded sample of its entries before trusting an absence there.
+Native deletion supplies direct evidence even when it prunes the parent.
+Saving that evidence before waiting for a worker to exit lets crash
+recovery finish the cleanup. Confirmed removals become skips. They age
 out first at the history limit so a backlog cannot bury earlier errors
 or displace records needed for recovery. Lifetime savings are independent
 of history retention.

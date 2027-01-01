@@ -385,3 +385,12 @@ test("native files retain the verification link after leaving the queue", async 
   expect((await api(`/movie/tmdb/${movie.tmdbId}`)).file).toEqual(movie.file);
   expect(await api(`/verify/${record.hash}/dismiss`, {})).toEqual({ ...record, dismissed: true, rejected: false });
 });
+
+test("untracking a title leaves its conversions alone unless files are deleted", async () => {
+  await api("/transcode/pause", {});
+  await api("/movie/13", undefined, "DELETE");
+  await api("/tv/1?deleteFiles=1", undefined, "DELETE");
+  const st = await api("/transcode?summary=1");
+  expect(st.paused).toBe(true);
+  expect(st.jobs.map(j => j.id)).toEqual(["t3"]);
+});
