@@ -59,7 +59,8 @@ type Job struct {
 	StartedAt        time.Time  `json:"startedAt,omitzero"`
 	FinishedAt       time.Time  `json:"finishedAt,omitzero"`
 
-	recheck *Item // another import reported while this path was running
+	recheck    *Item     // another import reported while this path was running
+	checkAfter time.Time // retry a shared native import after seed cleanup
 }
 
 // Status is what the API shows.
@@ -96,12 +97,13 @@ type Status struct {
 
 // Manager owns the queue.
 type Manager struct {
-	run      Runner
-	path     string // state file
-	loadErr  error  // input could not be read or moved aside
-	tools    verify.Tools
-	onDone   func(Job, os.FileInfo, os.FileInfo)
-	Playback func(context.Context) (bool, error)
+	run            Runner
+	path           string // state file
+	loadErr        error  // input could not be read or moved aside
+	tools          verify.Tools
+	onDone         func(Job, os.FileInfo, os.FileInfo)
+	Playback       func(context.Context) (bool, error)
+	NativeHardlink func(string) bool
 
 	mu           sync.Mutex
 	opts         Options
@@ -506,8 +508,9 @@ func (m *Manager) startReady(ctx context.Context) {
 	for {
 		m.mu.Lock()
 		// An import can arrive while the hardware trial is running.
+		now := m.now()
 		if !checked && m.opts.hardware() && m.opts.Enabled && m.enc != "" && slices.ContainsFunc(m.jobs, func(j *Job) bool {
-			return j.State == Queued || j.State == Running
+			return j.State == Queued && !j.checkAfter.After(now) || j.State == Running
 		}) {
 			m.checkPlaybackLocked(ctx)
 			checked = true
@@ -530,7 +533,7 @@ func (m *Manager) startReady(ctx context.Context) {
 			switch {
 			case j.State == Running:
 				running++
-			case j.State == Queued && next == nil:
+			case j.State == Queued && next == nil && (!m.opts.hardware() || !j.checkAfter.After(now)):
 				next = j
 			}
 		}
@@ -539,12 +542,20 @@ func (m *Manager) startReady(ctx context.Context) {
 			return
 		}
 		next.State, next.StartedAt, next.Percent, next.Message = Running, time.Now(), 0, ""
+		next.checkAfter = time.Time{}
 		next.Encoder, next.CRF, next.PredictedSavings, next.OutBytes = m.enc, 0, 0, 0
 		opts, enc := m.opts, m.enc
 		m.mu.Unlock()
 		m.workers.Go(func() {
 			m.process(ctx, next, opts, enc)
-			m.save()
+			// The waiting job is already durable as queued. Don't rewrite a
+			// whole season's queue on every check while the pack seeds.
+			m.mu.Lock()
+			waiting := !next.checkAfter.IsZero()
+			m.mu.Unlock()
+			if !waiting {
+				m.save()
+			}
 			m.wake()
 		})
 	}
@@ -593,6 +604,13 @@ func (m *Manager) process(ctx context.Context, j *Job, opts Options, enc string)
 	if opts.hardware() {
 		file, err := os.Lstat(path)
 		if err != nil || !file.Mode().IsRegular() || !singleLink(path, file) {
+			if err == nil && file.Mode().IsRegular() && j.TitleID == 0 && m.NativeHardlink != nil && m.NativeHardlink(path) {
+				m.update(j, func(j *Job) {
+					j.State, j.Message = Queued, "Waiting for the download hardlink to be removed"
+					j.checkAfter = m.now().Add(5 * time.Minute)
+				})
+				return
+			}
 			m.finish(j, Skipped, "hardware conversion needs an unshared regular file (check hardlinks and active seeds)")
 			return
 		}

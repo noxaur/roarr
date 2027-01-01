@@ -45,6 +45,13 @@ func (a *App) startTranscode(ctx context.Context) {
 	a.Transcode.SetOptions(transcodeOptions(a.Settings.Get()))
 	a.Settings.Subscribe(func(s config.Settings) { a.Transcode.SetOptions(transcodeOptions(s)) })
 	a.Transcode.OnDone(a.afterTranscode)
+	a.Transcode.NativeHardlink = func(path string) bool {
+		if !a.Settings.Get().Import.Native() {
+			return false
+		}
+		f, ok := a.Native.store.Record(path)
+		return ok && f.Method == "hardlink" && f.Hash != ""
+	}
 	a.Transcode.Playback = func(ctx context.Context) (bool, error) {
 		c := a.C().Jellyfin
 		if c == nil || a.Settings.Get().Jellyfin.APIKey == "" {

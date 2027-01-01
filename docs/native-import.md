@@ -4,6 +4,12 @@
 Sonarr and Radarr are not necessary. The default is `IMPORT_MODE=arr`:
 grabs go to Sonarr/Radarr, as before.
 
+The fresh Compose project selects standalone native import explicitly.
+Changing the binary default or reusing the Arr project's configuration
+volume would change who manages an existing library on update. A single
+parent mount lets roarr hardlink across the two trees while qBittorrent
+sees only downloads and Jellyfin has read-only access to the library.
+
 ## Flow
 
 ```
@@ -557,7 +563,7 @@ Sonarr and Radarr, so it can run again. Switching the import mode back to
 
 ## Seerr requests
 
-After a standalone takeover, Seerr has no Sonarr or Radarr to send a
+In standalone mode, Seerr has no Sonarr or Radarr to send a
 request to, so roarr grabs approved requests itself (`SEERR_AUTO_FETCH` is
 on, whatever the setting). Missing clients alone do not enable automatic
 downloads because discovery can still add them. After each import roarr
