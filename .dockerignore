@@ -7,3 +7,4 @@ web/tsconfig.tsbuildinfo
 internal/webui/dist/*
 !internal/webui/dist/.keep
 **/.DS_Store
+**/*_test.go
