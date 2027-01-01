@@ -1276,15 +1276,16 @@ func airedSearchInterval(airDate string, now time.Time) time.Duration {
 	return airedSearchEvery(int(now.Sub(aired).Hours() / 24))
 }
 
+func (n *Native) flushEpisodes() {
+	if err := n.store.FlushEpisodes(); err != nil {
+		slog.Warn("native library: could not save episode refreshes", "err", err)
+	}
+}
+
 // refreshShows reloads the episode lists of monitored native shows whose
 // list is older than metaMaxAge, one show at a time.
 func (n *Native) refreshShows(ctx context.Context) {
-	flush := func() {
-		if err := n.store.FlushEpisodes(); err != nil {
-			slog.Warn("native library: could not save episode refreshes", "err", err)
-		}
-	}
-	defer flush()
+	defer n.flushEpisodes()
 	lookups := 0
 	for _, t := range n.store.Titles() {
 		if t.Kind != media.TV || t.Unmonitored || NativeID(t) == 0 || !metaStale(t.MetaAt) {
@@ -1306,7 +1307,7 @@ func (n *Native) refreshShows(ctx context.Context) {
 			// Failed lookups also take time when Seerr is down.
 			lookups++
 			if lookups%32 == 0 {
-				flush()
+				n.flushEpisodes()
 			}
 		}
 		select {
