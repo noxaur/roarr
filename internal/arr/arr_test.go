@@ -166,6 +166,29 @@ func TestQueueRejectsIncompletePages(t *testing.T) {
 	}
 }
 
+func TestRemoveQueueDownloadStaleRow(t *testing.T) {
+	var calls []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls = append(calls, r.Method+" "+r.URL.Path)
+		if r.Method == "GET" {
+			w.Write([]byte(`{"totalRecords":3,"records":[{"id":2,"downloadId":"other"},{"id":3,"downloadId":"PACK"},{"id":4,"downloadId":"pack"}]}`))
+			return
+		}
+		if r.URL.Query().Get("removeFromClient") != "true" || r.URL.Query().Get("blocklist") != "true" {
+			t.Errorf("pack removal %s", r.URL)
+		}
+		if r.URL.Path == "/api/v3/queue/1" {
+			http.NotFound(w, r)
+		}
+	}))
+	err := NewRadarr(srv.URL, "k").RemoveQueueDownload(t.Context(), "pack", []int{1, 2}, true)
+	srv.Close()
+	want := []string{"DELETE /api/v3/queue/1", "GET /api/v3/queue", "DELETE /api/v3/queue/3"}
+	if err != nil || !slices.Equal(calls, want) {
+		t.Fatalf("calls %v, err %v", calls, err)
+	}
+}
+
 func TestEmptyResponsesAndMissingTitles(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
