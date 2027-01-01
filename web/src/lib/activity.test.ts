@@ -20,6 +20,26 @@ it("publishes rows and upstream errors together and stops notifying unmounted vi
   expect(feed.snapshot()).toEqual({ activity: [], activityErrors: {} });
 });
 
+it("keeps active titles stable across queue changes and recomputes each title's furthest progress", () => {
+  const feed = createActivityFeed();
+  const first = { ...item("downloading"), id: "a", href: "/tv/1", progress: 0.7 };
+  const second = { ...first, id: "b", progress: 0.2 };
+  const movie = { ...first, id: "c", href: "/movie/4", status: "queued", progress: 0 };
+  feed.update([first, second, movie], {});
+  const active = feed.activeHrefs();
+  expect(active).toEqual(new Set([first.href, movie.href]));
+  expect(feed.progress(first.href)).toBe(0.7);
+  expect(feed.progress(movie.href)).toBe(0);
+
+  feed.update([movie, { ...second, progress: 0.3 }, { ...first, status: "failed" }], {});
+  expect(feed.activeHrefs()).toBe(active);
+  expect(feed.progress(first.href)).toBe(0.3);
+  feed.update([movie, { ...second, href: "/tv/2" }], {});
+  expect(feed.activeHrefs()).toEqual(new Set(["/tv/2", movie.href]));
+  expect(feed.progress(first.href)).toBeUndefined();
+  expect(active.has(first.href)).toBe(true);
+});
+
 it("keeps unchanged downloads by identity in the new queue order", () => {
   const queued = { ...item("queued"), id: "a", episodeIds: [1, 2] };
   const active = { ...item("downloading"), id: "b", speed: 10 };
