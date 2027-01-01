@@ -961,6 +961,51 @@ func TestSearchAiredChecksMissingEpisodes(t *testing.T) {
 	}
 }
 
+func TestSearchAiredUsesShortestMissingInterval(t *testing.T) {
+	a, fq, show := replaceApp(t)
+	n := a.Native
+	pause := missingPause
+	missingPause = 0
+	defer func() { missingPause = pause }()
+
+	now := time.Date(2026, time.March, 22, 12, 0, 0, 0, time.Local)
+	previous := now.Add(-time.Hour)
+	last := map[string]time.Time{show.Key(): previous}
+	setDate := func(date string) {
+		t.Helper()
+		_, err := n.Store().UpdateTitle(show.Key(), func(x *importer.Title) {
+			x.Added = "2020-01-01"
+			x.Episodes = []importer.Episode{
+				{Season: 1, Number: 1, AirDate: "2026-03-12"},
+				{Season: 1, Number: 2, AirDate: date},
+			}
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	setDate("2026-03-18")
+	n.searchAired(t.Context(), last, now)
+	if last[show.Key()] != previous {
+		t.Fatal("searched before either missing episode was due")
+	}
+
+	setDate("2026-03-22")
+	path := filepath.Join(n.Importer().TitleFolder(show), "Season 01", "Show - S01E02.mkv")
+	writeLib(t, path)
+	n.searchAired(t.Context(), last, now)
+	if last[show.Key()] != previous {
+		t.Fatal("an episode on disk shortened the retry interval")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	n.searchAired(t.Context(), last, now)
+	if !fq.has(deadHash) {
+		t.Fatal("the newly due episode should trigger a search that also grabs the older gap")
+	}
+}
+
 func writeMovieZip(t *testing.T, arc string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(arc), 0o755); err != nil {
