@@ -92,6 +92,11 @@ func (i *Info) parseSeasons(s string, anime bool) (start, end int) {
 		default:
 			return start, end
 		}
+		// A union with an entire season cannot shrink to one episode.
+		// Parentheses without a list join can still qualify a season.
+		if list && slices.Contains(i.Seasons, sn) && (i.episodesIn(sn) == nil) != (ep == "") {
+			i.ScopeIssue = ambiguous
+		}
 		end += m[1]
 		if ep == "" {
 			if span && previous < 0 {
@@ -150,6 +155,13 @@ func (i *Info) excludesEpisode(season, number int) bool {
 
 func (i *Info) parseExceptions(s string) bool {
 	s = strings.TrimSpace(s)
+	// Parsing an exclusion must not hide a second claim or supplementary
+	// material. Keep the raw exception set for checking files at import.
+	checkTail := func(tail string) {
+		if supplements.MatchString(s) || packWord.MatchString(tail) || uncertain.MatchString(tail) || i.joinedTitle(tail) || secondClaim.MatchString(tail) || portion.MatchString(tail) {
+			i.ScopeIssue = ambiguous
+		}
+	}
 	if len(i.Absolute) > 0 {
 		if m := absoluteException.FindStringSubmatch(s); m != nil {
 			first, last := atoi(m[1]), atoi(m[1])
@@ -159,7 +171,11 @@ func (i *Info) parseExceptions(s string) bool {
 			if last < first || last-first >= 2000 {
 				return false
 			}
+			checkTail(s[len(m[0]):])
 			i.exceptAbsolute = rangeInts(first, last)
+			if slices.ContainsFunc(i.exceptAbsolute, func(n int) bool { return !slices.Contains(i.Absolute, n) }) {
+				i.ScopeIssue = ambiguous
+			}
 			i.Absolute = slices.DeleteFunc(i.Absolute, func(n int) bool { return first <= n && n <= last })
 			return len(i.Absolute) > 0
 		}
@@ -168,11 +184,19 @@ func (i *Info) parseExceptions(s string) bool {
 		s = "S" + strconv.Itoa(i.Seasons[0]) + " " + s
 	}
 	var excluded Info
-	if start, _ := excluded.parseSeasons(s, false); start != 0 || len(excluded.Seasons) == 0 {
+	start, end := excluded.parseSeasons(s, false)
+	if start != 0 || len(excluded.Seasons) == 0 {
 		return false
+	}
+	checkTail(s[end:])
+	if excluded.ScopeIssue != "" {
+		i.ScopeIssue = ambiguous
 	}
 	i.except = seasonSet{}
 	for _, sn := range excluded.Seasons {
+		if !i.Complete && !slices.Contains(i.Seasons, sn) {
+			i.ScopeIssue = ambiguous
+		}
 		eps := excluded.episodesIn(sn)
 		if eps != nil && len(eps) == 0 {
 			return false

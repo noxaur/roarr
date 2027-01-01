@@ -32,3 +32,25 @@ Searching by grab count lets us discard a path once another reaches the
 same set with at least its value in no more grabs. This depends on distinct
 release keys and set coverage. Inputs with conflicting keys or repeated
 wanted IDs inside a release keep the heap's assignment rules.
+
+## Release names and episode eligibility
+
+A single title reader supplies search, RSS and submission. The learned
+models qualify ambiguous language, numeric roles and tag boundaries.
+Explicit coordinates come from the release itself. Separate episode sets
+for each season, exceptions and anime numbering stay available to the
+file matcher. A caption model may explain a phrase following a coordinate.
+It cannot invent a number or clear a conflict elsewhere in the name.
+
+RSS discovery can use partial information to request updated metadata.
+Automatic selection requires all named coordinates to resolve, and a
+whole-series claim needs a complete episode list. The interactive planner
+checks the entire release against the original selection before ranking.
+This keeps a profitable pack from adding an unrequested season. Individual
+picks may share requested episodes. The native importer can skip files
+already queued or outside a background monitoring assignment.
+
+Submission reads the original name and resolves the real IDs again because
+a cached preview can outlive the metadata it used. Manual whole-release
+grabs and explicit Force remain distinct from automatic selection. An
+advertised scope cannot prove what files the publisher included.
