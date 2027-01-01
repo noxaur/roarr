@@ -241,7 +241,7 @@ func (n *Native) rssMatch(ctx context.Context, items []arr.SearchResult, st map[
 		} else {
 			missing, upgrade, show, unknown := n.rssWants(t, hits)
 			if at, err := time.Parse(time.RFC3339, t.MetaAt); unknown && (err != nil || time.Since(at) > time.Hour) {
-				if _, err := a.nativeSeriesDetail(ctx, NativeID(t), true); err == nil {
+				if _, err := a.nativeSeriesDetail(ctx, NativeID(t), seriesRefresh); err == nil {
 					if cur, ok := n.store.Title(t.Key()); ok {
 						t = cur
 					}
