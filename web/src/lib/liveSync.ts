@@ -52,26 +52,54 @@ export function sortLibrary(items: LibraryItem[]): LibraryItem[] {
   });
 }
 
+// Match the server's replay limit and bound repeated scans of large ties.
+const smallPatchLimit = 32;
+
+// A snapshot can contain duplicate keys. Check once before skipping the map
+// that collapses them, then carry that guarantee across immutable updates.
+const uniqueLibraries = new WeakSet<LibraryItem[]>();
+
+function hasUniqueKeys(items: LibraryItem[]): boolean {
+  if (uniqueLibraries.has(items)) return true;
+  const keys = new Set<string>();
+  for (const item of items) keys.add(item.key);
+  if (keys.size !== items.length) return false;
+  uniqueLibraries.add(items);
+  return true;
+}
+
 function patchItems(items: LibraryItem[], upsert: LibraryItem[], remove: string[]): LibraryItem[] {
   const count = upsert.length + remove.length;
   if (count === 0) return items;
-  if (count > 1) {
-    const byKey = new Map(items.map((i) => [i.key, i]));
-    for (const item of upsert) byKey.set(item.key, item);
-    for (const key of remove) byKey.delete(key);
-    return sortLibrary([...byKey.values()]);
-  }
-
-  if (remove.length) {
+  if (count === 1 && remove.length) {
     const index = items.findIndex((i) => i.key === remove[0]);
     if (index === -1) return items;
     const next = items.slice();
     next.splice(index, 1);
+    if (uniqueLibraries.has(items)) uniqueLibraries.add(next);
     return next;
   }
 
+  // A batch that moves any title needs the original order to break ties.
+  if (!remove.length && count <= smallPatchLimit) {
+    const next = items.slice();
+    const single = count === 1;
+    if (upsert.every((item) => upsertItem(next, item, single)) && (single || hasUniqueKeys(items))) {
+      if (uniqueLibraries.has(items)) uniqueLibraries.add(next);
+      return next;
+    }
+  }
+
+  const byKey = new Map(items.map((i) => [i.key, i]));
+  for (const item of upsert) byKey.set(item.key, item);
+  for (const key of remove) byKey.delete(key);
+  const next = sortLibrary([...byKey.values()]);
+  uniqueLibraries.add(next);
+  return next;
+}
+
+function upsertItem(items: LibraryItem[], item: LibraryItem, allowMove: boolean): boolean {
   // Most updates keep their sort key. Look for the item among just those ties.
-  const item = upsert[0];
   const target = sortKey(item);
   let lo = 0;
   let hi = items.length;
@@ -80,21 +108,22 @@ function patchItems(items: LibraryItem[], upsert: LibraryItem[], remove: string[
     if (sortKey(items[mid]) < target) lo = mid + 1;
     else hi = mid;
   }
-  const next = items.slice();
   let end = lo;
   while (end < items.length && sortKey(items[end]) === target) {
     if (items[end].key === item.key) {
-      next[end] = item;
-      return next;
+      items[end] = item;
+      return true;
     }
     end++;
+    if (!allowMove && end - lo === smallPatchLimit) return false;
   }
+  if (!allowMove) return false;
 
   // A rename from earlier stays before the ties. Later and new items go after them.
   const old = items.findIndex((i) => i.key === item.key);
-  if (old !== -1) next.splice(old, 1);
-  next.splice(old !== -1 && old < lo ? lo - 1 : end, 0, item);
-  return next;
+  if (old !== -1) items.splice(old, 1);
+  items.splice(old !== -1 && old < lo ? lo - 1 : end, 0, item);
+  return true;
 }
 
 /** Applies one server message. `resync` means the held copy is stale: reconnect with its etag. */
