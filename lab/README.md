@@ -84,6 +84,12 @@ and import tests.
   server-reported query duration in milliseconds (`FirstUpstreamMS`, zero
   on cache hits). That interval includes Prowlarr and response decoding.
   It excludes the time spent waiting in roarr's indexer queue.
+- For planner iterations, save a roarr or roarr-pack run with `-json` as
+  above and use `go run ./lab/bench -replay /tmp/episode.json` offline.
+  Each stream records the requested IDs and scored options by arrival.
+  Replay compares the original and current first pick and full coverage
+  on that timeline. It cannot measure changes to search, scoring or network
+  latency. Capture again for those changes or for files without planner inputs.
 - With the lab running, `make swarm` compares download order on three
   throttled seeders. `swarm/experiment.py` sets priorities directly in
   qBittorrent, starts the timer just before the start request and polls
@@ -149,6 +155,11 @@ failed binary checks and links to every raw Lighthouse JSON. Three fresh
 navigations per build and scenario run serially, reversing the build order
 each round. Set `RUNS=1` for a smoke test. Keep the raw reports outside the
 checkout. Run `node --test lab/lighthouse/report.test.mjs` to check aggregation.
+
+For a focused iteration set `SCENARIOS=desktop-tv,mobile-home-large`. Use
+comma-separated IDs from the raw filenames, without the build, run and JSON
+suffixes. Each selected route keeps the same audits and run count. The report
+marks partial coverage. Omit this variable for the full comparison.
 
 The loopback server uses roarr's static handler for both builds and the
 in-memory mock for HTTP and WebSocket APIs. The test covers desktop routes

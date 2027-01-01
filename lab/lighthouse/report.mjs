@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { routes, scenarios } from "./routes.mjs";
+import { routes, selectScenarios } from "./routes.mjs";
 
 const categories = ["performance", "accessibility", "best-practices", "seo", "agentic-browsing"];
 const metrics = ["first-contentful-paint", "largest-contentful-paint", "speed-index", "total-blocking-time", "cumulative-layout-shift", "mainthread-work-breakdown", "total-byte-weight"];
@@ -58,10 +58,10 @@ export function summarize(reports) {
 
 export function report(dir) {
   const read = file => JSON.parse(readFileSync(join(dir, file), "utf8"));
-  const { builds, runs, chrome, node } = read("run.json");
+  const { builds, runs, chrome, node, scenarios } = read("run.json");
   const rows = [], findings = [], sources = [];
   let version;
-  for (const { name, mobile, large, id: scenario } of scenarios) {
+  for (const { name, mobile, large, id: scenario } of selectScenarios(scenarios)) {
     const title = `${mobile ? "Mobile" : "Desktop"} \`${routes[name]}\`${large ? " (2,000)" : ""}`;
     const summaries = builds.map((_, i) => {
       const files = Array.from({ length: runs }, (_, k) => `${scenario}.${i}.${k + 1}.json`);
@@ -85,6 +85,7 @@ export function report(dir) {
   writeFileSync(join(dir, "report.md"), [
     "# roarr Lighthouse navigation", "",
     `Lighthouse ${version} · ${chrome} · Node ${node} · ${runs} cold run${runs === 1 ? "" : "s"} per page and build.`,
+    ...(scenarios === undefined ? [] : [`Selected scenarios only: ${scenarios}.`, ""]),
     "Each run uses a fresh browser context. Paired builds alternate order. Tables show medians in build order and score ranges in parentheses. N/A means at least one measurement was unavailable.", "",
     ...builds.map(({ dir, index }, i) => `${i + 1}. \`${dir}\` · index.html SHA-256 \`${index}\``), "",
     "## Scores", "",

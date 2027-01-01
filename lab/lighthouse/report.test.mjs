@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { scenarios, selectScenarios } from "./routes.mjs";
 import { summarize } from "./report.mjs";
 
 function sample(score, ms) {
@@ -50,4 +51,11 @@ test("identifies a change in the checks contributing to Agentic Browsing", () =>
   before.audits["llms-txt"] = { id: "llms-txt", score: 0, scoreDisplayMode: "binary" };
   assert.equal(summarize([before]).coverage, "2/2 (llms-txt, agent-accessibility-tree)");
   assert.equal(summarize([after]).coverage, "1/2 (agent-accessibility-tree)");
+});
+
+test("focused runs retain suite order and reject missing or unknown scenarios", () => {
+  assert.deepEqual(selectScenarios(undefined), scenarios);
+  assert.deepEqual(selectScenarios("mobile-home-large,desktop-tv,desktop-tv").map(s => s.id),
+    ["desktop-tv", "mobile-home-large"]);
+  for (const ids of ["", "desktop-tv,typo"]) assert.throws(() => selectScenarios(ids), /Unknown scenario/);
 });
