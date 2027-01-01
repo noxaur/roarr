@@ -136,6 +136,7 @@ func New(ctx context.Context, store *config.Store, dataDir string) *App {
 func (a *App) Wait() {
 	a.Transcode.Wait()
 	a.air.Wait()
+	a.Native.flushEpisodes() // retry a failed save if storage has recovered
 }
 
 // importHooks gives native imports what polling Sonarr and Radarr gives the
