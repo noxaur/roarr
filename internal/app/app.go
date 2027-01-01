@@ -86,6 +86,7 @@ type App struct {
 	// Hooks run around every native import; importHooks registers them.
 	Hooks *importer.Hooks
 	langs *titleLanguages
+	air   sync.WaitGroup
 
 	bypassMu  sync.Mutex // serializes temporary quality profile swaps
 	searchKey string
@@ -120,12 +121,19 @@ func New(ctx context.Context, store *config.Store, dataDir string) *App {
 	go a.Verify.loop(ctx)
 	go a.Native.loop(ctx)
 	go a.Native.missingLoop(ctx)
-	go a.Native.airLoop(ctx)
+	a.air.Go(func() { a.Native.airLoop(ctx) })
 	go a.Native.rssLoop(ctx)
 	go a.Native.replaceLoop(ctx)
 	go a.sweepLoop(ctx)
 	go a.seerrLoop(ctx)
 	return a
+}
+
+// Wait lets an in-flight file swap and the last episode checkpoint
+// finish after cancellation.
+func (a *App) Wait() {
+	a.Transcode.Wait()
+	a.air.Wait()
 }
 
 // importHooks gives native imports what polling Sonarr and Radarr gives the

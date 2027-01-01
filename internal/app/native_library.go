@@ -1094,18 +1094,17 @@ func (n *Native) missingLoop(ctx context.Context) {
 	}
 }
 
-func (n *Native) flushPending() {
-	if err := n.store.FlushPending(); err != nil {
-		slog.Warn("native library: could not save pending updates", "err", err)
-	}
-}
-
 // searchAllMissing runs one missing search over every monitored title of
 // the native library. A title with files below the quality cutoff is also
 // searched for upgrades, at most once every upgradeEvery.
 func (n *Native) searchAllMissing(ctx context.Context) {
 	a := n.app
 	slog.Info("missing search: start")
+	flush := func() {
+		if err := n.store.FlushUpgradeChecks(); err != nil {
+			slog.Warn("native library: could not save upgrade checks", "err", err)
+		}
+	}
 	for _, t := range n.store.Titles() {
 		if ctx.Err() != nil {
 			break
@@ -1115,7 +1114,7 @@ func (n *Native) searchAllMissing(ctx context.Context) {
 		}
 		key := t.Key()
 		run := func(req AutoRequest) {
-			n.flushPending()
+			flush()
 			tctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 			a.logAuto(tctx, t, req)
 			cancel()
@@ -1151,7 +1150,7 @@ func (n *Native) searchAllMissing(ctx context.Context) {
 		}
 		n.releaseSearch(key)
 	}
-	n.flushPending()
+	flush()
 	if ctx.Err() == nil {
 		slog.Info("missing search: done")
 	}
@@ -1232,6 +1231,9 @@ func (n *Native) airLoop(ctx context.Context) {
 		if time.Since(metaAt) > metaMaxAge {
 			metaAt = time.Now()
 			n.refreshShows(ctx)
+			if ctx.Err() != nil {
+				return
+			}
 		}
 		n.searchAired(ctx, last, time.Now())
 	}
@@ -1266,7 +1268,12 @@ func airedSearchInterval(airDate string, now time.Time) time.Duration {
 // refreshShows reloads the episode lists of monitored native shows whose
 // list is older than metaMaxAge, one show at a time.
 func (n *Native) refreshShows(ctx context.Context) {
-	defer n.flushPending()
+	flush := func() {
+		if err := n.store.FlushEpisodes(); err != nil {
+			slog.Warn("native library: could not save episode refreshes", "err", err)
+		}
+	}
+	defer flush()
 	lookups := 0
 	for _, t := range n.store.Titles() {
 		if t.Kind != media.TV || t.Unmonitored || NativeID(t) == 0 || !metaStale(t.MetaAt) {
@@ -1288,7 +1295,7 @@ func (n *Native) refreshShows(ctx context.Context) {
 			// Failed lookups also take time when Seerr is down.
 			lookups++
 			if lookups%32 == 0 {
-				n.flushPending()
+				flush()
 			}
 		}
 		select {
@@ -1306,6 +1313,9 @@ func (n *Native) refreshShows(ctx context.Context) {
 func (n *Native) searchAired(ctx context.Context, last map[string]time.Time, now time.Time) {
 	a := n.app
 	for _, t := range n.store.Titles() {
+		if ctx.Err() != nil {
+			return
+		}
 		if t.Kind != media.TV || t.Unmonitored || NativeID(t) == 0 {
 			continue
 		}

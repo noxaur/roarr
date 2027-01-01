@@ -198,3 +198,21 @@ func TestRefreshShowsContinuesAfterStalledAndDroppedLookups(t *testing.T) {
 		}
 	})
 }
+
+func TestIdleMissingPassLeavesRefreshPending(t *testing.T) {
+	a, path := refreshLibrary(t, 1)
+	s := a.Native.store
+	show := s.Titles()[0]
+	if _, err := s.UpdateTitle(show.Key(), func(x *importer.Title) {
+		x.UpgradeAt = time.Now().UTC().Format(time.RFC3339)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s.RefreshEpisodes(show, func(x *importer.Title) {
+		x.MetaAt = time.Now().UTC().Format(time.RFC3339)
+	})
+	a.Native.searchAllMissing(t.Context())
+	if savedLibrary(t, path).Titles()[0].MetaAt != "" {
+		t.Fatal("idle missing pass saved a partial refresh batch")
+	}
+}

@@ -60,8 +60,9 @@ type Store struct {
 	mu   sync.RWMutex
 	d    storeData
 
-	filesByTitle map[string]map[string]*FileRecord
-	pending      bool
+	filesByTitle         map[string]map[string]*FileRecord
+	episodesPending      bool
+	upgradeChecksPending bool
 }
 
 // OpenStore loads (or starts) the store at path.
@@ -144,7 +145,8 @@ func (s *Store) saveLocked() error {
 	if err := os.Rename(tmp, s.path); err != nil {
 		return err
 	}
-	s.pending = false
+	s.episodesPending = false
+	s.upgradeChecksPending = false
 	return nil
 }
 
@@ -273,7 +275,18 @@ func (s *Store) RefreshEpisodes(previous Title, update func(*Title)) {
 	}
 	update(&t)
 	s.d.setTitle(key, t)
-	s.pending = s.Persistent()
+	s.episodesPending = s.Persistent()
+}
+
+// FlushEpisodes checkpoints background refreshes. Any successful write
+// also saves pending upgrade checks, but each loop controls its own cadence.
+func (s *Store) FlushEpisodes() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.episodesPending {
+		return nil
+	}
+	return s.saveLocked()
 }
 
 // BeginUpgradeCheck marks the current title unless it was removed,
@@ -288,16 +301,16 @@ func (s *Store) BeginUpgradeCheck(key, previous string) (Title, bool) {
 	}
 	t.UpgradeAt = time.Now().UTC().Format(time.RFC3339)
 	s.d.Titles[key] = t
-	s.pending = s.Persistent()
+	s.upgradeChecksPending = s.path != ""
 	return t, true
 }
 
-// FlushPending saves background episode refreshes and upgrade checks
-// since the last successful library write. Failed writes stay pending.
-func (s *Store) FlushPending() error {
+// FlushUpgradeChecks saves the check times still pending since the last
+// successful write. A failed write leaves them pending for the next save.
+func (s *Store) FlushUpgradeChecks() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.pending {
+	if !s.upgradeChecksPending {
 		return nil
 	}
 	return s.saveLocked()
