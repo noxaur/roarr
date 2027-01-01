@@ -99,6 +99,12 @@ writes the current library, including pending episode lists and upgrade
 checks, so a later flush cannot replay old titles over edits or deletions.
 A failed write leaves these updates pending for the next save.
 
+Release matching needs episode numbers and file presence. With a complete,
+fresh episode list, a search can check disk and the queue without waiting
+for Seerr or parsing file quality. A cached show page can serve a search.
+The reverse would leave the page without its overview and file details,
+so the first page opened after a cold search still loads them.
+
 ### Monitoring
 
 A title is monitored until you turn it off or delete its movie file. These episodes of a monitored
