@@ -421,9 +421,10 @@ func TestLibraryEtagCoversErrors(t *testing.T) {
 	}
 }
 
-func TestLibraryRetainsOnlyTheLastSmallChange(t *testing.T) {
+func TestLibraryReplayLimit(t *testing.T) {
 	l := newLibrary(&App{})
 	l.apply([]LibraryItem{{Key: "old"}}, nil)
+	start := l.etag
 	var items []LibraryItem
 	for i := range 31 {
 		items = append(items, LibraryItem{Key: fmt.Sprint(i)})
@@ -432,9 +433,94 @@ func TestLibraryRetainsOnlyTheLastSmallChange(t *testing.T) {
 	if len(l.last.Upsert) != 31 || len(l.last.Remove) != 1 {
 		t.Fatalf("missing 32-key patch: %+v", l.last)
 	}
+	after := l.etag
+	l.apply(items, map[string]string{"radarr": "down"})
+	_, p, _, stop := l.SubscribeSince(start)
+	stop()
+	if p.From != "" {
+		t.Fatal("replayed more than 32 changes")
+	}
 	l.apply([]LibraryItem{{Key: "new1"}, {Key: "new2"}}, nil)
 	if !reflect.DeepEqual(l.last, Patch{}) {
 		t.Fatalf("retained a patch after 33 keys changed: %+v", l.last)
+	}
+	l.apply(nil, nil)
+	_, p, _, stop = l.SubscribeSince(after)
+	stop()
+	if p.From != "" {
+		t.Fatal("replayed across a 33-key gap")
+	}
+}
+
+func TestLibraryReplayFinalValues(t *testing.T) {
+	l := newLibrary(&App{})
+	a := LibraryItem{Key: "movie:1", Title: "A"}
+	b := LibraryItem{Key: "movie:2", Title: "B"}
+	l.apply([]LibraryItem{a, b}, nil)
+	start := l.etag
+	a.Title = "Temporary"
+	l.apply([]LibraryItem{a}, nil)
+	l.apply(nil, nil)
+	a.Title = "Z"
+	c := LibraryItem{Key: "movie:3", Title: "C"}
+	l.apply([]LibraryItem{a, c}, nil)
+	l.apply([]LibraryItem{a, c}, map[string]string{"sonarr": "down"})
+
+	snap, got, next, stop := l.SubscribeSince(start)
+	defer stop()
+	want := Patch{From: start, Etag: snap.Etag, Upsert: []LibraryItem{c, a}, Remove: []string{b.Key}, Errors: map[string]string{"sonarr": "down"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("replay = %+v, want %+v", got, want)
+	}
+	l.apply([]LibraryItem{a, c}, nil)
+	if p := <-next; p.From != got.Etag || len(p.Errors) != 0 {
+		t.Fatalf("update after replay = %+v", p)
+	}
+}
+
+func TestLibraryReplayRestoredTitle(t *testing.T) {
+	l := newLibrary(&App{})
+	movies := []LibraryItem{{Key: "movie:5", Kind: media.Movie, Title: "A"}}
+	l.apply(movies, nil)
+	start := l.etag
+	l.apply(nil, nil)
+	l.apply(movies, nil) // Same shelf, but the restored movie can have different details.
+	for i := range 2 {
+		l.apply(movies, map[string]string{"sonarr": fmt.Sprint(i)})
+		_, got, _, stop := l.SubscribeSince(start)
+		stop()
+		if got.From != "" {
+			t.Errorf("after %d updates, a snapshot must clear the old title details, got %+v", i+1, got)
+		}
+	}
+}
+
+func TestLibraryReplayErrorOnlyChanges(t *testing.T) {
+	l := newLibrary(&App{})
+	l.apply(nil, nil)
+	start := l.etag
+	for i := range 2 {
+		l.apply(nil, map[string]string{"sonarr": fmt.Sprint(i)})
+	}
+	snap, got, _, stop := l.SubscribeSince(start)
+	stop()
+	want := Patch{From: start, Etag: snap.Etag, Upsert: []LibraryItem{}, Remove: []string{}, Errors: map[string]string{"sonarr": "1"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("error-only replay = %+v, want %+v", got, want)
+	}
+	for i := 2; i < 32; i++ {
+		l.apply(nil, map[string]string{"sonarr": fmt.Sprint(i)})
+	}
+	_, got, _, stop = l.SubscribeSince(start)
+	stop()
+	if got.From != start || got.Errors["sonarr"] != "31" {
+		t.Fatalf("missing 32-change replay: %+v", got)
+	}
+	l.apply(nil, map[string]string{"radarr": "down"})
+	_, got, _, stop = l.SubscribeSince(start)
+	stop()
+	if got.From != "" {
+		t.Fatal("error-only changes did not evict old history")
 	}
 }
 
@@ -447,7 +533,7 @@ func TestLibraryDropsSlowSubscriber(t *testing.T) {
 	defer cancel()
 	buf := cap(ch)
 
-	for i := 0; i < buf+2; i++ {
+	for i := 0; i < buf+3; i++ {
 		l.apply([]LibraryItem{{Key: "tv:1", Kind: media.TV, ID: 1, Title: fmt.Sprint(i)}}, nil)
 	}
 
@@ -466,9 +552,9 @@ func TestLibraryDropsSlowSubscriber(t *testing.T) {
 	if subs != 0 {
 		t.Fatalf("%d subscribers left after the drop", subs)
 	}
-	snap, last, _, stop := l.Subscribe()
+	snap, last, _, stop := l.SubscribeSince(etag)
 	defer stop()
-	if last.From != etag || last.Etag != snap.Etag {
+	if last.From != etag || last.Etag != snap.Etag || !reflect.DeepEqual(last.Upsert, snap.Items) {
 		t.Fatalf("reconnect from %q to %q got %+v", etag, snap.Etag, last)
 	}
 }
