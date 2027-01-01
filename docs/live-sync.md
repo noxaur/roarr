@@ -35,11 +35,17 @@ The first 64 titles fill a screen quickly. Subsequent batches grow fourfold
 up to 4,096 titles to share compression work while keeping each write bounded.
 
 On a server's first load, a streaming client with an empty `since` can
-also request `preview=1`. If Sonarr and Radarr are both configured, the
-first to answer can supply a `preview` of up to 64 titles while the other
-is pending. Taking them in upstream order avoids sorting a whole service
-twice. The server replays this screen to late subscribers and withdraws it
-with empty `items` if the library servers change. Older streaming clients
+also request `preview=1`. The server decodes each Arr list one title at a
+time so even a single slow upstream can supply a `preview` after 64 rows.
+A shorter list can fill the screen while the other service is pending.
+Taking the first available rows in upstream order avoids a second request
+or sort. Later refreshes keep the ordinary whole-list decoder because
+the browser already has a shelf.
+
+The server replays the preview to late subscribers. If its source fails
+midstream or the library servers change, empty `items` withdraw it.
+Only a complete list can supply rows to the final update, which still
+reports failures alongside any healthy sources. Older streaming clients
 omit the flag because they only understand consecutive batches.
 
 The preview has no etag and contributes nothing to batch offsets or server
