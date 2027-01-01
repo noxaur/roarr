@@ -60,8 +60,8 @@ type Store struct {
 	mu   sync.RWMutex
 	d    storeData
 
-	filesByTitle         map[string]map[string]*FileRecord
-	upgradeChecksPending bool
+	filesByTitle map[string]map[string]*FileRecord
+	pending      bool
 }
 
 // OpenStore loads (or starts) the store at path.
@@ -144,7 +144,7 @@ func (s *Store) saveLocked() error {
 	if err := os.Rename(tmp, s.path); err != nil {
 		return err
 	}
-	s.upgradeChecksPending = false
+	s.pending = false
 	return nil
 }
 
@@ -260,6 +260,22 @@ func (s *Store) UpdateTitle(key string, fn func(*Title)) (bool, error) {
 	return true, s.saveLocked()
 }
 
+// RefreshEpisodes applies a background lookup only if its metadata is
+// still current. Keep edits to monitoring and other fields on the live title.
+func (s *Store) RefreshEpisodes(previous Title, update func(*Title)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := previous.Key()
+	t, ok := s.d.Titles[key]
+	if !ok || t.Unmonitored || t.TMDB() != previous.TMDB() || t.MetaAt != previous.MetaAt ||
+		t.Poster != previous.Poster || t.Partial != previous.Partial || !slices.Equal(t.Episodes, previous.Episodes) {
+		return
+	}
+	update(&t)
+	s.d.setTitle(key, t)
+	s.pending = s.Persistent()
+}
+
 // BeginUpgradeCheck marks the current title unless it was removed,
 // unmonitored or checked since the pass took its snapshot. Any library
 // save includes the time, even if another operation saves first.
@@ -272,16 +288,16 @@ func (s *Store) BeginUpgradeCheck(key, previous string) (Title, bool) {
 	}
 	t.UpgradeAt = time.Now().UTC().Format(time.RFC3339)
 	s.d.Titles[key] = t
-	s.upgradeChecksPending = s.path != ""
+	s.pending = s.Persistent()
 	return t, true
 }
 
-// FlushUpgradeChecks saves the check times still pending since the last
-// successful write. A failed write leaves them pending for the next save.
-func (s *Store) FlushUpgradeChecks() error {
+// FlushPending saves background episode refreshes and upgrade checks
+// since the last successful library write. Failed writes stay pending.
+func (s *Store) FlushPending() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.upgradeChecksPending {
+	if !s.pending {
 		return nil
 	}
 	return s.saveLocked()

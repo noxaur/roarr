@@ -30,7 +30,7 @@ func TestUpgradeChecksRetryFailedSave(t *testing.T) {
 		t.Fatal(err)
 	}
 	checked, due := s.BeginUpgradeCheck(m.Key(), m.UpgradeAt)
-	if !due || checked.UpgradeAt == m.UpgradeAt || s.FlushUpgradeChecks() == nil {
+	if !due || checked.UpgradeAt == m.UpgradeAt || s.FlushPending() == nil {
 		t.Fatal("expected a due check and a failed save")
 	}
 	if got, _ := upgradeStore(t, path).Title(m.Key()); got.UpgradeAt != m.UpgradeAt {
@@ -42,7 +42,7 @@ func TestUpgradeChecksRetryFailedSave(t *testing.T) {
 	if err := os.Remove(path + ".tmp"); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.FlushUpgradeChecks(); err != nil {
+	if err := s.FlushPending(); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := upgradeStore(t, path).Title(m.Key()); got.UpgradeAt != checked.UpgradeAt {
@@ -80,7 +80,7 @@ func TestUpgradeChecksKeepInterveningChanges(t *testing.T) {
 	if err := os.Mkdir(path+".tmp", 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.FlushUpgradeChecks(); err != nil {
+	if err := s.FlushPending(); err != nil {
 		t.Fatal("rewrote checks that the edits already saved", err)
 	}
 	titles := upgradeStore(t, path).Titles()
