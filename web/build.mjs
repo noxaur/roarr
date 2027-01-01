@@ -1,7 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
 
 const dist = "../internal/webui/dist";
 const deps = "node_modules/.roarr-deps";
@@ -36,9 +37,49 @@ function installKey() {
   );
 }
 
+// Only seed a new checkout. A deleted marker or damaged install still
+// requests a real npm ci. Never share writable files between worktrees.
+function seedArchive() {
+  if (process.env.CI || process.env.ESBUILD_BINARY_PATH || existsSync("node_modules") || process.platform !== "linux") return;
+  const root = process.env.XDG_CACHE_HOME || join(homedir(), ".cache");
+  const config = execFileSync("npm", ["config", "list", "--json"], { encoding: "utf8" });
+  const key = fingerprint(["package.json", "package-lock.json", ".npmrc"], [
+    "v2", process.version, process.arch, process.env.NODE_ENV, config,
+  ]);
+  return join(root, "roarr", "npm", key + ".tar");
+}
+
 if (!existsSync(deps) || !matches(deps, installKey())) {
-  execFileSync("npm", ["ci", "--no-audit", "--no-fund"], { stdio: "inherit" });
-  writeFileSync(deps, installKey());
+  const archive = seedArchive();
+  let restored = false;
+  if (archive && existsSync(archive)) {
+    try {
+      execFileSync("tar", ["-xf", archive, "node_modules"]);
+      restored = matches(deps, installKey());
+    } catch {
+      // npm ci replaces an incomplete extraction.
+    }
+  }
+  if (!restored) {
+    execFileSync("npm", ["ci", "--prefer-offline", "--no-audit", "--no-fund"], { stdio: "inherit" });
+    writeFileSync(deps, installKey());
+    if (archive) {
+      const temp = archive + "." + process.pid;
+      try {
+        const dir = dirname(archive);
+        mkdirSync(dir, { recursive: true, mode: 0o700 });
+        execFileSync("tar", ["-cf", temp, "node_modules"]);
+        renameSync(temp, archive);
+        // One snapshot is ~200 MiB. Keep only the latest dependency set.
+        for (const name of readdirSync(dir)) {
+          const path = join(dir, name);
+          if (/^[a-f0-9]{64}\.tar$/.test(name) && path !== archive) rmSync(path, { force: true });
+        }
+      } catch {
+        rmSync(temp, { force: true });
+      }
+    }
+  }
 }
 
 // Include paths as well as contents so deleting a source or a built asset invalidates the bundle.
