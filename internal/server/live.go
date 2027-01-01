@@ -49,7 +49,9 @@ func (s *Server) live(w http.ResponseWriter, r *http.Request) {
 	}
 	defer conn.Close(websocket.StatusNormalClosure, "")
 
-	snap, last, updates, unsubscribe := s.app.Library.Subscribe()
+	q := r.URL.Query()
+	since := q.Get("since")
+	snap, patch, updates, unsubscribe := s.app.Library.SubscribeSince(since)
 	defer unsubscribe()
 	activity, activityCh, cancelActivity := s.app.ActivityLive.Subscribe()
 	defer cancelActivity()
@@ -64,9 +66,7 @@ func (s *Server) live(w http.ResponseWriter, r *http.Request) {
 	// cancels ctx when the socket goes away.
 	ctx := conn.CloseRead(r.Context())
 
-	q := r.URL.Query()
 	stream := q.Get("stream") == "1"
-	since := q.Get("since")
 	preview := stream && since == "" && q.Get("preview") == "1"
 	writeWS := writeLiveJSON
 	if stream {
@@ -87,7 +87,7 @@ func (s *Server) live(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// An empty snapshot before the first load would blank a cached shelf.
-	if first := firstLibrary(since, snap, last); first != nil && !writeWS(ctx, conn, first) {
+	if first := firstLibrary(since, snap, patch); first != nil && !writeWS(ctx, conn, first) {
 		return
 	}
 	for _, v := range []json.RawMessage{activity, verify, status, requests} {
@@ -135,14 +135,14 @@ func (s *Server) live(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func firstLibrary(since string, snap app.LibrarySnapshot, last app.Patch) any {
+func firstLibrary(since string, snap app.LibrarySnapshot, patch app.Patch) any {
 	switch {
 	case snap.Etag == "":
 		return nil
 	case since == snap.Etag:
 		return libraryCurrent{Type: "current", Etag: snap.Etag}
-	case since != "" && since == last.From:
-		return libraryPatch{Type: "patch", Patch: last}
+	case since != "" && since == patch.From:
+		return libraryPatch{Type: "patch", Patch: patch}
 	default:
 		return librarySnapshot{Type: "snapshot", LibrarySnapshot: snap}
 	}
