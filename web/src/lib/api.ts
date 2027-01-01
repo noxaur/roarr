@@ -640,9 +640,10 @@ export function setUnauthorizedHandler(f: () => void) {
   onUnauthorized = f;
 }
 
-async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+async function call<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const res = await fetch(path, {
     method,
+    signal,
     headers: { "X-Roarr": "1", ...(body !== undefined ? { "Content-Type": "application/json" } : {}) },
     body: body !== undefined ? JSON.stringify(body) : undefined,
     credentials: "same-origin",
@@ -679,7 +680,7 @@ export const api = {
   status: (fresh = false) => call<StatusAnswer>("GET", `/api/status${fresh ? "?fresh=1" : ""}`),
   /** Nudges a library reload; the result arrives on the live socket. `hard` waits for it. */
   refreshLibrary: (hard = false) => call<{ ok: boolean }>("POST", `/api/library/refresh${hard ? "?wait=1" : ""}`, {}),
-  discover: (q: string) => call<{ results: DiscoverItem[] }>("GET", `/api/discover?q=${encodeURIComponent(q)}`),
+  discover: (q: string, signal?: AbortSignal) => call<{ results: DiscoverItem[] }>("GET", `/api/discover?q=${encodeURIComponent(q)}`, undefined, signal),
   series: (id: number, fresh = false) => call<SeriesDetail>("GET", `/api/tv/${id}${fresh ? "?fresh=1" : ""}`),
   seriesByTvdb: (tvdb: number, tmdb?: number) => call<SeriesDetail>("GET", `/api/tv/tvdb/${tvdb}${tmdb ? `?tmdb=${tmdb}` : ""}`),
   movie: (id: number) => call<MovieDetail>("GET", `/api/movie/${id}`),

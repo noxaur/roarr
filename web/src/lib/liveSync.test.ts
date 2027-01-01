@@ -104,7 +104,7 @@ describe("applyMessage", () => {
   });
 });
 
-describe("single-item library patches", () => {
+describe("library patches", () => {
   const patch = (items: LibraryItem[], upsert: LibraryItem[], remove: string[] = []) =>
     applyMessage(state({ items }), { type: "patch", from: "1", etag: "2", upsert, remove, errors: {} }).state.items;
 
@@ -118,6 +118,63 @@ describe("single-item library patches", () => {
     expect(next[1]).toBe(updated);
     expect(before).toEqual([a, b]);
     expect(b.have).toBe(0);
+  });
+
+  function tiedLibrary(groupSize: number) {
+    let reads = 0;
+    const before = Array.from({ length: 512 }, (_, i) => ({
+      ...item(`tv:${i}`, String(Math.floor(i / groupSize)).padStart(3, "0")),
+      get sortTitle() {
+        reads++;
+        return "";
+      },
+    }));
+    return { before, reads: () => reads };
+  }
+
+  it("updates a small batch among ties without reading every sort title", () => {
+    const { before, reads } = tiedLibrary(2);
+    const first = { ...before[0], monitored: false };
+    const last = { ...before[511], have: 1 };
+    const next = patch(before, [{ ...last, have: 0 }, first, last]);
+    expect(reads()).toBeLessThan(before.length);
+    expect(next[0]).toBe(first);
+    expect(next[1]).toBe(before[1]);
+    expect(next[510]).toBe(before[510]);
+    expect(next[511]).toBe(last);
+    expect(before[0].monitored).toBe(true);
+    expect(before[511].have).toBe(0);
+  });
+
+  it("does not rescan a long tie for every upsert", () => {
+    const { before, reads } = tiedLibrary(512);
+    const upsert = before.slice(-32).map((i) => ({ ...i, have: 1 }));
+    const next = patch(before, upsert);
+    expect(reads()).toBeLessThan(before.length * 3);
+    expect(next).toEqual([...before.slice(0, -32), ...upsert]);
+  });
+
+  it("uses the original tie order when a later edit moves or adds a title", () => {
+    const a = item("tv:1", "A");
+    const b = item("tv:2", "B");
+    const c = item("tv:3", "C");
+    const before = [a, b, c];
+    const changed = { ...b, have: 1 };
+    const first = { ...a, sortTitle: "B" };
+    const last = { ...c, title: "B" };
+    const added = item("tv:4", "B");
+    expect(patch(before, [changed, last, first])).toEqual([first, changed, last]);
+    expect(patch(before, [changed, added])).toEqual([a, changed, added, c]);
+    expect(patch(before, [changed, first], [b.key])).toEqual([first, c]);
+    expect(before).toEqual([a, b, c]);
+  });
+
+  it("keeps one row per key when a batch follows a snapshot with duplicates", () => {
+    const a = item("tv:1", "A");
+    const b = item("tv:2", "B");
+    const other = item("tv:1", "C");
+    const updated = { ...a, have: 1 };
+    expect(patch([a, b, other], [b, updated])).toEqual([updated, b]);
   });
 
   it("keeps prior order on either side of a tie and puts new entries last", () => {
@@ -361,7 +418,7 @@ describe("LiveSync", () => {
     expect(sync.state.items[2]).toBe(keep);
   });
 
-  it("resyncs instead of applying a streamed patch over an optimistic edit", () => {
+  it("resyncs when a streamed patch omits an optimistic edit", () => {
     const { sync, sockets, states, previews } = setup();
     sync.start();
     sockets[0].message({ type: "batch", offset: 0, items: [item("tv:2", "Andor")] });
@@ -507,7 +564,77 @@ describe("LiveSync", () => {
     expect(sync.state).toEqual(state({ etag: "3", items: [show] }));
   });
 
-  it("shows a local edit until the server's next change, then resyncs", () => {
+  it("confirms successive edits on the same socket and takes the full server row even on disagreement", async () => {
+    const a = item("tv:1", "Andor");
+    const b = item("tv:2", "Beacon");
+    const { sync, sockets, states, synced } = setup(state({ items: [a, b] }));
+    sync.start();
+    const ws = sockets[0];
+    const updated = { ...a, monitored: false, have: 1 };
+    sync.patch(["tv:gone"], { monitored: false });
+    expect(sync.state.etag).toBe("1");
+    put(a.key, "old");
+    const loading = cached("tvdb:42:0", async () => "old");
+    sync.patch([a.key, "tv:gone"], { monitored: false });
+    ws.message({ type: "patch", from: "1", etag: "2", upsert: [updated], remove: [], errors: {} });
+    await loading;
+    expect(peek(a.key)).toBeUndefined();
+    expect(peek("tvdb:42:0")).toBeUndefined();
+    expect(sync.state).toEqual(state({ etag: "2", items: [updated, b] }));
+    expect(sync.state.items[1]).toBe(b);
+
+    sync.patch([a.key], { monitored: true });
+    const renamed = { ...updated, title: "Z" };
+    ws.message({ type: "patch", from: "2", etag: "3", upsert: [renamed], remove: [], errors: { radarr: "down" } });
+    expect(sockets).toHaveLength(1);
+    expect(states.map((s) => s.etag)).toEqual(["", "2", "", "3"]);
+    expect(synced).toHaveBeenLastCalledWith(state({ etag: "3", items: [b, renamed], errors: { radarr: "down" } }));
+    sync.destroy();
+  });
+
+  it("accepts a complete streamed patch covering several edits by upsert or removal", () => {
+    const a = item("tv:1", "Andor");
+    const b = item("tv:2", "Beacon");
+    const c = item("tv:3", "C");
+    const { sync, sockets, states } = setup(state({ items: [a, b] }));
+    sync.start();
+    sync.patch([a.key], { monitored: false });
+    const updated = { ...a, monitored: false };
+    sockets[0].message({ type: "batch", offset: 0, items: [updated] });
+    sync.patch([b.key], { monitored: false });
+    expect(states.map((s) => s.etag)).toEqual(["", ""]);
+    sockets[0].message({ type: "batch", offset: 1, items: [c], from: "1", etag: "2", remove: [b.key], errors: {} });
+    expect(sockets).toHaveLength(1);
+    expect(sync.state).toEqual(state({ etag: "2", items: [updated, c] }));
+  });
+
+  it("requests a snapshot when only one of several edited titles changed on the server", () => {
+    const a = item("tv:1", "Andor");
+    const b = item("tv:2", "Beacon");
+    const { sync, sockets, synced } = setup(state({ items: [a, b] }));
+    sync.start();
+    sync.patch([a.key], { monitored: false });
+    sync.patch([b.key], { monitored: false });
+    sync.patch([b.key], { monitored: true });
+    const updated = { ...a, monitored: false };
+    sockets[0].message({ type: "patch", from: "1", etag: "2", upsert: [updated], remove: [], errors: {} });
+    expect(synced).not.toHaveBeenCalled();
+    expect(sync.state.etag).toBe("");
+    expect(sockets[1].url).toBe("/live?since=");
+    sockets[1].message({ type: "snapshot", etag: "2", items: [updated, b], errors: {} });
+    expect(sync.state).toEqual(state({ etag: "2", items: [updated, b] }));
+  });
+
+  it("requires the pre-edit etag even if the patch covers the edited key", () => {
+    const { sync, sockets, synced } = setup();
+    sync.start();
+    sync.patch(["tv:1"], { monitored: false });
+    sockets[0].message({ type: "patch", from: "0", etag: "2", upsert: [], remove: ["tv:1"], errors: {} });
+    expect(synced).not.toHaveBeenCalled();
+    expect(sockets[1].url).toBe("/live?since=");
+  });
+
+  it("shows a local edit until an unrelated change forces a resync", () => {
     const { sync, sockets, states } = setup();
     sync.start();
     sockets[0].open();

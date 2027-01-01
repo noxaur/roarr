@@ -167,9 +167,13 @@ arrives in one message, a client holding an etag reconnects to resync.
 A client without an etag treats its upserts as the whole shelf. The server
 started empty, so it cannot name removals from an optimistic browser copy.
 
-An optimistic local edit clears the held etag, because the copy no longer
-matches any server state. The next patch or reconnect replaces it with a
-snapshot, so a guessed value can never be saved under a real etag.
+An optimistic edit clears the displayed and stored copy's etag. The socket
+keeps the last confirmed copy so one monitoring change need not reload the
+whole shelf. A patch from that version can replace or remove every edited
+title in one go. The browser applies it to the confirmed copy, so only server
+values get the new etag. A gap, an omitted edit or a disconnect still forces
+a full refresh. Otherwise an unrelated change could silently undo a pending
+edit or leave a guess under a real etag.
 
 ## Refresh
 
