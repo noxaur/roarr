@@ -159,7 +159,7 @@ export function ReleaseSheet(p: ReleaseSheetProps) {
   const unit = p.kind === "movie" ? "movie" : "episode";
   const cells = p.kind === "tv" ? p.cells : undefined;
 
-  const submit = async (releases: typeof picksToGrab, force = false) => {
+  const submit = useCallback(async (releases: typeof picksToGrab, force = false) => {
     const ids = new Set(releases.flatMap((r) => "release" in r ? r.fills : manualPick(r, p.wanted, p.kind).fills));
     setSubmitting(true);
     try {
@@ -167,7 +167,8 @@ export function ReleaseSheet(p: ReleaseSheetProps) {
     } finally {
       setSubmitting(false);
     }
-  };
+  }, [p, grabber]);
+  const force = useCallback((r: Release) => submit([r], true), [submit]);
   const { action, handlers } = useGetPress({
     hidden,
     run: () => {
@@ -325,7 +326,7 @@ export function ReleaseSheet(p: ReleaseSheetProps) {
               chosen={chosen.has(r.key)}
               onChoose={choose}
               busy={grabber.busy.has(r.key)}
-              onForce={busy ? undefined : () => submit([r], true)}
+              onForce={busy ? undefined : force}
               result={grabber.results.get(r.key)}
             />
           ))}
@@ -506,7 +507,7 @@ const Row = memo(function Row({
   chosen: boolean;
   onChoose: (key: string, on: boolean) => void;
   busy: boolean;
-  onForce?: () => void;
+  onForce?: (r: Release) => void;
   result?: GrabResult;
 }) {
   const onToggle = () => onExpand(open ? null : r.key);
@@ -647,7 +648,7 @@ const Row = memo(function Row({
             {result.rejections?.length ? `: ${result.rejections.join(", ")}` : ""}
           </span>
           {result.canForce && (
-            <Button variant="outline" size="sm" className="text-destructive" disabled={!onForce} onClick={onForce}>
+            <Button variant="outline" size="sm" className="text-destructive" disabled={!onForce} onClick={() => onForce?.(r)}>
               Download anyway
             </Button>
           )}

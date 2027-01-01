@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { toast } from "sonner";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ConfirmProvider } from "@/components/Confirm";
+import * as kit from "@/components/kit";
 import { api, type AutoResult, type MovieDetail, type Release, type SeriesDetail } from "@/lib/api";
 import { forget } from "@/lib/cache";
 import { Router } from "@/lib/router";
@@ -32,6 +33,7 @@ const show = {
 } as SeriesDetail;
 const movie = { id: 2, kind: "movie", tmdbId: 22, title: "Film", inLibrary: true } as MovieDetail;
 const single = { key: "single", title: "Single", covers: [3], indexers: ["indexer"], info: { title: "Show" }, score: 99, size: 800e6 } as Release;
+const fourth = { ...single, key: "fourth", title: "Fourth", covers: [4], score: 90 };
 const success = { ok: true, message: "sent" };
 const button = (selector: string) => document.querySelector<HTMLButtonElement>(selector)!;
 const get = () => button("aside button[data-size=lg]");
@@ -131,6 +133,35 @@ it("does not show a late movie pick while Auto is pending or confirmed", async (
   await act(async () => finish({ grabs: [{ release: "movie", fills: 1, result: success }], message: "sent", waitedMs: 0 }));
   expect(get().textContent).toBe("Got Film");
   expect(get().disabled).toBe(true);
+});
+
+it("skips rendering unchanged release coverage when changing a manual pick", async () => {
+  const strips = vi.spyOn(kit, "CellStrip");
+  await render(true, [single, fourth]);
+  await click(button("aside button[data-variant=outline][data-size=default]"));
+  const renderedFourthEpisode = () => strips.mock.calls.some(([{ cells }]) => cells[3] === "miss");
+  expect(renderedFourthEpisode()).toBe(true);
+  strips.mockClear();
+
+  await click(button('[aria-label="Select Single"]'));
+  expect(renderedFourthEpisode()).toBe(false);
+  const footer = button("[role=dialog] button[data-size=lg]");
+  expect(footer.textContent).toContain("Get 1 release");
+  await click(footer);
+  expect(api.grab).toHaveBeenCalledTimes(1);
+  expect(api.grab).toHaveBeenCalledWith(expect.objectContaining({ release: fourth, episodeIds: [4], force: false }));
+});
+
+it("forces only the declined release whose Download anyway button was pressed", async () => {
+  await render(true, [single, fourth]);
+  await click(button("aside button[data-variant=outline][data-size=default]"));
+  vi.mocked(api.grab).mockResolvedValue({ ok: false, message: "Declined", rejections: ["quality"], canForce: true });
+  await click(button("[role=dialog] button[data-size=lg]"));
+  const retries = [...document.querySelectorAll<HTMLButtonElement>("[role=dialog] button")].filter((b) => b.textContent === "Download anyway");
+  expect(retries).toHaveLength(2);
+  await click(retries[1]);
+  expect(api.grab).toHaveBeenCalledTimes(3);
+  expect(api.grab).toHaveBeenLastCalledWith(expect.objectContaining({ release: fourth, episodeIds: [4], force: true, watchFirst: true }));
 });
 
 it("checks the TV sheet's actual fills before deleting and grabbing", async () => {
