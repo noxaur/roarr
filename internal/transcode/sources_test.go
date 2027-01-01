@@ -298,36 +298,38 @@ func TestEmptyMountPointOnRestart(t *testing.T) {
 }
 
 func TestUnreadableVideoWaitsForAccess(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		m, _, path, f := setupConversion(t)
-		m.enc = EncSVT
-		if err := os.Chmod(path, 0); err != nil {
-			t.Fatal(err)
-		}
-		if file, err := os.Open(path); err == nil {
-			file.Close()
-			t.Skip("cannot simulate permission failure")
-		}
-		probe := f.probes[path]
-		delete(f.probes, path)
-		ctx, cancel := context.WithCancel(t.Context())
-		defer func() { cancel(); m.Wait() }()
-		go m.Loop(ctx)
-		time.Sleep(31 * time.Second)
-		synctest.Wait()
-		if st := m.Summary(); st.Counts.Queued != 1 || st.Jobs[0].Message != storageWait || len(f.names) != 1 {
-			t.Fatalf("expected a single failed probe, still waiting: %+v, calls=%v", st, f.names)
-		}
-		if err := os.Chmod(path, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		f.probes[path] = probe
-		time.Sleep(16 * time.Second)
-		synctest.Wait()
-		if st := m.Status(); st.Counts.Done != 1 {
-			t.Fatalf("did not retry after access restored: %+v", st)
-		}
-	})
+	m, _, path, f := setupConversion(t)
+	m.enc = EncSVT
+	if err := os.Chmod(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	if file, err := os.Open(path); err == nil {
+		file.Close()
+		t.Skip("cannot simulate permission failure")
+	}
+	probe := f.probes[path]
+	delete(f.probes, path)
+	run := func() {
+		m.startReady(t.Context())
+		m.workers.Wait()
+	}
+	run()
+	for range 2 {
+		m.checkSources(t.Context(), 0)
+		run()
+	}
+	if st := m.Summary(); st.Counts.Queued != 1 || st.Jobs[0].Message != storageWait || len(f.names) != 1 {
+		t.Fatalf("expected a single failed probe, still waiting: %+v, calls=%v", st, f.names)
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.probes[path] = probe
+	m.checkSources(t.Context(), 0)
+	run()
+	if st := m.Status(); st.Counts.Done != 1 {
+		t.Fatalf("did not retry after access restored: %+v", st)
+	}
 }
 
 func TestMountMarkerIsNotEvidenceOfMedia(t *testing.T) {
