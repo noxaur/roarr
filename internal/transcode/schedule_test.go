@@ -66,6 +66,7 @@ func TestPauseSuspendsAndResumes(t *testing.T) {
 			t.Errorf("pause: %d suspends, status %+v", f.proc.suspends, m.Status())
 		}
 		m.SetPaused(false)
+		m.workers.Wait()
 		if f.proc.resumes != 1 || m.Status().Jobs[0].Paused {
 			t.Errorf("resume: %d resumes", f.proc.resumes)
 		}
@@ -85,6 +86,7 @@ func TestPauseBeforeStartSuspendsAtOnce(t *testing.T) {
 			t.Errorf("%d suspends when ffmpeg started, want 1", f.proc.suspends)
 		}
 		m.SetPaused(false)
+		m.workers.Wait()
 	}
 	m.process(context.Background(), j, m.opts, EncSVT)
 	if j.State != Done {

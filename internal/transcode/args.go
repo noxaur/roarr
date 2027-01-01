@@ -18,15 +18,16 @@ const (
 
 // Options is the converter's tuning.
 type Options struct {
-	Enabled     bool
-	Mode        string
-	Concurrency int
-	Nice        int
-	CRF         int // 0 = automatic from the resolution
-	Preset      int
-	FilmGrain   int      // 0 = off
-	MinSavings  int      // percent
-	Schedule    []Window // when conversion may run; empty = any time
+	Enabled      bool
+	Mode         string
+	Concurrency  int
+	Nice         int
+	CRF          int // 0 = automatic from the resolution
+	Preset       int
+	FilmGrain    int      // 0 = off
+	MinSavings   int      // percent
+	Schedule     []Window // when conversion may run; empty = any time
+	LibraryRoots []string // possible mount points, in local paths
 }
 
 // AutoCRF picks a quality level for a picture size. SVT-AV1's CRF scale is

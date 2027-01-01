@@ -128,7 +128,7 @@ func TestDeletePrunesEmptyFoldersUpToTheRoot(t *testing.T) {
 	write(t, p, "film")
 	_ = st.Put(FileRecord{TitleKey: m.Key(), Path: p, Size: 4})
 	res, err := im.Delete([]string{p, p})
-	if err != nil || len(res.Deleted) != 1 || res.Deleted[0].Path != p {
+	if err != nil || len(res.Deleted) != 1 || res.Deleted[0].Path != p || !res.Removed[p] {
 		t.Fatalf("%+v, %v", res, err)
 	}
 	if exists(filepath.Dir(p)) {
@@ -139,7 +139,7 @@ func TestDeletePrunesEmptyFoldersUpToTheRoot(t *testing.T) {
 	}
 	// A record whose file is already gone is forgotten without an error.
 	_ = st.Put(FileRecord{TitleKey: m.Key(), Path: p})
-	if res, err := im.Delete([]string{p}); err != nil || len(res.Deleted) != 1 || len(res.Refused) != 0 {
+	if res, err := im.Delete([]string{p}); err != nil || len(res.Deleted) != 1 || len(res.Refused) != 0 || len(res.Removed) != 0 {
 		t.Fatalf("missing file: %+v, %v", res, err)
 	}
 }

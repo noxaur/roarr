@@ -152,7 +152,10 @@ Safety rules:
 - Sidecar files that roarr did not place (for example, subtitles you
   added) stay.
 - Folders that are empty after the delete are removed, up to the library
-  folder. The library folder itself stays.
+  folder. The library folder itself stays. A successful video unlink also
+  retires its conversion before another import can reuse the path. An
+  already absent video can be forgotten by the library, but gives the
+  converter no proof that the storage is online.
 - `removeTorrent` keeps a torrent if any other library file still uses it.
   Cleanup checks only matching paths and treats only a definite absence
   as missing. Active jobs protect both possible IDs of a hybrid torrent.

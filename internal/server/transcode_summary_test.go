@@ -64,4 +64,18 @@ func TestTranscodeSummary(t *testing.T) {
 			}
 		}
 	}
+	removed := map[string]bool{}
+	for _, j := range full.Jobs {
+		removed[j.Path] = true
+	}
+	m.SourcesRemoved(removed)
+	for _, query := range []string{"/pause?summary=1", "/resume?summary=1"} {
+		st := request("POST", query)
+		if st.Counts.Skipped != 25 || len(st.Jobs) != 0 || st.Counts.Queued != 0 || st.Paused != (query == "/pause?summary=1") {
+			t.Fatalf("unexpected action response: %+v", st)
+		}
+	}
+	if len(request("GET", "?kind=tv&titleId=7").Jobs) != 0 || len(request("GET", "").Jobs) != 25 {
+		t.Fatal("retired jobs must only appear in history")
+	}
 }

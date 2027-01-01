@@ -28,11 +28,11 @@ moving the original aside.
 
 The native after-import hook runs before a torrent finishes seeding. A
 permanent skip at that point would rule out nearly every hardlink import.
-For a recorded native hardlink, keep the job queued and check the link
-count again after five minutes. This leaves other jobs free to run and
-requires no notification from qBittorrent, whose deletion is asynchronous.
-Only the delay lives in memory. A restart can safely check again, and
-waiting on a pack need not rewrite the queue for every file on each poll.
+For a recorded native hardlink, the existing queue checks can read the
+link count from the same file metadata used to check for removals. This
+keeps the worker free until the library has the only link, even across
+a restart. A qBittorrent acknowledgement alone cannot tell us when the
+download link is gone because deletion is asynchronous.
 
 A fixed amount of sampling costs too much on short clips. For long titles,
 video track statistics or three bounded packet reads can rule out compact
@@ -89,6 +89,33 @@ aside for recovery before a new queue can replace them.
 An import reported during a conversion can be an upgrade at the same path.
 The worker checks the file again when it exits. It queues a replacement
 only if the path no longer holds the input or the result it installed.
+
+## Keeping the queue current
+
+Pause holds encoding. Imports and removals still arrive, so waiting for
+the next encode to discover missing files would leave stale jobs on title
+pages indefinitely. After swap recovery, a separate worker checks a
+rotating batch of up to 64 queued paths every 15 seconds. Slow storage
+stays off the scheduler and the status request path. A new import or
+attempt invalidates any outstanding observation of that path.
+
+Two passes must find the entry absent in the same accessible directory,
+with no swap backup. A broken link or a changed or inaccessible parent
+leaves work waiting. At startup, an unmounted library can still contain
+marker files. If the parent itself is a configured root, require a video
+in a bounded sample of its entries before trusting an absence there.
+Native deletion supplies direct evidence even when it prunes the parent.
+Saving that evidence before waiting for a worker to exit lets crash
+recovery finish the cleanup. Confirmed removals become skips. They age
+out first at the history limit so a backlog cannot bury earlier errors
+or displace records needed for recovery. Lifetime savings are independent
+of history retention.
+
+Admin's summary and title indicators show only pending jobs. The full
+response retains history, fetched when requested. A pause or resume
+supersedes earlier polls so a delayed response cannot undo the user's
+action on screen. The manual hold is independent of playback and schedule
+holds, which can still prevent work after Resume.
 
 ## The swap: move aside, link in, delete last
 
@@ -172,7 +199,12 @@ leaves the job queued until it can try again before encoding.
 One hardware worker limits competition for the video engine. CPU niceness
 alone cannot protect playback. When Jellyfin can report sessions, playback
 and a failed session check both use the existing pause and schedule hold.
-A full encode can resume in place. Timed trials and samples would expire
+A suspended encoder can retain an open handle to a deleted or replaced
+file. Periodic checks and a final check before resuming compare its input
+with the current path using the same identity test as the swap. If that
+fails, the worker stops and cleans up before the path is eligible again.
+This keeps a replacement from inheriting stale progress or output.
+Timed trials and samples would expire
 while suspended, so they restart, as do jobs on platforms without process
 suspension. Playback is checked again after detection because an import
 can arrive while the trial runs.

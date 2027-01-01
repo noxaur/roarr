@@ -62,6 +62,8 @@ func (im *Importer) rootOf(titleKey string) string {
 
 // DeleteResult says what Delete removed.
 type DeleteResult struct {
+	// Only successful unlinks prove removal to the conversion queue.
+	Removed map[string]bool `json:"-"`
 	// Deleted are the videos removed from the library (or already gone).
 	Deleted []FileRecord `json:"deleted"`
 	// Subtitles are the subtitle files removed with them.
@@ -78,7 +80,7 @@ type DeleteResult struct {
 func (im *Importer) Delete(paths []string) (DeleteResult, error) {
 	im.mu.Lock()
 	defer im.mu.Unlock()
-	res := DeleteResult{Refused: map[string]string{}}
+	res := DeleteResult{Removed: map[string]bool{}, Refused: map[string]string{}}
 	pending := make(map[string]FileRecord, len(paths))
 	var forget []string
 	for _, p := range paths {
@@ -108,17 +110,21 @@ func (im *Importer) Delete(paths []string) (DeleteResult, error) {
 	var failed []FileRecord
 	for _, p := range forget {
 		rec := pending[p]
-		if err := removeFile(p); err != nil {
+		removed, err := removeFile(p)
+		if err != nil {
 			res.Refused[p] = err.Error()
 			failed = append(failed, rec)
 			continue
+		}
+		if removed {
+			res.Removed[p] = true
 		}
 		root := im.rootOf(rec.TitleKey)
 		for _, s := range rec.Subtitles {
 			if InsideRoot(root, s) != nil {
 				continue
 			}
-			if err := removeFile(s); err == nil {
+			if _, err := removeFile(s); err == nil {
 				res.Subtitles = append(res.Subtitles, s)
 			}
 		}
@@ -140,20 +146,18 @@ func (im *Importer) Delete(paths []string) (DeleteResult, error) {
 
 // removeFile deletes a regular file or a link. A missing file is not an
 // error: it is already gone.
-func removeFile(p string) error {
+func removeFile(p string) (bool, error) {
 	st, err := os.Lstat(p)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return nil
-	case err != nil:
-		return err
-	case st.IsDir():
-		return fmt.Errorf("%s is a folder", p)
+	if err == nil {
+		if st.IsDir() {
+			return false, fmt.Errorf("%s is a folder", p)
+		}
+		err = os.Remove(p)
 	}
-	if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
 	}
-	return nil
+	return err == nil, err
 }
 
 // pruneEmpty removes dir and its parents while they are empty and below

@@ -1,4 +1,6 @@
 import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { Button as Action } from "@ui-sdk/react/button";
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@ui-sdk/react/collapsible";
 import { ChevronRight, Pause, Play, Plus, X } from "lucide-react";
 import { api, type Blocked, type ImportsSummary, type NativeJobSummary, type ScheduleWindow, type Settings, type TakeoverPlan, type TakeoverState, type TranscodeJob, type TranscodeStatus, type VerifyList } from "@/lib/api";
 import { toast } from "sonner";
@@ -20,22 +22,41 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 type Edit = { s: Settings; locked: Record<string, boolean>; update: (f: (x: Settings) => void) => void };
 
 /** Polls an endpoint while the tab is open. The setter takes a fresher answer, such as one from an action. */
-function usePoll<T>(load: () => Promise<T>, ms: number) {
+function usePoll<T>(load: (() => Promise<T>) | null, ms: number) {
   const [v, setV] = useState<T | null>(null);
+  const [stale, setStale] = useState(false);
+  const revision = useRef(0);
+  const replace = useCallback((next: React.SetStateAction<T | null>) => {
+    revision.current++;
+    setV(next);
+  }, []);
   useEffect(() => {
-    let stop = false;
-    const tick = () =>
-      load()
-        .then((x) => !stop && setV(x))
-        .catch(() => {});
+    if (!load) return;
+    let loading = false;
+    const tick = async () => {
+      if (loading) return;
+      loading = true;
+      const request = revision.current;
+      try {
+        const next = await load();
+        if (request === revision.current) {
+          setV(next);
+          setStale(false);
+        }
+      } catch {
+        if (request === revision.current) setStale(true);
+      } finally {
+        loading = false;
+      }
+    };
     tick();
     const t = setInterval(() => !document.hidden && tick(), ms);
     return () => {
-      stop = true;
+      revision.current++;
       clearInterval(t);
     };
   }, [load, ms]);
-  return [v, setV] as const;
+  return [v, replace, stale] as const;
 }
 
 function PathMap({ value, locked, placeholder, onChange }: { value?: string; locked?: boolean; placeholder: string; onChange: (v: string) => void }) {
@@ -388,81 +409,105 @@ export function TranscodeTab({ s, locked, update }: Edit) {
   const mode = t.mode || "software";
   const hardware = mode !== "software";
   const floor = hardware ? 25 : 0;
-  const [st, setSt] = usePoll(api.transcodeSummary, 3000);
+  const [history, setHistory] = useState(false);
+  const [all, setAll] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const full = history || all;
+  const [st, setSt, stale] = usePoll(busy ? null : full ? api.transcode : api.transcodeSummary, 3000);
+  useEffect(() => {
+    if (st && st.counts.queued + st.counts.running <= Math.max(5, st.counts.running)) setAll(false);
+  }, [st]);
+  const toggle = async () => {
+    if (!st || busy) return;
+    setBusy(true);
+    try {
+      setSt(await api.transcodePause(!st.paused, { summary: !full }));
+    } catch (e) {
+      toast.error(errText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
   const set = (f: (x: Settings["transcode"]) => void) => update((x) => f(x.transcode));
 
   return (
     <>
-      <SectionHead title="Conversion" className="mb-3">
-        {st && (st.mode ?? "software") === mode && (
-          <span className={cn("min-w-0 text-[12px] wrap-anywhere", st.error ? "text-miss" : "text-muted-foreground")}>
-            {st.error || st.encoder || (!st.enabled ? "Check runs when enabled" : st.held ? "Waiting to check encoder" : "Checking encoder…")}
-          </span>
-        )}
+      {stale && <Notice>Couldn’t refresh conversion status. Retrying…</Notice>}
+      {st ? (
+        <TranscodeQueue st={st} toggle={toggle} all={all} setAll={setAll} history={history} setHistory={setHistory} />
+      ) : !stale && <p className="meta">Checking queue…</p>}
+      <SectionHead title="Settings" className="mt-8 mb-3">
+        {st && (st.mode ?? "software") === mode && st.encoder && <span className="meta">{st.encoder}</span>}
       </SectionHead>
       <Field label="Convert imports">
         <Toggle checked={t.enabled} locked={locked.TRANSCODE} onChange={(b) => set((x) => (x.enabled = b))}>
           Replace originals with smaller files
         </Toggle>
       </Field>
-      <Field label="Conversion mode">
-        <div className="flex items-center gap-2">
-          <Select value={mode} disabled={locked.TRANSCODE_MODE} onValueChange={(v) => set((x) => (x.mode = v))}>
-            <SelectTrigger className="min-w-0 max-w-full bg-card">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {!CONVERSION_MODES.some(([key]) => key === mode) && <SelectItem value={mode} disabled>Unknown mode ({mode})</SelectItem>}
-              {CONVERSION_MODES.map(([key, label]) => <SelectItem key={key} value={key}>{label}</SelectItem>)}
-            </SelectContent>
-          </Select>
-          {locked.TRANSCODE_MODE && <EnvLock />}
-        </div>
-        {hardware && (
-          <p className="meta mt-2">
-            Choose formats your devices can play directly. roarr tries hardware in the order shown and never falls back to software.
-          </p>
-        )}
-      </Field>
-      {hardware ? (
-        <Field label="Eligible files">
-          <p className="text-sm">High-bitrate MKVs of at least 15 minutes with progressive 8-bit SDR H.264 video.</p>
-        </Field>
-      ) : (
-        <Field label="Quality" hint="CRF 0 = per resolution. Preset 1 slowest, 13 fastest.">
-          <div className="flex flex-wrap gap-x-6 gap-y-2">
-            <Num label="CRF" value={t.crf} min={0} max={63} unit="CRF" disabled={locked.TRANSCODE_CRF} onChange={(n) => set((x) => (x.crf = n))} />
-            <Num label="Preset" value={t.preset} min={1} max={13} unit="preset" disabled={locked.TRANSCODE_PRESET} onChange={(n) => set((x) => (x.preset = n))} />
-            <Num label="Film grain" value={t.filmGrain} min={0} max={50} unit="grain" disabled={locked.TRANSCODE_FILM_GRAIN} onChange={(n) => set((x) => (x.filmGrain = n))} />
-          </div>
-        </Field>
-      )}
-      <Field label="Minimum savings">
-        <Num value={Math.max(floor, t.minSavings)} min={floor} max={90} unit="%" disabled={locked.TRANSCODE_MIN_SAVINGS} onChange={(n) => set((x) => (x.minSavings = n))} />
-        {hardware && (
-          <p className="meta mt-2">
-            Samples must predict at least {Math.max(35, t.minSavings)}% savings. The whole file must shrink by at least {Math.max(floor, t.minSavings)}%.
-          </p>
-        )}
-      </Field>
-      <Field label="Load" hint="Nice 0 to 19.">
-        <div className="flex flex-wrap gap-x-6 gap-y-2">
-          {!hardware && <Num label="Concurrency" value={t.concurrency} min={1} max={8} unit="at once" disabled={locked.TRANSCODE_CONCURRENCY} onChange={(n) => set((x) => (x.concurrency = n))} />}
-          <Num label="Nice" value={t.nice} min={0} max={19} unit="nice" disabled={locked.TRANSCODE_NICE} onChange={(n) => set((x) => (x.nice = n))} />
-        </div>
-        {hardware && (
-          <p className="meta mt-2">
-            One file at a time. {s.jellyfin.url && s.jellyfin.apiKey ? "roarr waits for Jellyfin playback to finish." : "Schedule conversion outside playback hours."}
-          </p>
-        )}
-      </Field>
-      <Field label={st?.zone ? `Schedule (${st.zone})` : "Schedule"} hint="Convert only inside these hours, in server time. No windows = any time. A window that ends before it starts runs past midnight.">
-        <Schedule value={t.schedule ?? []} onChange={(w) => set((x) => (x.schedule = w))} />
-      </Field>
-      <Field label="Path map" hint="Sonarr/Radarr path = roarr path">
-        <PathMap value={t.pathMap} locked={locked.TRANSCODE_PATH_MAP} placeholder="/tv=/media/tv,/movies=/media/movies" onChange={(p) => set((x) => (x.pathMap = p))} />
-      </Field>
-      {st && <TranscodeQueue st={st} onChange={setSt} />}
+      <Collapsible className="border-t">
+        <CollapsibleTrigger className={disclosure}>
+          <ChevronRight /> Advanced settings
+        </CollapsibleTrigger>
+        <CollapsiblePanel>
+          <Field label="Conversion mode">
+            <div className="flex items-center gap-2">
+              <Select value={mode} disabled={locked.TRANSCODE_MODE} onValueChange={(v) => set((x) => (x.mode = v))}>
+                <SelectTrigger className="min-w-0 max-w-full bg-card">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {!CONVERSION_MODES.some(([key]) => key === mode) && <SelectItem value={mode} disabled>Unknown mode ({mode})</SelectItem>}
+                  {CONVERSION_MODES.map(([key, label]) => <SelectItem key={key} value={key}>{label}</SelectItem>)}
+                </SelectContent>
+              </Select>
+              {locked.TRANSCODE_MODE && <EnvLock />}
+            </div>
+            {hardware && (
+              <p className="meta mt-2">
+                Choose formats your devices can play directly. roarr tries hardware in the order shown and never falls back to software.
+              </p>
+            )}
+          </Field>
+          {hardware ? (
+            <Field label="Eligible files">
+              <p className="text-sm">High-bitrate MKVs of at least 15 minutes with progressive 8-bit SDR H.264 video.</p>
+            </Field>
+          ) : (
+            <Field label="Quality" hint="CRF 0 = per resolution. Preset 1 slowest, 13 fastest.">
+              <div className="flex flex-wrap gap-x-6 gap-y-2">
+                <Num label="CRF" value={t.crf} min={0} max={63} unit="CRF" disabled={locked.TRANSCODE_CRF} onChange={(n) => set((x) => (x.crf = n))} />
+                <Num label="Preset" value={t.preset} min={1} max={13} unit="preset" disabled={locked.TRANSCODE_PRESET} onChange={(n) => set((x) => (x.preset = n))} />
+                <Num label="Film grain" value={t.filmGrain} min={0} max={50} unit="grain" disabled={locked.TRANSCODE_FILM_GRAIN} onChange={(n) => set((x) => (x.filmGrain = n))} />
+              </div>
+            </Field>
+          )}
+          <Field label="Minimum savings">
+            <Num value={Math.max(floor, t.minSavings)} min={floor} max={90} unit="%" disabled={locked.TRANSCODE_MIN_SAVINGS} onChange={(n) => set((x) => (x.minSavings = n))} />
+            {hardware && (
+              <p className="meta mt-2">
+                Samples must predict at least {Math.max(35, t.minSavings)}% savings. The whole file must shrink by at least {Math.max(floor, t.minSavings)}%.
+              </p>
+            )}
+          </Field>
+          <Field label="Load" hint="Nice 0 to 19.">
+            <div className="flex flex-wrap gap-x-6 gap-y-2">
+              {!hardware && <Num label="Concurrency" value={t.concurrency} min={1} max={8} unit="at once" disabled={locked.TRANSCODE_CONCURRENCY} onChange={(n) => set((x) => (x.concurrency = n))} />}
+              <Num label="Nice" value={t.nice} min={0} max={19} unit="nice" disabled={locked.TRANSCODE_NICE} onChange={(n) => set((x) => (x.nice = n))} />
+            </div>
+            {hardware && (
+              <p className="meta mt-2">
+                One file at a time. {s.jellyfin.url && s.jellyfin.apiKey ? "roarr waits for Jellyfin playback to finish." : "Schedule conversion outside playback hours."}
+              </p>
+            )}
+          </Field>
+          <Field label={st?.zone ? `Schedule (${st.zone})` : "Schedule"} hint="Convert only inside these hours, in server time. No windows = any time. A window that ends before it starts runs past midnight.">
+            <Schedule value={t.schedule ?? []} onChange={(w) => set((x) => (x.schedule = w))} />
+          </Field>
+          <Field label="Path map" hint="Sonarr/Radarr path = roarr path">
+            <PathMap value={t.pathMap} locked={locked.TRANSCODE_PATH_MAP} placeholder="/tv=/media/tv,/movies=/media/movies" onChange={(p) => set((x) => (x.pathMap = p))} />
+          </Field>
+        </CollapsiblePanel>
+      </Collapsible>
     </>
   );
 }
@@ -558,58 +603,93 @@ function TimeSelect({ label, value, times: base, onChange }: { label: string; va
   );
 }
 
-const ORDER: Record<string, number> = { running: 0, queued: 1, failed: 2, done: 3, skipped: 4 };
+const disclosure = "flex w-full cursor-pointer items-center gap-2 py-4 text-left text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring [&>svg]:size-4 [&>svg]:text-muted-foreground aria-expanded:[&>svg]:rotate-90";
 
-function TranscodeQueue({ st, onChange }: { st: TranscodeStatus; onChange: (st: TranscodeStatus) => void }) {
-  // Older servers ignore summary=1 and return the full queue in history order.
-  const jobs = [...(st.jobs ?? [])].sort((a, b) => ORDER[a.state] - ORDER[b.state]);
+function TranscodeQueue({ st, toggle, all, setAll, history, setHistory }: {
+  st: TranscodeStatus;
+  toggle: () => Promise<void>;
+  all: boolean;
+  setAll: (open: boolean) => void;
+  history: boolean;
+  setHistory: (open: boolean) => void;
+}) {
+  const [filter, setFilter] = useState("all");
   const c = st.counts;
-  const [busy, setBusy] = useState(false);
+  const total = c.queued + c.running;
+  const pending = st.jobs.filter(isPending);
+  const finished = st.jobs.filter((j) => !isPending(j));
+  const entries = finished.filter((j) => filter === "all" || filter === j.state);
   const hold = holdText(st);
-  const toggle = () => {
-    setBusy(true);
-    api
-      .transcodePause(!st.paused, { summary: true })
-      .then(onChange)
-      .catch((e) => toast.error(errText(e)))
-      .finally(() => setBusy(false));
-  };
+  const suspended = pending.filter((j) => j.paused).length;
+  const preview = Math.max(5, c.running);
+  const status = !st.enabled ? "Off" : hold || (st.error ? "Unavailable" : c.running ? "Converting" : total ? "Waiting" : "Ready");
   return (
-    <section className="mt-8">
-      <SectionHead title="Queue" className="mb-3">
-        {hold && <State className="min-w-0 wrap-anywhere whitespace-normal" tone={st.held ? "miss" : "live"}>{hold}</State>}
-        <Button variant="outline" size="sm" className="ml-auto" disabled={busy || !st.enabled} onClick={toggle}>
+    <section>
+      <SectionHead title="Conversion" className="mb-2">
+        <State className="min-w-0 wrap-anywhere whitespace-normal" tone={!st.enabled ? "none" : st.held ? "miss" : c.running ? "live" : "none"}>
+          {status}
+        </State>
+        <Action render={<Button variant="outline" size="sm" className="ml-auto" />} disabled={!st.enabled} onClick={toggle} aria-label={st.paused ? "Resume" : "Pause"}>
           {st.paused ? <Play /> : <Pause />}
           <SameWidth shown={st.paused ? "Resume" : "Pause"} other={st.paused ? "Pause" : "Resume"} />
-        </Button>
+        </Action>
       </SectionHead>
-      <div className="mb-3 flex flex-wrap gap-x-6 gap-y-1">
-        <Figure value={c.running} label="running" tone={c.running ? "live" : undefined} />
-        <Figure value={c.queued} label="queued" />
-        <Figure value={c.done} label="done" />
-        <Figure value={c.skipped} label="kept original" />
-        <Figure value={c.failed} label="failed" tone={c.failed ? "bad" : undefined} />
-        <Figure value={bytes(st.bytesSaved) === "—" ? "0" : bytes(st.bytesSaved)} label="file size saved" tone={st.bytesSaved ? "have" : undefined} />
-      </div>
-      {jobs.length === 0 && <p className="meta border-t py-4">Nothing converted yet.</p>}
-      {jobs.slice(0, 20).map((j) => (
-        <TranscodeRow key={j.id} j={j} />
-      ))}
+      {st.error && <Notice className="my-3">{st.error}</Notice>}
+      <p className="meta mb-4">
+        {!st.enabled ? "Enable conversion to process imports." : st.paused
+          ? total ? "Resume continues the queue when the schedule and playback allow." : "Resume allows future imports to convert."
+          : "Pause holds current and future conversions until you resume."}
+      </p>
+      {total ? (
+        <>
+          <div className="mb-3 flex flex-wrap gap-x-6 gap-y-1">
+            {c.running > suspended && <Figure value={c.running - suspended} label="in progress" tone="live" />}
+            {suspended > 0 && <Figure value={suspended} label="paused" tone="miss" />}
+            <Figure value={c.queued} label="queued" />
+          </div>
+          {(all ? pending : pending.slice(0, preview)).map((j) => <TranscodeRow key={j.id} j={j} />)}
+          {total > preview && (
+            <Button variant="ghost" size="sm" className="mb-3" onClick={() => setAll(!all)}>
+              {all ? "Show fewer" : `Show all ${total} files`}
+            </Button>
+          )}
+        </>
+      ) : <p className="border-t py-4 text-sm">Queue is empty.</p>}
+      <Collapsible open={history} onOpenChange={setHistory} className="border-y">
+        <CollapsibleTrigger className={disclosure}>
+          <ChevronRight /> History
+          {st.bytesSaved > 0 && <span className="meta ml-auto">{bytes(st.bytesSaved)} saved</span>}
+        </CollapsibleTrigger>
+        <CollapsiblePanel className="pb-3">
+          <Segmented label="Conversion history" value={filter} onChange={setFilter} options={[
+            ["all", "All"], ["done", `${c.done} converted`], ["skipped", `${c.skipped} skipped`], ["failed", `${c.failed} failed`],
+          ]} />
+          <div className="mt-3 max-h-96 overflow-y-auto">
+            {finished.length < c.done + c.failed + c.skipped ? <p className="meta py-3">Loading history…</p>
+              : finished.length === 0 ? <p className="meta py-3">No past conversions.</p>
+              : entries.length === 0 ? <p className="meta py-3">No matching conversions.</p>
+              : entries.map((j) => <TranscodeRow key={j.id} j={j} />)}
+          </div>
+        </CollapsiblePanel>
+      </Collapsible>
     </section>
   );
 }
 
 function TranscodeRow({ j }: { j: TranscodeJob }) {
-  const tone: Tone = j.state === "failed" ? "bad" : j.state === "done" ? "have" : isPending(j) ? "live" : "none";
+  const tone: Tone = j.state === "failed" ? "bad" : j.state === "done" ? "have" : j.paused ? "miss" : j.state === "running" ? "live" : "none";
   const share = savedShare(j);
   return (
     <div className="grid grid-cols-[10px_minmax(0,1fr)_auto] items-center gap-x-3 border-t py-3 md:grid-cols-[10px_minmax(0,1fr)_200px]">
       <Dot tone={tone} pulse={j.state === "running" && !j.paused} />
       <div className="min-w-0">
-        <div className="truncate text-[14px]">{j.title || baseName(j.path)}</div>
-        <div className="truncate font-mono text-[11px] text-muted-foreground" title={j.path}>
-          {baseName(j.path)}
-        </div>
+        <div className="truncate text-[14px]" title={j.path}>{j.title || baseName(j.path)}</div>
+        {j.title && j.title !== baseName(j.path) && (
+          <div className="truncate font-mono text-[11px] text-muted-foreground" title={j.path}>
+            {baseName(j.path)}
+          </div>
+        )}
+        {j.finishedAt && <div className="meta mt-1">{ago(j.finishedAt)}</div>}
         {j.encoder && j.state !== "queued" && (
           <div className="meta mt-1">
             {j.encoder}{j.predictedSavings != null && ` · ${j.predictedSavings.toFixed(1)}% predicted savings`}
@@ -624,7 +704,7 @@ function TranscodeRow({ j }: { j: TranscodeJob }) {
               <span className="text-muted-foreground">{j.paused ? "paused" : (j.speed ?? "")}</span>
               <span>{j.percent.toFixed(0)}%</span>
             </div>
-            <Bar label="Encoding" value={j.percent / 100} segments={32} stretch className="mt-2" />
+            <Bar label="Encoding" tone={j.paused ? "miss" : "live"} value={j.percent / 100} segments={16} stretch className="mt-2" />
           </>
         ) : j.state === "done" ? (
           <span className="text-have">
@@ -632,7 +712,7 @@ function TranscodeRow({ j }: { j: TranscodeJob }) {
             {share > 0 && <span className="text-muted-foreground"> −{Math.round(share * 100)}%</span>}
           </span>
         ) : (
-          <span className={j.state === "failed" ? "text-bad" : "text-muted-foreground"}>{j.state === "skipped" ? "kept original" : j.state}</span>
+          <span className={j.state === "failed" ? "text-bad" : "text-muted-foreground"}>{j.state === "queued" && j.message ? "waiting" : j.state}</span>
         )}
       </div>
     </div>
