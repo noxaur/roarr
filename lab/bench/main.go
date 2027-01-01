@@ -359,9 +359,11 @@ func streamSearch(u string, a *arrival) (cached, failed int, err error) {
 
 func (tr *streamTiming) plan() (pick, full time.Duration, marks []mark) {
 	seen := map[string]release.Option{}
+	allowed := release.WithinSelection(tr.Wanted)
 	for _, b := range tr.Updates {
 		before := len(seen)
 		for _, r := range b.Options {
+			r.Rejected = r.Rejected || !allowed(r.Covers)
 			seen[r.Key] = r // A cross-post can improve a previous result.
 		}
 		marks = append(marks, mark{b.At, len(seen) - before})
