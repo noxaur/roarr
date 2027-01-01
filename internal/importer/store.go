@@ -61,6 +61,7 @@ type Store struct {
 	d    storeData
 
 	filesByTitle         map[string]map[string]*FileRecord
+	episodeNames         episodeNameCache
 	episodesPending      bool
 	upgradeChecksPending bool
 }

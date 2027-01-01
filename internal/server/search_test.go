@@ -311,13 +311,26 @@ func TestColdSeriesSearch(t *testing.T) {
 
 func TestSearchReportsColdIndexerFailureOnce(t *testing.T) {
 	var lists atomic.Int32
+	statusStarted, statusCanceled := make(chan struct{}), make(chan struct{})
 	roarr := newSearchServer(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v3/movie/lookup":
 			io.WriteString(w, `[{"title":"The Matrix","tmdbId":603}]`)
 		case "/api/v1/indexer":
 			lists.Add(1)
+			select {
+			case <-statusStarted:
+			case <-t.Context().Done():
+				return
+			}
 			http.Error(w, "catalog unavailable", http.StatusServiceUnavailable)
+		case "/api/v1/indexerstatus":
+			close(statusStarted)
+			select {
+			case <-r.Context().Done():
+				close(statusCanceled)
+			case <-t.Context().Done():
+			}
 		default:
 			io.WriteString(w, "[]")
 		}
@@ -328,8 +341,13 @@ func TestSearchReportsColdIndexerFailureOnce(t *testing.T) {
 	}
 	defer res.Body.Close()
 	body, err := io.ReadAll(res.Body)
-	if err != nil || !strings.Contains(string(body), "catalog unavailable") || lists.Load() != 1 {
+	if err != nil || !strings.Contains(string(body), "prowlarr: HTTP 503: catalog unavailable") || lists.Load() != 1 {
 		t.Fatalf("%d indexer reads, response %s, %v", lists.Load(), body, err)
+	}
+	select {
+	case <-statusCanceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("failed indexer list left the status request running")
 	}
 }
 
