@@ -315,8 +315,9 @@ func ParseInSeason(raw string, season int) Info {
 
 	flat := sepRe.ReplaceAllString(s, " ")
 
-	for _, r := range flagRules {
-		if r.re.MatchString(flat) {
+	candidates := flagCandidates(flat)
+	for n, r := range flagRules {
+		if candidates&(1<<n) != 0 && r.re.MatchString(flat) {
 			r.set(&info)
 		}
 	}
