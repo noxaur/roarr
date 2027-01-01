@@ -238,7 +238,7 @@ func EpisodesOf(rel string, pack release.Info, show release.Show, anime bool) (s
 		dirSeason = pack.Seasons[0]
 	}
 	info := release.ParseInSeason(base, dirSeason)
-	if len(info.Seasons) > 1 || info.Complete || info.FullSeason {
+	if info.Unseasoned && dirSeason < 0 && !anime || len(info.Seasons) > 1 || info.Complete || info.FullSeason {
 		return 0, nil, false // a placement represents specific episodes in one season
 	}
 	switch {

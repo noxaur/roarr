@@ -95,6 +95,83 @@ func Covers(i Info, s Show) []int {
 	return slices.Compact(out)
 }
 
+// Selectable returns only complete, unambiguous plans. Covers also
+// serves the file matcher, which can use partial evidence during import.
+func Selectable(i Info, s Show) []int {
+	if i.Sample || i.Bundle != "" || (i.ScopeIssue != "" && !(i.ScopeIssue == needsTitle && TitleMatches(i.Title, s.Titles, s.Year))) ||
+		(s.Partial && (i.Complete || i.WholeSeries || i.FullSeason || len(i.Seasons) > 1)) {
+		return nil
+	}
+	ids := Covers(i, s)
+	if len(ids) == 0 || i.EpisodeCount > 0 && i.EpisodeCount != len(ids) {
+		return nil
+	}
+	for sn, omitted := range i.except {
+		if s.Partial || !slices.ContainsFunc(s.Episodes, func(e Episode) bool { return e.Season == sn }) {
+			return nil
+		}
+		named := i.episodesIn(sn)
+		for _, n := range omitted {
+			if named != nil && !slices.Contains(named, n) || !slices.ContainsFunc(s.Episodes, func(e Episode) bool { return e.Season == sn && e.Number == n }) {
+				return nil
+			}
+		}
+	}
+	if i.UsesAbsolute() {
+		if s.Partial || len(ids) != len(i.Absolute) || i.Unseasoned && slices.ContainsFunc(s.Episodes, func(e Episode) bool { return e.Season > 1 }) {
+			return nil
+		}
+		return ids
+	}
+	if i.Complete || i.WholeSeries {
+		seasons := make(map[int]bool)
+		for _, e := range s.Episodes {
+			if e.Season <= 0 {
+				continue
+			}
+			seasons[e.Season] = true
+			if i.WholeSeries && !slices.Contains(i.Seasons, e.Season) {
+				return nil
+			}
+		}
+		if i.SeasonCount > 0 && len(seasons) != i.SeasonCount {
+			return nil
+		}
+	} else if i.SeasonCount > 0 && len(i.Seasons) != i.SeasonCount {
+		return nil
+	}
+	for _, sn := range i.Seasons {
+		eps := i.episodesIn(sn)
+		if eps == nil {
+			if !slices.ContainsFunc(s.Episodes, func(e Episode) bool { return e.Season == sn }) {
+				return nil
+			}
+			continue
+		}
+		if len(eps) == 0 {
+			return nil
+		}
+		pending := intSet(eps)
+		for _, e := range s.Episodes {
+			if e.Season != sn {
+				continue
+			}
+			if missing, named := pending[e.Number]; named {
+				if !missing {
+					return nil
+				}
+				pending[e.Number] = false
+			}
+		}
+		for _, missing := range pending {
+			if missing {
+				return nil
+			}
+		}
+	}
+	return ids
+}
+
 // Excludes checks a file against a pack's explicit exceptions, even
 // when the pack and the file use different numbering systems.
 func (i *Info) Excludes(s Show, season, number int) bool {
@@ -225,4 +302,34 @@ func Classify(i Info) Kind {
 		return KindMultiEp
 	}
 	return KindUnknown
+}
+
+// SeasonSelection protects the season boundary while allowing the planner
+// to use several files from a pack for gaps within a requested season.
+func (s Show) SeasonSelection(wanted []int) func([]int) bool {
+	ids := intSet(wanted)
+	seasons := map[int]bool{}
+	for _, e := range s.Episodes {
+		if ids[e.ID] {
+			seasons[e.Season] = true
+		}
+	}
+	allowed := map[int]bool{}
+	for _, e := range s.Episodes {
+		if seasons[e.Season] {
+			allowed[e.ID] = true
+		}
+	}
+	return func(covers []int) bool {
+		return len(covers) > 0 && !slices.ContainsFunc(covers, func(id int) bool { return !allowed[id] })
+	}
+}
+
+// WithinSelection applies to the original request. Individual assignments
+// can overlap when one pack covers an episode assigned to a better release.
+func WithinSelection(wanted []int) func([]int) bool {
+	allowed := intSet(wanted)
+	return func(covers []int) bool {
+		return len(covers) > 0 && !slices.ContainsFunc(covers, func(id int) bool { return !allowed[id] })
+	}
 }
