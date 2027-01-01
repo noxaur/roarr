@@ -21,13 +21,13 @@ SERIES = [("Severance", 371980, "standard"), ("The Expanse", 280619, "standard")
 MOVIES = [438631, 693134, 603, 604, 605]
 
 
-def call(svc, method, path, body=None, api="v3", optional=False):
+def call(svc, method, path, body=None, api="v3", optional=False, timeout=120):
     base, key = svc
     url = f"{base}/api/{api}{path}"
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(url, data=data, method=method, headers={"X-Api-Key": key, "Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=120) as r:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
             raw = r.read()
             return json.loads(raw) if raw else None
     except urllib.error.HTTPError as e:
@@ -84,7 +84,19 @@ def prowlarr():
             set_field(body["fields"], "animeSyncCategories", [5070])
         call(PROWLARR, "POST", "/applications?forceSave=true", body, api="v1")
         print("  +", impl)
-    call(PROWLARR, "POST", "/command", {"name": "ApplicationIndexerSync"}, api="v1")
+    return call(PROWLARR, "POST", "/command", {"name": "ApplicationIndexerSync"}, api="v1")["id"]
+
+
+def wait_for_sync(command_id):
+    deadline = time.monotonic() + 5
+    while (remaining := deadline - time.monotonic()) > 0:
+        try:
+            command = call(PROWLARR, "GET", f"/command/{command_id}", api="v1", optional=True, timeout=remaining)
+        except (TimeoutError, urllib.error.URLError):
+            return
+        if not command or command["status"] not in ("queued", "started"):
+            return
+        time.sleep(min(0.25, max(0, deadline - time.monotonic())))
 
 
 def arr(svc, name, root, category, cat_field):
@@ -152,8 +164,8 @@ if __name__ == "__main__":
     wait()
     arr(SONARR, "sonarr", "/data/media/tv", "tv-sonarr", "tvCategory")
     arr(RADARR, "radarr", "/data/media/movies", "radarr", "movieCategory")
-    prowlarr()
+    sync = prowlarr()
     library()
-    time.sleep(5)
+    wait_for_sync(sync)
     print("sonarr indexers:", [i["name"] for i in call(SONARR, "GET", "/indexer", optional=True) or []])
     print("radarr indexers:", [i["name"] for i in call(RADARR, "GET", "/indexer", optional=True) or []])

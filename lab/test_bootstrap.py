@@ -22,6 +22,23 @@ class BootstrapTest(unittest.TestCase):
         self.stderr = self.enterContext(redirect_stderr(io.StringIO()))
         self.enterContext(patch("time.sleep"))
 
+    def test_sync_wait_stops_when_the_submitted_command_completes(self):
+        states = [response({"status": s}) for s in ("queued", "started", "completed")]
+        with patch("urllib.request.urlopen", side_effect=states) as request, patch("time.sleep") as sleep:
+            bootstrap.wait_for_sync(42)
+        self.assertEqual([args[0].selector for args, _ in request.call_args_list], ["/api/v1/command/42"] * 3)
+        self.assertEqual(sleep.call_count, 2)
+
+    def test_sync_already_complete_or_still_running_at_deadline(self):
+        for status in ("completed", "started"):
+            with patch("urllib.request.urlopen", return_value=response({"status": status})), \
+                    patch("time.monotonic", side_effect=[0, 0, 5, 5]), patch("time.sleep") as sleep:
+                bootstrap.wait_for_sync(1)
+                if status == "completed":
+                    sleep.assert_not_called()
+                else:
+                    sleep.assert_called_once_with(0)
+
     def test_failed_write_stops_before_success_marker(self):
         schema = [{"implementation": "Torznab", "fields": []}]
         with patch("urllib.request.urlopen", side_effect=[response([]), response(schema), failure(403)]):
