@@ -8,9 +8,10 @@ import { createInterface } from "node:readline";
 import lighthouse, { Audit, desktopConfig, Gatherer } from "lighthouse";
 import puppeteer from "puppeteer-core";
 import { pageEvidence, report } from "./report.mjs";
-import { checkPage, routes, scenarios } from "./routes.mjs";
+import { checkPage, routes, selectScenarios } from "./routes.mjs";
 
 const [output, ...builds] = process.argv.slice(2);
+const scenarios = selectScenarios(process.env.SCENARIOS);
 const runs = Number(process.env.RUNS ?? 3);
 if (!output || builds.length > 2 || !Number.isInteger(runs) || runs < 1) {
   throw new Error("Usage: RUNS=3 node lab/lighthouse/run.mjs OUTPUT [DIST [OTHER_DIST]]");
@@ -65,6 +66,8 @@ async function measure(browser, url, name, mobile, large, file) {
 }
 
 async function suite(browser, large) {
+  const selected = scenarios.filter(s => s.large === large);
+  if (!selected.length) return;
   process.env.MOCK_LIBRARY_SIZE = large ? "2000" : "9";
   process.env.MOCK_REQUESTS = "1";
   delete process.env.MOCK_LATENCY;
@@ -82,7 +85,7 @@ async function suite(browser, large) {
       if (!value) throw new Error("UI server failed to start");
       origins.push(value);
     }
-    for (const { name, mobile, id } of scenarios.filter(s => s.large === large)) {
+    for (const { name, mobile, id } of selected) {
       for (let run = 1; run <= runs; run++) {
         const order = [...origins.keys()];
         if (run % 2 === 0) order.reverse();
@@ -104,7 +107,7 @@ const browser = await puppeteer.launch({
 });
 try {
   writeFileSync(`${output}/run.json`, JSON.stringify({
-    builds: pages, runs, chrome: await browser.version(), node: process.version,
+    builds: pages, runs, scenarios: process.env.SCENARIOS, chrome: await browser.version(), node: process.version,
   }, null, 2));
   await suite(browser, false);
   await suite(browser, true);

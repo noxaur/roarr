@@ -81,7 +81,14 @@ type result struct {
 	Stream   *streamTiming `json:",omitempty"`
 }
 
+type planBatch struct {
+	At      time.Duration
+	Options []release.Option
+}
+
 type streamTiming struct {
+	Wanted          []int
+	Updates         []planBatch
 	Schedule        time.Duration
 	FirstPick       time.Duration
 	FirstFull       time.Duration
@@ -317,11 +324,11 @@ func (tr *streamTiming) capture(u string, start time.Time) ([]timedBatch, error)
 }
 
 func streamSearch(u string, a *arrival) (cached, failed int, err error) {
-	timing := &streamTiming{}
+	timing := &streamTiming{Wanted: a.wanted}
 	a.stream = timing
 	batches, err := timing.capture(u, a.start)
 	timing.Batches = len(batches)
-	seen := map[string]release.Option{}
+
 	for _, b := range batches {
 		if b.upstream.Cached {
 			timing.Cached++
@@ -335,20 +342,30 @@ func streamSearch(u string, a *arrival) (cached, failed int, err error) {
 		var updates []release.Option
 		if decodeErr := json.Unmarshal(b.raw, &updates); decodeErr != nil {
 			timing.done = 0
-			return timing.Cached, failed, fmt.Errorf("%s: %w", u, decodeErr)
+			err = fmt.Errorf("%s: %w", u, decodeErr)
+			break
 		}
 		if len(updates) == 0 {
 			continue
 		}
-		if len(seen) == 0 {
+		if len(timing.Updates) == 0 {
 			timing.FirstIndexer, timing.FirstUpstreamMS = b.upstream.Indexer, b.upstream.MS
 		}
+		timing.Updates = append(timing.Updates, planBatch{b.at, updates})
+	}
+	timing.FirstPick, timing.FirstFull, a.marks = timing.plan()
+	return timing.Cached, failed, err
+}
+
+func (tr *streamTiming) plan() (pick, full time.Duration, marks []mark) {
+	seen := map[string]release.Option{}
+	for _, b := range tr.Updates {
 		before := len(seen)
-		for _, r := range updates {
+		for _, r := range b.Options {
 			seen[r.Key] = r // A cross-post can improve a previous result.
 		}
-		a.marks = append(a.marks, mark{b.at, len(seen) - before})
-		if timing.FirstFull != 0 {
+		marks = append(marks, mark{b.At, len(seen) - before})
+		if full != 0 {
 			continue
 		}
 		// Match Session.All's tie order.
@@ -356,17 +373,47 @@ func streamSearch(u string, a *arrival) (cached, failed int, err error) {
 		slices.SortFunc(opts, func(x, y release.Option) int {
 			return cmp.Or(cmp.Compare(y.Score, x.Score), cmp.Compare(x.Key, y.Key))
 		})
-		plan := release.PlanEpisodes(a.wanted, opts)
+		plan := release.PlanEpisodes(tr.Wanted, opts)
 		if len(plan.Picks) > 0 {
-			if timing.FirstPick == 0 {
-				timing.FirstPick = b.at
+			if pick == 0 {
+				pick = b.At
 			}
 			if len(plan.Missing) == 0 {
-				timing.FirstFull = b.at
+				full = b.At
 			}
 		}
 	}
-	return timing.Cached, failed, err
+	return pick, full, marks
+}
+
+func replay(out io.Writer, path string) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	var rows []result
+	if err := json.Unmarshal(data, &rows); err != nil {
+		return err
+	}
+	count := 0
+	for _, r := range rows {
+		tr := r.Stream
+		if tr == nil {
+			continue
+		}
+		if len(tr.Wanted) == 0 || (r.Count > 0 && len(tr.Updates) == 0) {
+			return fmt.Errorf("%s: missing planner inputs for %s", path, r.Target)
+		}
+		pick, full, _ := tr.plan()
+		if _, err := fmt.Fprintf(out, "replay %s %s recorded → current: pick %s → %s, full %s → %s\n", r.Strategy, r.Target, latency(tr.FirstPick), latency(pick), latency(tr.FirstFull), latency(full)); err != nil {
+			return err
+		}
+		count++
+	}
+	if count == 0 {
+		return fmt.Errorf("%s: no roarr streams to replay", path)
+	}
+	return nil
 }
 
 func roarrSearch(t target, cold bool) func(*arrival) int {
@@ -394,7 +441,26 @@ func main() {
 	runs := flag.Int("n", 6, "seasons per strategy")
 	perIndexer := flag.Duration("timeout", 12*time.Second, "per-indexer budget for fan-out strategies")
 	jsonOut := flag.String("json", "", "write raw results here")
+	var replayPath string
+	flag.Func("replay", "compare planner milestones offline using a previous -json file", func(path string) error {
+		if path == "" {
+			return fmt.Errorf("missing replay path")
+		}
+		replayPath = path
+		return nil
+	})
 	flag.Parse()
+	if replayPath != "" {
+		if flag.NFlag() != 1 {
+			fmt.Fprintln(os.Stderr, "-replay cannot be combined with live benchmark flags")
+			os.Exit(1)
+		}
+		if err := replay(os.Stdout, replayPath); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	const indexerCooldown = 2 * time.Second
 	if err := benchmark(os.Stdout, *strategies, *runs, *perIndexer, indexerCooldown, *jsonOut); err != nil {
 		fmt.Fprintln(os.Stderr, err)
