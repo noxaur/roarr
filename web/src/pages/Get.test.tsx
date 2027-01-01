@@ -193,6 +193,25 @@ it("does not show a late movie pick while Auto is pending or confirmed", async (
   expect(get().disabled).toBe(true);
 });
 
+it("redraws only changed coverage when a later batch replaces a pick", async () => {
+  const strips = vi.spyOn(kit, "CellStrip");
+  await render(false, [single, fourth]);
+  await click(button("aside button[data-variant=outline][data-size=default]"));
+  expect(button('[aria-label="Select Fourth"]').getAttribute("aria-checked")).toBe("true");
+  strips.mockClear();
+
+  const pack = { ...single, covers: [3, 4], score: 110 };
+  const other = { ...single, key: "other", title: "Other", score: 70 };
+  await render(true, [pack, fourth, other]);
+  const rendered = strips.mock.calls.map(([{ cells }]) => cells);
+  expect(rendered).toContainEqual(["none", "none", "miss", "miss"]);
+  expect(rendered).not.toContainEqual(["none", "none", "none", "miss"]);
+  expect(button('[aria-label="Select Fourth"]').getAttribute("aria-checked")).toBe("false");
+  await click(button('[aria-label="Select Other"]'));
+  await click(button("[role=dialog] button[data-size=lg]"));
+  expect(vi.mocked(api.grab).mock.calls.map(([body]) => body.release)).toEqual([pack, other]);
+});
+
 it("skips rendering unchanged release coverage when changing a manual pick", async () => {
   const strips = vi.spyOn(kit, "CellStrip");
   await render(true, [single, fourth]);
