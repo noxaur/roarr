@@ -1,4 +1,4 @@
-import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent, type ReactNode } from "react";
 import { Check, ChevronDown, Copy, Download, ExternalLink, Eye, FolderSync, LayoutGrid, List, ListChecks, Pin, Radar, Search, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
 import { api, type LibraryItem } from "@/lib/api";
@@ -10,7 +10,7 @@ import { Link, useRouter } from "@/lib/router";
 import { usePointerSelect } from "@/lib/select";
 import { ARR_KEEPERS, appNames, titleKeepers } from "@/lib/keeper";
 import { keyIsBusy, LIBRARY_FILTERS as FILTERS, useShell } from "@/lib/shell";
-import { isActive, useActivity, useStore } from "@/lib/store";
+import { useStore } from "@/lib/store";
 import { done } from "@/lib/undo";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -84,8 +84,8 @@ function useStored<T extends string>(key: string, initial: T, allowed: readonly 
 }
 
 export function Home({ kind }: { kind?: Kind }) {
-  const { library, pinned, setPinned, libraryLoaded: complete, libraryErrors, reloadLibrary, patchLibrary, reloadActivity, appStatus } = useStore();
-  const { activity } = useActivity();
+  const { library, pinned, setPinned, libraryLoaded: complete, libraryErrors, reloadLibrary, patchLibrary, reloadActivity, activityFeed, appStatus } = useStore();
+  const activeHrefs = useSyncExternalStore(activityFeed.subscribe, activityFeed.activeHrefs, activityFeed.activeHrefs);
   const keepers = appStatus?.library ?? ARR_KEEPERS;
   const appsOf = (xs: LibraryItem[]) => appNames(titleKeepers(xs, keepers), xs.map((i) => i.kind));
   const { navigate, search } = useRouter();
@@ -114,12 +114,7 @@ export function Home({ kind }: { kind?: Kind }) {
     }
   }, [search, setFilter, navigate]);
 
-  const progress = useMemo(() => {
-    const m = new Map<string, number>();
-    for (const a of activity) if (a.href && isActive(a)) m.set(a.href, Math.max(m.get(a.href) ?? 0, a.progress));
-    return m;
-  }, [activity]);
-  const isDownloading = useCallback((it: LibraryItem) => progress.has(libraryHref(it)), [progress]);
+  const isDownloading = useCallback((it: LibraryItem) => activeHrefs.has(libraryHref(it)), [activeHrefs]);
 
   const counts = useMemo(() => {
     const c: Record<Filter, number> = { all: 0, missing: 0, downloading: 0, unmonitored: 0, pinned: 0 };
@@ -553,7 +548,7 @@ export function Home({ kind }: { kind?: Kind }) {
       active={cursor === it.key}
       selected={selected.has(it.key)}
       pinned={pinned.has(it.key)}
-      progress={progress.get(libraryHref(it))}
+      downloading={isDownloading(it)}
       onClick={onItemClick}
       onFocus={setCursor}
     />
@@ -754,7 +749,7 @@ interface ShelfItemProps {
   active: boolean;
   selected: boolean;
   pinned: boolean;
-  progress?: number;
+  downloading: boolean;
   onClick: (e: MouseEvent, key: string) => void;
   onFocus: (key: string) => void;
 }
@@ -764,7 +759,7 @@ interface ShelfItemProps {
 const visibility = new WeakMap<Element, (near: boolean) => void>();
 let observer: IntersectionObserver | undefined;
 
-const ShelfItem = memo(function ShelfItem({ it, view, eager, active, selected, pinned, progress, onClick, onFocus }: ShelfItemProps) {
+const ShelfItem = memo(function ShelfItem({ it, view, eager, active, selected, pinned, downloading, onClick, onFocus }: ShelfItemProps) {
   const [near, setNear] = useState(eager);
   const observe = useCallback((link: HTMLAnchorElement) => {
     const shared = observer ??= new IntersectionObserver((entries) => {
@@ -777,7 +772,6 @@ const ShelfItem = memo(function ShelfItem({ it, view, eager, active, selected, p
       visibility.delete(link);
     };
   }, []);
-  const downloading = progress !== undefined;
   const [label, dot] = statusOf(it, downloading);
   const type = it.kind === "tv" ? "Show" : "Movie";
   const size = view === "list" && it.sizeOnDisk ? bytes(it.sizeOnDisk) : undefined;
@@ -833,7 +827,7 @@ const ShelfItem = memo(function ShelfItem({ it, view, eager, active, selected, p
               <Pin className="size-3" fill="currentColor" />
             </span>
           )}
-          {downloading && <Bar label="Downloading" value={Math.max(0.05, progress)} segments={12} stretch className="absolute inset-x-2 bottom-2" />}
+          {downloading && <DownloadProgress href={link.to} />}
         </div>
         {title}
         {near || it.total > 1 ? <PosterCells it={it} downloading={downloading} /> : <div className="mt-2 h-2" />}
@@ -879,6 +873,14 @@ const ShelfItem = memo(function ShelfItem({ it, view, eager, active, selected, p
     </Link>
   );
 });
+
+function DownloadProgress({ href }: { href: string }) {
+  const { activityFeed } = useStore();
+  const read = () => activityFeed.progress(href);
+  const progress = useSyncExternalStore(activityFeed.subscribe, read, read);
+  if (progress === undefined) return null;
+  return <Bar label="Downloading" value={Math.max(0.05, progress)} segments={12} stretch className="absolute inset-x-2 bottom-2" />;
+}
 
 // Multi-cell strips wrap. Keep their real height even before the art loads.
 const PosterCells = memo(function PosterCells({ it, downloading }: { it: LibraryItem; downloading: boolean }) {
