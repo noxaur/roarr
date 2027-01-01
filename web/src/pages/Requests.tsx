@@ -19,17 +19,18 @@ const FILTERS = [
   ["all", "All"],
 ] as const;
 type Filter = (typeof FILTERS)[number][0];
-type Inbox = Awaited<ReturnType<typeof api.requests>> & { statusAtLoad: AppStatus | null };
+type Inbox = Awaited<ReturnType<typeof api.requests>> & { statusAtLoad: AppStatus | null; revision: number };
 interface Page {
   filter: Filter;
   revision: number;
   inbox?: Inbox;
-  error?: string;
+  error?: { message: string; revision: number };
 }
 
 export function RequestsPage() {
   const { reloadActivity, reloadLibrary, appStatus } = useStore();
   const [{ filter, revision, inbox, error }, setPage] = useState<Page>({ filter: "pending", revision: 0 });
+  const retrying = error && error.revision < revision;
   const { items, configured = true } = inbox ?? {};
   // Only a status message received since this load began supersedes the list.
   const autoFetch = appStatus && appStatus !== inbox?.statusAtLoad ? appStatus.seerrAutoFetch : inbox?.autoFetch;
@@ -37,12 +38,21 @@ export function RequestsPage() {
 
   useEffect(() => {
     let current = true;
-    const finish = (result: { inbox: Inbox } | { error: string }) => {
-      if (current) setPage((p) => p.revision === revision ? { ...p, ...result } : p);
-    };
     api.requests(filter).then(
-      (inbox) => finish({ inbox: { ...inbox, statusAtLoad: appStatus } }),
-      (e) => finish({ error: errText(e) }),
+      (data) => {
+        const inbox = { ...data, statusAtLoad: appStatus, revision };
+        if (current) setPage((p) => p.revision === revision ? { filter, revision, inbox } : p);
+      },
+      (e) => {
+        const error = { message: errText(e) || "Couldn’t load requests.", revision };
+        const active = current;
+        setPage((p) => {
+          // Another decision may have started a reload without replacing the stale rows yet.
+          if (active && p.revision === revision) return { ...p, error };
+          if (p.inbox && p.inbox.revision < revision && !p.error) return { ...p, error };
+          return p;
+        });
+      },
     );
     return () => { current = false; };
   }, [filter, revision]);
@@ -52,8 +62,8 @@ export function RequestsPage() {
     try {
       await api.requestAction(r.id, action === "decline" ? "decline" : "approve");
       const status = action === "decline" ? "declined" : "approved";
-      setPage(({ filter, revision, inbox }) => ({
-        filter, revision: revision + 1,
+      setPage(({ filter, revision, inbox, error }) => ({
+        filter, revision: revision + 1, error,
         inbox: inbox && {
           ...inbox,
           items: filter === "all" || filter === status
@@ -100,7 +110,16 @@ export function RequestsPage() {
       <TabsContent value={filter} className="mt-10 space-y-10">
 
         {!configured && <Notice>Seerr is not connected. Admin, Connections.</Notice>}
-        {error && <Notice>{error}</Notice>}
+        {error && (
+          <Notice className="sticky top-14 z-10 md:top-2">
+            <div className="flex items-center justify-between gap-3">
+              <span>{error.message}</span>
+              <Button variant="outline" size="sm" disabled={retrying} onClick={() => setPage((p) => ({ ...p, revision: p.revision + 1 }))}>
+                {retrying && <Spinner />} Retry
+              </Button>
+            </div>
+          </Notice>
+        )}
 
         {!items && !error && (
           <div className="space-y-3">
@@ -117,6 +136,7 @@ export function RequestsPage() {
               const pending = r.status === "pending";
               const canGet = !r.is4k && (r.kind === "movie" ? !!r.tmdbId : !!r.seasons?.length && !!(r.tmdbId || r.tvdbId || r.libraryId));
               const b = busy[r.id];
+              const disabled = !!b || !!error;
               return (
                 <div key={r.id} className="grid grid-cols-[40px_minmax(0,1fr)] items-center gap-x-4 gap-y-3 border-t py-3 sm:grid-cols-[44px_minmax(0,1fr)_auto] sm:gap-x-5">
                   <Thumb src={r.poster} title={r.title} className="w-10 sm:w-11" />
@@ -138,19 +158,19 @@ export function RequestsPage() {
                   <div className="col-span-2 flex flex-wrap justify-end gap-2 sm:col-span-1">
                     {pending ? (
                       <>
-                        <Button variant="ghost" size="sm" disabled={!!b} onClick={() => act(r, "decline")}>
+                        <Button variant="ghost" size="sm" disabled={disabled} onClick={() => act(r, "decline")}>
                           {b === "decline" && <Spinner />} Decline
                         </Button>
                         {autoFetch !== false || !canGet ? (
-                          <Button size="sm" disabled={!!b} onClick={() => act(r, "approve")}>
+                          <Button size="sm" disabled={disabled} onClick={() => act(r, "approve")}>
                             {b === "approve" && <Spinner />} Approve{autoFetch && canGet ? " and get" : ""}
                           </Button>
                         ) : (
                           <>
-                            <Button variant="outline" size="sm" disabled={!!b} onClick={() => act(r, "approve")}>
+                            <Button variant="outline" size="sm" disabled={disabled} onClick={() => act(r, "approve")}>
                               {b === "approve" && <Spinner />} Approve only
                             </Button>
-                            <Button size="sm" disabled={!!b} onClick={() => act(r, "get")}>
+                            <Button size="sm" disabled={disabled} onClick={() => act(r, "get")}>
                               {b === "get" ? <Spinner /> : <Download />} Approve and get
                             </Button>
                           </>
