@@ -164,12 +164,19 @@ func (a *App) Activity(ctx context.Context) ([]ActivityItem, map[string]string) 
 	}
 
 	// Finished packs still supply import details while Sonarr lists them.
+	sonarrDownload := func(hash string) *ActivityItem {
+		g := groups[queueKey{"sonarr", hash}]
+		if g != nil && g.DownloadID == "" {
+			return nil
+		}
+		return g
+	}
 	jobs := a.Watch.jobSnapshot(func(j *WatchJob) bool {
-		return j.State != "done" || groups[queueKey{"sonarr", j.Hash}] != nil
+		return j.State != "done" || sonarrDownload(j.Hash) != nil
 	})
 	for i := range jobs {
 		j := &jobs[i]
-		g := groups[queueKey{"sonarr", j.Hash}]
+		g := sonarrDownload(j.Hash)
 		if g == nil {
 			g = &ActivityItem{titleID: j.SeriesID, ID: "watch:" + jobKey(j), Source: "sonarr", Kind: media.TV, Title: j.SeriesTitle, Release: j.Title, Status: "downloading", Progress: j.Progress, Speed: j.Speed, Href: fmt.Sprintf("/tv/%d", j.SeriesID), DownloadID: j.Hash}
 			if li, ok := a.Library.Find(fmt.Sprintf("tv:%d", j.SeriesID)); ok {
