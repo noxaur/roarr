@@ -6,16 +6,17 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ConfirmProvider } from "@/components/Confirm";
 import * as kit from "@/components/kit";
 import { api, type AutoResult, type MovieDetail, type Release, type SeriesDetail } from "@/lib/api";
-import { forget } from "@/lib/cache";
+import { forget, forgetTitles, peek, put } from "@/lib/cache";
 import { Router } from "@/lib/router";
 import * as search from "@/lib/useSearch";
 import { MoviePage } from "./Movie";
 import { SeriesPage } from "./Series";
 
+const reloadActivity = vi.fn(forgetTitles);
 vi.mock("@/lib/store", () => ({
   useKeeper: () => ({ app: "Sonarr", roarr: false }),
   useStore: () => ({
-    library: [], verify: [], reloadLibrary: vi.fn(), reloadActivity: vi.fn(),
+    library: [], verify: [], reloadLibrary: vi.fn(), reloadActivity,
   }),
   useActivity: () => ({
     activity: [
@@ -41,6 +42,8 @@ const click = (b: HTMLButtonElement) => act(async () => b.click());
 
 let root: ReturnType<typeof createRoot>;
 beforeEach(() => {
+  vi.useFakeTimers();
+  reloadActivity.mockClear();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   root = createRoot(document.body.appendChild(document.createElement("div")));
   vi.spyOn(api, "series").mockResolvedValue(show);
@@ -48,6 +51,7 @@ beforeEach(() => {
   vi.spyOn(api, "settings").mockRejectedValue(new Error("offline"));
   vi.spyOn(api, "transcodeFor").mockRejectedValue(new Error("offline"));
   vi.spyOn(api, "grab").mockResolvedValue(success);
+  vi.spyOn(api, "refreshActivity").mockResolvedValue({ ok: true });
   vi.spyOn(api, "episodes").mockResolvedValue(success);
   vi.spyOn(api, "auto").mockResolvedValue({ grabs: [{ release: "pack", fills: 2, result: success }], message: "sent", waitedMs: 0 });
 });
@@ -55,6 +59,7 @@ afterEach(() => {
   act(() => root.unmount());
   document.body.replaceChildren();
   forget("");
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -97,6 +102,59 @@ it("offers and confirms only the settled subset and excludes queued episodes", a
   expect(get().textContent).toBe("Got 1 of 2 episodes");
   await click(get());
   expect(api.grab).toHaveBeenCalledTimes(1);
+  expect(reloadActivity).toHaveBeenCalledTimes(1);
+  act(() => { vi.advanceTimersByTime(500); });
+  expect(api.refreshActivity).not.toHaveBeenCalled();
+});
+
+it("refreshes immediately for two independent Get presses on the same title", async () => {
+  await render(true, [single, fourth]);
+  await click(button("button[data-sel='4']"));
+  await click(get());
+  expect(reloadActivity).toHaveBeenCalledTimes(1);
+  act(() => { vi.advanceTimersByTime(150); });
+  await click(button("button[data-sel='4']"));
+  await click(get());
+  expect(api.grab).toHaveBeenCalledTimes(2);
+  expect(reloadActivity).toHaveBeenCalledTimes(2);
+});
+
+it("refreshes activity on the first and last successes of a run of single episodes", async () => {
+  const episodes = Array.from({ length: 24 }, (_, i) => ({ ...show.seasons[0].episodes[2], id: i + 1, number: i + 1 }));
+  vi.mocked(api.series).mockResolvedValue({ ...show, seasons: [{ ...show.seasons[0], episodes }] });
+  await render(true, episodes.map(({ id }) => ({ ...single, key: String(id), covers: [id] })));
+  await click(get());
+  expect(api.grab).toHaveBeenCalledTimes(24);
+  expect(reloadActivity).toHaveBeenCalledTimes(1);
+  expect(api.refreshActivity).not.toHaveBeenCalled();
+  put("movie:2", movie);
+  act(() => { vi.advanceTimersByTime(300); });
+  expect(peek("movie:2")).toBe(movie);
+  expect(api.refreshActivity).toHaveBeenCalledTimes(1);
+  expect(api.series).toHaveBeenCalledTimes(1);
+  await act(async () => { vi.advanceTimersByTime(1000); });
+  expect(api.series).toHaveBeenCalledTimes(2);
+  expect(api.refreshActivity).toHaveBeenCalledTimes(1);
+});
+
+it("invalidates cached titles on a successful retry and refreshes activity even after leaving", async () => {
+  await render(true, [single, fourth, { ...fourth, key: "fallback", score: 80 }]);
+  let finish!: (result: typeof success) => void;
+  vi.mocked(api.grab).mockResolvedValueOnce(success)
+    .mockResolvedValueOnce({ ok: false, retryable: true, message: "expired" })
+    .mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+  await click(get());
+  expect(reloadActivity).toHaveBeenCalledTimes(1);
+  act(() => { vi.advanceTimersByTime(150); });
+  put("tv:1", show);
+  await act(async () => finish(success));
+  expect(peek("tv:1")).toBeUndefined();
+  act(() => root.render(null));
+  act(() => { vi.advanceTimersByTime(150); });
+  expect(api.refreshActivity).not.toHaveBeenCalled();
+  act(() => { vi.advanceTimersByTime(1500); });
+  expect(api.refreshActivity).toHaveBeenCalledTimes(1);
+  expect(api.series).toHaveBeenCalledTimes(1);
 });
 
 it("does not guess which episode Auto filled from a partial count", async () => {

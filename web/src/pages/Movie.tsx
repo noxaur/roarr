@@ -95,7 +95,7 @@ function MovieView({ d, reload }: { d: MovieDetail; reload: () => void }) {
     useCallback(
       async (r, opts) => {
         const res = await api.grab({ kind: "movie", movieId: libraryIdFor(r.movieTmdb!), tmdbId: r.movieTmdb, release: r, force: opts.force });
-        if (res.ok) after(res.movieId, r.movieTmdb);
+        if (res.ok) after(res.movieId, r.movieTmdb, opts.hasSent);
         return res;
       },
       // eslint-disable-next-line react-hooks/exhaustive-deps

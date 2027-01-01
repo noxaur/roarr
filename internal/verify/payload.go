@@ -1,10 +1,11 @@
 package verify
 
 import (
+	"cmp"
 	"fmt"
 	"path"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/noxaur/roarr/internal/extract"
@@ -118,10 +119,11 @@ func PickPrimary(videos []File, kind media.Kind) (File, bool) {
 	if len(videos) == 0 {
 		return File{}, false
 	}
-	vs := append([]File(nil), videos...)
+	if len(videos) == 1 {
+		return videos[0], true
+	}
 	if kind == media.Movie {
-		sort.SliceStable(vs, func(i, j int) bool { return vs[i].Size > vs[j].Size })
-		return vs[0], true
+		return slices.MaxFunc(videos, func(a, b File) int { return cmp.Compare(a.Size, b.Size) }), true
 	}
 	type key struct{ s, e int }
 	keyOf := func(f File) key {
@@ -137,17 +139,15 @@ func PickPrimary(videos []File, kind media.Kind) (File, bool) {
 		}
 		return k
 	}
-	sort.SliceStable(vs, func(i, j int) bool {
-		a, b := keyOf(vs[i]), keyOf(vs[j])
-		if a.s != b.s {
-			return a.s < b.s
+	best := videos[0]
+	bestKey := keyOf(best)
+	for _, f := range videos[1:] {
+		k := keyOf(f)
+		if cmp.Or(cmp.Compare(k.s, bestKey.s), cmp.Compare(k.e, bestKey.e), strings.Compare(f.Name, best.Name)) < 0 {
+			best, bestKey = f, k
 		}
-		if a.e != b.e {
-			return a.e < b.e
-		}
-		return vs[i].Name < vs[j].Name
-	})
-	return vs[0], true
+	}
+	return best, true
 }
 
 func list(xs []string) string {

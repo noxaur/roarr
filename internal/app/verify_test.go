@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -267,22 +268,77 @@ func TestRecheckReportsFileListFailure(t *testing.T) {
 
 func TestVerifyRecheckWaitsForTorrent(t *testing.T) {
 	fq := &fakeQBit{torrent: qbit.Torrent{Hash: badHash, Progress: 0.25, SavePath: t.TempDir()}, files: []qbit.File{
-		{Name: "Show.S01E01.mkv", Priority: qbit.PrioNormal, Progress: 0.25},
+		{Name: "Show.S01E04.mkv", Priority: qbit.PrioNormal, Size: 1 << 30},
+		{Index: 1, Name: "Show.S01E03.mkv.!qB", Priority: qbit.PrioNormal, Size: 1 << 30},
+		{Index: 2, Name: "Show.S01E01.mkv", Priority: qbit.PrioSkip, Size: 1 << 30, Progress: 1},
+		{Index: 3, Name: "Show.S01E02.mkv", Priority: qbit.PrioNormal, Size: 1 << 20, Progress: 1},
+		{Index: 4, Name: "Show.S01E01.Sample.mkv", Priority: qbit.PrioNormal, Size: 1 << 30, Progress: 1},
+		{Index: 5, Name: "Show.S01E01.Other.mkv", Priority: qbit.PrioNormal, Size: 1 << 30, Progress: 1},
+	}}
+	a := nativeTestApp(t, t.TempDir(), fq)
+	v := newVerification(a, a.DataDir)
+	v.tools.FFprobe = "test"
+	v.follow(VerifyRecord{Hash: badHash, Source: "sonarr", Kind: media.TV, planned: []int{0, 1, 2, 3, 4}})
+	for _, progress := range []float64{0.25, 1} {
+		fq.mu.Lock()
+		fq.files[0].Progress = progress
+		fq.mu.Unlock()
+		r, err := v.Recheck(t.Context(), badHash)
+		if !errors.Is(err, ErrVerifyNotReady) || r.State != "pending" || r.Verdict != nil {
+			t.Fatalf("E04 at %v with E03 incomplete: %+v, %v", progress, r, err)
+		}
+	}
+	fq.mu.Lock()
+	fq.files[1].Progress = 1
+	fq.mu.Unlock()
+	r, err := v.Recheck(t.Context(), badHash)
+	if err != nil || r.State != "pending" || !r.triedEarly || r.Verdict == nil || filepath.Base(r.Verdict.File) != "Show.S01E03.mkv" {
+		t.Fatalf("early recheck: %+v, %v", r, err)
+	}
+}
+
+func TestVerifyRejectsDeselectedExecutableBeforeVideoFinishes(t *testing.T) {
+	fq := &fakeQBit{torrent: qbit.Torrent{Hash: badHash, Progress: 0.1}, files: []qbit.File{
+		{Name: "Show.S01E01.mkv", Priority: qbit.PrioNormal, Progress: 0.1},
 		{Index: 1, Name: "Show.S01E02.mkv", Priority: qbit.PrioNormal},
+		{Index: 2, Name: "install.exe.!qB", Priority: qbit.PrioSkip},
 	}}
 	a := nativeTestApp(t, t.TempDir(), fq)
 	v := newVerification(a, a.DataDir)
 	v.tools.FFprobe = "test"
 	v.learn("sonarr", []arr.QueueRecord{{DownloadID: badHash}})
-	if _, err := v.Recheck(t.Context(), badHash); err == nil || v.mustRecord(badHash).State != "pending" {
-		t.Fatalf("partial video: %+v, %v", v.mustRecord(badHash), err)
+	if r, err := v.Recheck(t.Context(), badHash); err != nil || !r.Failed() || r.Verdict.File != "" || !strings.Contains(r.Verdict.Summary, "install.exe") {
+		t.Fatalf("deselected executable: %+v, %v", r.Verdict, err)
 	}
-	fq.mu.Lock()
-	fq.files[0].Progress = 1
-	fq.mu.Unlock()
-	r, err := v.Recheck(t.Context(), badHash)
-	if err != nil || r.State != "pending" || !r.triedEarly {
-		t.Fatalf("early recheck: %+v, %v", r, err)
+}
+
+func BenchmarkTorrentFilesPendingPack(b *testing.B) {
+	for _, tc := range []struct {
+		name     string
+		finished int
+	}{{"none", 0}, {"only-E02", 2}} {
+		b.Run(tc.name, func(b *testing.B) {
+			fq := &fakeQBit{torrent: qbit.Torrent{Hash: badHash, Progress: 0.1, SavePath: "/downloads"}}
+			for i := range 240 {
+				name := fmt.Sprintf("A.Show.Complete/Season %02d/A.Show.S%02dE%02d.1080p.WEB-DL.DDP5.1.H.264-GROUP.mkv", i/24+1, i/24+1, i%24+1)
+				f := qbit.File{Index: i, Name: name, Size: 1 << 30, Priority: qbit.PrioNormal, Progress: 0.1}
+				if i+1 == tc.finished {
+					f.Progress = 1
+				}
+				fq.files = append(fq.files, f)
+			}
+			rand.New(rand.NewPCG(13, 17)).Shuffle(len(fq.files), func(i, j int) { fq.files[i], fq.files[j] = fq.files[j], fq.files[i] })
+			srv := httptest.NewServer(fq)
+			defer srv.Close()
+			c := &Clients{QBit: qbit.New(srv.URL, "", "")}
+			b.ReportAllocs()
+			for b.Loop() {
+				files, ready, err := torrentFiles(b.Context(), c, fq.torrent, VerifyRecord{Kind: media.TV}, nil)
+				if err != nil || ready || len(files) != len(fq.files) {
+					b.Fatalf("%d files, ready=%v, err=%v", len(files), ready, err)
+				}
+			}
+		})
 	}
 }
 

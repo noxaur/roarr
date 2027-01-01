@@ -98,12 +98,19 @@ it("keeps every title in native link order through scrolling and view changes", 
       text.scrollLeft = 50;
       text.dispatchEvent(new Event("scroll"));
       expect(text.style.textOverflow).toBe("clip");
+      const tick = last.querySelector<HTMLElement>("[data-tick]")!;
+      act(() => tick.click());
+      expect(last.getAttribute("aria-label")).toContain("selected");
       for (const isIntersecting of [true, false]) {
         act(() => notify([{ target: last, isIntersecting }]));
         expect(links().at(-1)).toBe(last);
         expect(document.activeElement).toBe(last);
         expect(!!last.querySelector("[data-title]")).toBe(isIntersecting);
+        expect(last.querySelector("[data-tick]")).toBe(tick);
+        expect(!!tick.querySelector("svg")).toBe(isIntersecting);
+        expect(!!tick.querySelector(".transition-opacity")).toBe(view === "Grid" && isIntersecting);
       }
+      act(() => tick.click());
       if (view === "Grid") {
         const scroll = vi.spyOn(last, "scrollIntoView");
         act(() => { last.dispatchEvent(new KeyboardEvent("keydown", { key: "v", bubbles: true })); });

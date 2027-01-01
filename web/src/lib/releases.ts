@@ -122,7 +122,7 @@ export function fitScore(r: Release, wanted: Set<number>, kind: Kind): number {
   return planRate(r.score, fills, extras);
 }
 
-type Submit = (r: Release, opts: GrabOpts & { fills: number[] }) => Promise<GrabResult>;
+type Submit = (r: Release, opts: GrabOpts & { fills: number[]; hasSent: boolean }) => Promise<GrabResult>;
 type PreviousGrab = GrabResult & { fills: number[]; covers?: number[] };
 type Attempt = [string, PreviousGrab];
 
@@ -200,7 +200,7 @@ export async function grabWithRetries(
         continue;
       }
       tried.add(release.key);
-      const result = await submit(release, { ...opts, force: round === 0 && opts.force, fills });
+      const result = await submit(release, { ...opts, force: round === 0 && opts.force, fills, hasSent: sent > 0 });
       outcomes.push(result);
       const confirmed = result.ok && !result.unconfirmed;
       if (confirmed) {

@@ -2,9 +2,11 @@ package app
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
-	"reflect"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -111,8 +113,9 @@ func TestRSSMatchUsesSharedIDsBeforeNamesInFeedOrder(t *testing.T) {
 	if got[0].title.Key() != movie.Key() || !slices.Equal(got[0].indexers, []int{3, 7}) {
 		t.Fatalf("movie: %+v", got[0])
 	}
+	want := []arr.SearchResult{feed[1], feed[3], feed[8]}
 	if got[1].title.Key() != show.Key() || !slices.Equal(got[1].indexers, []int{2, 4}) ||
-		!reflect.DeepEqual(got[1].items, []arr.SearchResult{feed[1], feed[3], feed[8]}) {
+		!slices.EqualFunc(got[1].items, want, func(h rssItem, r arr.SearchResult) bool { return h.r == r }) {
 		t.Fatalf("show: %+v", got[1])
 	}
 }
@@ -124,6 +127,104 @@ func TestRSSRetriesItemsOfUnknownEpisodes(t *testing.T) {
 	got := n.rssMatch(t.Context(), []arr.SearchResult{item}, st)
 	if len(got) != 0 || !st[rssKey(item)].retry {
 		t.Fatalf("finds %+v state %+v", got, st[rssKey(item)])
+	}
+}
+
+func TestRSSSyncRechecksOnlyMatchedTitle(t *testing.T) {
+	defer func(old time.Duration) { missingPause = old }(missingPause)
+	missingPause = 0
+	n := rssRetryFixture(t)
+	// A second show shares the name but lacks this episode. Its metadata
+	// lookup fails, so another library scan would ask Seerr again.
+	other := importer.Title{Kind: media.TV, Title: "Other", Aliases: []string{"Show"}, TmdbID: 6}
+	if err := n.Store().PutTitle(other); err != nil {
+		t.Fatal(err)
+	}
+	var refreshes atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/tv/6" {
+			refreshes.Add(1)
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+	n.app.clients.Seerr = seerr.New(srv.URL, "k")
+	item := arr.SearchResult{IndexerID: 1, Title: "Show.S01E01.1080p.WEB-DL", GUID: "e1"}
+	setSearchResults(t, n.app, item)
+	st := map[string]*rssState{}
+	n.rssSync(t.Context(), st)
+	if s := st[rssKey(item)]; s == nil || !s.retry || s.tries != 1 {
+		t.Fatalf("expected one unsuccessful search: %+v", s)
+	}
+	if got := refreshes.Load(); got != 1 {
+		t.Fatalf("refreshed the other show %d times, want once during discovery", got)
+	}
+}
+
+func TestRSSRecheckUsesCurrentShow(t *testing.T) {
+	n := rssRetryFixture(t)
+	key := n.Store().Titles()[0].Key()
+	items := []rssItem{parseRSSItem(arr.SearchResult{Title: "Show.S01E01E02.1080p.WEB-DL", TvdbID: 42})}
+	update := func(change func(*importer.Title)) {
+		t.Helper()
+		if ok, err := n.Store().UpdateTitle(key, change); !ok || err != nil {
+			t.Fatalf("update show: tracked=%v err=%v", ok, err)
+		}
+	}
+	want := func(ids ...int) {
+		t.Helper()
+		got := n.rssRecheck(t.Context(), key, items)
+		if len(ids) == 0 {
+			if len(got) != 0 {
+				t.Fatalf("unexpected requests: %+v", got)
+			}
+			return
+		}
+		if len(got) != 1 || got[0].Upgrade || !slices.Equal(got[0].EpisodeIDs, ids) {
+			t.Fatalf("want missing %v, got %+v", ids, got)
+		}
+	}
+	want(10001)
+	update(func(x *importer.Title) { x.Unmonitored = true })
+	want()
+	update(func(x *importer.Title) { x.Unmonitored, x.TvdbID = false, 99 })
+	want() // the new TVDB id rules out the name match
+	update(func(x *importer.Title) {
+		x.TvdbID = 42
+		x.Episodes = append(x.Episodes, importer.Episode{Season: 1, Number: 2, AirDate: "2020-01-08"})
+		x.Monitor = []int{10002}
+	})
+	want(10002)
+	if err := n.Track(NativeJob{Hash: "q", Kind: media.TV, TitleKey: key, Wanted: [][2]int{{1, 2}}}); err != nil {
+		t.Fatal(err)
+	}
+	want()
+}
+
+func TestRSSRecheckKeepsMovieIdentity(t *testing.T) {
+	a, _, _ := nativeLibraryApp(t)
+	n := a.Native
+	movie := importer.Title{Kind: media.Movie, Title: "Perfect Days", Year: 2023, TmdbID: 976893}
+	other := movie
+	other.TmdbID = 1
+	for _, m := range []importer.Title{movie, other} {
+		if err := n.Store().PutTitle(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	items := []rssItem{parseRSSItem(arr.SearchResult{Title: "Perfect.Days.2023.1080p.BluRay"})}
+	if got := n.rssRecheck(t.Context(), movie.Key(), items); len(got) != 1 || got[0].Upgrade || !slices.Equal(got[0].MovieTmdb, []int{movie.TmdbID}) {
+		t.Fatalf("wrong movie: %+v", got)
+	}
+	writeLib(t, filepath.Join(n.Importer().TitleFolder(movie), "Perfect.Days.2023.720p.WEB-DL.mkv"))
+	if got := n.rssRecheck(t.Context(), movie.Key(), items); len(got) != 1 || !got[0].Upgrade {
+		t.Fatalf("expected an upgrade after import: %+v", got)
+	}
+	if err := n.Store().RemoveTitle(movie.Key()); err != nil {
+		t.Fatal(err)
+	}
+	if got := n.rssRecheck(t.Context(), movie.Key(), items); len(got) != 0 {
+		t.Fatalf("deleted movie still wanted: %+v", got)
 	}
 }
 
