@@ -87,7 +87,7 @@ func TestRequestsSharesMetadataPerTitle(t *testing.T) {
 				http.Error(w, "unavailable", 503)
 				return
 			}
-			fmt.Fprint(w, `{"name":"Show","firstAirDate":"2020-01-01","posterPath":"/show.jpg","voteAverage":"unknown"}`)
+			fmt.Fprint(w, `{"name":"Show","firstAirDate":"2020-01-01","posterPath":"https://example.com/show.jpg","voteAverage":"unknown"}`)
 		case "/api/v1/movie/42":
 			movie.Add(1)
 			fmt.Fprint(w, `{"title":"Film","releaseDate":"2010-01-01"}`)
@@ -120,15 +120,15 @@ func TestRequestsSharesMetadataPerTitle(t *testing.T) {
 		check("cold", 1, 1)
 		failTV = false
 		for _, i := range []int{0, 2} {
-			want[i].Title, want[i].Year, want[i].Poster = "Show", 2020, seerr.Poster("/show.jpg", "w342")
+			want[i].Title, want[i].Year, want[i].Poster = "Show", 2020, seerr.Poster("https://example.com/show.jpg", "w342")
 		}
 		check("retry", 1, 0)
 		check("warm", 0, 0)
 
 		// Only Ana's request agrees with both IDs. Ben still gets Seerr's
 		// metadata even though the two rows share a TMDB ID.
-		a.Library.apply([]LibraryItem{{Key: "tv:5", Kind: media.TV, ID: 5, TmdbID: 42, TvdbID: 101, Title: "Local", Year: 2019, Poster: "/local.jpg"}}, nil)
-		want[0].Title, want[0].Year, want[0].Poster = "Local", 2019, "/local.jpg"
+		a.Library.apply([]LibraryItem{{Key: "tv:5", Kind: media.TV, ID: 5, TmdbID: 42, TvdbID: 101, Title: "Local", Year: 2019, Poster: "https://example.com/local.jpg"}}, nil)
+		want[0].Title, want[0].Year, want[0].Poster = "Local", 2019, "https://example.com/local.jpg"
 		want[2].InLibrary, want[2].LibraryID = true, 5
 		check("mixed", 0, 0)
 	})
@@ -147,13 +147,13 @@ func TestRequestsReuseLibraryMetadata(t *testing.T) {
 		]}`)
 	})
 	a.Library.apply([]LibraryItem{
-		{Key: "tv:5", Kind: media.TV, ID: 5, TmdbID: 42, TvdbID: 101, Title: "Show", Year: 2020, Poster: "/show.jpg"},
-		{Key: "movie:6", Kind: media.Movie, ID: 6, TmdbID: 42, Title: "Film", Year: 2010, Poster: "/film.jpg"},
+		{Key: "tv:5", Kind: media.TV, ID: 5, TmdbID: 42, TvdbID: 101, Title: "Show", Year: 2020, Poster: "https://example.com/show.jpg"},
+		{Key: "movie:6", Kind: media.Movie, ID: 6, TmdbID: 42, Title: "Film", Year: 2010, Poster: "https://example.com/film.jpg"},
 	}, nil)
 	want := []RequestItem{
-		{ID: 3, Kind: media.TV, Status: "pending", TmdbID: 42, TvdbID: 101, Available: "partial", RequestedBy: "Ana", Seasons: []int{2}, InLibrary: true, LibraryID: 5, Title: "Show", Year: 2020, Poster: "/show.jpg"},
-		{ID: 2, Kind: media.Movie, Status: "approved", TmdbID: 42, Available: "available", InLibrary: true, LibraryID: 6, Title: "Film", Year: 2010, Poster: "/film.jpg"},
-		{ID: 1, Kind: media.TV, Status: "approved", TmdbID: 42, TvdbID: 101, Available: "processing", Is4K: true, RequestedBy: "Ben", Seasons: []int{1}, InLibrary: true, LibraryID: 5, Title: "Show", Year: 2020, Poster: "/show.jpg"},
+		{ID: 3, Kind: media.TV, Status: "pending", TmdbID: 42, TvdbID: 101, Available: "partial", RequestedBy: "Ana", Seasons: []int{2}, InLibrary: true, LibraryID: 5, Title: "Show", Year: 2020, Poster: "https://example.com/show.jpg"},
+		{ID: 2, Kind: media.Movie, Status: "approved", TmdbID: 42, Available: "available", InLibrary: true, LibraryID: 6, Title: "Film", Year: 2010, Poster: "https://example.com/film.jpg"},
+		{ID: 1, Kind: media.TV, Status: "approved", TmdbID: 42, TvdbID: 101, Available: "processing", Is4K: true, RequestedBy: "Ben", Seasons: []int{1}, InLibrary: true, LibraryID: 5, Title: "Show", Year: 2020, Poster: "https://example.com/show.jpg"},
 	}
 	got, err := a.Requests(t.Context(), "")
 	if err != nil || !reflect.DeepEqual(got, want) {
@@ -168,6 +168,7 @@ func TestRequestsRequireCompleteMatchingMetadata(t *testing.T) {
 	}{
 		{"no title", func(it *LibraryItem) { it.Title = "  " }},
 		{"no year", func(it *LibraryItem) { it.Year = 0 }},
+		{"relative poster", func(it *LibraryItem) { it.Poster = "/MediaCover/6/poster.jpg" }},
 		{"no poster", func(it *LibraryItem) { it.Poster = "" }},
 		{"no TMDB", func(it *LibraryItem) { it.TmdbID = 0 }},
 		{"different TMDB", func(it *LibraryItem) { it.TmdbID = 43 }},
@@ -189,7 +190,7 @@ func TestRequestsRequireCompleteMatchingMetadata(t *testing.T) {
 					t.Errorf("unexpected path %s", r.URL.Path)
 				}
 			})
-			it := LibraryItem{Key: "tv:5", Kind: media.TV, ID: 5, TmdbID: 42, TvdbID: 101, Title: "Local", Year: 2020, Poster: "/local.jpg"}
+			it := LibraryItem{Key: "tv:5", Kind: media.TV, ID: 5, TmdbID: 42, TvdbID: 101, Title: "Local", Year: 2020, Poster: "https://example.com/local.jpg"}
 			tc.change(&it)
 			a.Library.apply([]LibraryItem{it}, nil)
 			got, err := a.Requests(t.Context(), "")
@@ -205,6 +206,21 @@ func TestRequestsRequireCompleteMatchingMetadata(t *testing.T) {
 	}
 }
 
+func TestRequestsLocalShowWithoutTVDB(t *testing.T) {
+	a := testInbox(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/request" {
+			http.Error(w, "offline", http.StatusServiceUnavailable)
+			return
+		}
+		fmt.Fprint(w, `{"results":[{"id":3,"type":"tv","media":{"tmdbId":42,"tvdbId":101}}]}`)
+	})
+	a.Library.apply([]LibraryItem{{Key: "tv:5", Kind: media.TV, ID: 5, TmdbID: 42, Title: "Show", Year: 2020, Poster: "https://example.com/show.jpg"}}, nil)
+	got, err := a.Requests(t.Context(), "")
+	if err != nil || len(got) != 1 || got[0].Title != "Show" || got[0].TvdbID != 101 || got[0].LibraryID != 5 {
+		t.Fatalf("TMDB match without local TVDB ID: %+v, %v", got, err)
+	}
+}
+
 func TestRequestsIgnoreZeroMovieID(t *testing.T) {
 	a := testInbox(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/v1/request" {
@@ -213,7 +229,7 @@ func TestRequestsIgnoreZeroMovieID(t *testing.T) {
 		}
 		http.Error(w, "unknown", 404)
 	})
-	a.Library.apply([]LibraryItem{{Key: "movie:6", Kind: media.Movie, ID: 6, Title: "Unrelated", Year: 2010, Poster: "/film.jpg"}}, nil)
+	a.Library.apply([]LibraryItem{{Key: "movie:6", Kind: media.Movie, ID: 6, Title: "Unrelated", Year: 2010, Poster: "https://example.com/film.jpg"}}, nil)
 	got, err := a.Requests(t.Context(), "")
 	if err != nil || len(got) != 1 || got[0].InLibrary || got[0].Title != "TMDB 0" {
 		t.Fatalf("zero TMDB ID: %+v, %v", got, err)
@@ -239,7 +255,7 @@ func TestRequestsLibrarySourceChange(t *testing.T) {
 			t.Errorf("unexpected path %s", r.URL.Path)
 		}
 	})
-	it := LibraryItem{Key: "movie:6", Kind: media.Movie, ID: 6, TmdbID: 42, Title: "Original", Year: 2010, Poster: "/film.jpg"}
+	it := LibraryItem{Key: "movie:6", Kind: media.Movie, ID: 6, TmdbID: 42, Title: "Original", Year: 2010, Poster: "https://example.com/film.jpg"}
 	a.Library.apply([]LibraryItem{it}, nil)
 	check := func(title string, inLibrary bool) {
 		t.Helper()

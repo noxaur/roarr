@@ -94,8 +94,10 @@ func (a *App) Requests(ctx context.Context, filter string) ([]RequestItem, error
 			li := a.markLibrary(&d)
 			it.InLibrary, it.LibraryID, it.TvdbID = d.InLibrary, d.LibraryID, d.TvdbID
 			// A TVDB link alone doesn't establish which TMDB title Seerr requested.
-			sameTitle := it.TmdbID > 0 && it.TmdbID == li.TmdbID && (it.Kind != media.TV || it.TvdbID == li.TvdbID && it.TvdbID >= 0)
-			if sameTitle && li.ID > 0 && li.Year > 0 && strings.TrimSpace(li.Title) != "" && strings.TrimSpace(li.Poster) != "" {
+			sameTitle := it.TmdbID > 0 && it.TmdbID == li.TmdbID && (it.Kind != media.TV || li.TvdbID == 0 || it.TvdbID == li.TvdbID && it.TvdbID > 0)
+			// Relative MediaCover paths only work on the upstream server.
+			remotePoster := strings.HasPrefix(li.Poster, "https://") || strings.HasPrefix(li.Poster, "http://")
+			if sameTitle && li.ID > 0 && li.Year > 0 && strings.TrimSpace(li.Title) != "" && remotePoster {
 				it.Title, it.Year, it.Poster = li.Title, li.Year, li.Poster
 				continue
 			}
