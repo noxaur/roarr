@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/noxaur/roarr/internal/arr"
+	"github.com/noxaur/roarr/internal/importer"
 	"github.com/noxaur/roarr/internal/media"
 )
 
@@ -749,6 +751,124 @@ func TestLibraryColdListStreamsBeforeTheNextRow(t *testing.T) {
 		l.Load(t.Context())
 		if len(updates) != 0 {
 			t.Fatal("ordinary refresh previewed or changed the same list")
+		}
+	})
+}
+
+func TestLibraryColdNativePreview(t *testing.T) {
+	for _, tc := range []struct {
+		local, remote media.Kind
+		count         int
+		drop          bool
+	}{
+		{media.Movie, media.TV, LibraryFirstBatch + 1, false},
+		{media.TV, media.Movie, 1, true},
+	} {
+		t.Run(string(tc.local), func(t *testing.T) {
+			a, _, dir := nativeLibraryApp(t)
+			if tc.remote == media.TV {
+				a.clients.Sonarr = arr.NewSonarr("http://sonarr", "k")
+			} else {
+				a.clients.Radarr = arr.NewRadarr("http://radarr", "k")
+			}
+			titles := []importer.Title{{Kind: tc.remote, Title: "Managed by Arr", TmdbID: 2}, {Kind: tc.local, Title: "No ID"}}
+			for i := 1; i <= tc.count; i++ {
+				titles = append(titles, importer.Title{Kind: tc.local, Title: fmt.Sprint("Local ", i), TmdbID: i})
+			}
+			first := titles[2]
+			file := importer.FileRecord{TitleKey: first.Key(), Path: filepath.Join(dir, "video.mkv"), Size: 5, Season: 1, Episodes: []int{1}}
+			if err := a.Native.Store().Adopt(titles, []importer.FileRecord{file}); err != nil {
+				t.Fatal(err)
+			}
+			synctest.Test(t, func(t *testing.T) {
+				r, w := io.Pipe()
+				defer w.Close()
+				remote := a.C().Arr(tc.remote)
+				remote.HTTP.Transport = libraryStream{r}
+				l := a.Library
+				_, _, updates, cancel := l.Subscribe()
+				defer cancel()
+				go l.Load(t.Context())
+				synctest.Wait()
+				snap, _, late, stop := l.Subscribe()
+				defer stop()
+				if len(updates) != 1 || len(late) != 1 || snap.Etag != "" || len(snap.Items) != 0 {
+					t.Fatal("wanted a native preview while Arr was stalled")
+				}
+				p := <-updates
+				if len(p.Preview) != min(tc.count, LibraryFirstBatch) || p.Etag != "" || !reflect.DeepEqual(p, <-late) {
+					t.Fatalf("unexpected native preview of %d titles", len(p.Preview))
+				}
+				for _, it := range p.Preview {
+					if it.Kind != tc.local || it.Source != "roarr" || it.ID == 0 {
+						t.Fatalf("wrong native title: %+v", it)
+					}
+				}
+				row := p.Preview[0]
+				if _, ok := l.Find(row.Key); ok || row.ID != 1 || row.Have != 1 || row.Total != 1 || row.SizeOnDisk != 5 {
+					t.Fatalf("invalid or prematurely indexed preview: %+v", row)
+				}
+
+				if _, err := a.Native.Store().UpdateTitle(first.Key(), func(x *importer.Title) { x.Unmonitored = true }); err != nil {
+					t.Fatal(err)
+				}
+				fmt.Fprint(w, libraryPrefix(), ",")
+				synctest.Wait()
+				if len(updates) != 0 {
+					t.Fatal("Arr replaced the native preview before the list finished")
+				}
+				want := tc.count
+				if tc.drop {
+					w.CloseWithError(io.ErrUnexpectedEOF)
+				} else {
+					fmt.Fprint(w, `{"id":99}]`)
+					w.Close()
+					want += LibraryFirstBatch + 1
+				}
+				synctest.Wait()
+				if len(updates) != 1 {
+					t.Fatalf("wanted one final patch, got %d updates", len(updates))
+				}
+				final := <-updates
+				if final.Etag == "" || len(final.Upsert) != want || (final.Errors[remote.Service] != "") != tc.drop || !reflect.DeepEqual(final, <-late) {
+					t.Fatalf("final patch of %d rows, errors %v", len(final.Upsert), final.Errors)
+				}
+				if it, ok := l.Find(row.Key); !ok || it.Monitored || it.Have != 0 || it.SizeOnDisk != 0 {
+					t.Fatalf("final title missed the edit or kept the absent file: %+v", it)
+				}
+			})
+		})
+	}
+}
+
+func TestLibraryColdNativePreviewWithdrawnOnDiscovery(t *testing.T) {
+	a, _, _ := nativeLibraryApp(t)
+	if err := a.Native.Store().PutTitle(importer.Title{Kind: media.Movie, TmdbID: 1, Title: "Native"}); err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		c := a.C()
+		c.Sonarr = arr.NewSonarr("http://sonarr", "k")
+		release := make(chan struct{})
+		c.Sonarr.HTTP.Transport = handlerTransport(func(w http.ResponseWriter, _ *http.Request) {
+			<-release
+			fmt.Fprint(w, libraryPrefix(), `,{"id":99}]`)
+		})
+		l := a.Library
+		_, _, updates, stop := l.Subscribe()
+		defer stop()
+		go l.Load(t.Context())
+		synctest.Wait()
+		if len(updates) != 1 || len((<-updates).Preview) != 1 {
+			t.Fatal("missing native preview")
+		}
+		a.publishDiscovered(c, &Clients{Sonarr: c.Sonarr, Radarr: arr.NewRadarr("http://radarr", "k")})
+		close(release)
+		synctest.Wait()
+		snap, _, late, cancel := l.Subscribe()
+		defer cancel()
+		if len(updates) != 1 || !reflect.DeepEqual((<-updates).Preview, []LibraryItem{}) || len(late) != 0 || snap.Etag != "" {
+			t.Fatal("old preview or final list survived Radarr discovery")
 		}
 	})
 }
