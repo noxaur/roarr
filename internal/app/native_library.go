@@ -1331,9 +1331,13 @@ func (n *Native) searchAired(ctx context.Context, last map[string]time.Time, now
 		if t.Kind != media.TV || t.Unmonitored || NativeID(t) == 0 {
 			continue
 		}
-		// Episodes found only on disk have no air date and already have a file.
+		key := t.Key()
+		elapsed := now.Sub(last[key])
+		// Only scan disk and the queue if a known episode could be due.
+		// Episodes found only on disk already have a file.
 		if !slices.ContainsFunc(t.Episodes, func(e importer.Episode) bool {
-			return airedSearchInterval(e.AirDate, now) > 0
+			d := airedSearchInterval(e.AirDate, now)
+			return d > 0 && elapsed >= d
 		}) {
 			continue
 		}
@@ -1352,8 +1356,7 @@ func (n *Native) searchAired(ctx context.Context, last map[string]time.Time, now
 				}
 			}
 		}
-		key := t.Key()
-		if len(ids) == 0 || now.Sub(last[key]) < every || !n.claimSearch(key) {
+		if len(ids) == 0 || elapsed < every || !n.claimSearch(key) {
 			continue
 		}
 		last[key] = now
