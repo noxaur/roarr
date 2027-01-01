@@ -80,7 +80,7 @@ export function checkPage(name, large) {
     behaviour: ["Behaviour", "Watch first"],
     import: ["Import", "roarr can use library.json"],
     checks: ["Checks", "/usr/bin/ffprobe"],
-    av1: ["AV1", "libsvtav1"],
+    av1: ["Conversion", "libsvtav1"],
     connections: ["Connections", "Prowlarr"],
     signin: ["Sign-in", "Who can sign in"],
   }[name === "admin" ? "picking" : name];
