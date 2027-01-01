@@ -176,21 +176,39 @@ func TestCheckPayload(t *testing.T) {
 }
 
 func TestPickPrimary(t *testing.T) {
-	files := []File{
+	if got, ok := PickPrimary(nil, media.TV); ok || got != (File{}) {
+		t.Fatalf("empty pack: %v, %v", got, ok)
+	}
+	pack := []File{
 		{Name: "Show.S01/Show.S01E03.mkv", Size: 3},
 		{Name: "Show.S01/Show.S00E01.Special.mkv", Size: 9},
 		{Name: "Show.S01/Show.S01E01.mkv", Size: 1},
 		{Name: "Show.S01/Show.S01E02.mkv", Size: 2},
 	}
-	if p, _ := PickPrimary(files, "tv"); p.Name != "Show.S01/Show.S01E01.mkv" {
-		t.Fatalf("tv primary = %s", p.Name)
-	}
-	if p, _ := PickPrimary(files, "movie"); p.Size != 9 {
-		t.Fatalf("movie primary = %s", p.Name)
-	}
-	anime := []File{{Name: "[G] Show - 02 (1080p).mkv"}, {Name: "[Z] Show - 01 (1080p).mkv"}}
-	if p, _ := PickPrimary(anime, "tv"); !strings.Contains(p.Name, "- 01") {
-		t.Fatalf("anime primary = %s", p.Name)
+	for _, tc := range []struct {
+		name  string
+		kind  media.Kind
+		files []File
+		want  int
+	}{
+		{"one video", media.TV, pack[:1], 0},
+		{"episodes before specials", media.TV, pack, 2},
+		{"largest movie", media.Movie, pack, 1},
+		{"first equal movie", media.Movie, []File{{Name: "z.mkv", Size: 9}, {Name: "a.mkv", Size: 9}}, 0},
+		{"season before episode", media.TV, []File{{Name: "Show.S02E01.mkv"}, {Name: "Show.S01E07.mkv"}}, 1},
+		{"absolute", media.TV, []File{{Name: "[G] Show - 02 (1080p).mkv"}, {Name: "[Z] Show - 01 (1080p).mkv"}}, 1},
+		{"special before unknown", media.TV, []File{{Name: "A.mkv"}, {Name: "Show.S00E03.mkv"}}, 1},
+		{"unknowns by name", media.TV, []File{{Name: "z.mkv"}, {Name: "a.mkv"}}, 1},
+		{"same episode by full name", media.TV, []File{{Name: "z/A.S01E01.mkv"}, {Name: "a/Z.S01E01.mkv"}}, 1},
+		{"first equal name", media.TV, []File{{Name: "Show.S01E01.mkv", Path: "first"}, {Name: "Show.S01E01.mkv", Path: "second"}}, 0},
+	} {
+		files := slices.Clone(tc.files)
+		if got, ok := PickPrimary(files, tc.kind); !ok || got != tc.files[tc.want] {
+			t.Errorf("%s: primary = %+v, %v, want %+v", tc.name, got, ok, tc.files[tc.want])
+		}
+		if !slices.Equal(files, tc.files) {
+			t.Errorf("%s: changed input to %+v", tc.name, files)
+		}
 	}
 }
 

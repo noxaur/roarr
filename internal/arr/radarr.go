@@ -43,9 +43,11 @@ type Movie struct {
 
 // Movies lists the library.
 func (r *Radarr) Movies(ctx context.Context) ([]Movie, error) {
-	var out []Movie
-	err := r.get(ctx, "/movie", nil, &out)
-	return out, err
+	return r.MoviesWithPreview(ctx, 0, nil)
+}
+
+func (r *Radarr) MoviesWithPreview(ctx context.Context, n int, preview func([]Movie)) ([]Movie, error) {
+	return getList(ctx, r.Client, "/movie", n, preview)
 }
 
 func (r *Radarr) Movie(ctx context.Context, id int) (Movie, error) {

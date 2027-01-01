@@ -1,6 +1,7 @@
 package app
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -8,10 +9,81 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/noxaur/roarr/internal/arr"
 	"github.com/noxaur/roarr/internal/media"
 )
+
+func TestActivityWatchSnapshot(t *testing.T) {
+	a := testApp(t, &Clients{Sonarr: arr.NewSonarr(fakeArr(t, map[string]string{
+		"/api/v3/queue": `{"totalRecords":1,"records":[{"id":1,"downloadId":"ABC","status":"completed"}]}`,
+	}), "k")})
+	a.Library, a.Native = newLibrary(a), &Native{}
+	a.Watch = &WatchFirst{jobs: map[string]*WatchJob{
+		"old":        {Hash: "old", Created: time.Unix(1, 0), State: "downloading"},
+		"abc":        {Hash: "abc", Created: time.Unix(2, 0), State: "done", Files: []WatchFile{{Imported: true, Size: 100, Progress: 1}}},
+		"title:Show": {Title: "Show", Created: time.Unix(3, 0), State: "waiting"},
+		"failed":     {Hash: "failed", Created: time.Unix(4, 0), State: "failed"},
+		"hidden":     {Hash: "hidden", Created: time.Unix(5, 0), State: "done"},
+	}}
+	rows, errs := a.Activity(t.Context())
+	if len(errs) != 0 || len(rows) != 4 || rows[0].ID != "watch:title:Show" || rows[1].ID != "watch:old" ||
+		rows[2].ID != "sonarr:abc" || rows[2].Status != "importing" || rows[3].ID != "watch:failed" || rows[3].Status != "failed" {
+		t.Fatalf("activity order: %+v, errors: %v", rows, errs)
+	}
+	done := rows[2].Watch
+	if done == nil || done.State != "done" || len(done.Files) != 1 || !done.Files[0].Imported || rows[2].Size != 100 {
+		t.Fatalf("finished job in Sonarr: %+v, watch: %+v", rows[2], done)
+	}
+	done.Files[0].Imported = false
+	if jobs := a.Watch.Jobs(); len(jobs) != 5 || jobs[0].Hash != "hidden" || jobs[3].Hash != "abc" || !jobs[3].Files[0].Imported {
+		t.Fatalf("watch history: %+v", jobs)
+	}
+}
+
+func watchHistory(n int) *WatchFirst {
+	w := &WatchFirst{jobs: map[string]*WatchJob{}}
+	for i := range n {
+		hash := fmt.Sprintf("%040x", i)
+		w.jobs[hash] = &WatchJob{Hash: hash, State: "done", Created: time.Unix(int64(i), 0), Files: make([]WatchFile, 24)}
+	}
+	return w
+}
+
+func TestActivitySkipsFinishedWatchAllocations(t *testing.T) {
+	a := &App{clients: &Clients{}, Native: &Native{}, Watch: watchHistory(0)}
+	poll := func() { a.Activity(t.Context()) }
+	empty := testing.AllocsPerRun(10, poll)
+	a.Watch = watchHistory(100)
+	if got := testing.AllocsPerRun(10, poll); got > empty {
+		t.Fatalf("activity allocated %.0f times with finished jobs, %.0f without", got, empty)
+	}
+}
+
+func BenchmarkActivityWatchHistory(b *testing.B) {
+	queue := fmt.Sprintf(`{"totalRecords":1,"records":[{"id":1,"downloadId":%q,"series":{"id":11,"title":"Show"},"title":"Show.S01","status":"downloading"}]}`, goodHash)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, queue)
+	}))
+	defer srv.Close()
+	for _, n := range []int{0, 100, 500} {
+		b.Run(fmt.Sprintf("done=%d", n), func(b *testing.B) {
+			a := &App{clients: &Clients{Sonarr: arr.NewSonarr(srv.URL, "k")}, Native: &Native{}, Watch: watchHistory(n)}
+			a.Watch.jobs[goodHash] = &WatchJob{Hash: goodHash, State: "downloading", Files: make([]WatchFile, 24)}
+			feed := newActivityFeed(a)
+			feed.poll(b.Context())
+			var msg activityMessage
+			if err := json.Unmarshal(feed.value, &msg); err != nil || len(msg.Items) != 1 || msg.Items[0].Watch == nil || len(msg.Errors) != 0 {
+				b.Fatal(string(feed.value))
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				feed.poll(b.Context())
+			}
+		})
+	}
+}
 
 func TestActivityReusesTitlesWithCurrentQueueDetails(t *testing.T) {
 	var records atomic.Value

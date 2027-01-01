@@ -63,7 +63,7 @@ type Patch struct {
 const LibraryFirstBatch = 64
 
 // LibraryUpdate carries either a patch or a temporary screen of titles.
-// A non-nil, empty preview withdraws the screen after a source change.
+// A non-nil, empty preview withdraws a screen that is no longer valid.
 type LibraryUpdate struct {
 	Patch
 	Preview []LibraryItem
@@ -199,10 +199,7 @@ func (l *Library) changeSources(old, next *Clients) {
 	defer l.mu.Unlock()
 	l.published = l.started // discard loads still running against the old clients
 	if l.etag == "" {
-		if l.preview != nil {
-			l.preview = nil
-			l.sendLocked(LibraryUpdate{Preview: []LibraryItem{}})
-		}
+		l.withdrawPreviewLocked()
 		return
 	}
 	errs := maps.Clone(l.errors)
@@ -221,6 +218,13 @@ func (l *Library) changeSources(old, next *Clients) {
 		}
 	}
 	l.installLocked(kept, errs)
+}
+
+func (l *Library) withdrawPreviewLocked() {
+	if l.preview != nil {
+		l.preview = nil
+		l.sendLocked(LibraryUpdate{Preview: []LibraryItem{}})
+	}
 }
 
 // Refresh asks the loop to reload soon (coalesced).
@@ -285,44 +289,74 @@ func (l *Library) load(ctx context.Context, retry bool) bool {
 	}
 	l.started++
 	load := l.started
-	canPreview := l.etag == "" && l.preview == nil
+	previewSize := 0
+	if l.etag == "" && l.preview == nil {
+		previewSize = LibraryFirstBatch
+	}
 	l.mu.Unlock()
 
 	c := l.app.C()
 	var (
 		wg                  sync.WaitGroup
-		first               sync.Once
+		previewKind         media.Kind
+		otherPreview        []LibraryItem
 		series              []arr.Series
 		movies              []arr.Movie
 		seriesErr, movieErr error
 	)
-	preview := func(shows []arr.Series, films []arr.Movie) {
-		if !canPreview || c.Sonarr == nil || c.Radarr == nil {
+	bothPending := c.Sonarr != nil && c.Radarr != nil
+	preview := func(kind media.Kind, shows []arr.Series, films []arr.Movie, done bool) {
+		if previewSize == 0 {
 			return
 		}
-		first.Do(func() {
-			if len(shows)+len(films) == 0 {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		if load <= l.published || l.etag != "" {
+			return
+		}
+		if done {
+			if previewKind == kind && shows == nil && films == nil {
+				l.withdrawPreviewLocked()
+				if otherPreview != nil {
+					l.preview = otherPreview
+					previewKind = l.preview[0].Kind
+					l.sendLocked(LibraryUpdate{Preview: l.preview})
+				}
+			}
+			otherPreview = nil
+			// A complete short list only helps while the other side is pending.
+			if !bothPending {
 				return
 			}
-			items := c.libraryItems(shows[:min(len(shows), LibraryFirstBatch)], films[:min(len(films), LibraryFirstBatch)])
-			l.mu.Lock()
-			defer l.mu.Unlock()
-			if load > l.published && l.etag == "" && l.preview == nil {
-				l.preview = items
-				l.sendLocked(LibraryUpdate{Preview: items})
+			bothPending = false
+		}
+		if n := len(shows) + len(films); n > 0 && n <= previewSize {
+			if l.preview != nil {
+				// The first stream can still fail while both are in flight.
+				if !done && bothPending {
+					otherPreview = c.libraryItems(shows, films)
+				}
+				return
 			}
-		})
+			previewKind = kind
+			l.preview = c.libraryItems(shows, films)
+			l.sendLocked(LibraryUpdate{Preview: l.preview})
+		}
 	}
 	if loadTV && c.Sonarr != nil {
 		wg.Go(func() {
-			series, seriesErr = requireList(c.Sonarr.AllSeries(ctx))
-			preview(series, nil)
+			series, seriesErr = requireList(c.Sonarr.AllSeriesWithPreview(ctx, previewSize, func(rows []arr.Series) {
+				preview(media.TV, rows, nil, false)
+			}))
+			preview(media.TV, series, nil, true)
 		})
 	}
 	if loadMovies && c.Radarr != nil {
 		wg.Go(func() {
-			movies, movieErr = requireList(c.Radarr.Movies(ctx))
-			preview(nil, movies)
+			movies, movieErr = requireList(c.Radarr.MoviesWithPreview(ctx, previewSize, func(rows []arr.Movie) {
+				preview(media.Movie, nil, rows, false)
+			}))
+			preview(media.Movie, nil, movies, true)
 		})
 	}
 	wg.Wait()

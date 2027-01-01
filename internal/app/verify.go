@@ -683,7 +683,7 @@ func torrentFiles(ctx context.Context, c *Clients, t qbit.Torrent, r VerifyRecor
 		return nil, false, err
 	}
 	files := make([]verify.File, 0, len(qf))
-	progress := map[string]float64{}
+	finished := map[string]bool{}
 	planned := set(r.planned)
 	matched := len(planned) == 0
 	for _, f := range qf {
@@ -694,8 +694,8 @@ func torrentFiles(ctx context.Context, c *Clients, t qbit.Torrent, r VerifyRecor
 			}
 			matched = true
 		}
+		finished[name] = f.Progress >= 1
 		files = append(files, verify.File{Name: name, Size: f.Size, Path: pm.Map(joinClientPath(t.SavePath, name))})
-		progress[name] = f.Progress
 	}
 	// A missing selection says nothing about the media. Executables still
 	// count even if they were deselected.
@@ -709,10 +709,11 @@ func torrentFiles(ctx context.Context, c *Clients, t qbit.Torrent, r VerifyRecor
 	if payload.Level == verify.Fail {
 		return files, true, nil
 	}
-	if p, ok := verify.PickPrimary(videos, r.Kind); ok && progress[p.Name] >= 1 {
-		return files, true, nil
+	if !slices.ContainsFunc(videos, func(f verify.File) bool { return finished[f.Name] }) {
+		return files, false, nil
 	}
-	return files, false, nil
+	primary, _ := verify.PickPrimary(videos, r.Kind)
+	return files, finished[primary.Name], nil
 }
 
 // run verifies one download and acts on the verdict.

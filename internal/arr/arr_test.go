@@ -1,13 +1,76 @@
 package arr
 
 import (
+	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strconv"
+	"sync/atomic"
 	"testing"
 )
+
+func TestMoviesWithPreviewRequiresCompleteList(t *testing.T) {
+	const pair = `[{"id":1},{"id":2}`
+	var compressed bytes.Buffer
+	z := gzip.NewWriter(&compressed)
+	z.Write([]byte(pair + `,{"id":3}]`))
+	z.Close()
+	for _, tc := range []struct {
+		name, body string
+		want       int // -1 for invalid responses
+	}{
+		{"empty", "[]", 0},
+		{"short", `[{"id":1}]`, 1},
+		{"exact", pair + " ]\n", 2},
+		{"long", pair + `,{"id":3}]`, 3},
+		{"null", "null", -1},
+		{"object", "{}", -1},
+		{"missing end", pair + `,{"id":3}`, -1},
+		{"bad field", pair + `,{"id":"bad"}]`, -1},
+		{"extra value", pair + "] []", -1},
+		{"short body", pair + `,{"id":3}]`, -1},
+		{"truncated gzip", compressed.String()[:compressed.Len()-1], -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if calls.Add(1) > 1 || r.URL.Path != "/api/v3/movie" || r.Header.Get("X-Api-Key") != "k" {
+					t.Errorf("unexpected request: %s", r.URL)
+				}
+				switch tc.name {
+				case "truncated gzip":
+					w.Header().Set("Content-Encoding", "gzip")
+				case "short body":
+					w.Header().Set("Content-Length", strconv.Itoa(len(tc.body)+1))
+				}
+				w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+			var previews int
+			movies, err := NewRadarr(srv.URL, "k").MoviesWithPreview(t.Context(), 2, func(rows []Movie) {
+				previews++
+				if len(rows) != 2 || rows[0].ID != 1 || rows[1].ID != 2 {
+					t.Errorf("unexpected preview: %+v", rows)
+				}
+			})
+			if tc.want < 0 {
+				if err == nil || movies != nil {
+					t.Fatalf("accepted %d movies from an invalid response: %v", len(movies), err)
+				}
+				return
+			}
+			if err != nil || movies == nil || len(movies) != tc.want {
+				t.Fatalf("got %d movies, error %v", len(movies), err)
+			}
+			if previews > 1 || (previews == 1) != (tc.want > 2) {
+				t.Errorf("got %d previews for %d movies", previews, len(movies))
+			}
+		})
+	}
+}
 
 func TestMapRemotePath(t *testing.T) {
 	ms := []RemotePathMapping{

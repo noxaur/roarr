@@ -69,9 +69,11 @@ func (e Episode) Aired() bool { return !e.AirDateUTC.IsZero() && e.AirDateUTC.Be
 
 // AllSeries lists the library.
 func (s *Sonarr) AllSeries(ctx context.Context) ([]Series, error) {
-	var out []Series
-	err := s.get(ctx, "/series", nil, &out)
-	return out, err
+	return s.AllSeriesWithPreview(ctx, 0, nil)
+}
+
+func (s *Sonarr) AllSeriesWithPreview(ctx context.Context, n int, preview func([]Series)) ([]Series, error) {
+	return getList(ctx, s.Client, "/series", n, preview)
 }
 
 func (s *Sonarr) Series(ctx context.Context, id int) (Series, error) {

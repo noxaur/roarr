@@ -3,8 +3,10 @@ package app
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"reflect"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -690,6 +692,112 @@ func TestLibrarySourceChangeWaitsForFirstLoad(t *testing.T) {
 	}
 }
 
+type libraryStream struct{ io.ReadCloser }
+
+func (s libraryStream) RoundTrip(*http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: 200, Body: s.ReadCloser}, nil
+}
+
+func libraryPrefix() string {
+	var rows strings.Builder
+	rows.WriteByte('[')
+	for i := LibraryFirstBatch; i > 0; i-- {
+		fmt.Fprintf(&rows, `{"id":%d,"title":"Title %03d","tmdbId":%d},`, i, i, i)
+	}
+	return strings.TrimSuffix(rows.String(), ",")
+}
+
+func TestLibraryColdListStreamsBeforeTheNextRow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r, w := io.Pipe()
+		defer w.Close()
+		c := &Clients{Radarr: arr.NewRadarr("http://radarr", "k")}
+		c.Radarr.HTTP.Transport = libraryStream{r}
+		l := newLibrary(testApp(t, c))
+		_, _, updates, cancel := l.Subscribe()
+		defer cancel()
+		go l.Load(t.Context())
+		fmt.Fprint(w, libraryPrefix())
+		synctest.Wait()
+
+		snap, _, late, stop := l.Subscribe()
+		defer stop()
+		if snap.Etag != "" || len(snap.Items) != 0 || len(updates) != 1 || len(late) != 1 {
+			t.Fatal("wanted only a preview for both subscribers while Radarr stalled")
+		}
+		first := <-updates
+		if first.Etag != "" || len(first.Preview) != LibraryFirstBatch || first.Preview[0].ID != LibraryFirstBatch ||
+			first.Preview[0].Source != c.librarySource(media.Movie) || !reflect.DeepEqual(<-late, first) {
+			t.Fatalf("incorrect cold preview of %d movies", len(first.Preview))
+		}
+		if _, ok := l.FindTmdbMovie(1); ok {
+			t.Fatal("preview reached the library index")
+		}
+
+		const tail = `,{"id":99,"title":"Another"}]`
+		fmt.Fprint(w, tail)
+		w.Close()
+		synctest.Wait()
+		p := <-updates
+		if p.Etag == "" || len(p.Errors) != 0 || len(p.Upsert) != LibraryFirstBatch+1 || p.Upsert[0].ID != 99 ||
+			!reflect.DeepEqual(p.Upsert[LibraryFirstBatch], first.Preview[0]) || !reflect.DeepEqual(<-late, p) {
+			t.Fatalf("incorrect final patch of %d movies, errors %v", len(p.Upsert), p.Errors)
+		}
+		c.Radarr.HTTP.Transport = handlerTransport(func(w http.ResponseWriter, _ *http.Request) {
+			fmt.Fprint(w, libraryPrefix(), tail)
+		})
+		l.Load(t.Context())
+		if len(updates) != 0 {
+			t.Fatal("ordinary refresh previewed or changed the same list")
+		}
+	})
+}
+
+func TestLibraryFailedStreamWithdrawsPreviewWhileOtherSideLoads(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := &Clients{Sonarr: arr.NewSonarr("http://sonarr", "k"), Radarr: arr.NewRadarr("http://radarr", "k")}
+		shows, sonarr := io.Pipe()
+		movies, radarr := io.Pipe()
+		defer sonarr.Close()
+		defer radarr.Close()
+		c.Sonarr.HTTP.Transport = libraryStream{shows}
+		c.Radarr.HTTP.Transport = libraryStream{movies}
+		l := newLibrary(testApp(t, c))
+		_, _, updates, cancel := l.Subscribe()
+		defer cancel()
+		go l.Load(t.Context())
+		fmt.Fprint(sonarr, libraryPrefix(), ",")
+		synctest.Wait()
+		if len(updates) != 1 || len((<-updates).Preview) != LibraryFirstBatch {
+			t.Fatal("missing early Sonarr preview")
+		}
+		sonarr.CloseWithError(io.ErrUnexpectedEOF)
+		synctest.Wait()
+		snap, _, late, stop := l.Subscribe()
+		defer stop()
+		if len(updates) != 1 || !reflect.DeepEqual((<-updates).Preview, []LibraryItem{}) ||
+			snap.Etag != "" || len(snap.Items) != 0 || len(late) != 0 {
+			t.Fatal("failed Sonarr preview remained visible or reached a snapshot")
+		}
+
+		fmt.Fprint(radarr, libraryPrefix(), ",")
+		synctest.Wait()
+		if len(updates) != 1 || len((<-updates).Preview) != LibraryFirstBatch {
+			t.Fatal("the failed stream blocked Radarr's preview")
+		}
+		fmt.Fprint(radarr, `{"id":99}]`)
+		radarr.Close()
+		synctest.Wait()
+		p := <-updates
+		if len(p.Upsert) != LibraryFirstBatch+1 || p.Errors["sonarr"] == "" || p.Errors["radarr"] != "" {
+			t.Fatalf("final patch has %d rows, errors %v", len(p.Upsert), p.Errors)
+		}
+		if _, ok := l.Find("tv:1"); ok {
+			t.Fatal("partial Sonarr rows became authoritative")
+		}
+	})
+}
+
 func TestLibraryColdPreviewFollowsSourceChanges(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := &Clients{Sonarr: arr.NewSonarr("http://sonarr", "k"), Radarr: arr.NewRadarr("http://radarr", "k")}
@@ -697,7 +805,7 @@ func TestLibraryColdPreviewFollowsSourceChanges(t *testing.T) {
 		release := make(chan struct{})
 		c.Sonarr.HTTP.Transport = handlerTransport(func(w http.ResponseWriter, _ *http.Request) {
 			<-release
-			fmt.Fprint(w, `[{"id":1}]`)
+			fmt.Fprint(w, libraryPrefix(), `,{"id":99}]`)
 		})
 		c.Radarr.HTTP.Transport = handlerTransport(func(w http.ResponseWriter, _ *http.Request) {
 			fmt.Fprint(w, `[{"id":5,"tmdbId":42}]`)
@@ -758,4 +866,45 @@ func TestLibrarySwitchRejectsPreviousSeries(t *testing.T) {
 	if err := a.RemoveTitle(t.Context(), media.TV, 3, DeleteOptions{Source: d.Source, DeleteFiles: true}); err != ErrLibraryChanged {
 		t.Fatalf("show removal from old page: %v", err)
 	}
+}
+
+func TestLibraryPreviewReplacesFailedStream(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := &Clients{Sonarr: arr.NewSonarr("http://sonarr", "k"), Radarr: arr.NewRadarr("http://radarr", "k")}
+		shows, sonarr := io.Pipe()
+		movies, radarr := io.Pipe()
+		defer sonarr.Close()
+		defer radarr.Close()
+		c.Sonarr.HTTP.Transport = libraryStream{shows}
+		c.Radarr.HTTP.Transport = libraryStream{movies}
+		l := newLibrary(testApp(t, c))
+		_, _, updates, cancel := l.Subscribe()
+		defer cancel()
+		go l.Load(t.Context())
+
+		fmt.Fprint(sonarr, libraryPrefix(), ",")
+		synctest.Wait()
+		if got := len(updates); got != 1 {
+			t.Fatalf("wanted one Sonarr preview, got %d", got)
+		}
+		<-updates
+
+		fmt.Fprint(radarr, libraryPrefix(), ",")
+		synctest.Wait()
+		sonarr.CloseWithError(io.ErrUnexpectedEOF)
+		synctest.Wait()
+
+		withdrawn := <-updates
+		if withdrawn.Preview == nil || len(withdrawn.Preview) != 0 {
+			t.Fatal("wanted withdrawal of the failed Sonarr preview")
+		}
+		select {
+		case next := <-updates:
+			if len(next.Preview) != LibraryFirstBatch || next.Preview[0].Kind != media.Movie {
+				t.Fatalf("wrong replacement preview of %d items", len(next.Preview))
+			}
+		default:
+			t.Error("shelf is blank although the still-pending Radarr stream already decoded 64 movies")
+		}
+	})
 }
