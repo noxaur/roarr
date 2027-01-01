@@ -174,16 +174,26 @@ func (w *WatchFirst) Track(j WatchJob) error {
 	return err
 }
 
-// Jobs returns a snapshot of all jobs.
+// Jobs returns a snapshot of all jobs, newest first.
 func (w *WatchFirst) Jobs() []WatchJob {
+	return w.jobSnapshot(nil)
+}
+
+func (w *WatchFirst) jobSnapshot(include func(*WatchJob) bool) []WatchJob {
 	w.mu.Lock()
-	defer w.mu.Unlock()
-	out := make([]WatchJob, 0, len(w.jobs))
+	var out []WatchJob
+	if include == nil {
+		out = make([]WatchJob, 0, len(w.jobs))
+	}
 	for _, j := range w.jobs {
+		if include != nil && !include(j) {
+			continue
+		}
 		cp := *j
 		cp.Files = append([]WatchFile(nil), j.Files...)
 		out = append(out, cp)
 	}
+	w.mu.Unlock()
 	sort.Slice(out, func(i, k int) bool { return out[i].Created.After(out[k].Created) })
 	return out
 }

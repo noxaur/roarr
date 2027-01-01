@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent as R
 import { ArrowLeft } from "lucide-react";
 import { toast } from "sonner";
 import { api, type Kind, type MovieDetail, type SeriesDetail, type TitleLanguages } from "@/lib/api";
-import { peek } from "@/lib/cache";
+import { forgetTitles, peek } from "@/lib/cache";
 import { errText } from "@/lib/actions";
 import { bytes } from "@/lib/format";
 import { updateTitleLanguages } from "@/lib/prefetch";
@@ -43,16 +43,26 @@ export function useTitleDetail<T>(key: string, load: (fresh: boolean) => Promise
 export function useAfterGrab(d: MovieDetail | SeriesDetail, reload: () => void) {
   const { reloadActivity, reloadLibrary } = useStore();
   const { navigate } = useRouter();
-  const timer = useRef(0);
+  const activityTimer = useRef(0);
+  const detailTimer = useRef(0);
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
-  return (id?: number, tmdb?: number) => {
-    reloadActivity();
-    clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => {
+  return (id?: number, tmdb?: number, hasSent = false) => {
+    const inBurst = hasSent && activityTimer.current !== 0;
+    if (inBurst) forgetTitles();
+    else reloadActivity();
+    clearTimeout(activityTimer.current);
+    activityTimer.current = window.setTimeout(() => {
+      activityTimer.current = 0;
+      // Titles prefetched since the last grab are still fresh.
+      if (inBurst) api.refreshActivity().catch(() => {});
+    }, 250);
+
+    clearTimeout(detailTimer.current);
+    detailTimer.current = window.setTimeout(() => {
       const added = !d.inLibrary && id && (d.kind === "tv" || tmdb === d.tmdbId);
       if (d.kind === "movie" || added) reloadLibrary();
       if (!mounted.current) return;
