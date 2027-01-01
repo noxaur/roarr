@@ -407,7 +407,8 @@ func (a *App) nativeSeriesDetail(ctx context.Context, id int, read seriesRead) (
 	if d.Seasons == nil {
 		d.Seasons = []SeasonDetail{}
 	}
-	if source.Sonarr == nil {
+	// A fallback page must not mask episodes recovered by a concurrent search.
+	if source.Sonarr == nil && (source.Seerr == nil || t.TMDB() == 0 || freshEpisodes(t)) {
 		a.cacheDetail(source, cachedDetail{series: d, searchOnly: read == seriesSearch}, d.Key)
 	}
 	return d, nil

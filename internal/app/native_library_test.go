@@ -207,6 +207,10 @@ func TestNativeSeriesTargetUsesStoredEpisodes(t *testing.T) {
 	if d, err := a.SeriesTarget(ctx, 7, 0, 0); err != nil || d != target {
 		t.Fatalf("repeat search missed the cache: %v", err)
 	}
+	grab, err := a.nativeShow(ctx, GrabRequest{SeriesID: 7, EpisodeIDs: []int{10001}})
+	if err != nil || len(grab.Title.Episodes) != 2 || grab.Title.Episodes[0].Title != "Pilot" || calls.Load() != 0 {
+		t.Fatalf("grab after search %+v, Seerr calls %d, err %v", grab, calls.Load(), err)
+	}
 	page, err := a.Series(ctx, 7, false)
 	if err != nil || page.Overview != "Show overview" || calls.Load() != 1 {
 		t.Fatalf("page after search %+v, Seerr calls %d, err %v", page, calls.Load(), err)
@@ -219,6 +223,47 @@ func TestNativeSeriesTargetUsesStoredEpisodes(t *testing.T) {
 	}
 	if d, err := a.Series(ctx, 7, true); err != nil || episode(d, 1, 1).Title != "Updated pilot" || calls.Load() != 3 {
 		t.Fatalf("forced refresh %+v, Seerr calls %d, err %v", d, calls.Load(), err)
+	}
+}
+
+func TestNativeSearchRecoversDuringPageFallback(t *testing.T) {
+	a, _, _ := nativeLibraryApp(t)
+	show := importer.Title{Kind: media.TV, Title: "Show", TmdbID: 7, Partial: true,
+		Episodes: []importer.Episode{{Season: 1, Number: 1}}}
+	if err := a.Native.Store().PutTitle(show); err != nil {
+		t.Fatal(err)
+	}
+	started, resume := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	a.clients.Seerr = seerr.New("http://seerr", "k")
+	a.clients.Seerr.HTTP.Transport = handlerTransport(func(w http.ResponseWriter, r *http.Request) {
+		switch calls.Add(1) {
+		case 1:
+			close(started)
+			<-resume
+			fmt.Fprint(w, `{"seasons":[{"seasonNumber":1}]}`)
+		case 2:
+			http.Error(w, "offline", http.StatusServiceUnavailable)
+		case 3:
+			fmt.Fprint(w, `{"episodes":[{"episodeNumber":1},{"episodeNumber":2}]}`)
+		default:
+			t.Errorf("unexpected repeat request %s", r.URL.Path)
+		}
+	})
+	result := make(chan *SeriesDetail, 1)
+	go func() {
+		d, _ := a.SeriesTarget(t.Context(), 7, 0, 0)
+		result <- d
+	}()
+	<-started
+	page, err := a.Series(t.Context(), 7, false)
+	close(resume)
+	recovered := <-result
+	if err != nil || !page.incompleteSeasons || recovered == nil || recovered.incompleteSeasons || len(recovered.Seasons[0].Episodes) != 2 {
+		t.Fatalf("page %+v, err %v, search %+v", page, err, recovered)
+	}
+	if next, err := a.SeriesTarget(t.Context(), 7, 0, 0); err != nil || next != recovered {
+		t.Fatalf("fallback hid refreshed episodes: %+v, %v", next, err)
 	}
 }
 
