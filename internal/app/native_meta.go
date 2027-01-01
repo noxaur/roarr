@@ -42,7 +42,9 @@ func (a *App) nativeShow(ctx context.Context, g GrabRequest) (*nativeTarget, err
 	c := a.C()
 	var d *SeriesDetail
 	var err error
-	if g.SeriesID > 0 && (c.Sonarr != nil || a.nativeLib(media.TV)) {
+	if a.nativeLib(media.TV) {
+		d, err = a.SeriesTarget(ctx, g.SeriesID, g.TvdbID, g.TmdbID)
+	} else if g.SeriesID > 0 && c.Sonarr != nil {
 		d, err = a.Series(ctx, g.SeriesID, false)
 	} else {
 		d, err = a.SeriesByTvdb(ctx, g.TvdbID, g.TmdbID)

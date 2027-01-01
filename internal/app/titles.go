@@ -239,7 +239,7 @@ func (a *App) Series(ctx context.Context, id int, fresh bool) (*SeriesDetail, er
 }
 
 // SeriesTarget keeps the episode IDs and HasFile flags needed for matching
-// without waiting for Sonarr's download queue or individual file details.
+// without loading individual file details or waiting for Sonarr's queue.
 func (a *App) SeriesTarget(ctx context.Context, id, tvdbID, tmdbID int) (*SeriesDetail, error) {
 	if id > 0 {
 		return a.series(ctx, id, seriesSearch)
@@ -258,7 +258,7 @@ func (a *App) series(ctx context.Context, id int, read seriesRead) (*SeriesDetai
 		}
 	}
 	if a.nativeLib(media.TV) {
-		return a.nativeSeriesDetail(ctx, id, read == seriesRefresh)
+		return a.nativeSeriesDetail(ctx, id, read)
 	}
 	return a.sonarrSeries(ctx, id, read)
 }

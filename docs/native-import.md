@@ -86,6 +86,12 @@ roarr jobs because direct downloads can be absent from the upstream queue.
 | Downloading | Episodes of roarr jobs that are not finished. |
 | Metadata | TMDB through Seerr. The episode lists of monitored shows load again every 6 hours, and on **Refresh**. If Seerr is not available, roarr uses the stored list, and grabs for tracked titles still work. |
 
+Release matching needs episode numbers and file presence. With a complete,
+fresh episode list, a search can check disk and the queue without waiting
+for Seerr or parsing file quality. A cached show page can serve a search.
+The reverse would leave the page without its overview and file details,
+so the first page opened after a cold search still loads them.
+
 ### Monitoring
 
 A title is monitored until you turn it off or delete its movie file. These episodes of a monitored
