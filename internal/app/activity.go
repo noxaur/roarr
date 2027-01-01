@@ -3,15 +3,12 @@ package app
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
-	"net/http"
 	"sort"
 	"strings"
 	"sync"
 
 	"github.com/noxaur/roarr/internal/arr"
-	"github.com/noxaur/roarr/internal/httpx"
 	"github.com/noxaur/roarr/internal/media"
 	"github.com/noxaur/roarr/internal/qbit"
 	"github.com/noxaur/roarr/internal/release"
@@ -299,13 +296,8 @@ func (a *App) RemoveActivity(ctx context.Context, id string, blocklist bool) err
 			if cl == nil {
 				return fmt.Errorf("%s %w", it.Source, ErrNotConfigured)
 			}
-			// One delete per queue record; the first removes the torrent.
-			for i, qid := range it.QueueIDs {
-				err := cl.RemoveQueue(ctx, qid, i == 0, blocklist && i == 0)
-				var he *httpx.Error
-				if err != nil && i == 0 && !(errors.As(err, &he) && he.Status == http.StatusNotFound) {
-					return err
-				}
+			if err := cl.RemoveQueueDownload(ctx, it.DownloadID, it.QueueIDs, blocklist, false); err != nil {
+				return err
 			}
 		}
 		// Rows with no queue entry (watch-first jobs the *arr never queued)

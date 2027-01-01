@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -366,10 +367,59 @@ func (c *Client) queue(ctx context.Context, include string, filter url.Values) (
 	return all, fmt.Errorf("%s: incomplete download queue", c.Service)
 }
 
-// RemoveQueue deletes a queue item (optionally from the download client).
-func (c *Client) RemoveQueue(ctx context.Context, id int, removeFromClient, blocklist bool) error {
-	q := url.Values{"removeFromClient": {strconv.FormatBool(removeFromClient)}, "blocklist": {strconv.FormatBool(blocklist)}}
-	return c.Do(ctx, http.MethodDelete, fmt.Sprintf("%s/queue/%d", c.prefix, id), q, nil, nil)
+// DownloadQueueIDs returns the current queue rows for one download.
+func (c *Client) DownloadQueueIDs(ctx context.Context, downloadID string) ([]int, error) {
+	if downloadID == "" {
+		return nil, errors.New("missing download ID")
+	}
+	rows, err := c.Queue(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	var ids []int
+	for _, row := range rows {
+		if strings.EqualFold(row.DownloadID, downloadID) {
+			ids = append(ids, row.ID)
+		}
+	}
+	return ids, nil
+}
+
+// RemoveQueueDownload removes one download. Sonarr and Radarr deduplicate
+// the pack's rows by download ID before removing and blocklisting it.
+// On older servers only verification requires every trailing delete to succeed.
+func (c *Client) RemoveQueueDownload(ctx context.Context, downloadID string, ids []int, blocklist, requireAll bool) error {
+	remove := func(target string, body any, fromClient bool) error {
+		q := url.Values{"removeFromClient": {strconv.FormatBool(fromClient)}, "blocklist": {strconv.FormatBool(fromClient && blocklist)}}
+		return c.Do(ctx, http.MethodDelete, c.prefix+"/queue/"+target, q, body, nil)
+	}
+	if len(ids) > 1 {
+		if downloadID == "" {
+			return errors.New("missing download ID")
+		}
+		err := remove("bulk", map[string][]int{"ids": ids}, true)
+		var he *httpx.Error
+		if !errors.As(err, &he) || (he.Status != http.StatusNotFound && he.Status != http.StatusMethodNotAllowed) {
+			return err
+		}
+		// A stale row can also cause a bulk 404. Use only rows still
+		// belonging to this download for the legacy single deletes.
+		ids, err = c.DownloadQueueIDs(ctx, downloadID)
+		if err != nil {
+			return err
+		}
+	}
+	for i, id := range ids {
+		err := remove(strconv.Itoa(id), nil, i == 0)
+		if err == nil || (i > 0 && !requireAll) {
+			continue
+		}
+		var he *httpx.Error
+		if !errors.As(err, &he) || he.Status != http.StatusNotFound {
+			return err
+		}
+	}
+	return nil
 }
 
 // Grabs lists the newest "grabbed" history events (event type 1), newest
