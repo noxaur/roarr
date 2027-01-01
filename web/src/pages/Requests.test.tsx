@@ -14,8 +14,9 @@ const movie = (id: number, status = "pending"): RequestItem => ({
 const inbox = (...items: RequestItem[]) => ({ items, configured: true, autoFetch: false });
 function deferred<T>() {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => { resolve = done; });
-  return { promise, resolve };
+  let reject!: (e: Error) => void;
+  const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail; });
+  return { promise, resolve, reject };
 }
 
 let root: ReturnType<typeof createRoot>;
@@ -99,10 +100,36 @@ it("only locks the pending decision and keeps a failed action retryable after a 
   await act(async () => slow.resolve({ ok: true }));
   expect(document.body.textContent).toContain("refresh failed");
   expect(titles()).toEqual(["Film 2", "Film 3"]);
-  vi.mocked(api.requests).mockResolvedValueOnce(inbox(movie(3)));
-  await click(button("Approve only"));
+  vi.mocked(api.requests).mockResolvedValueOnce(inbox(movie(2), movie(3))).mockResolvedValueOnce(inbox(movie(3)));
+  await click(button("Retry"));
   expect(document.body.textContent).not.toContain("refresh failed");
+  await click(button("Approve only"));
   expect(titles()).toEqual(["Film 3"]);
+});
+
+it("waits for fresh seasons after a failed refresh before allowing Approve and get", async () => {
+  const show = { ...movie(2), kind: "tv" as const, seasons: [1] };
+  const retry = deferred<ReturnType<typeof inbox>>();
+  vi.mocked(api.requests).mockResolvedValueOnce(inbox(movie(1), show))
+    .mockRejectedValueOnce(new Error("offline")).mockReturnValueOnce(retry.promise)
+    .mockResolvedValueOnce(inbox());
+  vi.spyOn(api, "auto").mockResolvedValue({ grabs: [], waitedMs: 0, message: "Already queued" });
+  await tab("All");
+  await click(button("Decline"));
+  expect(document.body.textContent).toContain("Season 1");
+  expect(button("Decline").disabled).toBe(true);
+  expect(button("Approve only").disabled).toBe(true);
+  await click(button("Approve and get"));
+  await click(button("Retry"));
+  expect(button("Retry").disabled).toBe(true);
+  await click(button("Approve and get"));
+  expect(api.requestAction).toHaveBeenCalledTimes(1);
+  expect(api.auto).not.toHaveBeenCalled();
+  await act(async () => retry.resolve(inbox({ ...show, seasons: [2] })));
+  expect(document.body.textContent).toContain("Season 2");
+  await click(button("Approve and get"));
+  expect(api.requestAction).toHaveBeenLastCalledWith(2, "approve");
+  expect(api.auto).toHaveBeenCalledWith(expect.objectContaining({ seasons: [2] }));
 });
 
 it("applies a late approval to All, then keeps it out of a different tab", async () => {
@@ -154,4 +181,23 @@ it("lets a new list correct the previous live auto-fetch setting", async () => {
   vi.mocked(api.requests).mockResolvedValueOnce(inbox(movie(2)));
   await click(button("Decline"));
   expect(button("Approve only")).toBeDefined();
+});
+
+it.each(["before", "after"])("handles a failed refresh %s a newer list arrives", async (order) => {
+  const failed = deferred<ReturnType<typeof inbox>>();
+  const fresh = deferred<ReturnType<typeof inbox>>();
+  vi.mocked(api.requests).mockReturnValueOnce(failed.promise).mockReturnValueOnce(fresh.promise);
+  await click(button("Decline"));
+  await click(button("Approve only"));
+  expect(button("Approve and get").disabled).toBe(false);
+  const fail = () => act(async () => failed.reject(new Error("offline")));
+  if (order === "before") {
+    await fail();
+    expect(button("Approve and get").disabled).toBe(true);
+    expect(button("Retry").disabled).toBe(true);
+  }
+  await act(async () => fresh.resolve(inbox(movie(3))));
+  if (order === "after") await fail();
+  expect(button("Approve and get").disabled).toBe(false);
+  expect(button("Retry")).toBeUndefined();
 });
