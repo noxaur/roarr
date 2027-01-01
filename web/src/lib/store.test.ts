@@ -12,6 +12,7 @@ function overQuota(): never {
 }
 
 function setup(me: Me = account) {
+  vi.useFakeTimers();
   const storage = new Map<string, string>();
   const setItem = vi.fn((key: string, value: string) => storage.set(key, value));
   vi.stubGlobal("localStorage", { getItem: (key: string) => storage.get(key) ?? null, setItem, removeItem: (key: string) => storage.delete(key) });
@@ -20,7 +21,10 @@ function setup(me: Me = account) {
   rememberMe(me);
   setItem.mockClear();
   const writer = snapshotWriter(me.user);
-  const flush = () => idle.shift()!();
+  const flush = () => {
+    vi.runAllTimers();
+    idle.shift()!();
+  };
   const save = (s: SyncState = shelf) => {
     writer.schedule(s);
     flush();
@@ -34,15 +38,22 @@ afterEach(() => {
 });
 
 describe("library snapshot", () => {
-  it("saves the latest whole state once per idle period, including an optimistic edit", () => {
+  it("queues the first save immediately and coalesces patches across idle periods", () => {
     const { writer, idle, flush, setItem } = setup();
     writer.schedule(shelf);
+    expect(idle).toHaveLength(1);
     expect(setItem).not.toHaveBeenCalled();
     flush();
     expect(setItem).toHaveBeenCalledWith("roarr.library", JSON.stringify(shelf));
 
+    for (let i = 0; i < 16; i++) {
+      writer.schedule({ ...shelf, etag: String(i) });
+      vi.advanceTimersByTime(95);
+      expect(idle).toHaveLength(0);
+    }
+    vi.advanceTimersByTime(105);
+    expect(idle).toHaveLength(1);
     const latest = { etag: "", items: [{ ...item, monitored: false }], errors: { sonarr: "down" } };
-    for (let i = 0; i < 50; i++) writer.schedule({ ...shelf, etag: String(i) });
     writer.schedule(latest);
     expect(idle).toHaveLength(1);
     flush();
@@ -50,8 +61,23 @@ describe("library snapshot", () => {
     expect(setItem).toHaveBeenLastCalledWith("roarr.library", JSON.stringify(latest));
   });
 
-  it("uses a timer without idle callbacks and saves when authentication is disabled", () => {
-    vi.useFakeTimers();
+  it("persists progress during a continuous stream even when the tab never goes idle", () => {
+    const { writer, save, setItem } = setup();
+    save();
+    vi.stubGlobal("window", {
+      requestIdleCallback: (cb: () => void, opts?: IdleRequestOptions) => {
+        if (opts?.timeout) setTimeout(cb, opts.timeout);
+      },
+    });
+    for (let i = 1; i <= 25; i++) {
+      writer.schedule({ ...shelf, etag: String(i) });
+      vi.advanceTimersByTime(100);
+    }
+    expect(setItem).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(localStorage.getItem("roarr.library")!).etag).toBe("25");
+  });
+
+  it("uses a timer without idle callbacks and saves sparse edits when authentication is disabled", () => {
     const { writer, setItem } = setup({ authMode: "none", authenticated: true });
     vi.stubGlobal("window", {});
     writer.schedule(shelf);
@@ -59,6 +85,21 @@ describe("library snapshot", () => {
     vi.runAllTimers();
     expect(setItem).toHaveBeenCalledOnce();
     expect(JSON.parse(localStorage.getItem("roarr.library")!).etag).toBe("2");
+    for (const etag of ["3", "4"]) {
+      writer.schedule({ ...shelf, etag });
+      vi.advanceTimersByTime(420);
+      expect(JSON.parse(localStorage.getItem("roarr.library")!).etag).toBe(etag);
+    }
+  });
+
+  it("discards a delayed save when the store closes", () => {
+    const { writer, save, idle, setItem } = setup();
+    save();
+    writer.schedule({ ...shelf, etag: "2" });
+    writer.cancel();
+    vi.runAllTimers();
+    expect(idle).toHaveLength(0);
+    expect(setItem).toHaveBeenCalledOnce();
   });
 
   it("discards a queued save when the store closes", () => {
@@ -90,7 +131,7 @@ describe("library snapshot", () => {
     writer.schedule(shelf);
     snapshotWriter("jo").schedule({ ...shelf, etag: "new" });
     flush();
-    expect(localStorage.getItem("roarr.library")).toBeNull();
+    expect(JSON.parse(localStorage.getItem("roarr.library")!).etag).toBe("new");
     flush();
     expect(JSON.parse(localStorage.getItem("roarr.library")!).etag).toBe("new");
   });
@@ -120,7 +161,6 @@ describe("library snapshot", () => {
   });
 
   it("retries the same count after a minute and does not back off for other errors", () => {
-    vi.useFakeTimers();
     const { save, setItem } = setup();
     setItem.mockImplementationOnce(overQuota);
     save();
