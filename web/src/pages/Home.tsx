@@ -177,7 +177,11 @@ export function Home({ kind }: { kind?: Kind }) {
     });
   }, [byKey]);
 
-  const { box, onMouseDown, swallowClick } = usePointerSelect({ selected, onChange: setSelected });
+  const { box, onMouseDown, swallowClick } = usePointerSelect({
+    selected,
+    onChange: setSelected,
+    orderedItems: (root) => root.getElementsByTagName("a"),
+  });
 
   // What an action applies to: the selection when the target is part of it,
   // otherwise just the target.
