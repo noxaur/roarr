@@ -361,7 +361,7 @@ describe("LiveSync", () => {
     expect(sync.state.items[2]).toBe(keep);
   });
 
-  it("resyncs instead of applying a streamed patch over an optimistic edit", () => {
+  it("resyncs when a streamed patch omits an optimistic edit", () => {
     const { sync, sockets, states, previews } = setup();
     sync.start();
     sockets[0].message({ type: "batch", offset: 0, items: [item("tv:2", "Andor")] });
@@ -507,7 +507,77 @@ describe("LiveSync", () => {
     expect(sync.state).toEqual(state({ etag: "3", items: [show] }));
   });
 
-  it("shows a local edit until the server's next change, then resyncs", () => {
+  it("confirms successive edits on the same socket and takes the full server row even on disagreement", async () => {
+    const a = item("tv:1", "Andor");
+    const b = item("tv:2", "Beacon");
+    const { sync, sockets, states, synced } = setup(state({ items: [a, b] }));
+    sync.start();
+    const ws = sockets[0];
+    const updated = { ...a, monitored: false, have: 1 };
+    sync.patch(["tv:gone"], { monitored: false });
+    expect(sync.state.etag).toBe("1");
+    put(a.key, "old");
+    const loading = cached("tvdb:42:0", async () => "old");
+    sync.patch([a.key, "tv:gone"], { monitored: false });
+    ws.message({ type: "patch", from: "1", etag: "2", upsert: [updated], remove: [], errors: {} });
+    await loading;
+    expect(peek(a.key)).toBeUndefined();
+    expect(peek("tvdb:42:0")).toBeUndefined();
+    expect(sync.state).toEqual(state({ etag: "2", items: [updated, b] }));
+    expect(sync.state.items[1]).toBe(b);
+
+    sync.patch([a.key], { monitored: true });
+    const renamed = { ...updated, title: "Z" };
+    ws.message({ type: "patch", from: "2", etag: "3", upsert: [renamed], remove: [], errors: { radarr: "down" } });
+    expect(sockets).toHaveLength(1);
+    expect(states.map((s) => s.etag)).toEqual(["", "2", "", "3"]);
+    expect(synced).toHaveBeenLastCalledWith(state({ etag: "3", items: [b, renamed], errors: { radarr: "down" } }));
+    sync.destroy();
+  });
+
+  it("accepts a complete streamed patch covering several edits by upsert or removal", () => {
+    const a = item("tv:1", "Andor");
+    const b = item("tv:2", "Beacon");
+    const c = item("tv:3", "C");
+    const { sync, sockets, states } = setup(state({ items: [a, b] }));
+    sync.start();
+    sync.patch([a.key], { monitored: false });
+    const updated = { ...a, monitored: false };
+    sockets[0].message({ type: "batch", offset: 0, items: [updated] });
+    sync.patch([b.key], { monitored: false });
+    expect(states.map((s) => s.etag)).toEqual(["", ""]);
+    sockets[0].message({ type: "batch", offset: 1, items: [c], from: "1", etag: "2", remove: [b.key], errors: {} });
+    expect(sockets).toHaveLength(1);
+    expect(sync.state).toEqual(state({ etag: "2", items: [updated, c] }));
+  });
+
+  it("requests a snapshot when only one of several edited titles changed on the server", () => {
+    const a = item("tv:1", "Andor");
+    const b = item("tv:2", "Beacon");
+    const { sync, sockets, synced } = setup(state({ items: [a, b] }));
+    sync.start();
+    sync.patch([a.key], { monitored: false });
+    sync.patch([b.key], { monitored: false });
+    sync.patch([b.key], { monitored: true });
+    const updated = { ...a, monitored: false };
+    sockets[0].message({ type: "patch", from: "1", etag: "2", upsert: [updated], remove: [], errors: {} });
+    expect(synced).not.toHaveBeenCalled();
+    expect(sync.state.etag).toBe("");
+    expect(sockets[1].url).toBe("/live?since=");
+    sockets[1].message({ type: "snapshot", etag: "2", items: [updated, b], errors: {} });
+    expect(sync.state).toEqual(state({ etag: "2", items: [updated, b] }));
+  });
+
+  it("requires the pre-edit etag even if the patch covers the edited key", () => {
+    const { sync, sockets, synced } = setup();
+    sync.start();
+    sync.patch(["tv:1"], { monitored: false });
+    sockets[0].message({ type: "patch", from: "0", etag: "2", upsert: [], remove: ["tv:1"], errors: {} });
+    expect(synced).not.toHaveBeenCalled();
+    expect(sockets[1].url).toBe("/live?since=");
+  });
+
+  it("shows a local edit until an unrelated change forces a resync", () => {
     const { sync, sockets, states } = setup();
     sync.start();
     sockets[0].open();
