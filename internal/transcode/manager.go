@@ -60,7 +60,11 @@ type Job struct {
 	StartedAt        time.Time  `json:"startedAt,omitzero"`
 	FinishedAt       time.Time  `json:"finishedAt,omitzero"`
 
-	recheck *Item // another import reported while this path was running
+	recheck   *Item // another import reported while this path was running
+	version   int   // invalidate a pending disk check on a new import or attempt
+	removed   bool  // deleted by the importer during this attempt
+	waiting   string
+	sourceDir os.FileInfo
 }
 
 // Status is what the API shows.
@@ -75,10 +79,11 @@ type Status struct {
 	// Paused is a hold set by hand. Held is true while nothing may run: paused,
 	// or outside the schedule. NextChange is when the schedule next opens or
 	// closes.
-	Paused     bool      `json:"paused"`
-	Held       bool      `json:"held"`
-	Scheduled  bool      `json:"scheduled"`
-	NextChange time.Time `json:"nextChange,omitzero"`
+	Paused          bool      `json:"paused"`
+	Held            bool      `json:"held"`
+	Scheduled       bool      `json:"scheduled"`
+	OutsideSchedule bool      `json:"outsideSchedule,omitempty"`
+	NextChange      time.Time `json:"nextChange,omitzero"`
 	// Zone and ZoneOffset (seconds east of UTC) are the server's time zone,
 	// in which the schedule is read.
 	Zone             string `json:"zone"`
@@ -131,9 +136,11 @@ type Manager struct {
 
 // active is a job whose ffmpeg may be running.
 type active struct {
+	input    os.FileInfo
 	proc     Proc
 	cancel   context.CancelFunc
-	stopping bool // cancelled because it could not be suspended
+	checking bool // validating the input before resume
+	stopping bool // cancelled, awaiting worker cleanup
 	bounded  bool // a paused sample would run out of time
 }
 
@@ -207,11 +214,11 @@ func (m *Manager) applyHoldLocked() {
 				a.cancel()
 				continue
 			}
-		} else if err := a.proc.Resume(); err != nil {
-			slog.Warn("transcode: cannot resume ffmpeg", "file", filepath.Base(j.Path), "err", err)
-			continue
+			j.Paused = true
+		} else if !a.checking {
+			a.checking = true
+			m.workers.Go(func() { m.checkPaused(j, a) })
 		}
-		j.Paused = held
 	}
 }
 
@@ -337,15 +344,29 @@ func (m *Manager) submit(items []Item, history bool) (bool, error) {
 		m.mu.Unlock()
 		return false, m.loadErr
 	}
+	updated := false
 	wanted := make(map[string]*Item, len(items))
 	for i := range items {
 		wanted[items[i].Path] = &items[i]
 	}
 	for _, j := range m.jobs {
 		if it := wanted[j.Path]; it != nil && (j.State == Queued || j.State == Running) {
+			next := *it
+			if next.Title == "" && next.Kind == j.Kind && next.TitleID == j.TitleID {
+				next.Title = j.Title
+			}
+			if next.Title == "" {
+				next.Title = filepath.Base(next.Path)
+			}
 			if j.State == Running {
-				next := *it
 				j.recheck = &next
+			} else {
+				j.version++
+				j.sourceDir, j.waiting = nil, ""
+				if j.Title != next.Title || j.Kind != next.Kind || j.TitleID != next.TitleID {
+					j.Title, j.Kind, j.TitleID = next.Title, next.Kind, next.TitleID
+					updated = true
+				}
 			}
 			delete(wanted, j.Path)
 		}
@@ -369,7 +390,7 @@ func (m *Manager) submit(items []Item, history bool) (bool, error) {
 	retry := m.saveErr != nil
 	m.mu.Unlock()
 	if len(pending) == 0 {
-		if history && retry {
+		if updated || history && retry {
 			return false, m.persist(nil)
 		}
 		return false, nil
@@ -399,8 +420,7 @@ func (m *Manager) StatusFor(kind media.Kind, titleIDs ...int) Status {
 	return m.status(kind, titleIDs, false)
 }
 
-// Summary keeps the whole queue's counts but only the 20 rows Admin shows.
-// Among finished jobs Admin shows failures first, then conversions, then skips.
+// Summary keeps all counts but only the first 20 pending jobs.
 func (m *Manager) Summary() Status {
 	return m.status("", nil, true)
 }
@@ -416,6 +436,7 @@ func (m *Manager) status(kind media.Kind, titleIDs []int, summary bool) Status {
 	}
 	st.Paused, st.Held, st.Scheduled = m.paused, m.heldLocked(), len(m.opts.Schedule) > 0
 	now := m.now()
+	st.OutsideSchedule = !Open(m.opts.Schedule, now)
 	st.NextChange = NextChange(m.opts.Schedule, now)
 	st.Zone, st.ZoneOffset = now.Zone()
 	_, st.NextChangeOffset = st.NextChange.Zone()
@@ -425,10 +446,6 @@ func (m *Manager) status(kind media.Kind, titleIDs []int, summary bool) Status {
 			return 0
 		case s == Queued:
 			return 1
-		case summary && s == Done:
-			return 3
-		case summary && s == Skipped:
-			return 4
 		}
 		return 2
 	}
@@ -450,7 +467,10 @@ func (m *Manager) status(kind media.Kind, titleIDs []int, summary bool) Status {
 			st.Counts.Failed++
 		}
 		pending := j.State == Queued || j.State == Running
-		if kind == "" || (pending && j.Kind == kind && slices.Contains(titleIDs, j.TitleID)) {
+		if !pending && (summary || kind != "") {
+			continue
+		}
+		if kind == "" || j.Kind == kind && slices.Contains(titleIDs, j.TitleID) {
 			jobs = append(jobs, j)
 		}
 	}
@@ -469,6 +489,9 @@ func (m *Manager) status(kind media.Kind, titleIDs []int, summary bool) Status {
 	st.Jobs = make([]Job, len(jobs))
 	for i, j := range jobs {
 		st.Jobs[i] = *j
+		if j.waiting != "" {
+			st.Jobs[i].Message = j.waiting
+		}
 	}
 	return st
 }
@@ -479,6 +502,7 @@ func (m *Manager) status(kind media.Kind, titleIDs []int, summary bool) Status {
 func (m *Manager) Loop(ctx context.Context) {
 	defer close(m.stopped)
 	m.recoverSwaps()
+	m.workers.Go(func() { m.watchSources(ctx) })
 	t := time.NewTicker(15 * time.Second) // the schedule is followed to the minute
 	defer t.Stop()
 	for {
@@ -508,7 +532,7 @@ func (m *Manager) startReady(ctx context.Context) {
 		m.mu.Lock()
 		// An import can arrive while the hardware trial is running.
 		if !checked && m.opts.hardware() && m.opts.Enabled && m.enc != "" && slices.ContainsFunc(m.jobs, func(j *Job) bool {
-			return j.State == Queued || j.State == Running
+			return j.State == Queued && j.waiting == "" || j.State == Running
 		}) {
 			m.checkPlaybackLocked(ctx)
 			checked = true
@@ -531,7 +555,7 @@ func (m *Manager) startReady(ctx context.Context) {
 			switch {
 			case j.State == Running:
 				running++
-			case j.State == Queued && next == nil:
+			case j.State == Queued && next == nil && j.waiting == "":
 				next = j
 			}
 		}
@@ -539,6 +563,7 @@ func (m *Manager) startReady(ctx context.Context) {
 			m.mu.Unlock()
 			return
 		}
+		next.version++
 		next.State, next.StartedAt, next.Percent, next.Message = Running, time.Now(), 0, ""
 		next.Encoder, next.CRF, next.PredictedSavings, next.OutBytes = m.enc, 0, 0, 0
 		opts, enc := m.opts, m.enc
@@ -567,12 +592,19 @@ func (m *Manager) finish(j *Job, state, msg string) {
 	})
 }
 
+func (j *Job) reset() {
+	j.State, j.Percent, j.Speed, j.Paused = Queued, 0, "", false
+	j.removed = false
+	j.StartedAt, j.FinishedAt, j.Message, j.Encoder = time.Time{}, time.Time{}, "", ""
+	j.SrcBytes, j.OutBytes, j.SavedBytes, j.CRF, j.PredictedSavings = 0, 0, 0, 0, 0
+}
+
 // process converts one file. The original stays untouched until the very
 // last step, the swap of the verified result. Until then a cancelled ctx
 // (shutdown) puts the job back in the queue; the swap itself is not
 // interrupted.
 func (m *Manager) process(ctx context.Context, j *Job, opts Options, enc string) {
-	requeue := func() { m.update(j, func(j *Job) { j.State, j.Percent, j.Speed = Queued, 0, "" }) }
+	var retry bool
 	path := j.Path
 	st, err := os.Stat(path)
 	expected := st
@@ -580,6 +612,20 @@ func (m *Manager) process(ctx context.Context, j *Job, opts Options, enc string)
 		m.mu.Lock()
 		it := j.recheck
 		j.recheck = nil
+		if retry || j.removed && j.State != Done {
+			switch {
+			case it != nil:
+				j.reset()
+				j.Title, j.Kind, j.TitleID = it.Title, it.Kind, it.TitleID
+				j.waiting, j.sourceDir = "", nil
+			case j.removed:
+				j.skipRemoved()
+			default:
+				j.reset()
+			}
+			m.mu.Unlock()
+			return
+		}
 		m.mu.Unlock()
 		if it != nil {
 			if current, err := os.Stat(path); err == nil && (expected == nil || !sameFile(expected, current)) {
@@ -588,22 +634,34 @@ func (m *Manager) process(ctx context.Context, j *Job, opts Options, enc string)
 		}
 	}()
 	if err != nil {
-		m.finish(j, Failed, "cannot read file (is the media folder mounted in roarr at the same path as in Sonarr/Radarr?): "+err.Error())
+		m.update(j, func(j *Job) { j.waiting = storageWait })
+		retry = true
 		return
 	}
 	if opts.hardware() {
 		file, err := os.Lstat(path)
-		if err != nil || !file.Mode().IsRegular() || !singleLink(path, file) {
+		if err != nil {
+			m.update(j, func(j *Job) { j.waiting = storageWait })
+			retry = true
+			return
+		}
+		if !file.Mode().IsRegular() || !singleLink(path, file) {
 			m.finish(j, Skipped, "hardware conversion needs an unshared regular file (check hardlinks and active seeds)")
 			return
 		}
 	}
 	src, err := Probe(ctx, m.run, m.tools.FFprobe, path)
 	if ctx.Err() != nil {
-		requeue()
+		retry = true
 		return
 	}
 	if err != nil {
+		// Stat can succeed even when the worker cannot open the video.
+		if st.Mode().IsRegular() && !readable(path) {
+			m.update(j, func(j *Job) { j.waiting = storageWait })
+			retry = true
+			return
+		}
 		m.finish(j, Failed, err.Error())
 		return
 	}
@@ -640,8 +698,8 @@ func (m *Manager) process(ctx context.Context, j *Job, opts Options, enc string)
 	run := func(c context.Context, args []string, line func(string), bounded bool) error {
 		err := m.run.Run(c, opts.Nice, m.tools.FFmpeg, args, line, func(p Proc) {
 			m.mu.Lock()
-			m.active[j] = &active{proc: p, cancel: cancel, bounded: bounded}
-			if m.opts.Mode != opts.Mode || (opts.hardware() && !m.opts.Enabled) {
+			m.active[j] = &active{input: st, proc: p, cancel: cancel, bounded: bounded}
+			if j.removed || m.opts.Mode != opts.Mode || (opts.hardware() && !m.opts.Enabled) {
 				cancel()
 			}
 			m.applyHoldLocked()
@@ -663,7 +721,7 @@ func (m *Manager) process(ctx context.Context, j *Job, opts Options, enc string)
 			return run(c, a, nil, true)
 		})
 		if ctx.Err() != nil {
-			requeue()
+			retry = true
 			return
 		}
 		if err != nil {
@@ -718,7 +776,7 @@ func (m *Manager) process(ctx context.Context, j *Job, opts Options, enc string)
 	if err != nil {
 		if ctx.Err() != nil {
 			// Shutting down, or held where ffmpeg cannot be suspended.
-			requeue()
+			retry = true
 			return
 		}
 		m.finish(j, Failed, "ffmpeg failed: "+err.Error())
@@ -732,7 +790,7 @@ func (m *Manager) process(ctx context.Context, j *Job, opts Options, enc string)
 	}
 	out, err := Probe(ctx, m.run, m.tools.FFprobe, tmp)
 	if ctx.Err() != nil {
-		requeue()
+		retry = true
 		return
 	}
 	if err != nil {
@@ -767,7 +825,7 @@ func (m *Manager) process(ctx context.Context, j *Job, opts Options, enc string)
 			err = run(ctx, decodeArgs(tmp, at), nil, false)
 		}
 		if ctx.Err() != nil {
-			requeue()
+			retry = true
 			return
 		}
 		if err != nil {
@@ -1074,7 +1132,7 @@ func (m *Manager) load() error {
 	for _, j := range s.Jobs {
 		j.Paused = false
 		if j.State == Running {
-			j.State, j.Percent = Queued, 0 // interrupted by a restart
+			j.reset()
 		}
 		m.jobs = append(m.jobs, j)
 	}
@@ -1093,13 +1151,31 @@ func (m *Manager) save() error {
 // persist writes a snapshot while saveMu keeps other submissions and saves out.
 func (m *Manager) persist(pending []*Job) error {
 	m.mu.Lock()
-	finished := 0
-	for i := len(m.jobs) - 1; i >= 0; i-- {
-		if s := m.jobs[i].State; s != Queued && s != Running {
-			if finished++; finished > maxFinished {
-				m.jobs = append(m.jobs[:i], m.jobs[i+1:]...)
+	// Retiring a backlog of missing sources must not evict past errors,
+	// savings or the records needed to recover a swap.
+	finished, removed := 0, 0
+	for _, j := range m.jobs {
+		if j.State != Queued && j.State != Running {
+			finished++
+			if j.State == Skipped && j.Message == removedMessage {
+				removed++
 			}
 		}
+	}
+	if extra := finished - maxFinished; extra > 0 {
+		dropRemoved := min(extra, removed)
+		dropOther := extra - dropRemoved
+		m.jobs = slices.DeleteFunc(m.jobs, func(j *Job) bool {
+			if j.State == Queued || j.State == Running {
+				return false
+			}
+			if j.State == Skipped && j.Message == removedMessage {
+				dropRemoved--
+				return dropRemoved >= 0
+			}
+			dropOther--
+			return dropOther >= 0
+		})
 	}
 	b, err := json.Marshal(state{Jobs: append(m.jobs, pending...), BytesSaved: m.saved, Paused: m.paused})
 	m.mu.Unlock()

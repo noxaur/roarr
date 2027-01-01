@@ -36,7 +36,7 @@ func TestSummaryOrderAndProgress(t *testing.T) {
 		t.Fatalf("full status order: %+v", full.Jobs)
 	}
 	want := full
-	want.Jobs = append([]Job{run, first, second, last, recent, fail, done, skip}, full.Jobs[8:20]...)
+	want.Jobs = []Job{run, first, second, last}
 	if !reflect.DeepEqual(summary, want) {
 		t.Fatalf("summary = %+v, want %+v", summary, want)
 	}

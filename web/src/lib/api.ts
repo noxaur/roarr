@@ -496,6 +496,7 @@ export interface TranscodeStatus {
   playbackHold?: string;
   held?: boolean;
   scheduled?: boolean;
+  outsideSchedule?: boolean;
   /** When the schedule next opens or closes. */
   nextChange?: string;
   /** Seconds east of UTC at the next schedule change. */

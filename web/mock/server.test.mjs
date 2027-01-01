@@ -87,7 +87,10 @@ test("re-grab publishes a pending check before the confirmed result", async () =
 
 test("deleting files updates detail and live sizes without losing transcode job paths", async () => {
   const next = await live();
-  const before = await api("/transcode");
+  const before = await api("/transcode/pause", {});
+  const summary = await api("/transcode?summary=1");
+  expect(summary.jobs.map(j => j.id)).toEqual(["t1", "t2", "t3"]);
+  expect(summary.jobs[0]).toMatchObject({ paused: true, percent: before.jobs[0].percent });
   expect(before.jobs.map(j => j.path)).toContain("/movies/Blade Runner 2049 (2017)/Blade Runner 2049.mkv");
   await api("/movie/13/file", undefined, "DELETE");
   const movie = { key: "movie:13", hasFile: false, have: 0, sizeOnDisk: 0 };
@@ -100,9 +103,12 @@ test("deleting files updates detail and live sizes without losing transcode job 
   expect((await next("patch")).upsert).toMatchObject([show]);
 
   await api("/tv/2/episodes", { action: "delete", episodeIds: [1020, 1021] });
-  const after = await api("/transcode/pause", {});
-  expect(after.jobs.map(j => j.path)).toEqual(before.jobs.map(j => j.path));
-  expect(after.jobs[0].paused).toBe(true);
+  const after = await api("/transcode");
+  expect(after.jobs.map(j => j.path).sort()).toEqual(before.jobs.map(j => j.path).sort());
+  expect(after.counts).toEqual({ queued: 0, running: 0, done: 1, skipped: 4, failed: 1 });
+  expect(after.bytesSaved).toBe(before.bytesSaved);
+  expect((await api("/transcode?kind=tv&titleId=1")).jobs).toEqual([]);
+  expect(await api("/transcode/resume?summary=1", {})).toMatchObject({ paused: false, jobs: [] });
 });
 
 test("removing a title invalidates pending updates and its discovery link", async () => {

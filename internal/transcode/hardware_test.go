@@ -278,7 +278,11 @@ func TestPlaybackHold(t *testing.T) {
 	m, j, _, _ := setupConversion(t)
 	m.SetOptions(Options{Enabled: true, Mode: "auto"})
 	proc := &fakeProc{}
-	m.active[j] = &active{proc: proc}
+	input, err := os.Stat(j.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.active[j] = &active{proc: proc, input: input}
 	for _, tt := range []struct {
 		playing bool
 		err     error
@@ -289,6 +293,7 @@ func TestPlaybackHold(t *testing.T) {
 		m.checkPlaybackLocked(t.Context())
 		m.applyHoldLocked()
 		m.mu.Unlock()
+		m.workers.Wait()
 		if st := m.Status(); st.Held != tt.held || (st.PlaybackHold != "") != tt.held || j.Paused != tt.held {
 			t.Errorf("unexpected hold %+v", st)
 		}

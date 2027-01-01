@@ -48,6 +48,12 @@ describe("transcode", () => {
     await vi.advanceTimersByTimeAsync(20_000);
     expect(progress).toEqual([42, undefined, 73, undefined]);
   });
+  it("marks a held queue on titles and drops a missing file once skipped", () => {
+    const tag = (j: TranscodeJob) => [...pendingFor({ ...status([j]), held: true, paused: true }, "tv", 1).values()].map(jobTag);
+    expect(tag(job({}))).toEqual(["Conversion paused"]);
+    expect(tag(job({ message: "Waiting for access to the media folder" }))).toEqual(["Conversion waiting"]);
+    expect(tag(job({ state: "skipped", message: "Source file was removed" }))).toEqual([]);
+  });
   it("tags queued jobs and computes the saved share", () => {
     expect(jobTag(job({}))).toBe("Conversion queued");
     expect(savedShare(job({ srcBytes: 1000, savedBytes: 540 }))).toBeCloseTo(0.54);
@@ -75,7 +81,9 @@ describe("transcode", () => {
     expect(holdText(st({ paused: true, held: true, scheduled: true, nextChange: "2026-11-02T22:00:00Z" }), now)).toBe("Paused");
     expect(holdText(st({ held: true, playbackHold: "Waiting for Jellyfin" }), now)).toBe("Waiting for Jellyfin");
     expect(holdText(st({ held: true, scheduled: true, nextChange: "2026-11-02T22:00:00Z", zoneOffset: 0 }), now)).toBe("Waiting until 22:00");
-    expect(holdText(st({ scheduled: true, nextChange: "2026-11-03T07:00:00Z", zoneOffset: 0 }), now)).toBe("Running until Tue 07:00");
+    expect(holdText(st({ scheduled: true, nextChange: "2026-11-03T07:00:00Z", zoneOffset: 0 }), now)).toBe("Open until Tue 07:00");
+    expect(holdText(st({ paused: true, held: true, scheduled: true, outsideSchedule: true, nextChange: "2026-11-02T22:00:00Z" }), now)).toBe("Paused · Waiting until 22:00");
+    expect(holdText(st({ paused: true, held: true, playbackHold: "Waiting for Jellyfin" }), now)).toBe("Paused · Waiting for Jellyfin");
     expect(holdText(st({ enabled: false, paused: true }), now)).toBe("");
   });
 });
