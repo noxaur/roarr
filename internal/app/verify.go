@@ -695,8 +695,8 @@ func torrentFiles(ctx context.Context, c *Clients, t qbit.Torrent, r VerifyRecor
 				continue
 			}
 			matched = true
-			finished[name] = f.Progress >= 1
 		}
+		finished[name] = f.Progress >= 1
 		files = append(files, verify.File{Name: name, Size: f.Size, Path: pm.Map(joinClientPath(t.SavePath, name))})
 	}
 	// A missing selection says nothing about the media. Executables still
