@@ -94,6 +94,10 @@ func (a *App) Grab(ctx context.Context, g GrabRequest) (GrabResult, error) {
 	b := a.Backend()
 	switch g.Kind {
 	case media.Movie:
+		if !g.Force && !release.Parse(g.Release.Title).SingleMovie() {
+			err = releaseError{errors.New("release does not describe one movie")}
+			break
+		}
 		res, err = b.GrabMovie(ctx, g)
 	case media.TV:
 		res, err = b.GrabEpisodes(ctx, g)
@@ -256,8 +260,30 @@ func realEpisodes(d *SeriesDetail, g GrabRequest) (wanted, covers []int) {
 			wanted = append(wanted, id)
 		}
 	}
-	covers = release.Covers(release.Parse(g.Release.Title), showForMatching(d))
+	covers = release.Selectable(release.Parse(g.Release.Title), showForMatching(d))
 	return wanted, covers
+}
+
+// Resolve synthetic IDs again at submission. A cached preview, changed
+// metadata or a direct API caller cannot add an unrequested season.
+func (g GrabRequest) checkSelection(d *SeriesDetail, wanted, covers []int) error {
+	if g.Force {
+		return nil
+	}
+	if len(g.EpisodeIDs) == 0 {
+		// A manual whole-release grab has no episode assignment.
+		i := release.Parse(g.Release.Title)
+		if i.ScopeIssue == "" && !i.Sample {
+			return nil
+		}
+	}
+	covered := set(covers)
+	if len(wanted) == 0 || len(wanted) != len(g.EpisodeIDs) ||
+		slices.ContainsFunc(wanted, func(id int) bool { return !covered[id] }) ||
+		!showForMatching(d).SeasonSelection(wanted)(covers) {
+		return releaseError{errors.New("release does not match the selected episodes and seasons")}
+	}
+	return nil
 }
 
 func (d *SeriesDetail) episodesOnDisk() map[int]bool {
@@ -278,6 +304,9 @@ func (b arrBackend) GrabEpisodes(ctx context.Context, g GrabRequest) (res GrabRe
 	}
 	c := a.C()
 	wanted, covers := realEpisodes(d, g)
+	if err := g.checkSelection(d, wanted, covers); err != nil {
+		return GrabResult{}, err
+	}
 	// Monitor everything the release brings that is not on disk yet, so the
 	// decision engine does not refuse it as "not monitored".
 	pick := set(covers)

@@ -207,7 +207,7 @@ func TestNativeSeriesTargetUsesStoredEpisodes(t *testing.T) {
 	if d, err := a.SeriesTarget(ctx, 7, 0, 0); err != nil || d != target {
 		t.Fatalf("repeat search missed the cache: %v", err)
 	}
-	grab, err := a.nativeShow(ctx, GrabRequest{SeriesID: 7, EpisodeIDs: []int{10001}})
+	grab, err := a.nativeShow(ctx, GrabRequest{SeriesID: 7, EpisodeIDs: []int{10001}, Release: Release{Title: file.Release}})
 	if err != nil || len(grab.Title.Episodes) != 2 || grab.Title.Episodes[0].Title != "Pilot" || calls.Load() != 0 {
 		t.Fatalf("grab after search %+v, Seerr calls %d, err %v", grab, calls.Load(), err)
 	}
