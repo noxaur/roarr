@@ -1,6 +1,6 @@
 import type { AutoBody } from "./actions";
 import type { ActivityItem, LibraryItem, VerifyRecord } from "./api";
-import { byHash, forActivity, isBlocking, orphans } from "./verify";
+import { byHash, forActivity, isBlocking, isFlagged, orphans } from "./verify";
 
 // Publishing every speed change through the store context makes React walk
 // even memoized rows to find consumers. Only activity views need these ticks.
@@ -67,9 +67,20 @@ export function retryRequest({ kind, href, source, downloadId, episodeIds }: Act
   if (tmdbId) return { kind, movies: [tmdbId] };
 }
 
+// Even an unchanged badge gets a fresh record. Compare the full check so an open
+// popover picks up new reasons and actions when the verdict level stays the same.
+export function sameCheck(a?: VerifyRecord, b?: VerifyRecord) {
+  return a === b || (!!a && !!b && JSON.stringify(a) === JSON.stringify(b));
+}
+
 export function downloadGroups(activity: ActivityItem[], verify: VerifyRecord[]) {
   const checks = byHash(verify);
-  const recOf = (a: ActivityItem) => a.status === "replacing" ? undefined : forActivity(checks, a);
+  // Pending and passed checks usually have nothing to display or compare.
+  const recOf = (a: ActivityItem) => {
+    if (a.status === "replacing") return;
+    const r = forActivity(checks, a);
+    return r && isFlagged(r) ? r : undefined;
+  };
   const attention: ActivityItem[] = [];
   const rest: ActivityItem[] = [];
   for (const a of activity) {
