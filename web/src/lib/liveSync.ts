@@ -146,6 +146,7 @@ export class LiveSync {
   state: SyncState;
   status: SyncStatus = "connecting";
   private socket: SocketLike | null = null;
+  private optimistic?: { base: SyncState; keys: Set<string> };
   private incoming: LibraryItem[] = [];
   private preview: LibraryItem[] = [];
   private previewed = 0;
@@ -185,17 +186,27 @@ export class LiveSync {
     if (this.status === "backoff") this.connect();
   }
 
-  /** A local edit. It no longer matches any server etag, so the next patch or connect replaces the whole copy. */
+  /** Only the untouched base still matches the server etag. */
   patch(keys: Iterable<string>, patch: Partial<LibraryItem>) {
     const ks = new Set(keys);
-    const edit = (i: LibraryItem) => (ks.has(i.key) ? { ...i, ...patch } : i);
+    const edited = new Set<string>();
+    const edit = (i: LibraryItem) => {
+      if (!ks.has(i.key)) return i;
+      edited.add(i.key);
+      return { ...i, ...patch };
+    };
     if (this.preview.length) {
       this.preview = this.preview.map(edit);
       this.opts.onPreview?.(this.preview);
       return;
     }
-    if (!this.state.items.length) return;
-    this.state = { ...this.state, etag: "", items: this.state.items.map(edit) };
+    const items = this.state.items.map(edit);
+    if (!edited.size) return;
+    if (this.state.etag) this.optimistic = { base: this.state, keys: edited };
+    else if (this.optimistic) {
+      for (const key of edited) this.optimistic.keys.add(key);
+    }
+    this.state = { ...this.state, etag: "", items };
     this.opts.onState(this.state);
   }
 
@@ -271,14 +282,23 @@ export class LiveSync {
     } else if (this.incoming.length) {
       return this.reconnect();
     }
-    const result = applyMessage(this.state, msg);
+    let base = this.state;
+    if (this.optimistic && msg.type === "patch" && msg.from === this.optimistic.base.etag) {
+      const { keys } = this.optimistic;
+      for (const item of msg.upsert) keys.delete(item.key);
+      for (const key of msg.remove) keys.delete(key);
+      if (keys.size) return this.reconnect();
+      base = this.optimistic.base;
+    }
+    const result = applyMessage(base, msg);
     if (result.resync) {
       this.reconnect();
       return;
     }
     if (result.changed) {
-      // A different library can reuse the same numeric title IDs.
-      if (msg.type === "snapshot" || (msg.type === "patch" && (!msg.from || msg.remove.length))) forgetTitles();
+      // Cached title details can predate a local edit or belong to a different library.
+      if (this.optimistic || msg.type === "snapshot" || (msg.type === "patch" && (!msg.from || msg.remove.length))) forgetTitles();
+      this.optimistic = undefined;
       this.resetPreview();
       this.state = result.state;
       this.opts.onState(this.state);
@@ -310,6 +330,7 @@ export class LiveSync {
   }
 
   private closeSocket() {
+    this.optimistic = undefined;
     this.incoming = [];
     if (this.preview.length) {
       this.resetPreview();
