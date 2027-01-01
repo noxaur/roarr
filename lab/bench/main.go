@@ -405,7 +405,9 @@ func replay(out io.Writer, path string) error {
 			return fmt.Errorf("%s: missing planner inputs for %s", path, r.Target)
 		}
 		pick, full, _ := tr.plan()
-		fmt.Fprintf(out, "replay %s %s recorded → current: pick %s → %s, full %s → %s\n", r.Strategy, r.Target, latency(tr.FirstPick), latency(pick), latency(tr.FirstFull), latency(full))
+		if _, err := fmt.Fprintf(out, "replay %s %s recorded → current: pick %s → %s, full %s → %s\n", r.Strategy, r.Target, latency(tr.FirstPick), latency(pick), latency(tr.FirstFull), latency(full)); err != nil {
+			return err
+		}
 		count++
 	}
 	if count == 0 {
@@ -439,14 +441,21 @@ func main() {
 	runs := flag.Int("n", 6, "seasons per strategy")
 	perIndexer := flag.Duration("timeout", 12*time.Second, "per-indexer budget for fan-out strategies")
 	jsonOut := flag.String("json", "", "write raw results here")
-	replayPath := flag.String("replay", "", "compare planner milestones offline using a previous -json file")
+	var replayPath string
+	flag.Func("replay", "compare planner milestones offline using a previous -json file", func(path string) error {
+		if path == "" {
+			return fmt.Errorf("missing replay path")
+		}
+		replayPath = path
+		return nil
+	})
 	flag.Parse()
-	if *replayPath != "" {
+	if replayPath != "" {
 		if flag.NFlag() != 1 {
 			fmt.Fprintln(os.Stderr, "-replay cannot be combined with live benchmark flags")
 			os.Exit(1)
 		}
-		if err := replay(os.Stdout, *replayPath); err != nil {
+		if err := replay(os.Stdout, replayPath); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
