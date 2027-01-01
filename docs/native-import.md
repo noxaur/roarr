@@ -86,6 +86,19 @@ roarr jobs because direct downloads can be absent from the upstream queue.
 | Downloading | Episodes of roarr jobs that are not finished. |
 | Metadata | TMDB through Seerr. The episode lists of monitored shows load again every 6 hours, and on **Refresh**. If Seerr is not available, roarr uses the stored list, and grabs for tracked titles still work. |
 
+The automatic pass updates each show in memory as soon as its episode
+list arrives. It skips a reply if the show was removed, unmonitored or
+given newer metadata during the lookup. Each save rewrites the whole
+library, so the pass saves every 32 lookups and on exit, including
+cancellation. Counting failed lookups too keeps a Seerr outage from
+delaying the save until the end of a long pass. A crash can repeat up
+to one unsaved batch of lookups.
+
+Manual refreshes, edits and imports still save immediately. Every save
+writes the current library, including pending episode lists and upgrade
+checks, so a later flush cannot replay old titles over edits or deletions.
+A failed write leaves these updates pending for the next save.
+
 Release matching needs episode numbers and file presence. With a complete,
 fresh episode list, a search can check disk and the queue without waiting
 for Seerr or parsing file quality. A cached show page can serve a search.
@@ -220,11 +233,8 @@ gone, Jellyfin scans the whole library.
   releases at the cutoff are taken, so a file is replaced once, by what you
   asked for, and not step by step through every slightly better release.
   Files of unknown quality (renamed, no release recorded) are left alone.
-  Each check updates the title in memory. Saving after every check would
-  rewrite all of `library.json` even for titles already at the cutoff.
-  The pass saves pending times before each search and on exit, including
-  cancellation. A crash between saves can repeat local checks. A failed
-  write leaves the times pending for the next library save.
+  The pass saves pending check times before each search and on exit,
+  including cancellation. A crash between saves can repeat local checks.
   Sonarr's quality profiles were not copied: the release preferences
   already say what you want, and a second set of rules would disagree with
   them.
