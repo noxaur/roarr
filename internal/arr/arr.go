@@ -385,39 +385,31 @@ func (c *Client) DownloadQueueIDs(ctx context.Context, downloadID string) ([]int
 	return ids, nil
 }
 
-// RemoveQueueDownload removes one download. Sonarr and Radarr deduplicate
-// the pack's rows by download ID before removing and blocklisting it.
-// On older servers only verification requires every trailing delete to succeed.
-func (c *Client) RemoveQueueDownload(ctx context.Context, downloadID string, ids []int, blocklist, requireAll bool) error {
-	remove := func(target string, body any, fromClient bool) error {
-		q := url.Values{"removeFromClient": {strconv.FormatBool(fromClient)}, "blocklist": {strconv.FormatBool(fromClient && blocklist)}}
-		return c.Do(ctx, http.MethodDelete, c.prefix+"/queue/"+target, q, body, nil)
+// RemoveQueueDownload removes a tracked download by one of its queue IDs.
+// Sonarr stops tracking the whole pack on the first successful delete.
+// Older bulk endpoints can delete and blocklist it once per episode.
+func (c *Client) RemoveQueueDownload(ctx context.Context, downloadID string, ids []int, blocklist bool) error {
+	if len(ids) > 1 && downloadID == "" {
+		return errors.New("missing download ID")
 	}
-	if len(ids) > 1 {
-		if downloadID == "" {
-			return errors.New("missing download ID")
-		}
-		err := remove("bulk", map[string][]int{"ids": ids}, true)
-		var he *httpx.Error
-		if !errors.As(err, &he) || (he.Status != http.StatusNotFound && he.Status != http.StatusMethodNotAllowed) {
-			return err
-		}
-		// A stale row can also cause a bulk 404. Use only rows still
-		// belonging to this download for the legacy single deletes.
-		ids, err = c.DownloadQueueIDs(ctx, downloadID)
-		if err != nil {
-			return err
-		}
-	}
-	for i, id := range ids {
-		err := remove(strconv.Itoa(id), nil, i == 0)
-		if err == nil || (i > 0 && !requireAll) {
-			continue
-		}
+	q := url.Values{"removeFromClient": {"true"}, "blocklist": {strconv.FormatBool(blocklist)}}
+	for len(ids) > 0 {
+		path := fmt.Sprintf("%s/queue/%d", c.prefix, ids[0])
+		err := c.Do(ctx, http.MethodDelete, path, q, nil, nil)
 		var he *httpx.Error
 		if !errors.As(err, &he) || he.Status != http.StatusNotFound {
 			return err
 		}
+		if len(ids) == 1 {
+			return nil
+		}
+		// The episode may have disappeared. Only retry a row still
+		// linked to this download and never retry an ambiguous failure.
+		current, err := c.DownloadQueueIDs(ctx, downloadID)
+		if err != nil {
+			return err
+		}
+		ids = current[:min(len(current), 1)]
 	}
 	return nil
 }

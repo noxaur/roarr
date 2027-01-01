@@ -62,20 +62,16 @@ func (f *fakeStack) sonarr(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "boom", 500)
 			return
 		}
-		var body struct{ IDs []int }
-		if p == "/queue/bulk" {
-			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-				http.Error(w, err.Error(), http.StatusBadRequest)
-				return
-			}
-		} else {
-			id, _ := strconv.Atoi(strings.TrimPrefix(p, "/queue/"))
-			body.IDs = []int{id}
-		}
+		id, _ := strconv.Atoi(strings.TrimPrefix(p, "/queue/"))
 		if !f.keepQueue {
-			f.queue = slices.DeleteFunc(f.queue, func(q map[string]any) bool {
-				return slices.Contains(body.IDs, q["id"].(int))
-			})
+			for _, row := range f.queue {
+				if row["id"] == id {
+					f.queue = slices.DeleteFunc(f.queue, func(q map[string]any) bool {
+						return q["downloadId"] == row["downloadId"]
+					})
+					break
+				}
+			}
 		}
 		if r.URL.Query().Get("removeFromClient") == "true" && !f.keepTorrent {
 			f.torrents = nil
@@ -201,7 +197,7 @@ func TestRegrabDeletesOnlyFilesImportedByTheDownload(t *testing.T) {
 	if f.firstRemoval.Get("removeFromClient") != "true" || f.firstRemoval.Get("blocklist") != "true" || f.torrentRemoval.Get("hashes") != badHash || f.torrentRemoval.Get("deleteFiles") != "true" {
 		t.Fatalf("queue removal %v, torrent removal %v", f.firstRemoval, f.torrentRemoval)
 	}
-	if !f.called("DELETE /api/v3/queue/bulk") || len(f.queue) != 1 || f.queue[0]["id"] != 3 || len(f.torrents) != 0 {
+	if !f.called("DELETE /api/v3/queue/1") || f.called("DELETE /api/v3/queue/2") || len(f.queue) != 1 || f.queue[0]["id"] != 3 || len(f.torrents) != 0 {
 		t.Fatalf("queue %v torrents %v left", f.queue, f.torrents)
 	}
 	deleted, kept, err := v.deleteImported(context.Background(), c, r)

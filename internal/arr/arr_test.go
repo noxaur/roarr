@@ -103,53 +103,26 @@ func TestQueueRejectsIncompletePages(t *testing.T) {
 	}
 }
 
-func TestRemoveQueueDownloadLegacy(t *testing.T) {
-	for _, tc := range []struct {
-		name                string
-		bulk, first, next   int
-		requireAll, wantErr bool
-	}{
-		{"stale ID", 404, 200, 404, true, false},
-		{"method unsupported", 405, 200, 200, false, false},
-		{"client refused", 405, 500, 0, false, true},
-		{"best effort cleanup", 404, 200, 500, false, false},
-		{"verification needs every row", 404, 200, 500, true, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var calls []string
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method == "GET" && r.URL.Path == "/api/v3/queue" {
-					w.Write([]byte(`{"totalRecords":3,"records":[{"id":1,"downloadId":"other"},{"id":2,"downloadId":"PACK"},{"id":3,"downloadId":"pack"}]}`))
-					return
-				}
-				calls = append(calls, r.Method+" "+r.URL.RequestURI())
-				switch r.URL.Path {
-				case "/api/v3/queue/bulk":
-					w.WriteHeader(tc.bulk)
-				case "/api/v3/queue/2":
-					w.WriteHeader(tc.first)
-				case "/api/v3/queue/3":
-					if tc.next != 0 {
-						w.WriteHeader(tc.next)
-					}
-				default:
-					t.Errorf("unexpected removal %s", r.URL)
-				}
-			}))
-			c := NewRadarr(srv.URL, "k")
-			err := c.RemoveQueueDownload(t.Context(), "pack", []int{1, 2, 3}, true, tc.requireAll)
-			srv.Close()
-			want := []string{
-				"DELETE /api/v3/queue/bulk?blocklist=true&removeFromClient=true",
-				"DELETE /api/v3/queue/2?blocklist=true&removeFromClient=true",
-			}
-			if tc.next != 0 {
-				want = append(want, "DELETE /api/v3/queue/3?blocklist=false&removeFromClient=false")
-			}
-			if (err != nil) != tc.wantErr || !slices.Equal(calls, want) {
-				t.Fatalf("calls %v, err %v", calls, err)
-			}
-		})
+func TestRemoveQueueDownloadStaleRow(t *testing.T) {
+	var calls []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls = append(calls, r.Method+" "+r.URL.Path)
+		if r.Method == "GET" {
+			w.Write([]byte(`{"totalRecords":3,"records":[{"id":2,"downloadId":"other"},{"id":3,"downloadId":"PACK"},{"id":4,"downloadId":"pack"}]}`))
+			return
+		}
+		if r.URL.Query().Get("removeFromClient") != "true" || r.URL.Query().Get("blocklist") != "true" {
+			t.Errorf("pack removal %s", r.URL)
+		}
+		if r.URL.Path == "/api/v3/queue/1" {
+			http.NotFound(w, r)
+		}
+	}))
+	err := NewRadarr(srv.URL, "k").RemoveQueueDownload(t.Context(), "pack", []int{1, 2}, true)
+	srv.Close()
+	want := []string{"DELETE /api/v3/queue/1", "GET /api/v3/queue", "DELETE /api/v3/queue/3"}
+	if err != nil || !slices.Equal(calls, want) {
+		t.Fatalf("calls %v, err %v", calls, err)
 	}
 }
 

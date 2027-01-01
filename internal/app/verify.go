@@ -1000,7 +1000,7 @@ func (v *Verification) removeDownload(ctx context.Context, c *Clients, r VerifyR
 		return fmt.Errorf("could not read the %s queue, so nothing was removed or deleted; retry when %s answers: %w", app, app, err)
 	}
 	if len(ids) > 0 {
-		if err := cl.RemoveQueueDownload(ctx, r.Hash, ids, true, true); err != nil {
+		if err := cl.RemoveQueueDownload(ctx, r.Hash, ids, true); err != nil {
 			return fmt.Errorf("%s would not remove the download from its queue, so no library files were deleted; remove it in %s and retry: %w", app, app, err)
 		}
 		err := confirmGone(ctx, func() (bool, error) {

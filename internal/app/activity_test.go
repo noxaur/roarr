@@ -2,7 +2,6 @@ package app
 
 import (
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -80,12 +79,10 @@ func TestRemoveActivityPack(t *testing.T) {
 						{"id":8,"downloadId":"another","seriesId":5},
 						{"id":9,"downloadId":"%s","seriesId":5},
 						{"id":10,"seriesId":5}]}`, badHash, strings.ToUpper(badHash))
-				case "DELETE /api/v3/queue/bulk":
+				case "DELETE /api/v3/queue/7":
 					deletes.Add(1)
-					body, err := io.ReadAll(r.Body)
-					if err != nil || string(body) != `{"ids":[7,9]}` || r.Header.Get("Content-Type") != "application/json" ||
-						r.URL.Query().Get("removeFromClient") != "true" || r.URL.Query().Get("blocklist") != "false" {
-						t.Errorf("bulk removal %s, body %s, err %v", r.URL, body, err)
+					if r.URL.Query().Get("removeFromClient") != "true" || r.URL.Query().Get("blocklist") != "false" {
+						t.Errorf("pack removal %s", r.URL)
 					}
 					if tc.status == 0 {
 						panic(http.ErrAbortHandler)
@@ -103,7 +100,7 @@ func TestRemoveActivityPack(t *testing.T) {
 			a.Watch.Track(WatchJob{Hash: badHash, SeriesID: 5})
 			err := a.RemoveActivity(t.Context(), "sonarr:"+badHash, false)
 			if deletes.Load() != 1 || (err == nil) != (tc.status == http.StatusOK) {
-				t.Fatalf("bulk requests %d, err %v", deletes.Load(), err)
+				t.Fatalf("pack requests %d, err %v", deletes.Load(), err)
 			}
 			if err != nil {
 				if len(q.got()) != 0 || len(a.Watch.Jobs()) != 1 {

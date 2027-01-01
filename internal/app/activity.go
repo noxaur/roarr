@@ -296,7 +296,7 @@ func (a *App) RemoveActivity(ctx context.Context, id string, blocklist bool) err
 			if cl == nil {
 				return fmt.Errorf("%s %w", it.Source, ErrNotConfigured)
 			}
-			if err := cl.RemoveQueueDownload(ctx, it.DownloadID, it.QueueIDs, blocklist, false); err != nil {
+			if err := cl.RemoveQueueDownload(ctx, it.DownloadID, it.QueueIDs, blocklist); err != nil {
 				return err
 			}
 		}
