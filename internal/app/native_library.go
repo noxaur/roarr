@@ -153,18 +153,22 @@ func (n *Native) queued(key string) map[[2]int]bool {
 	return out
 }
 
+// Files from a pack share the release name, but each has its own path and source.
+func nativeFileRelease(f importer.LibraryFile, parsed *titleCache) release.Info {
+	if f.Record != nil && f.Record.Release != "" {
+		return parsed.parse(f.Record.Release)
+	}
+	return release.Parse(filepath.Base(f.Path))
+}
+
 // nativeFileInfo describes a library video for the title pages.
-func nativeFileInfo(f importer.LibraryFile) *FileInfo {
-	name := filepath.Base(f.Path)
+func nativeFileInfo(f importer.LibraryFile, parsed *titleCache) *FileInfo {
 	fi := &FileInfo{Path: f.Path, Size: f.Size}
 	if f.Record != nil {
-		if f.Record.Release != "" {
-			name = f.Record.Release
-		}
 		fi.DownloadID = f.Record.Hash
 		fi.Added = f.Record.ImportedAt.Format(time.RFC3339)
 	}
-	i := release.Parse(name)
+	i := nativeFileRelease(f, parsed)
 	if i.Resolution == 0 && f.Record != nil && f.Record.Source != "" {
 		i = release.Parse(filepath.Base(f.Record.Source))
 	}
@@ -223,6 +227,10 @@ func (n *Native) scanShow(t importer.Title, files []importer.LibraryFile, view s
 	if view != showCounts {
 		queued = n.queued(t.Key())
 	}
+	var parsed *titleCache
+	if view == showDetails {
+		parsed = &titleCache{}
+	}
 	bySeason := map[int][]EpisodeDetail{}
 	for se, e := range eps {
 		has := e.file != nil
@@ -245,7 +253,7 @@ func (n *Native) scanShow(t importer.Title, files []importer.LibraryFile, view s
 				d.Title = fmt.Sprintf("Episode %d", se[1])
 			}
 			if has {
-				d.File = nativeFileInfo(*e.file)
+				d.File = nativeFileInfo(*e.file, parsed)
 			}
 		}
 		bySeason[se[0]] = append(bySeason[se[0]], d)
@@ -525,7 +533,7 @@ func (a *App) nativeMovieDetail(ctx context.Context, id int, withCollection bool
 	d.LibraryItem, d.InLibrary, d.Path = it, true, n.Importer().TitleFolder(t)
 	d.HasFile, d.File = it.Have > 0, nil
 	if d.HasFile {
-		d.File = nativeFileInfo(f)
+		d.File = nativeFileInfo(f, nil)
 	}
 	d.Queued = !d.HasFile && n.queued(t.Key())[[2]int{}]
 	return d, nil
@@ -1161,12 +1169,8 @@ const upgradeEvery = 7 * 24 * time.Hour
 func (a *App) upgradeRequest(t importer.Title) (AutoRequest, int) {
 	n := a.Native
 	prefs := a.Settings.Get().Prefs
-	below := func(f importer.LibraryFile) bool {
-		name := filepath.Base(f.Path)
-		if f.Record != nil && f.Record.Release != "" {
-			name = f.Record.Release
-		}
-		i := release.Parse(name)
+	below := func(f importer.LibraryFile, parsed *titleCache) bool {
+		i := nativeFileRelease(f, parsed)
 		return i.Resolution > 0 && !prefs.AtCutoff(i)
 	}
 	queued := n.queued(t.Key())
@@ -1174,7 +1178,7 @@ func (a *App) upgradeRequest(t importer.Title) (AutoRequest, int) {
 		return AutoRequest{}, 0
 	}
 	if t.Kind == media.Movie {
-		if f, ok := n.movieFile(t); ok && t.TmdbID != 0 && below(f) && !queued[[2]int{}] {
+		if f, ok := n.movieFile(t); ok && t.TmdbID != 0 && below(f, nil) && !queued[[2]int{}] {
 			return AutoRequest{Kind: media.Movie, MovieTmdb: []int{t.TmdbID}, Upgrade: true, Monitored: true}, 1
 		}
 		return AutoRequest{}, 0
@@ -1184,8 +1188,9 @@ func (a *App) upgradeRequest(t importer.Title) (AutoRequest, int) {
 		airs[[2]int{e.Season, e.Number}] = e.AirDate
 	}
 	var ids []int
+	var parsed titleCache
 	for _, f := range n.Importer().OnDisk(t) {
-		if !below(f) {
+		if !below(f, &parsed) {
 			continue
 		}
 		for _, e := range f.Episodes {

@@ -6,7 +6,7 @@ import { errText, withPick } from "@/lib/actions";
 import { copyText } from "@/lib/copy";
 import { bytes, pct, speed } from "@/lib/format";
 import { Link, useRouter } from "@/lib/router";
-import { downloadGroups, downloadMessages, statusText } from "@/lib/activity";
+import { downloadGroups, downloadMessages, sameCheck, statusText } from "@/lib/activity";
 import { needsYou, useActivity, useStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
 import { headline, hrefOf, isBlocking, tag } from "@/lib/verify";
@@ -117,7 +117,7 @@ const CheckCard = memo(function CheckCard({ r, go }: { r: VerifyRecord; go: (hre
       <VerdictActions r={r} size="xs" className="mt-3" />
     </div>
   );
-});
+}, (prev, next) => prev.go === next.go && sameCheck(prev.r, next.r));
 
 interface DownloadCardProps {
   a: ActivityItem;
@@ -192,4 +192,5 @@ const DownloadCard = memo(function DownloadCard({ a, check, go, remove }: Downlo
       </ContextMenuContent>
     </ContextMenu>
   );
-});
+}, (prev, next) => prev.a === next.a && prev.go === next.go &&
+  prev.remove === next.remove && sameCheck(prev.check, next.check));

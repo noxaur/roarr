@@ -202,7 +202,7 @@ function SeriesView({ d, reload, prefetch, watchFirst }: { d: SeriesDetail; relo
           force: opts.force,
           watchFirst: opts.watchFirst,
         });
-        if (res.ok) afterGrab(res.seriesId);
+        if (res.ok) afterGrab(res.seriesId, undefined, opts.hasSent);
         return res;
       },
       // eslint-disable-next-line react-hooks/exhaustive-deps
