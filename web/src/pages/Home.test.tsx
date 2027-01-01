@@ -118,6 +118,54 @@ it("keeps every title in native link order through scrolling and view changes", 
   }
 });
 
+it("bounds drag measurements to nearby rows and follows the shelf through a reflow", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("localStorage", { getItem: () => null, setItem: vi.fn() });
+  shelf.libraryLoaded = true;
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  let reads = 0;
+  const layout = (columns: number) => {
+    const links = [...container.querySelectorAll<HTMLAnchorElement>("a[data-sel]")];
+    links.forEach((link, i) => {
+      link.getBoundingClientRect = () => {
+        reads++;
+        return new DOMRect(20 + (i % columns) * 40, 200 + (Math.floor(i / columns) - 80) * 50 - window.scrollY, 40, 50);
+      };
+    });
+    return links;
+  };
+  const mouse = (target: EventTarget, type: string, clientX: number, clientY: number) => {
+    act(() => { target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, ctrlKey: true, clientX, clientY })); });
+  };
+  const move = (x: number, y: number) => {
+    reads = 0;
+    mouse(window, "mousemove", x, y);
+    expect(reads).toBeLessThan(24);
+    return [...container.querySelectorAll<HTMLElement>('a[aria-label$=", selected"]')].map(a => a.dataset.sel);
+  };
+  try {
+    await act(async () => root.render(home()));
+    const grid = layout(3);
+    mouse(grid[0], "click", 0, 0);
+    mouse(grid[245], "mousedown", 100, 250);
+    expect(move(60, 200)).toEqual(["tv:0", "tv:241"]);
+    expect(move(140, 300)).toEqual(["tv:0", "tv:245"]);
+
+    shelf.library = library.toReversed();
+    await act(async () => root.render(home()));
+    act(() => { document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "v", bubbles: true })); });
+    layout(1);
+    window.scrollTo(0, 50);
+    expect(move(20, 150)).toEqual(["tv:240", "tv:0"]);
+  } finally {
+    mouse(window, "mouseup", 20, 150);
+    window.scrollTo(0, 0);
+    act(() => root.unmount());
+    container.remove();
+  }
+});
+
 it("keeps the fourth filter shortcut and reports no files on an unmonitored show with no aired episodes", () => {
   shelf.library = [{ ...library[0], have: 0, total: 0, monitored: false }];
   shelf.libraryLoaded = true;
