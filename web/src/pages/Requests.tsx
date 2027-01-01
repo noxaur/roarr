@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Download } from "lucide-react";
 import { toast } from "sonner";
-import { api, type RequestItem } from "@/lib/api";
+import { api, type AppStatus, type RequestItem } from "@/lib/api";
 import { autoGet, errText } from "@/lib/actions";
 import { discoverHref } from "@/lib/rank";
 import { ago } from "@/lib/format";
@@ -19,7 +19,7 @@ const FILTERS = [
   ["all", "All"],
 ] as const;
 type Filter = (typeof FILTERS)[number][0];
-type Inbox = Awaited<ReturnType<typeof api.requests>>;
+type Inbox = Awaited<ReturnType<typeof api.requests>> & { statusAtLoad: AppStatus | null };
 interface Page {
   filter: Filter;
   revision: number;
@@ -31,7 +31,8 @@ export function RequestsPage() {
   const { reloadActivity, reloadLibrary, appStatus } = useStore();
   const [{ filter, revision, inbox, error }, setPage] = useState<Page>({ filter: "pending", revision: 0 });
   const { items, configured = true } = inbox ?? {};
-  const autoFetch = appStatus?.seerrAutoFetch ?? inbox?.autoFetch;
+  // Only a status message received since this load began supersedes the list.
+  const autoFetch = appStatus && appStatus !== inbox?.statusAtLoad ? appStatus.seerrAutoFetch : inbox?.autoFetch;
   const [busy, setBusy] = useState<Record<number, string>>({});
 
   useEffect(() => {
@@ -40,7 +41,7 @@ export function RequestsPage() {
       if (current) setPage((p) => p.revision === revision ? { ...p, ...result } : p);
     };
     api.requests(filter).then(
-      (inbox) => finish({ inbox }),
+      (inbox) => finish({ inbox: { ...inbox, statusAtLoad: appStatus } }),
       (e) => finish({ error: errText(e) }),
     );
     return () => { current = false; };

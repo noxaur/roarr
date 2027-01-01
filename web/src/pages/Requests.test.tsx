@@ -123,3 +123,11 @@ it("reflects approval before Get finishes and keeps the live auto-fetch setting 
   await act(async () => get.resolve({ grabs: [], waitedMs: 0, message: "Already queued" }));
   expect(api.requests).toHaveBeenCalledTimes(2);
 });
+
+it("lets a new list correct the previous live auto-fetch setting", async () => {
+  await act(async () => { socket.onmessage({ data: JSON.stringify({ type: "status", seerrAutoFetch: true }) }); });
+  expect(button("Approve only")).toBeUndefined();
+  vi.mocked(api.requests).mockResolvedValueOnce(inbox(movie(2)));
+  await click(button("Decline"));
+  expect(button("Approve only")).toBeDefined();
+});
