@@ -134,12 +134,13 @@ func (c *Client) do(ctx context.Context, method, path string, form url.Values, p
 	if !c.Configured() {
 		return &httpx.Error{Service: "qbittorrent", Message: "not configured"}
 	}
+	multi := path == "/api/v2/torrents/info" || path == "/api/v2/torrents/start" || path == "/api/v2/torrents/resume"
 	for _, key := range []string{"hash", "hashes"} {
 		if !form.Has(key) {
 			continue
 		}
 		h := strings.TrimSpace(form.Get(key))
-		if h == "" || strings.EqualFold(h, "all") || (strings.Contains(h, "|") && path != "/api/v2/torrents/info") {
+		if h == "" || strings.EqualFold(h, "all") || (!multi && strings.Contains(h, "|")) {
 			return errors.New("invalid single torrent identifier")
 		}
 	}
@@ -548,9 +549,20 @@ func (c *Client) DefaultSavePath(ctx context.Context) (string, error) {
 	return out, err
 }
 
-// Start resumes torrents (qBittorrent 5 renamed resume -> start).
-func (c *Client) Start(ctx context.Context, hash string) error {
-	return c.do(ctx, http.MethodPost, "/api/v2/torrents/start", url.Values{"hashes": {strings.ToLower(hash)}}, nil, "", nil)
+// IsSingleHash excludes empty and bulk selectors in the WebUI API.
+func IsSingleHash(h string) bool {
+	return h != "" && strings.TrimSpace(h) == h && !strings.EqualFold(h, "all") && !strings.Contains(h, "|")
+}
+
+// Start resumes the specified torrents (qBittorrent 5 renamed resume -> start).
+func (c *Client) Start(ctx context.Context, hashes ...string) error {
+	for _, h := range hashes {
+		if !IsSingleHash(h) {
+			return errors.New("torrents/start: invalid single torrent identifier")
+		}
+	}
+	form := url.Values{"hashes": {strings.ToLower(strings.Join(hashes, "|"))}}
+	return c.do(ctx, http.MethodPost, "/api/v2/torrents/start", form, nil, "", nil)
 }
 
 // Delete removes a torrent, and its downloaded files when deleteFiles is set.
