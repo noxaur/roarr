@@ -216,3 +216,43 @@ func TestIdleMissingPassLeavesRefreshPending(t *testing.T) {
 		t.Fatal("idle missing pass saved a partial refresh batch")
 	}
 }
+
+func TestShutdownWaitsForEpisodeCheckpoint(t *testing.T) {
+	a, path := refreshLibrary(t, 2)
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		started, release := make(chan struct{}), make(chan struct{})
+		a.clients.Seerr.HTTP.Transport = handlerTransport(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/v1/tv/101" {
+				close(started)
+				<-release
+				http.Error(w, "interrupted", http.StatusServiceUnavailable)
+				return
+			}
+			serveShow(w, r)
+		})
+		a.Verify = &Verification{}
+		a.startTranscode(ctx)
+		a.air.Go(func() { a.Native.airLoop(ctx) })
+		<-started
+		cancel()
+		a.Transcode.Wait()
+		done := make(chan struct{})
+		go func() {
+			a.Wait()
+			close(done)
+		}()
+		synctest.Wait()
+		select {
+		case <-done:
+			t.Error("shutdown returned before the refresh loop could save")
+		default:
+		}
+		close(release)
+		<-done
+		if savedLibrary(t, path).Titles()[0].MetaAt == "" {
+			t.Fatal("graceful shutdown lost the first refresh")
+		}
+	})
+}
