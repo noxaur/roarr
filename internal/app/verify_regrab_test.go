@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,7 +29,8 @@ type fakeStack struct {
 
 	queue                        []map[string]any
 	queueFail                    bool // GET /queue answers 500
-	removeFail                   bool // DELETE /queue/{id} answers 500
+	removeFail                   bool // queue deletion answers 500
+	keepQueue                    bool // deletion acknowledged but the download remains
 	torrents                     []string
 	keepTorrent                  bool // qBittorrent ignores deletes
 	episodes                     []arr.Episode
@@ -61,10 +63,14 @@ func (f *fakeStack) sonarr(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		id, _ := strconv.Atoi(strings.TrimPrefix(p, "/queue/"))
-		for i, q := range f.queue {
-			if q["id"] == id {
-				f.queue = append(f.queue[:i], f.queue[i+1:]...)
-				break
+		if !f.keepQueue {
+			for _, row := range f.queue {
+				if row["id"] == id {
+					f.queue = slices.DeleteFunc(f.queue, func(q map[string]any) bool {
+						return q["downloadId"] == row["downloadId"]
+					})
+					break
+				}
 			}
 		}
 		if r.URL.Query().Get("removeFromClient") == "true" && !f.keepTorrent {
@@ -156,7 +162,7 @@ func TestRegrabDeletesOnlyFilesImportedByTheDownload(t *testing.T) {
 	t0 := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
 	bad := strings.ToUpper(badHash)
 	f := &fakeStack{
-		queue:    []map[string]any{{"id": 1, "downloadId": bad, "seriesId": 7}, {"id": 2, "downloadId": bad, "seriesId": 7}},
+		queue:    []map[string]any{{"id": 1, "downloadId": bad, "seriesId": 7}, {"id": 2, "downloadId": bad, "seriesId": 7}, {"id": 3, "downloadId": "other", "seriesId": 7}},
 		torrents: []string{badHash},
 		episodes: []arr.Episode{{ID: 101, EpisodeFileID: 11}, {ID: 102, EpisodeFileID: 12}, {ID: 103, EpisodeFileID: 13}, {ID: 104, EpisodeFileID: 14}, {ID: 105, EpisodeFileID: 15}, {ID: 106, EpisodeFileID: 26}, {ID: 107, EpisodeFileID: 17}},
 		files: map[int]string{11: "/tv/Show/S01E01.mkv", 12: "/tv/Show/S01E02.mkv", 13: "/tv/Show/S01E03.mkv", 14: "/tv/Show/S01E04.mkv",
@@ -191,7 +197,7 @@ func TestRegrabDeletesOnlyFilesImportedByTheDownload(t *testing.T) {
 	if f.firstRemoval.Get("removeFromClient") != "true" || f.firstRemoval.Get("blocklist") != "true" || f.torrentRemoval.Get("hashes") != badHash || f.torrentRemoval.Get("deleteFiles") != "true" {
 		t.Fatalf("queue removal %v, torrent removal %v", f.firstRemoval, f.torrentRemoval)
 	}
-	if len(f.queue) != 0 || len(f.torrents) != 0 {
+	if !f.called("DELETE /api/v3/queue/1") || f.called("DELETE /api/v3/queue/2") || len(f.queue) != 1 || f.queue[0]["id"] != 3 || len(f.torrents) != 0 {
 		t.Fatalf("queue %v torrents %v left", f.queue, f.torrents)
 	}
 	deleted, kept, err := v.deleteImported(context.Background(), c, r)
@@ -266,12 +272,13 @@ func TestRegrabStopsWhenRemovalFails(t *testing.T) {
 		"queue unreadable":   func(f *fakeStack) { f.queueFail = true },
 		"queue records null": func(f *fakeStack) { f.queue = nil },
 		"queue removal":      func(f *fakeStack) { f.removeFail = true },
+		"queue stays":        func(f *fakeStack) { f.keepQueue = true },
 		"torrent stays":      func(f *fakeStack) { f.keepTorrent = true },
 	}
 	for name, setup := range cases {
 		t.Run(name, func(t *testing.T) {
 			f := &fakeStack{
-				queue:    []map[string]any{{"id": 1, "downloadId": badHash, "seriesId": 7}},
+				queue:    []map[string]any{{"id": 1, "downloadId": badHash, "seriesId": 7}, {"id": 2, "downloadId": badHash, "seriesId": 7}},
 				torrents: []string{badHash},
 				episodes: []arr.Episode{{ID: 101, EpisodeFileID: 11}},
 				files:    map[int]string{11: "/tv/Show/S01E01.mkv"},

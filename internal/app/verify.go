@@ -9,7 +9,6 @@ import (
 	"io/fs"
 	"log/slog"
 	"maps"
-	"net/http"
 	"os"
 	"path"
 	"path/filepath"
@@ -22,7 +21,6 @@ import (
 	"unicode"
 
 	"github.com/noxaur/roarr/internal/arr"
-	"github.com/noxaur/roarr/internal/httpx"
 	"github.com/noxaur/roarr/internal/importer"
 	"github.com/noxaur/roarr/internal/media"
 	"github.com/noxaur/roarr/internal/qbit"
@@ -998,33 +996,19 @@ func (v *Verification) removeDownload(ctx context.Context, c *Clients, r VerifyR
 		return fmt.Errorf("%s %w", r.Source, ErrNotConfigured)
 	}
 	app := cl.Service
-	inQueue := func() ([]int, error) {
-		q, err := cl.Queue(ctx, "")
-		if err != nil {
-			return nil, fmt.Errorf("could not read the %s queue, so nothing was removed or deleted; retry when %s answers: %w", app, app, err)
-		}
-		var ids []int
-		for _, it := range q {
-			if strings.EqualFold(it.DownloadID, r.Hash) {
-				ids = append(ids, it.ID)
-			}
-		}
-		return ids, nil
-	}
-	ids, err := inQueue()
+	ids, err := cl.DownloadQueueIDs(ctx, r.Hash)
 	if err != nil {
-		return err
-	}
-	for i, id := range ids {
-		// The first removal deletes the download and blocklists it.
-		err := cl.RemoveQueue(ctx, id, i == 0, i == 0)
-		var he *httpx.Error
-		if err != nil && !(errors.As(err, &he) && he.Status == http.StatusNotFound) {
-			return fmt.Errorf("%s would not remove the download from its queue, so no library files were deleted; remove it in %s and retry: %w", app, app, err)
-		}
+		return fmt.Errorf("could not read the %s queue, so nothing was removed or deleted; retry when %s answers: %w", app, app, err)
 	}
 	if len(ids) > 0 {
-		if err := confirmGone(ctx, func() (bool, error) { ids, err := inQueue(); return len(ids) > 0, err }); err != nil {
+		if err := cl.RemoveQueueDownload(ctx, r.Hash, ids, true); err != nil {
+			return fmt.Errorf("%s would not remove the download from its queue, so no library files were deleted; remove it in %s and retry: %w", app, app, err)
+		}
+		err := confirmGone(ctx, func() (bool, error) {
+			ids, err := cl.DownloadQueueIDs(ctx, r.Hash)
+			return len(ids) > 0, err
+		})
+		if err != nil {
 			return fmt.Errorf("the download is still in the %s queue, so no library files were deleted; remove it in %s and retry: %w", app, app, err)
 		}
 	}

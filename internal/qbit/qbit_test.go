@@ -200,23 +200,56 @@ func TestFailedLoginIsNotAnUnconfirmedAdd(t *testing.T) {
 }
 
 func TestStartFallbackOnlyForMissingEndpoint(t *testing.T) {
-	for _, code := range []int{404, 403, 500} {
-		var resumes atomic.Int32
+	for _, tc := range []struct {
+		hashes        []string
+		want          string
+		start, resume int
+		wantErr       string
+	}{
+		{[]string{"ABC"}, "abc", 404, 200, ""},
+		{[]string{"ABC", "Def"}, "abc|def", 200, 0, ""},
+		{[]string{"ABC", "Def"}, "abc|def", 404, 200, ""},
+		{[]string{"ABC", "Def"}, "abc|def", 404, 503, "torrents/resume"},
+		{[]string{"ABC", "Def"}, "abc|def", 403, 0, "torrents/start"},
+		{[]string{"ABC", "Def"}, "abc|def", 500, 0, "torrents/start"},
+	} {
+		var starts, resumes atomic.Int32
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if strings.HasSuffix(r.URL.Path, "/resume") {
-				resumes.Add(1)
-				return
+			if r.Method != http.MethodPost || r.PostFormValue("hashes") != tc.want || len(r.PostForm["hashes"]) != 1 {
+				t.Errorf("unexpected %s %s form %v", r.Method, r.URL, r.PostForm)
 			}
-			w.WriteHeader(code)
+			switch r.URL.Path {
+			case "/api/v2/torrents/start":
+				starts.Add(1)
+				w.WriteHeader(tc.start)
+			case "/api/v2/torrents/resume":
+				if resumes.Add(1) != 1 || tc.resume == 0 {
+					t.Errorf("unexpected resume after %d", tc.start)
+					return
+				}
+				w.WriteHeader(tc.resume)
+			default:
+				t.Errorf("unexpected request %s", r.URL)
+			}
 		}))
-		err := New(srv.URL, "", "").Start(t.Context(), "ABC")
+		err := New(srv.URL, "", "").Start(t.Context(), tc.hashes...)
 		srv.Close()
-		if code == 404 {
-			if err != nil || resumes.Load() != 1 {
-				t.Errorf("fallback: %v", err)
-			}
-		} else if err == nil || resumes.Load() != 0 || !strings.Contains(err.Error(), "torrents/start") {
-			t.Errorf("status %d: %v, resumes=%d", code, err, resumes.Load())
+		if starts.Load() != 1 || (resumes.Load() == 1) != (tc.resume != 0) {
+			t.Errorf("status %d: starts=%d resumes=%d", tc.start, starts.Load(), resumes.Load())
+		}
+		if (err == nil) != (tc.wantErr == "") || err != nil && !strings.Contains(err.Error(), tc.wantErr) {
+			t.Errorf("start %d resume %d: %v, want %q", tc.start, tc.resume, err, tc.wantErr)
+		}
+	}
+}
+
+func TestStartRejectsInvalidSelectorsBeforeSending(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { t.Error("unexpected request") }))
+	defer srv.Close()
+	c := New(srv.URL, "", "")
+	for _, hashes := range [][]string{nil, {""}, {"ALL"}, {"a|b"}, {"abc", " all "}, {"abc", " "}, {"abc", ""}, {"abc", "def|ghi"}} {
+		if err := c.Start(t.Context(), hashes...); err == nil || !strings.Contains(err.Error(), "torrents/start") {
+			t.Errorf("start %q: %v", hashes, err)
 		}
 	}
 }

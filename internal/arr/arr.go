@@ -418,10 +418,51 @@ func (c *Client) queue(ctx context.Context, include string, filter url.Values) (
 	return all, fmt.Errorf("%s: incomplete download queue", c.Service)
 }
 
-// RemoveQueue deletes a queue item (optionally from the download client).
-func (c *Client) RemoveQueue(ctx context.Context, id int, removeFromClient, blocklist bool) error {
-	q := url.Values{"removeFromClient": {strconv.FormatBool(removeFromClient)}, "blocklist": {strconv.FormatBool(blocklist)}}
-	return c.Do(ctx, http.MethodDelete, fmt.Sprintf("%s/queue/%d", c.prefix, id), q, nil, nil)
+// DownloadQueueIDs returns the current queue rows for one download.
+func (c *Client) DownloadQueueIDs(ctx context.Context, downloadID string) ([]int, error) {
+	if downloadID == "" {
+		return nil, errors.New("missing download ID")
+	}
+	rows, err := c.Queue(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	var ids []int
+	for _, row := range rows {
+		if strings.EqualFold(row.DownloadID, downloadID) {
+			ids = append(ids, row.ID)
+		}
+	}
+	return ids, nil
+}
+
+// RemoveQueueDownload removes a tracked download by one of its queue IDs.
+// Sonarr stops tracking the whole pack on the first successful delete.
+// Older bulk endpoints can delete and blocklist it once per episode.
+func (c *Client) RemoveQueueDownload(ctx context.Context, downloadID string, ids []int, blocklist bool) error {
+	if len(ids) > 1 && downloadID == "" {
+		return errors.New("missing download ID")
+	}
+	q := url.Values{"removeFromClient": {"true"}, "blocklist": {strconv.FormatBool(blocklist)}}
+	for len(ids) > 0 {
+		path := fmt.Sprintf("%s/queue/%d", c.prefix, ids[0])
+		err := c.Do(ctx, http.MethodDelete, path, q, nil, nil)
+		var he *httpx.Error
+		if !errors.As(err, &he) || he.Status != http.StatusNotFound {
+			return err
+		}
+		if len(ids) == 1 {
+			return nil
+		}
+		// The episode may have disappeared. Only retry a row still
+		// linked to this download and never retry an ambiguous failure.
+		current, err := c.DownloadQueueIDs(ctx, downloadID)
+		if err != nil {
+			return err
+		}
+		ids = current[:min(len(current), 1)]
+	}
+	return nil
 }
 
 // Grabs lists the newest "grabbed" history events (event type 1), newest
